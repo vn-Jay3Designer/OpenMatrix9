@@ -219,6 +219,9 @@ impl Controller {
         let mut usage = if self.selection_reservation.is_some() {
             om9_core::budget::Usage::default()
         } else { self.root_selection_usage()? };
+        if !self.grip_owners.is_empty() {
+            usage.add(om9_core::budget::Usage::btree::<ObjectId, (u64, om9_core::top11::GripMode)>(self.grip_owners.len())?, self.coordinator.limits())?;
+        }
         if let Some(pending) = &self.solid_pending {
             usage.add(pending.usage()?, self.coordinator.limits())?;
         }
@@ -266,22 +269,19 @@ impl Controller {
     }
     /// Selection in pick order, then any remaining ids in stable set order.
     pub fn selected_ordered(&self) -> Vec<ObjectId> {
-        let mut ordered: Vec<ObjectId> = Vec::with_capacity(self.selection.len());
-        // A set of the ids already placed: 20 000 selected objects stay linear (a `contains`
-        // on the vector was quadratic, ~100 ms per call).
-        let mut placed = std::collections::BTreeSet::new();
-        for id in &self.selection_order {
-            if self.selection.contains(id) && placed.insert(*id) {
-                ordered.push(*id);
-            }
-        }
-        for id in &self.selection {
-            if placed.insert(*id) {
-                ordered.push(*id);
-            }
+        let mut ordered: Vec<ObjectId> = self
+            .selection_order
+            .iter()
+            .filter(|id| self.selection.contains(id))
+            .copied()
+            .collect();
+        if ordered.len() < self.selection.len() {
+            let seen: std::collections::BTreeSet<_> = ordered.iter().copied().collect();
+            ordered.extend(self.selection.difference(&seen).copied());
         }
         ordered
     }
+    pub(crate) fn selection_revision(&self) -> u64 { self.selection_revision }
     pub fn clear_selection(&mut self) {
         self.clear_subselection();
         self.clear_gumball_preview();

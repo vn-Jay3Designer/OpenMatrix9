@@ -5,7 +5,7 @@ use crate::{
     status_surface::{StatusKind, StatusSurface},
     transcript::Transcript,
     workbench_regions::{
-        CommandInputHost, RegionError, RegionPlan, RegionRect, WindowSize, compute_regions_for,
+        RegionError, RegionPlan, RegionRect, WindowSize,
         tile_views,
     },
 };
@@ -22,10 +22,18 @@ use om9_scene::{
 mod channel_cutters;
 mod addons_window;
 mod builder_panel;
+mod ring_rail_library;
+mod ring_rail_toolbar;
 mod session_dialog;
+mod from_lines;
 mod chrome;
+mod tool_host;
+mod theme;
+use crate::tool_panel::ToolPanel;
+mod projects;
 mod clipboard;
 mod command;
+mod f6_panel;
 mod gem;
 mod gem_cluster;
 mod gem_cutters;
@@ -49,6 +57,7 @@ mod file_audit;
 mod file_success_audit;
 mod files;
 mod undo_settings;
+mod options;
 mod layer_dialogs;
 mod startup_audit;
 pub use files::FileControl;
@@ -61,6 +70,8 @@ mod selection_audit;
 mod top11;
 mod viewport_audit;
 mod viewport_menu;
+mod view_capture;
+mod curve_direction;
 use serde::Deserialize;
 use std::{collections::BTreeMap, path::PathBuf};
 impl TextBuffer for Transcript {
@@ -104,17 +115,6 @@ pub struct Feature {
     /// slot is inert; it must never repeat the primary action.
     #[serde(default)]
     pub right_click: Option<String>,
-}
-/// Adapter for the `CommandInputHost` seam toward `OM9-L2-01-02`. The CMD frame
-/// (`MatrixApp::transcript` plus `command_ui`) is built into every frame, so it
-/// is always attached. This says nothing about command dispatch or the Undo
-/// journal, which that module does not provide yet. BLOCKED_DEPENDENCY: when
-/// `OM9-L2-01-02` lands, replace this constant-true adapter with the real CMD host query.
-struct AttachedCmdFrame;
-impl CommandInputHost for AttachedCmdFrame {
-    fn command_input_ready(&self) -> bool {
-        true
-    }
 }
 /// Which menu column `icon` is drawing into, so only column icons are recorded.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -256,14 +256,140 @@ struct HoverWorkerPermit(std::sync::Arc<std::sync::atomic::AtomicBool>);
 impl Drop for HoverWorkerPermit {fn drop(&mut self){self.0.store(false,std::sync::atomic::Ordering::Release);}}
 
 #[cfg(feature = "occt-brep")]
+const DEFERRED_SNAP_MISS: &str = "snap point under the pointer";
+#[cfg(feature = "occt-brep")]
+const PROJECTED_SURFACE_MISS: &str = "could not verify Project on the selected surface";
+
+#[cfg(feature = "occt-brep")]
 struct DeferredLineSurfaceClick {
     command: crate::session::CommandInputSnapshot,
+    addon: Option<(uuid::Uuid, u64)>,
     plane: om9_scene::camera::CPlane,
     project: bool,
+    ortho: bool,
+    planar: bool,
+    shift: bool,
+    ctrl: bool,
+    grid_snap: bool,
+    grid_snap_step_mm: f64,
     snap_settings: om9_scene::osnap::SnapSettings,
     view: ViewId,
     mode: om9_scene::workspace::DisplayMode,
     // Last: the option snapshot and its strings must drop before their charge.
+    _reservation: om9_core::transaction::ExternalMemoryReservation,
+}
+
+#[cfg(feature = "occt-brep")]
+struct DeferredEdgeClick {
+    click: DeferredLineSurfaceClick,
+    camera: Camera,
+    viewport: Viewport,
+    cursor: [f64; 2],
+    between_first: Option<Option<Point3>>,
+    direction: Option<(Point3, Point3)>,
+    elevator: Option<(Point3, Point3)>,
+}
+
+struct BetweenPrompt {
+    command: crate::session::CommandInputSnapshot,
+    epoch: u64,
+    addon: Option<(uuid::Uuid, u64)>,
+    first: Option<Point3>,
+}
+
+const BETWEEN_FIRST_PROMPT: &str = "Between: first point: ";
+const BETWEEN_SECOND_PROMPT: &str = "Between: second point: ";
+
+#[derive(PartialEq)]
+struct SmartTrackBasis {
+    publication: uuid::Uuid,
+    command_run: u64,
+    addon_session: Option<uuid::Uuid>,
+    plane: om9_scene::camera::CPlane,
+}
+
+struct SmartTrackHover {
+    view: ViewId,
+    candidate: om9_scene::osnap::SnapCandidate,
+    since: f64,
+    frame: u64,
+    acquired: bool,
+}
+
+struct DirectionLock {
+    origin: Point3,
+    direction: Point3,
+    command: crate::session::CommandInputSnapshot,
+    epoch: u64,
+    addon: Option<(uuid::Uuid, u64)>,
+}
+
+const ELEVATOR_HEIGHT_PROMPT: &str = "Elevator: height: ";
+
+struct ElevatorPrompt {
+    base: Point3,
+    normal: Point3,
+    command: crate::session::CommandInputSnapshot,
+    epoch: u64,
+    addon: Option<(uuid::Uuid, u64)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SurfaceConstraintKind { Surface, Polysurface }
+
+impl SurfaceConstraintKind {
+    fn selection_prompt(self) -> &'static str {
+        match self {
+            Self::Surface => "Select surface: ",
+            Self::Polysurface => "Select polysurface: ",
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct SurfaceConstraintTarget {
+    root: om9_core::identity::ObjectId,
+    source: om9_scene::osnap::SurfaceCandidateSource,
+}
+
+struct SurfaceConstraint {
+    kind: SurfaceConstraintKind,
+    persistent: bool,
+    target: Option<SurfaceConstraintTarget>,
+}
+
+struct TypedSurfacePending {
+    job: crate::session::TypedSurfaceJob,
+    target: SurfaceConstraintTarget,
+    command: crate::session::CommandInputSnapshot,
+    addon: Option<(uuid::Uuid, u64)>,
+    epoch: u64,
+    plane: om9_scene::camera::CPlane,
+    tolerance: f64,
+    between: Option<Option<Point3>>,
+    draft: String,
+    point: Point3,
+}
+
+#[cfg(feature = "occt-brep")]
+#[derive(PartialEq)]
+struct ProjectedSurfaceKey {
+    target: SurfaceConstraintTarget,
+    candidate: om9_scene::osnap::SnapCandidate,
+    projected: Point3,
+    command: crate::session::CommandInputSnapshot,
+    addon: Option<(uuid::Uuid, u64)>,
+    epoch: u64,
+    plane: om9_scene::camera::CPlane,
+    between: Option<Option<Point3>>,
+    settings: om9_scene::osnap::SnapSettings,
+}
+
+#[cfg(feature = "occt-brep")]
+struct ProjectedSurfaceQuery {
+    key: ProjectedSurfaceKey,
+    job: Option<crate::session::TypedSurfaceJob>,
+    result: Option<Result<bool>>,
     _reservation: om9_core::transaction::ExternalMemoryReservation,
 }
 
@@ -291,6 +417,19 @@ pub struct MatrixApp {
     object_info_async: object_info::AsyncCache,
     /// Project Manager rows, Job Bag slots and Master snapshot (L2-03-15).
     pub project_manager: crate::project_manager::ProjectManager,
+    project_manager_generation: u64,
+    project_catalog_path: Option<PathBuf>,
+    project_preserve_embedded: bool,
+    project_catalog_ready: bool,
+    project_catalog_revision: Option<u64>,
+    project_catalog_attempted: Option<u64>,
+    project_catalog_error: Option<String>,
+    project_catalog_worker: Option<projects::ProjectCatalogWorker>,
+    project_catalog_load_worker: Option<projects::ProjectCatalogLoadWorker>,
+    project_asset_leases: Vec<projects::ProjectAssetLease>,
+    project_catalog_close_wait: bool,
+    project_catalog_discard_revision: Option<u64>,
+    project_catalog_fingerprint: Option<[u8; 32]>,
     pub display_preferences: crate::display::DisplayPreferences,
     /// Diagnostic control for paired runs; normal sessions always optimize Light navigation.
     light_motion_baseline: bool,
@@ -301,6 +440,38 @@ pub struct MatrixApp {
     pub project_row_rects: BTreeMap<crate::project_manager::ProjectId, Rect>,
     pub jobbag_slot_rects: BTreeMap<usize, Rect>,
     pub project_action_rects: BTreeMap<&'static str, Rect>,
+    pub project_bag_rects: BTreeMap<&'static str, Rect>,
+    project_manager_open: bool,
+    project_draft: Option<projects::ProjectDraft>,
+    project_search: String,
+    project_filters: projects::ProjectFilters,
+    project_applied_search: String,
+    project_applied_filters: projects::ProjectFilters,
+    project_files_tab: bool,
+    project_file_preview: Option<(crate::project_manager::ProjectId, projects::ProjectFilePreview)>,
+    project_directory_editor: Option<projects::DirectoryEditor>,
+    project_show_named: bool,
+    project_selected_versions: BTreeMap<(crate::project_manager::ProjectId, &'static str), crate::project_manager::SnapshotId>,
+    project_thumbnail_worker: Option<projects::ProjectThumbnailWorker>,
+    #[cfg(feature = "test-fixtures")]
+    project_test_thumbnail_succeeded: Option<bool>,
+    project_capture_worker: Option<projects::ProjectCaptureWorker>,
+    #[cfg(feature = "occt-brep")]
+    project_brep_insert_worker: Option<projects::ProjectBrepInsertWorker>,
+    #[cfg(feature = "occt-brep")]
+    project_brep_open_worker: Option<projects::ProjectBrepOpenWorker>,
+    project_document_worker: Option<projects::ProjectDocumentWorker>,
+    project_import_worker: Option<projects::ProjectImportWorker>,
+    project_export_worker: Option<projects::ProjectExportWorker>,
+    project_root_worker: Option<projects::ProjectRootWorker>,
+    project_capture_close_wait: bool,
+    project_thumbnail_attempts: std::collections::BTreeMap<(crate::project_manager::ProjectId, u64), (std::sync::Weak<[u8]>, std::time::Instant)>,
+    project_thumbnail_textures: BTreeMap<(crate::project_manager::ProjectId, u64, [u8; 32]), egui::TextureHandle>,
+    project_new_name: Option<(String, u64)>,
+    project_confirmation: Option<(projects::ProjectConfirmation, u64)>,
+    project_file_request: Option<(projects::ProjectFileAction, u64)>,
+    project_file_pending: Option<(projects::ProjectFileAction, PathBuf)>,
+    pending_jobbag_open: Option<(crate::project_manager::ProjectId, crate::project_manager::SnapshotId, &'static str, u64)>,
     pub transcript: Transcript,
     features: Vec<Feature>,
     focus_cmd: bool,
@@ -340,16 +511,19 @@ pub struct MatrixApp {
     stl_profile_draft: Option<f64>,
     stl_angle_draft: f64,
     stl_selected_profile: Option<crate::session::StlExportProfile>,
+    capture_job: Option<view_capture::CaptureJob>,
     stl_capture: Option<crate::session::StlExportCapture>,
     stl_job: Option<crate::session::InteractiveStlExport>,
     /// Gumball settings popup opened from Info & Settings.
     gumball_settings_open: bool,
     undo_settings_draft: Option<om9_core::transaction::UndoPolicy>,
+    options: options::Options,
     memory_recovery_open: bool,
     memory_recovery_running: bool,
     memory_recovery_defer: bool,
     memory_recovery_removed: usize,
     memory_recovery_target: Option<MemoryRecoveryTarget>,
+    boolean_builder_worker_draft: Option<String>,
     #[cfg(feature="occt-brep")]
     wireframe_worker_draft: Option<String>,
     #[cfg(feature="occt-brep")]
@@ -363,12 +537,16 @@ pub struct MatrixApp {
     gumball_settings_path: Option<PathBuf>,
     gumball_settings_saved: crate::session::gumball::GumballSettings,
     gumball_settings_error_reported: bool,
+    metal_catalog_path: Option<PathBuf>,
+    user_metal_catalog: crate::session::metal_catalog::UserMetalCatalog,
     /// Opt-in OS-mouse/GPU gumball acceptance (`OM9_GUMBALL_OS_AUDIT`).
     os_audit: Option<os_audit::GumballOsAudit>,
     /// Tools › Add-ons… window and pending Install from Disk.
     addons_ui: addons_window::AddonsUi,
     builder_ui: builder_panel::BuilderUi,
     pub(crate) session_dialog: session_dialog::SessionDialogUi,
+    from_lines_popup: Option<(ViewId, egui::Pos2)>,
+    from_lines_face_count: Option<(om9_core::identity::DocumentId,u64,u64,usize)>,
     file_ime_composing: bool,
     file_f6_rects: BTreeMap<crate::file_lifecycle::FileKind, Rect>,
     /// Window title owned by this document's path/name and dirty marker.
@@ -385,6 +563,7 @@ pub struct MatrixApp {
     hover_view: Option<ViewId>,
     /// The object-snap candidate under the cursor, and its transient SmartTrack anchors.
     snap: Option<om9_scene::osnap::SnapCandidate>,
+    snap_view: Option<(ViewId, Camera, Viewport)>,
     surface_snap_cache: Vec<(std::sync::Weak<Document>, om9_scene::osnap::SnapCandidate, om9_scene::osnap::SnapCandidate)>,
     #[cfg(feature = "occt-brep")]
     line_surface_scheduler: crate::session::SurfaceSnapScheduler,
@@ -394,8 +573,31 @@ pub struct MatrixApp {
     line_surface_click: Option<DeferredLineSurfaceClick>,
     #[cfg(feature = "occt-brep")]
     line_surface_view: Option<ViewId>,
+    #[cfg(feature = "occt-brep")]
+    edge_snap_sources: crate::session::EdgeSnapSourceCache,
+    #[cfg(feature = "occt-brep")]
+    edge_snap_bounds: crate::session::EdgeBoundsCache,
+    #[cfg(feature = "occt-brep")]
+    edge_snap_views: crate::session::EdgeSnapViewScheduler,
+    #[cfg(feature = "occt-brep")]
+    intersection_snap: crate::session::IntersectionScheduler,
+    #[cfg(feature = "occt-brep")]
+    edge_snap_pending_view: Option<ViewId>,
+    #[cfg(feature = "occt-brep")]
+    edge_snap_click: Option<DeferredEdgeClick>,
     snap_state: om9_scene::osnap::SnapState,
+    escape_key_down: bool,
+    between: Option<BetweenPrompt>,
+    direction_lock: Option<DirectionLock>,
+    viewport_keyboard_free_previous: bool,
+    elevator: Option<ElevatorPrompt>,
+    surface_constraint: Option<SurfaceConstraint>,
+    typed_surface_pending: Option<TypedSurfacePending>,
+    #[cfg(feature = "occt-brep")]
+    projected_surface_query: Option<ProjectedSurfaceQuery>,
     smarttrack: om9_scene::osnap::SmartTrack,
+    smarttrack_basis: Option<SmartTrackBasis>,
+    smarttrack_hover: Option<SmartTrackHover>,
     smarttrack_enabled: bool,
     /// Rubber-band selection: where the drag started, in screen points.
     band_start: Option<egui::Pos2>,
@@ -417,6 +619,7 @@ pub struct MatrixApp {
     /// The subobject picked with Ctrl+Shift+click, and which kind that gesture looks for.
     sub_object: Option<crate::session::SelectedSubobject>,
     sub_object_kind: om9_scene::scene::PickKind,
+    cage_paint_stroke: Option<f6_panel::PaintStroke>,
     /// Object under the pointer, and where/when it was computed, so hovering does not pick every frame.
     hover_object: Option<om9_core::identity::ObjectId>,
     hover_job: Option<HoverJob>,
@@ -429,6 +632,11 @@ pub struct MatrixApp {
     fps: f32,
     adapter: String,
     pub f6_open: bool,
+    pub f6_mode: crate::f6::catalog::Mode,
+    f6_editor: Option<f6_panel::Editor>,
+    f6_group_cache: std::cell::Cell<Option<f6_panel::CachedGroup>>,
+    f6_report_cache: Option<f6_panel::SelectionReport>,
+    f6_material: Option<om9_core::identity::MaterialId>,
     pub f6_pinned: bool,
     pub f6_custom: crate::f6::CustomMenu,
     pub f6_providers: crate::f6::Providers,
@@ -437,6 +645,7 @@ pub struct MatrixApp {
     icons: crate::icons::Icons,
     main_category: usize,
     main_category_rects: BTreeMap<usize, Rect>,
+    #[cfg(test)]
     toolbar_tab: usize,
     pub(crate) style_ready: bool,
     /// Live rectangles of the Matrix menu title bars, keyed by section key.
@@ -444,6 +653,7 @@ pub struct MatrixApp {
     /// The menu currently being dragged, with the last finite pointer position
     /// (L3-003). Menu placement has exactly one mutation path:
     /// [`panel_audit::MatrixApp::apply_panel_op`].
+    tool_host: tool_host::ToolHost,
     section_drag: Option<panel_audit::SectionDrag>,
     /// The preview the user sees while dragging a title bar.
     pub drop_preview: Option<panel_audit::DropPreview>,
@@ -472,6 +682,11 @@ pub struct MatrixApp {
     /// Matrix dock layout owned by L2-01-01 (panels, sizes, visibility, floats).
     pub dock: DockLayout,
     dock_path: Option<PathBuf>,
+    layout_profiles: crate::layout_profiles::LayoutProfiles,
+    named_layouts: bool,
+    restore_panel_sizes: bool,
+    profile_name_input: String,
+    profile_editor: Option<chrome::ProfileEditor>,
     dock_dirty: bool,
     dock_window: [f32; 2],
     /// Layout warnings that must stay visible to the user (unknown version,
@@ -525,6 +740,7 @@ pub struct MatrixApp {
     builder_profile_window: bool,
     /// The Matrix History report window (`OM9-L3-03-13-003`).
     history_window: bool,
+    command_history_open: bool,
     /// The builder style browser window (`OM9-L3-03-12-002`).
     builder_style_window: bool,
     /// The name typed into the style browser's save field (`OM9-L3-03-12-004`).
@@ -593,6 +809,7 @@ struct GumballBasis {
     epoch: u64,
     selection: u64,
     alt_held: bool,
+    subselection: u64,
 }
 #[derive(Clone)]
 struct GripDrag {
@@ -616,8 +833,8 @@ struct GripDrag {
 /// painted every frame, so recomputing a large surface edit grid each frame is wasteful.
 struct GripCache {
     revision: u64,
-    selection: Vec<om9_core::identity::ObjectId>,
-    mode: om9_core::top11::GripMode,
+    owners_revision: u64,
+    document: om9_core::identity::DocumentId,
     handles: Vec<om9_core::top11::GripHandle>,
 }
 pub struct UiAudit {
@@ -788,6 +1005,8 @@ impl MatrixApp {
         app.report_memory_fallback(measured);
         Ok(app)
     }
+    #[cfg(feature = "test-fixtures")]
+    pub fn test_from_controller(controller: Controller) -> Result<Self> { Self::from_controller(controller) }
     fn report_memory_fallback(&mut self, measured: bool) {
         if !measured {
             let message = "Physical RAM unavailable; managed memory is limited to at most 256 MiB";
@@ -821,17 +1040,30 @@ impl MatrixApp {
             if let Err(error) = app.load_undo_settings(&path.with_file_name("undo.json")) {
                 app.transcript.append_history(&format!("Undo settings: {error}"));
             }
+            if let Err(error) = app.options.load(&path.with_file_name("options.json")) {
+                app.transcript.append_history(&format!("Options: {error}"));
+            }
+            if let Err(error) = app.load_user_metal_catalog(&path.with_file_name("metal-catalog.json")) {
+                app.transcript.append_history(&format!("Metal catalog: {error}"));
+            }
+            if let Err(error) = app.controller.load_ring_rail_library(path.with_file_name("ring-rail-library.json")) {
+                app.transcript.append_history(&format!("Ring Rail library: {error}"));
+            }
         }
         Ok(app)
     }
     #[allow(unused_mut)]
     fn from_controller(mut controller: Controller) -> Result<Self> {
+        controller.enable_background_join_history();
+        controller.enable_background_boolean_builder();
         #[cfg(feature="occt-brep")]
         controller.enable_background_brep_wireframe();
         #[cfg(feature="occt-brep")]
         controller.enable_background_isocurve_build();
         #[cfg(feature="occt-brep")]
         controller.enable_background_boolean_union();
+        #[cfg(feature="occt-brep")]
+        controller.enable_background_metal_weights();
         #[cfg(feature="occt-brep")]
         controller.enable_background_ring_preview();
         let features = serde_json::from_str(include_str!("../assets/features.json"))
@@ -874,6 +1106,19 @@ impl MatrixApp {
                     frames: 0,
                 }),
             project_manager: crate::project_manager::ProjectManager::new(project_name),
+            project_manager_generation: 1,
+            project_catalog_path: None,
+            project_preserve_embedded: false,
+            project_catalog_ready: false,
+            project_catalog_revision: None,
+            project_catalog_attempted: None,
+            project_catalog_error: None,
+            project_catalog_worker: None,
+            project_catalog_load_worker: None,
+            project_asset_leases: Vec::new(),
+            project_catalog_close_wait: false,
+            project_catalog_discard_revision: None,
+            project_catalog_fingerprint: None,
             display_preferences: crate::display::DisplayPreferences::default(),
             light_motion_baseline: std::env::var_os("OM9_LIGHT_MOTION_BASELINE").is_some(),
             #[cfg(feature = "occt-brep")]
@@ -883,6 +1128,38 @@ impl MatrixApp {
             project_row_rects: BTreeMap::new(),
             jobbag_slot_rects: BTreeMap::new(),
             project_action_rects: BTreeMap::new(),
+            project_bag_rects: BTreeMap::new(),
+            project_manager_open: false,
+            project_draft: None,
+            project_search: String::new(),
+            project_filters: Default::default(),
+            project_applied_search: String::new(),
+            project_applied_filters: Default::default(),
+            project_files_tab: false,
+            project_file_preview: None,
+            project_directory_editor: None,
+            project_show_named: true,
+            project_selected_versions: BTreeMap::new(),
+            project_thumbnail_worker: None,
+            #[cfg(feature = "test-fixtures")]
+            project_test_thumbnail_succeeded: None,
+            project_capture_worker: None,
+            #[cfg(feature = "occt-brep")]
+            project_brep_insert_worker: None,
+            #[cfg(feature = "occt-brep")]
+            project_brep_open_worker: None,
+            project_document_worker: None,
+            project_import_worker: None,
+            project_export_worker: None,
+            project_root_worker: None,
+            project_capture_close_wait: false,
+            project_thumbnail_attempts: Default::default(),
+            project_thumbnail_textures: Default::default(),
+            project_new_name: None,
+            project_confirmation: None,
+            project_file_request: None,
+            project_file_pending: None,
+            pending_jobbag_open: None,
             controller,
             #[cfg(windows)]
             clipboard_shortcut_hook: None,
@@ -899,13 +1176,14 @@ impl MatrixApp {
             builder_handle_drag: None,
             builder_profile_window: false,
             history_window: false,
+            command_history_open: false,
             builder_style_window: false,
             builder_style_name: String::new(),
             grip_cache: std::cell::RefCell::new(None),
             gpu_drawn_views: std::collections::BTreeSet::new(),
             transcript: Transcript::new(),
             features,
-            focus_cmd: true,
+            focus_cmd: false,
             cmd_rect: None,
             cmd_suggestions_rect: None,
             cmd_suggestions: Vec::new(),
@@ -938,12 +1216,15 @@ impl MatrixApp {
             stl_profile_draft: None,
             stl_angle_draft: 0.3,
             stl_selected_profile: None,
+            capture_job: None,
             stl_capture: None,
             stl_job: None,
             gumball_settings_open: false,
             undo_settings_draft: None,
+            options: options::Options::default(),
             memory_recovery_open: false,
             memory_recovery_running: false,
+            boolean_builder_worker_draft: None,
             #[cfg(feature="occt-brep")]
             wireframe_worker_draft: None,
             #[cfg(feature="occt-brep")]
@@ -959,10 +1240,14 @@ impl MatrixApp {
             gumball_settings_path: None,
             gumball_settings_saved: crate::session::gumball::GumballSettings::default(),
             gumball_settings_error_reported: false,
+            metal_catalog_path: None,
+            user_metal_catalog: Default::default(),
             os_audit: None,
             addons_ui: Default::default(),
             builder_ui: Default::default(),
             session_dialog: Default::default(),
+            from_lines_popup: None,
+            from_lines_face_count: None,
             file_ime_composing: false,
             file_f6_rects: BTreeMap::new(),
             window_title: String::new(),
@@ -974,7 +1259,23 @@ impl MatrixApp {
             hover: None,
             hover_view: None,
             snap: None,
-            snap_state: om9_scene::osnap::SnapState::default(),
+            snap_view: None,
+            snap_state: om9_scene::osnap::SnapState {
+                settings: om9_scene::osnap::SnapSettings {
+                    enabled: om9_scene::osnap::SnapKind::End.bit() | om9_scene::osnap::SnapKind::Mid.bit(),
+                    apparent_intersections: true,
+                    ..Default::default()
+                },
+            },
+            escape_key_down: false,
+            between: None,
+            direction_lock: None,
+            viewport_keyboard_free_previous: false,
+            elevator: None,
+            surface_constraint: None,
+            typed_surface_pending: None,
+            #[cfg(feature = "occt-brep")]
+            projected_surface_query: None,
             surface_snap_cache: Vec::new(),
             #[cfg(feature = "occt-brep")]
             line_surface_scheduler: crate::session::SurfaceSnapScheduler::default(),
@@ -984,7 +1285,21 @@ impl MatrixApp {
             line_surface_click: None,
             #[cfg(feature = "occt-brep")]
             line_surface_view: None,
+            #[cfg(feature = "occt-brep")]
+            edge_snap_sources: crate::session::EdgeSnapSourceCache::default(),
+            #[cfg(feature = "occt-brep")]
+            edge_snap_bounds: crate::session::EdgeBoundsCache::default(),
+            #[cfg(feature = "occt-brep")]
+            edge_snap_views: crate::session::EdgeSnapViewScheduler::default(),
+            #[cfg(feature = "occt-brep")]
+            intersection_snap: crate::session::IntersectionScheduler::default(),
+            #[cfg(feature = "occt-brep")]
+            edge_snap_pending_view: None,
+            #[cfg(feature = "occt-brep")]
+            edge_snap_click: None,
             smarttrack: om9_scene::osnap::SmartTrack::new(),
+            smarttrack_basis: None,
+            smarttrack_hover: None,
             smarttrack_enabled: true,
             band_start: None,
             band_view: None,
@@ -1000,6 +1315,7 @@ impl MatrixApp {
             ambiguous_slab_context: None,
             sub_object: None,
             sub_object_kind: om9_scene::scene::PickKind::Face,
+            cage_paint_stroke: None,
             hover_object: None,
             hover_job: None,
             hover_worker_active:std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -1010,6 +1326,11 @@ impl MatrixApp {
             fps: 0.0,
             adapter: "headless-egui".into(),
             f6_open: false,
+            f6_mode: Default::default(),
+            f6_editor: None,
+            f6_group_cache: Default::default(),
+            f6_report_cache: None,
+            f6_material: None,
             f6_pinned: false,
             f6_custom: crate::f6::CustomMenu::default(),
             f6_providers: crate::f6::Providers {
@@ -1017,6 +1338,7 @@ impl MatrixApp {
                 m04_builder: true,
                 // M05 gem assets, loader, builders, positioner and Gem Properties.
                 m05_gem: true,
+                m05_gem_report: true,
                 ..Default::default()
             },
             sidebar_rect: None,
@@ -1024,9 +1346,11 @@ impl MatrixApp {
             icons: crate::icons::Icons::new(),
             main_category: 0,
             main_category_rects: BTreeMap::new(),
+            #[cfg(test)]
             toolbar_tab: 0,
             style_ready: false,
             section_rects: BTreeMap::new(),
+            tool_host: Default::default(),
             section_drag: None,
             drop_preview: None,
             work_area: None,
@@ -1044,6 +1368,11 @@ impl MatrixApp {
             viewport_title_arrows: BTreeMap::new(),
             dock,
             dock_path: None,
+            layout_profiles: Default::default(),
+            named_layouts: false,
+            restore_panel_sizes: false,
+            profile_name_input: String::new(),
+            profile_editor: None,
             dock_dirty: false,
             dock_window: [0., 0.],
             dock_diagnostics: Vec::new(),
@@ -1078,16 +1407,17 @@ impl MatrixApp {
             status_dismiss_rect: None,
             dock_panel_rects: BTreeMap::new(),
         };
-        match app.controller.embedded_project_state() {
-            Ok(Some(bytes)) => {
-                let name = app.controller.document().name.clone();
-                match crate::project_manager::ProjectManager::from_json(&bytes, &name) {
-                    Ok(manager) => app.project_manager = manager,
-                    Err(error) => app
-                        .transcript
-                        .append_history(&format!("project manager state: {error}")),
+        let embedded = app.controller.embedded_project_manager_reserved().and_then(|loaded| {
+            match loaded {
+                Some((mut reservation, manager)) => {
+                    projects::retain_manager_assets(&mut app.project_asset_leases, &manager, &mut reservation)?;
+                    Ok(Some(manager))
                 }
+                None => Ok(None),
             }
+        });
+        match embedded {
+            Ok(Some(manager)) => app.project_manager = manager,
             Ok(None) => {}
             Err(error) => app
                 .transcript
@@ -1191,11 +1521,22 @@ impl MatrixApp {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
+    fn document_has_embedded_projects(&self) -> bool {
+        self.controller.document().resources.values().any(|resource| resource.name == crate::session::project_state::PROJECT_STATE_RESOURCE)
+    }
+
+    fn preserve_embedded_project_state(&self) -> bool {
+        self.project_catalog_path.is_some() && self.project_preserve_embedded && self.document_has_embedded_projects()
+    }
+
     /// Serialize the Project Manager and display preferences into the open document before a save.
     pub fn stage_project_state(&mut self) -> Result<()> {
-        if self.project_manager.has_persistent_state() {
-            let bytes = self.project_manager.to_json()?;
-            self.controller.store_project_state(&bytes)?;
+        if !self.preserve_embedded_project_state() && (self.project_manager.has_persistent_state()
+            || self.controller.document().resources.values().any(|resource| {
+                resource.name == crate::session::project_state::PROJECT_STATE_RESOURCE
+            }))
+        {
+            self.controller.store_project_manager(&self.project_manager)?;
         }
         let has_resource = |name: &str| {
             self.controller.document().resources.values().any(|r| r.name == name)
@@ -1232,10 +1573,21 @@ impl MatrixApp {
     /// Reload Project Manager and display state after New/Open/Master replacement.
     pub fn reload_project_state(&mut self) -> Result<()> {
         let name = self.controller.document().name.clone();
-        self.project_manager = match self.controller.embedded_project_state()? {
-            Some(bytes) => crate::project_manager::ProjectManager::from_json(&bytes, &name)?,
-            None => crate::project_manager::ProjectManager::new(name),
-        };
+        if self.project_catalog_path.is_none() {
+            self.project_preserve_embedded = false;
+            self.project_manager = match self.controller.embedded_project_manager_reserved()? {
+                Some((mut reservation, manager)) => {
+                    projects::retain_manager_assets(&mut self.project_asset_leases, &manager, &mut reservation)?;
+                    manager
+                }
+                None => crate::project_manager::ProjectManager::new(name),
+            };
+            self.project_manager_generation = self.project_manager_generation.wrapping_add(1);
+            self.project_file_preview = None;
+            self.project_selected_versions.clear();
+        } else {
+            self.project_preserve_embedded = self.document_has_embedded_projects();
+        }
         self.display_preferences = match self.controller.embedded_display_state()? {
             Some(bytes) => {
                 let text =
@@ -1267,6 +1619,10 @@ impl MatrixApp {
             }
             None => Vec::new(),
         };
+        self.f6_editor = None;
+        self.f6_group_cache.set(None);
+        self.f6_report_cache = None;
+        self.f6_material = None;
         self.f6_custom = match self.controller.embedded_f6_state()? {
             Some(bytes) => {
                 let text = String::from_utf8(bytes).map_err(|_| Error::Invalid("F6 state text"))?;
@@ -1309,14 +1665,23 @@ impl MatrixApp {
     }
     /// Restore the captured Master document atomically and reload its project state.
     pub fn restore_master_live(&mut self) -> Result<()> {
-        let document = self
-            .project_manager
-            .restore_master_document()
-            .ok_or(Error::Missing("Master jobbag"))?;
-        self.controller.restore_master_document(document)?;
-        // Keep the live Project Manager rows/slots; the Master snapshot owns
-        // geometry/layers, not the user's current project workspace.
-        self.stage_project_state()
+        self.restore_named_jobbag_live("Master")
+    }
+
+    fn restore_named_jobbag_live(&mut self, name: &str) -> Result<()> {
+        let snapshot = self.project_manager.named_master_snapshot(name)
+            .ok_or(Error::Missing("named jobbag"))?;
+        self.restore_named_jobbag_version(name, snapshot.id)
+    }
+
+    fn restore_named_jobbag_version(&mut self, name: &str, id: crate::project_manager::SnapshotId) -> Result<()> {
+        let snapshot = self.project_manager.named_master_by_id(name, id)
+            .ok_or(Error::Missing("named jobbag version"))?;
+        let (_reservation, document) = match &snapshot.archive {
+            Some(archive) => { let (reservation, document) = self.controller.decode_jobbag_document_reserved_with_owner(archive, self.project_asset_is_leased(archive))?; (Some(reservation), document) },
+            None => (None, snapshot.document.as_deref().ok_or(Error::Missing("legacy snapshot document"))?.clone()),
+        };
+        self.controller.restore_jobbag_document(document, &self.project_manager)
     }
     fn feedback(&mut self, result: Result<()>) {
         for message in self.controller.take_addon_messages() {
@@ -1330,6 +1695,8 @@ impl MatrixApp {
                 if let Some(label) = measurement {
                     self.transcript.append_history(&label);
                     self.status.info(&label);
+                } else if self.controller.join_history_worker_pending() {
+                    self.status.info("Updating History…");
                 } else if self.controller.is_running() {
                     let prompt = self.controller.prompt();
                     #[cfg(feature="occt-brep")]
@@ -1341,6 +1708,10 @@ impl MatrixApp {
                     }
                     #[cfg(not(feature="occt-brep"))]
                     self.status.info(&format!("{prompt} — type a value and press Enter"));
+                } else if self.project_export_worker.is_some() {
+                    self.status.info("Exporting archive…");
+                } else if self.project_root_worker.is_some() {
+                    self.status.info("Changing project folder…");
                 } else {
                     self.status.complete_success();
                 }
@@ -1362,9 +1733,19 @@ impl MatrixApp {
         if self.controller.take_history_window_request() {
             self.history_window = true;
         }
-        self.transcript
-            .set_prompt(&self.controller.prompt_with_options());
-        self.focus_cmd = true;
+        self.transcript.set_prompt(&self.live_command_prompt());
+        self.focus_cmd |= self.controller.is_running() || self.controller.addon_session().is_some();
+    }
+    fn live_command_prompt(&self) -> String {
+        if self.elevator.is_some() { return ELEVATOR_HEIGHT_PROMPT.to_owned(); }
+        if let Some(constraint) = self.surface_constraint.as_ref().filter(|constraint| constraint.target.is_none()) {
+            return constraint.kind.selection_prompt().to_owned();
+        }
+        match self.between.as_ref() {
+            Some(between) if between.first.is_none() => BETWEEN_FIRST_PROMPT.to_owned(),
+            Some(_) => BETWEEN_SECOND_PROMPT.to_owned(),
+            None => self.controller.prompt_with_options(),
+        }
     }
     /// Attach the application-scoped layout store. The real app uses
     /// `DockLayout::default_store_path`; tests inject an owned directory.
@@ -1408,15 +1789,21 @@ impl MatrixApp {
         let Some(path) = self.dock_path.clone() else {
             return Vec::new();
         };
-        let (mut layout, diagnostics) = DockLayout::load(&path, &Limits::default());
+        let (profiles, named, diagnostics) = crate::layout_profiles::LayoutProfiles::load(&path);
+        let mut layout = profiles.layouts[&profiles.active].clone();
+        self.named_layouts = named;
+        self.layout_profiles = profiles;
         let mut reported = diagnostics;
         if let [width, height] = self.dock_window
-            && width > 0.
+            && !self.named_layouts && width > 0.
             && height > 0.
         {
             reported.extend(layout.clamp_floats([width, height]));
         }
         self.dock = layout;
+        self.f6_pinned = self.dock.f6_pinned;
+        self.f6_open |= self.f6_pinned;
+        self.restore_panel_sizes = true;
         self.dock_dirty = false;
         self.cancel_section_drag(crate::panel_ops::CancelReason::LayoutChanged);
         self.note_dock_diagnostics(&reported);
@@ -1431,7 +1818,11 @@ impl MatrixApp {
         let Some(path) = self.dock_path.clone() else {
             return Ok(());
         };
-        match self.dock.save(&path) {
+        let saved = if self.named_layouts {
+            self.layout_profiles.layouts.insert(self.layout_profiles.active.clone(), self.dock.clone());
+            self.layout_profiles.save(&path)
+        } else { self.dock.save(&path) };
+        match saved {
             Ok(()) => {
                 self.dock_dirty = false;
                 Ok(())
@@ -1443,6 +1834,28 @@ impl MatrixApp {
             }
         }
     }
+    pub fn edit_layout_profile(&mut self, action: crate::layout_profiles::ProfileAction<'_>) -> Result<()> {
+        use crate::layout_profiles::ProfileAction;
+        let change_layout = matches!(action, ProfileAction::Switch(_) | ProfileAction::Reset);
+        let mut next = self.layout_profiles.clone();
+        next.edit(&self.dock, action)?;
+        if let Some(path) = &self.dock_path { next.save(path)?; }
+        if change_layout {
+            self.cancel_section_drag(crate::panel_ops::CancelReason::LayoutChanged);
+            self.dock = next.layouts[&next.active].clone();
+            self.f6_pinned = self.dock.f6_pinned;
+            self.f6_open |= self.f6_pinned;
+            self.restore_panel_sizes = true;
+            if let Some(ctx) = &self.current_ui_context { ctx.memory_mut(|m| m.reset_areas()); }
+            self.float_resync = true;
+            self.dock_window = [0., 0.];
+        }
+        self.layout_profiles = next;
+        self.named_layouts = true;
+        self.dock_dirty = false;
+        Ok(())
+    }
+
     /// Restore the Matrix baseline layout. Document, undo journal, pending
     /// command draft and selection are untouched: only panel geometry resets.
     pub fn reset_dock_layout(&mut self, ctx: Option<&egui::Context>) {
@@ -1452,6 +1865,7 @@ impl MatrixApp {
             ctx.memory_mut(|memory| memory.reset_areas());
         }
         self.dock.reset_to_default();
+        self.restore_panel_sizes = true;
         self.dock_dirty = true;
         self.cancel_section_drag(crate::panel_ops::CancelReason::LayoutChanged);
         self.status.info("Layout reset to the Matrix default");
@@ -1484,6 +1898,7 @@ impl MatrixApp {
             ctx.memory_mut(|memory| memory.reset_areas());
         }
         self.dock.reset_to_default();
+        self.restore_panel_sizes = true;
         self.dock_dirty = false;
         self.cancel_section_drag(crate::panel_ops::CancelReason::LayoutChanged);
         self.status.info("Menus reset to the Matrix default");
@@ -1519,7 +1934,7 @@ impl MatrixApp {
     /// One-line summary of the current menu placement for tests and the status bar.
     pub fn menu_summary(&self) -> String {
         let names = |ids: Vec<SectionId>| -> String {
-            ids.into_iter()
+            ids.into_iter().filter(|id| self.tool_visible(*id))
                 .map(SectionId::title)
                 .collect::<Vec<_>>()
                 .join(", ")
@@ -1585,11 +2000,9 @@ impl MatrixApp {
     /// A usable plan replaces the previous one; a failure keeps the last good
     /// plan, changes no layout or scene state and is put on the status line.
     fn refresh_region_plan(&mut self, window: [f32; 2]) {
-        match compute_regions_for(
-            &self.dock,
-            WindowSize::from(window),
-            &self.controller.workspace,
-            &AttachedCmdFrame,
+        match crate::workbench_regions::compute_visible_regions(
+            &self.dock, WindowSize::from(window), &self.controller.workspace.visible_views(),
+            |id| self.tool_visible(id),
         ) {
             Ok(plan) => {
                 self.region_error = None;
@@ -1640,6 +2053,7 @@ impl MatrixApp {
             return;
         }
         self.dock_window = window;
+        if self.named_layouts { return; }
         let diagnostics = self.dock.clamp_floats(window);
         if !diagnostics.is_empty() {
             self.dock_dirty = true;
@@ -1665,14 +2079,22 @@ impl MatrixApp {
 
     /// The current F6 context resolved from the document selection and registry.
     pub fn f6_context(&self) -> crate::f6::Context {
-        crate::f6::context(
-            self.controller.document(),
-            self.controller.selected(),
-            self.f6_providers,
-        )
+        self.f6_actions()
     }
 
     fn invoke(&mut self, id: &str, origin: InvocationOrigin) {
+        if origin == InvocationOrigin::F6 && !self.f6_pinned {
+            self.f6_open = false;
+            self.focus_cmd = true;
+        }
+        if self.open_workspace_section(id) { return; }
+        if self.controller.request_command_history(id) {
+            return;
+        }
+        if let Some(action) = crate::project_manager::ProjectAction::from_command(id) {
+            self.apply_project_action(action);
+            return;
+        }
         if crate::file_lifecycle::FileKind::from_feature(id).is_some_and(|kind| matches!(kind, crate::file_lifecycle::FileKind::New | crate::file_lifecycle::FileKind::Open)) {
             self.cancel_stl_export();
         }
@@ -1730,13 +2152,12 @@ impl MatrixApp {
             self.echo_builder_start(builder_before);
         }
         if result.is_ok() && self.controller.is_running() {
-            // The first prompt belongs to the live row; history records the command that
-            // started, exactly like the Matrix command line (`Command: Box`).
             let label = self.command_label(id);
             self.transcript.append_history(&format!("Command: {label}"));
-        }
-        if result.is_ok() && !self.f6_pinned {
-            self.f6_open = false;
+            // A viewport click advances Line without a typed echo of its start prompt.
+            if id == crate::session::LINE {
+                self.append_running_prompt();
+            }
         }
         match result {
             Ok(crate::session::DispatchOutcome::File(outcome)) => {
@@ -1776,7 +2197,7 @@ impl MatrixApp {
             self.f6_providers,
         )?;
         let kind = match prefill.selection.len() {
-            0 => om9_core::builder::BuilderKind::RingRail,
+            0 => return self.controller.top11_invoke(om9_core::top11::Top11Action::RingRail).map(|_| ()),
             1 => om9_core::builder::BuilderKind::RailProfile,
             _ => om9_core::builder::BuilderKind::RailSweep,
         };
@@ -1802,6 +2223,10 @@ impl MatrixApp {
     }
     fn submit_command_option(&mut self, option: crate::command_options::CommandOptionId) -> bool {
         use crate::command_options::{CommandOptionEffect, CommandOptionInterface};
+        #[cfg(feature = "occt-brep")]
+        if self.line_surface_click.is_some() { self.cancel_line_surface(true); }
+        #[cfg(feature = "occt-brep")]
+        { self.edge_snap_click = None; }
         let prompt = self.controller.prompt().to_owned();
         let result = self.controller.activate_command_option(option);
         match result {
@@ -1821,9 +2246,575 @@ impl MatrixApp {
             }
         }
     }
+    fn begin_surface_constraint(&mut self, kind: SurfaceConstraintKind, persistent: bool) {
+        if !self.has_nested_point_prompt() {
+            self.status.info("Surface constraint requires an active point prompt");
+            return;
+        }
+        self.surface_constraint = Some(SurfaceConstraint { kind, persistent, target: None });
+        self.direction_lock = None;
+        self.snap = None;
+        self.hover = None;
+        self.transcript.append_history(kind.selection_prompt().trim_end());
+        self.status.info(match kind {
+            SurfaceConstraintKind::Surface => "Select a surface for point constraint",
+            SurfaceConstraintKind::Polysurface => "Select a polysurface for point constraint",
+        });
+    }
+
+    fn bind_surface_constraint(&mut self) -> Result<()> {
+        use om9_core::geometry::Geometry;
+        self.validate_snap_anchor(&self.snap)?;
+        let constraint = self.surface_constraint.as_ref().ok_or(Error::Missing("surface constraint"))?;
+        let candidate = self.snap.as_ref().ok_or(Error::Missing("surface under pointer"))?;
+        let root = candidate.root.ok_or(Error::Missing("surface root"))?;
+        let source = candidate.surface_source.as_ref().ok_or(Error::Missing("surface source"))?;
+        self.controller.validate_surface_candidate(candidate, &source.camera, source.viewport)?;
+        let scene = self.controller.scene().ok_or(Error::Missing("surface scene"))?;
+        let object = scene.objects.iter().find(|object| object.root == root && object.path == source.path
+            && object.leaf == source.leaf && object.source == source.source)
+            .ok_or(Error::Stale("surface target"))?;
+        let geometry = &scene.entity_for(&scene.document, object)?.geometry;
+        let valid = match (constraint.kind, geometry) {
+            (SurfaceConstraintKind::Surface, Geometry::Surface(_)) => true,
+            (SurfaceConstraintKind::Surface, Geometry::Brep(brep)) => brep.topology().faces.len() == 1 && source.face.is_some(),
+            (SurfaceConstraintKind::Polysurface, Geometry::Brep(brep)) => brep.topology().faces.len() > 1,
+            (SurfaceConstraintKind::Surface, Geometry::NativeBrep(_)) => source.native_face_count == Some(1),
+            (SurfaceConstraintKind::Polysurface, Geometry::NativeBrep(_)) => source.native_face_count.is_some_and(|count| count > 1),
+            _ => false,
+        };
+        if !valid { return Err(Error::Invalid("selected object has the wrong surface type")); }
+        let mut target = SurfaceConstraintTarget { root, source: source.clone() };
+        if constraint.kind == SurfaceConstraintKind::Polysurface { target.source.face = None; }
+        self.surface_constraint.as_mut().expect("surface constraint").target = Some(target);
+        self.snap = None;
+        self.hover = None;
+        self.report_snap_notice("Surface target selected; pick a point on it");
+        Ok(())
+    }
+
+    fn surface_target_matches(target: &SurfaceConstraintTarget, candidate: &om9_scene::osnap::SnapCandidate) -> bool {
+        let Some(source) = candidate.surface_source.as_ref() else { return false };
+        candidate.root == Some(target.root) && source.source == target.source.source
+            && source.path == target.source.path && source.leaf == target.source.leaf
+            && source.leaf_generation == target.source.leaf_generation
+            && source.leaf_geometry_revision == target.source.leaf_geometry_revision
+            && source.brep_display_fingerprint == target.source.brep_display_fingerprint
+            && source.placement == target.source.placement
+            && (target.source.face.is_none() || source.face == target.source.face)
+    }
+
+    fn consume_surface_constraint(&mut self) {
+        if self.surface_constraint.as_ref().is_some_and(|constraint| !constraint.persistent && constraint.target.is_some())
+            && self.snap.as_ref().is_some_and(|snap| snap.kind == om9_scene::osnap::SnapKind::Surface) {
+            self.surface_constraint = None;
+        }
+    }
+
+    fn surface_target_is_current(&self) -> bool {
+        let Some(target) = self.surface_constraint.as_ref().and_then(|constraint| constraint.target.as_ref()) else { return true };
+        self.controller.scene().is_some_and(|scene| scene.objects.iter().any(|object|
+            object.root == target.root && object.path == target.source.path && object.leaf == target.source.leaf
+                && object.source == target.source.source && object.leaf_generation == target.source.leaf_generation
+                && object.leaf_geometry_revision == target.source.leaf_geometry_revision && object.visible
+                && object.brep_display_fingerprint == target.source.brep_display_fingerprint
+                && object.display_transform().is_ok_and(|placement| placement == target.source.placement)
+                && (object.selectable || object.reference_snappable)))
+    }
+
+    /// Verify the projected coordinate against the selected source without
+    /// blocking the viewport. `None` means the exact-source job is pending.
+    #[cfg(feature = "occt-brep")]
+    fn projected_surface_verified(&mut self, candidate: &om9_scene::osnap::SnapCandidate,
+        point: Point3, ctx: &egui::Context) -> Result<Option<bool>> {
+        use om9_core::budget::memory::MemoryClass;
+        let target = self.surface_constraint.as_ref().and_then(|state| state.target.as_ref())
+            .ok_or(Error::Missing("surface target"))?;
+        let command = self.controller.active_command_input_snapshot();
+        let addon = self.controller.addon_session().map(|session| session.prompt_token());
+        let epoch = self.controller.coordinator().epoch();
+        let plane = self.controller.input_plane();
+        let between = self.between.as_ref().map(|state| state.first);
+        let settings = self.snap_state.settings;
+        let matches = self.projected_surface_query.as_ref().is_some_and(|query|
+            &query.key.target == target && &query.key.candidate == candidate && query.key.projected == point
+                && query.key.command == command && query.key.addon == addon && query.key.epoch == epoch
+                && query.key.plane == plane && query.key.between == between && query.key.settings == settings);
+        if !matches {
+            self.projected_surface_query = None;
+            let paths = target.source.path.len().checked_add(candidate.surface_source.as_ref().map_or(0, |source| source.path.len()))
+                .and_then(|n| n.checked_add(candidate.source.as_ref().map_or(0, |source| source.path.len())))
+                .and_then(|n| n.checked_add(candidate.second_source.as_ref().map_or(0, |source| source.path.len())))
+                .ok_or(Error::Overflow("projected surface input"))?;
+            let mut bytes = paths.checked_mul(std::mem::size_of::<om9_core::identity::ObjectId>())
+                .and_then(|n| n.checked_add(command.options.capacity().checked_mul(std::mem::size_of::<crate::command_options::CommandOption>())?))
+                .and_then(|n| n.checked_add(64 * 1024)).ok_or(Error::Overflow("projected surface input"))?;
+            for option in &command.options {
+                bytes = bytes.checked_add(option.label.capacity()).ok_or(Error::Overflow("projected surface input"))?;
+                if let crate::command_options::CommandValue::Text(Some(value)) = &option.value {
+                    bytes = bytes.checked_add(value.capacity()).ok_or(Error::Overflow("projected surface input"))?;
+                }
+            }
+            let mut reservation = self.controller.coordinator().reserve_external_memory_with_held(MemoryClass::CpuCache,
+                u64::try_from(bytes).map_err(|_| Error::Overflow("projected surface input"))?,
+                om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes)),
+                self.controller.scene_cache_usage()?)?;
+            reservation.recheck_pending()?;
+            let key = ProjectedSurfaceKey { target: target.clone(), candidate: candidate.clone(), projected: point,
+                command, addon, epoch, plane, between, settings };
+            reservation.set_allocated_bytes(u64::try_from(bytes).map_err(|_| Error::Overflow("projected surface input"))?)?;
+            let job = crate::session::TypedSurfaceJob::start(&self.controller, key.target.root, &key.target.source, point)?;
+            self.projected_surface_query = Some(ProjectedSurfaceQuery { key, job: Some(job), result: None, _reservation: reservation });
+        }
+        let query = self.projected_surface_query.as_mut().expect("projected surface query");
+        if let Some(result) = query.job.as_ref().and_then(|job| job.try_result()) {
+            query.job = None;
+            query.result = Some(result.map(|witness| witness.is_some()));
+        }
+        if let Some(result) = &query.result { return result.clone().map(Some); }
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        Ok(None)
+    }
+
+    fn start_typed_surface_point(&mut self, draft: &str) -> Result<()> {
+        let target = self.surface_constraint.as_ref().and_then(|constraint| constraint.target.as_ref())
+            .ok_or(Error::Missing("select a surface target first"))?.clone();
+        if !self.surface_target_is_current() { return Err(Error::Stale("surface point target")); }
+        let plane = self.controller.input_plane();
+        let base = self.between.as_ref().and_then(|between| between.first)
+            .and_then(|point| om9_core::coords::WorldPoint::try_new(point).ok())
+            .or_else(|| self.controller.point_constraint_base());
+        let point = om9_core::coords::parse_input(draft, self.controller.document().page_unit)
+            .and_then(|input| om9_core::coords::resolve_with_base(input, Some(&plane), base))?.xyz();
+        let job = crate::session::TypedSurfaceJob::start(&self.controller, target.root, &target.source, point)?;
+        self.typed_surface_pending = Some(TypedSurfacePending {
+            job, target, command: self.controller.active_command_input_snapshot(),
+            addon: self.controller.addon_session().map(|session| session.prompt_token()),
+            epoch: self.controller.coordinator().epoch(), plane,
+            tolerance: self.controller.document().effective_tolerance()?.absolute_mm,
+            between: self.between.as_ref().map(|between| between.first), draft: draft.to_owned(), point,
+        });
+        self.status.info("Checking typed point on surface");
+        Ok(())
+    }
+
+    fn poll_typed_surface_point(&mut self, ctx: &egui::Context) {
+        let Some(pending) = self.typed_surface_pending.as_ref() else { return };
+        let command = self.controller.active_command_input_snapshot();
+        let input_changed = ctx.input(|input| input.events.iter().any(|event| matches!(event,
+            egui::Event::Key { pressed: true, .. } | egui::Event::Text(_) | egui::Event::Paste(_)
+                | egui::Event::PointerButton { .. } | egui::Event::PointerGone)));
+        let current = !input_changed && self.has_nested_point_prompt() && self.surface_target_is_current()
+            && self.surface_constraint.as_ref().and_then(|constraint| constraint.target.as_ref()) == Some(&pending.target)
+            && command.owner == pending.command.owner && command.run == pending.command.run
+            && command.input_revision == pending.command.input_revision && command.phase == pending.command.phase
+            && command.options == pending.command.options
+            && self.controller.coordinator().epoch() == pending.epoch
+            && self.controller.addon_session().map(|session| session.prompt_token()) == pending.addon
+            && self.controller.input_plane() == pending.plane
+            && self.controller.document().effective_tolerance().is_ok_and(|value|
+                value.absolute_mm.to_bits() == pending.tolerance.to_bits())
+            && self.between.as_ref().map(|between| between.first) == pending.between
+            && self.transcript.draft() == pending.draft;
+        if !current { self.typed_surface_pending = None; return; }
+        let Some(result) = pending.job.try_result() else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            return;
+        };
+        let pending = self.typed_surface_pending.take().expect("typed surface point");
+        let result = result.and_then(|witness| {
+            if witness.is_none() { return Err(Error::Unsupported("could not verify typed point on selected surface")); }
+            self.snap = None;
+            let nested = self.between.is_some();
+            if nested { self.accept_between_point(pending.point)?; }
+            else if self.controller.addon_session().is_some() { self.controller.session_point(pending.point)?; }
+            else { self.accept_viewport_command_point(pending.point, &None)?; }
+            if self.surface_constraint.as_ref().is_some_and(|constraint| !constraint.persistent) {
+                self.surface_constraint = None;
+            }
+            self.direction_lock = None;
+            if !nested { self.snap_state.accept(); }
+            self.transcript.set_draft("");
+            if !nested { self.append_running_prompt(); }
+            Ok(())
+        });
+        self.feedback(result);
+        if !self.controller.is_running() && self.controller.addon_session().is_none() {
+            self.release_command_editor_focus(ctx);
+        }
+        ctx.request_repaint();
+    }
+
+    fn begin_between(&mut self) {
+        if !self.has_nested_point_prompt() {
+            self.status.info("Between requires an active point prompt");
+            return;
+        }
+        self.between = Some(BetweenPrompt {
+            command: self.controller.active_command_input_snapshot(),
+            epoch: self.controller.coordinator().epoch(),
+            addon: self.controller.addon_session().map(|s| s.prompt_token()),
+            first: None,
+        });
+        self.direction_lock = None;
+        self.hover = None;
+        self.snap = None;
+        self.controller.clear_session_hover();
+        self.transcript.append_history(BETWEEN_FIRST_PROMPT.trim_end());
+        self.transcript.set_prompt(BETWEEN_FIRST_PROMPT);
+        self.focus_command_editor();
+        self.status.info("Between: pick first point");
+    }
+
+    fn accept_between_point(&mut self, point: Point3) -> Result<()> {
+        om9_core::geometry::finite(point)?;
+        let between = self.between.as_ref().ok_or(Error::Missing("Between prompt"))?;
+        let current = self.controller.active_command_input_snapshot();
+        let addon = self.controller.addon_session().map(|s| s.prompt_token());
+        if current.owner != between.command.owner || current.run != between.command.run || current.input_revision != between.command.input_revision
+            || current.phase != between.command.phase || current.options != between.command.options
+            || self.controller.coordinator().epoch() != between.epoch || addon != between.addon {
+            self.between = None;
+            self.controller.clear_session_hover();
+            self.append_running_prompt();
+            return Err(Error::Stale("Between point prompt"));
+        }
+        let Some(first) = between.first else {
+            self.consume_surface_constraint();
+            self.direction_lock = None;
+            self.between.as_mut().expect("Between prompt").first = Some(point);
+            self.snap_state.accept();
+            self.transcript.append_history(BETWEEN_SECOND_PROMPT.trim_end());
+            self.transcript.set_prompt(BETWEEN_SECOND_PROMPT);
+            self.status.info("Between: pick second point");
+            return Ok(());
+        };
+        let middle = std::array::from_fn(|i| first[i] * 0.5 + point[i] * 0.5);
+        let result = if addon.is_some() {
+            self.controller.session_point(middle)
+        } else {
+            self.accept_viewport_command_point(middle, &None)
+        };
+        if result.is_ok() {
+            let [x, y, z] = middle;
+            self.transcript.append_history(&format!("Between midpoint (World mm): {x},{y},{z}"));
+            self.consume_surface_constraint();
+            self.direction_lock = None;
+            self.between = None;
+            self.snap_state.accept();
+            self.append_running_prompt();
+        }
+        result
+    }
+
+    fn between_is_current(&self) -> bool {
+        let Some(between) = &self.between else { return true };
+        let current = self.controller.active_command_input_snapshot();
+        current.owner == between.command.owner && current.run == between.command.run && current.input_revision == between.command.input_revision
+            && current.phase == between.command.phase && current.options == between.command.options
+            && self.controller.coordinator().epoch() == between.epoch
+            && self.controller.addon_session().map(|s| s.prompt_token()) == between.addon
+            && self.has_nested_point_prompt()
+    }
+
+    fn preview_hover_point(&self) -> Option<Point3> {
+        let point = self.hover?;
+        match self.between.as_ref() {
+            None => Some(point),
+            Some(between) => between.first.map(|first| std::array::from_fn(|i| first[i] * 0.5 + point[i] * 0.5)),
+        }
+    }
+    fn snap_point_base(&self) -> Option<om9_core::coords::WorldPoint> {
+        self.between.as_ref().and_then(|between| between.first)
+            .and_then(|point| om9_core::coords::WorldPoint::try_new(point).ok())
+            .or_else(|| self.controller.point_constraint_base())
+    }
+
+    fn has_nested_point_prompt(&self) -> bool {
+        if self.controller.addon_session().is_some() { self.controller.session_wants_coordinate() }
+        else { self.controller.builtin_wants_coordinate() }
+    }
+
+    fn has_surface_pick_prompt(&self) -> bool {
+        if self.controller.addon_session().is_some() { self.controller.session_wants_point() }
+        else { self.controller.builtin_wants_coordinate() }
+    }
+
+    fn begin_elevator(&mut self, base: Point3) {
+        self.elevator = Some(ElevatorPrompt {
+            base,
+            normal: self.controller.input_plane().normal(),
+            command: self.controller.active_command_input_snapshot(),
+            epoch: self.controller.coordinator().epoch(),
+            addon: self.controller.addon_session().map(|s| s.prompt_token()),
+        });
+        self.direction_lock = None;
+        self.snap_state.accept();
+        self.hover = None;
+        self.snap = None;
+        self.transcript.append_history(ELEVATOR_HEIGHT_PROMPT.trim_end());
+        self.status.info("Elevator: pick or type height");
+    }
+
+    fn elevator_is_current(&self) -> bool {
+        let Some(elevator) = &self.elevator else { return true };
+        let current = self.controller.active_command_input_snapshot();
+        current.owner == elevator.command.owner && current.run == elevator.command.run && current.input_revision == elevator.command.input_revision
+            && current.phase == elevator.command.phase && current.options == elevator.command.options
+            && self.controller.coordinator().epoch() == elevator.epoch
+            && self.controller.addon_session().map(|s| s.prompt_token()) == elevator.addon
+            && self.has_nested_point_prompt()
+    }
+
+    fn accept_elevator_point(&mut self, point: Point3) -> Result<()> {
+        om9_core::geometry::finite(point)?;
+        if !self.elevator_is_current() { self.elevator = None; return Err(Error::Stale("Elevator point prompt")); }
+        let nested = self.between.is_some();
+        let result = if nested {
+            self.accept_between_point(point)
+        } else if self.controller.addon_session().is_some() {
+            self.controller.session_point(point)
+        } else {
+            self.accept_viewport_command_point(point, &None)
+        };
+        if result.is_ok() {
+            self.elevator = None;
+            if !nested {
+                self.snap_state.accept();
+                self.append_running_prompt();
+            }
+        }
+        result
+    }
+
+    fn elevator_click(&mut self, point: Point3, ctrl: bool) -> Option<Result<()>> {
+        if let Some(elevator) = &self.elevator {
+            if let Err(error) = self.validate_snap_anchor(&self.snap) { return Some(Err(error)); }
+            let height_mm: f64 = point.into_iter().zip(elevator.base).zip(elevator.normal)
+                .map(|((coordinate, base), normal)| (coordinate - base) * normal)
+                .sum();
+            let height = height_mm / self.controller.document().page_unit.factor();
+            self.transcript.append_history(&prompt_echo(ELEVATOR_HEIGHT_PROMPT, &format!("{height:.6}")));
+            return Some(self.accept_elevator_point(point));
+        }
+        if ctrl && self.surface_constraint.is_none() && self.has_nested_point_prompt() {
+            if let Err(error) = self.validate_snap_anchor(&self.snap) { return Some(Err(error)); }
+            self.begin_elevator(point);
+            return Some(Ok(()));
+        }
+        None
+    }
+
+    fn direction_lock_is_current(&self) -> bool {
+        let Some(lock) = &self.direction_lock else { return true };
+        let current = self.controller.active_command_input_snapshot();
+        current.owner == lock.command.owner && current.run == lock.command.run && current.input_revision == lock.command.input_revision
+            && current.phase == lock.command.phase && current.options == lock.command.options
+            && self.controller.coordinator().epoch() == lock.epoch
+            && self.controller.addon_session().map(|s| s.prompt_token()) == lock.addon
+            && self.has_nested_point_prompt()
+    }
+
+    fn toggle_direction_lock(&mut self, origin: Option<om9_core::coords::WorldPoint>) {
+        if self.direction_lock.take().is_some() {
+            self.status.info("Direction lock off");
+            return;
+        }
+        let (Some(origin), Some(point)) = (origin, self.hover) else {
+            self.status.info("Direction lock requires a previous point and a cursor direction");
+            return;
+        };
+        let origin = origin.xyz();
+        let delta: Point3 = std::array::from_fn(|index| point[index] - origin[index]);
+        let length = delta.iter().map(|value| value * value).sum::<f64>().sqrt();
+        if !length.is_finite() || length <= 1e-12 {
+            self.status.info("Direction lock requires a nonzero cursor direction");
+            return;
+        }
+        self.direction_lock = Some(DirectionLock {
+            origin,
+            direction: delta.map(|value| value / length),
+            command: self.controller.active_command_input_snapshot(),
+            epoch: self.controller.coordinator().epoch(),
+            addon: self.controller.addon_session().map(|s| s.prompt_token()),
+        });
+        self.status.info("Direction lock on");
+    }
+
+    fn one_shot_snap_kind(name: &str) -> Option<om9_scene::osnap::SnapKind> {
+        use om9_scene::osnap::SnapKind;
+        match name.trim_start_matches('_').to_ascii_lowercase().as_str() {
+            "end" => Some(SnapKind::End), "mid" | "midpoint" => Some(SnapKind::Mid),
+            "cen" | "center" => Some(SnapKind::Center), "quad" => Some(SnapKind::Quadrant),
+            "point" => Some(SnapKind::Point), "int" | "intersection" => Some(SnapKind::Intersection),
+            "perp" | "perpendicular" => Some(SnapKind::Perpendicular),
+            "tan" | "tangent" => Some(SnapKind::Tangent), "near" => Some(SnapKind::Near),
+            _ => None,
+        }
+    }
+
+    /// CMD and panel use the same session state. Object-snap names are one-shot
+    /// only while an outer command is waiting for a point.
+    fn apply_snap_command(&mut self, text: &str) -> Option<Result<()>> {
+        let mut words = text.split_whitespace();
+        let name = words.next()?.trim_start_matches('_');
+        let option = words.next();
+        if words.next().is_some() { return None; }
+        if let Some(kind) = Self::one_shot_snap_kind(name) {
+            if option.is_some() || !self.has_nested_point_prompt() { return None; }
+            if self.surface_constraint.is_some() { return Some(Err(Error::Busy)); }
+            self.set_snap_override(Some(kind));
+            self.status.info(&format!("{} one-shot", kind.label()));
+            return Some(Ok(()));
+        }
+        let mode = name.to_ascii_lowercase();
+        let current = match mode.as_str() {
+            "ortho" => self.controller.ortho(),
+            "planar" => self.controller.planar(),
+            "project" | "projectosnap" => self.controller.project(),
+            "snap" | "gridsnap" => self.controller.grid_snap(),
+            "osnap" => self.object_snaps_enabled(),
+            "smarttrack" => self.smarttrack_enabled(),
+            "apparentintersections" => self.snap_state.settings.apparent_intersections,
+            "snapsize" => {
+                let value = match option.and_then(|word| word.parse::<f64>().ok()) {
+                    Some(value) if value.is_finite() => value * self.controller.document().page_unit.factor(),
+                    _ => return Some(Err(Error::Invalid("SnapSize requires a supported step"))),
+                };
+                let Some(step) = [0.1_f64, 0.25, 0.5, 1.0].into_iter()
+                    .find(|step| (value - *step).abs() <= 1e-9) else {
+                    return Some(Err(Error::Invalid("SnapSize must be 0.1, 0.25, 0.5 or 1.0 mm")));
+                };
+                self.controller.set_grid_snap_step_mm(step);
+                self.status.info(&format!("Grid Snap step {step} mm"));
+                return Some(Ok(()));
+            }
+            _ => return None,
+        };
+        let enabled = match option.map(str::to_ascii_lowercase).as_deref() {
+            None | Some("toggle") => !current,
+            Some("on") | Some("yes") => true,
+            Some("off") | Some("no") => false,
+            _ => return Some(Err(Error::Invalid("expected On, Off or Toggle"))),
+        };
+        match mode.as_str() {
+            "ortho" => self.controller.set_ortho(enabled),
+            "planar" => self.controller.set_planar(enabled),
+            "project" | "projectosnap" => self.controller.set_project(enabled),
+            "snap" | "gridsnap" => self.controller.set_grid_snap(enabled),
+            "osnap" => self.set_object_snaps_enabled(enabled),
+            "smarttrack" => self.set_smarttrack_enabled(enabled),
+            "apparentintersections" => self.set_apparent_intersections(enabled),
+            _ => unreachable!(),
+        }
+        let label = if matches!(mode.as_str(), "snap" | "gridsnap") {
+            "Grid Snap"
+        } else {
+            name
+        };
+        self.status.info(&format!("{label} {}", if enabled { "on" } else { "off" }));
+        Some(Ok(()))
+    }
+
     fn submit_draft(&mut self) {
         use crate::command_options::CommandOptionInterface;
         let draft = self.transcript.draft().to_owned();
+        if ["F6","gvObjectActionsView","OM9-F6-001"].iter().any(|s|draft.trim().trim_start_matches('_').eq_ignore_ascii_case(s))
+            && let Some(ctx) = self.current_ui_context.clone() {
+            self.open_context_actions(&ctx);
+            self.transcript.record_command(&draft);
+            self.transcript.set_draft("");
+            return;
+        }
+        if self.open_workspace_section(&draft) {
+            self.transcript.record_command(&draft);
+            self.transcript.set_draft("");
+            return;
+        }
+        if self.controller.request_command_history(&draft) {
+            self.transcript.append_history(&prompt_echo("Command:", &draft));
+            self.transcript.set_draft("");
+            return;
+        }
+        self.typed_surface_pending = None;
+        #[cfg(feature = "occt-brep")]
+        { self.projected_surface_query = None; }
+        // A queued surface click belongs to the prompt visible when it was
+        // made; any subsequent command-line submission supersedes that input.
+        #[cfg(feature = "occt-brep")]
+        if self.line_surface_click.is_some() { self.cancel_line_surface(true); }
+        #[cfg(feature = "occt-brep")]
+        { self.edge_snap_click = None; }
+        if self.elevator.is_some() {
+            self.transcript.append_history(&prompt_echo(ELEVATOR_HEIGHT_PROMPT, &draft));
+        }
+        if let Some(result) = self.apply_snap_command(&draft) {
+            if result.is_ok() { self.transcript.set_draft(""); }
+            if let Err(error) = result { self.feedback(Err(error)); }
+            return;
+        }
+        if let Some(elevator) = &self.elevator {
+            let height = draft.trim().parse::<f64>().ok()
+                .filter(|height| height.is_finite())
+                .map(|height| height * self.controller.document().page_unit.factor());
+            let result = match height {
+                Some(height) if height.is_finite() => {
+                    let point = std::array::from_fn(|index| elevator.base[index] + height * elevator.normal[index]);
+                    self.accept_elevator_point(point)
+                }
+                _ => Err(Error::Invalid("Elevator height")),
+            };
+            if result.is_ok() { self.transcript.set_draft(""); }
+            self.feedback(result);
+            return;
+        }
+        if self.between.is_some() {
+            self.transcript.append_history(&prompt_echo(&self.live_command_prompt(), &draft));
+            if self.surface_constraint.is_some() && self.has_nested_point_prompt() {
+                let result = self.start_typed_surface_point(&draft);
+                self.feedback(result);
+                return;
+            }
+            let plane = self.controller.input_plane();
+            let base = self.between.as_ref().and_then(|between| between.first)
+                .and_then(|point| om9_core::coords::WorldPoint::try_new(point).ok())
+                .or_else(|| self.controller.point_constraint_base());
+            let result = om9_core::coords::parse_input(&draft, self.controller.document().page_unit)
+                .and_then(|input| om9_core::coords::resolve_with_base(input, Some(&plane), base))
+                .and_then(|point| self.accept_between_point(point.xyz()));
+            if result.is_ok() { self.transcript.set_draft(""); }
+            self.feedback(result);
+            return;
+        }
+        if draft.trim().trim_start_matches('_').eq_ignore_ascii_case("Between") {
+            self.begin_between();
+            self.transcript.set_draft("");
+            return;
+        }
+        let command = draft.trim().trim_start_matches('_');
+        let surface_command = if command.eq_ignore_ascii_case("OnSurface") {
+            Some((SurfaceConstraintKind::Surface, false))
+        } else if command.eq_ignore_ascii_case("OnPolysurface") {
+            Some((SurfaceConstraintKind::Polysurface, false))
+        } else if command.eq_ignore_ascii_case("PersistentOnSurface") {
+            Some((SurfaceConstraintKind::Surface, true))
+        } else if command.eq_ignore_ascii_case("PersistentOnPolysurface") {
+            Some((SurfaceConstraintKind::Polysurface, true))
+        } else { None };
+        if let Some((kind, persistent)) = surface_command {
+            self.begin_surface_constraint(kind, persistent);
+            self.transcript.set_draft("");
+            return;
+        }
+        if !self.controller.is_running() && let Some(action) = crate::project_manager::ProjectAction::from_command(&draft) {
+            let prompt = self.controller.prompt();
+            self.transcript.append_history(&prompt_echo(&prompt, &draft));
+            self.apply_project_action(action);
+            self.transcript.record_command(&draft);
+            self.transcript.set_draft("");
+            self.focus_cmd = true;
+            return;
+        }
         if !self.controller.is_running() && crate::file_lifecycle::FileKind::from_command(&draft).is_some_and(|kind| matches!(kind, crate::file_lifecycle::FileKind::New | crate::file_lifecycle::FileKind::Open)) {
             self.cancel_stl_export();
         }
@@ -1847,6 +2838,7 @@ impl MatrixApp {
             if self.request_history_ui(&ctx, draft.trim().eq_ignore_ascii_case("Redo")) {
                 self.transcript.record_command(&draft);
                 self.transcript.set_draft("");
+                self.focus_cmd = true;
             }
             return;
         }
@@ -1869,6 +2861,11 @@ impl MatrixApp {
                 }
                 self.transcript.set_draft("");
             }
+            self.feedback(result);
+            return;
+        }
+        if self.surface_constraint.is_some() && self.has_nested_point_prompt() {
+            let result = self.start_typed_surface_point(&draft);
             self.feedback(result);
             return;
         }
@@ -1908,7 +2905,10 @@ impl MatrixApp {
                 values.len() == *count && values.iter().all(|value| sphere_number(value))
             }).map(|(name, _)| name)
         } else { None };
+        let command_run = self.controller.command_run();
+        let previous_phase = self.controller.phase();
         let result = self.controller.submit_effect(&draft);
+        let finished = result.is_ok() && !self.controller.is_running() && self.controller.addon_session().is_none();
         if let Some(key) = sphere_selection_key && self.controller.sphere_fit_selection_recovery_key() == Some(key)
             && matches!(&result, Err(error) if Self::is_memory_refusal(error)) {
             self.offer_sphere_selection_memory_recovery(key, draft.clone());
@@ -1951,9 +2951,16 @@ impl MatrixApp {
         }
         if result.is_ok() {
             self.transcript.record_command(&draft);
-            // The transcript mirrors the Matrix command log: the typed command and its
-            // prompt+value lines only. The canonical feature id stays in the document
-            // history/receipts instead of adding a `[OM9-…]` line to every command.
+            if self.controller.running_feature() == Some(crate::session::LINE) {
+                use crate::session::CmdPhase;
+                let started = self.controller.command_run() != command_run;
+                let next_phase = self.controller.phase();
+                if (started && next_phase == CmdPhase::AwaitPoint)
+                    || (!started && previous_phase == CmdPhase::AwaitPoint && next_phase == CmdPhase::AwaitEnd)
+                {
+                    self.append_running_prompt();
+                }
+            }
             self.transcript.set_draft("");
             #[cfg(feature="occt-brep")]
             if self.controller.brep_wireframe_worker_pending() {self.wireframe_worker_draft=Some(String::new());}
@@ -1991,13 +2998,16 @@ impl MatrixApp {
             }
             other => self.feedback(other.map(|_| ())),
         }
+        if finished && let Some(ctx) = self.current_ui_context.clone() {
+            self.release_command_editor_focus(&ctx);
+        }
     }
     /// Whether the command editor asked for keyboard focus on this frame (tests and audit).
     pub fn command_focus_requested(&self) -> bool {
         self.focus_cmd
     }
 
-    /// Put keyboard focus back on the command editor (the normal state after a typed command).
+    /// Return keyboard input to the viewport shortcut handlers.
     pub fn focus_command_editor(&mut self) {
         self.focus_cmd = true;
     }
@@ -2013,6 +3023,9 @@ impl MatrixApp {
     pub fn command_option_token_rect(&self, name: &str) -> Option<Rect> {
         self.cmd_token_rects.get(name).copied()
     }
+    pub fn session_dialog_control_rect(&self, name:&str)->Option<Rect> {
+        self.session_dialog.rects.get(name).copied()
+    }
     pub fn command_history_rect(&self) -> Option<Rect> {
         self.cmd_history_rect
     }
@@ -2021,11 +3034,12 @@ impl MatrixApp {
     }
     /// The gumball mode the viewport keeps when no modifier is held.
     pub fn set_gumball_mode(&mut self, mode: om9_scene::gumball_view::Mode) {
+        self.controller.clear_cage_manipulator();
         self.gumball_mode = mode;
     }
 
     pub fn gumball_mode(&self) -> om9_scene::gumball_view::Mode {
-        self.gumball_mode
+        self.controller.cage_manipulator_mode().unwrap_or(self.gumball_mode)
     }
 
     /// The object under the pointer, for tests and status lines.
@@ -2052,20 +3066,46 @@ impl MatrixApp {
         self.snap_state.settings.is_enabled(kind)
     }
 
+    pub fn object_snaps_enabled(&self) -> bool {
+        self.snap_state.settings.master_enabled
+    }
+
+    pub fn set_object_snaps_enabled(&mut self, enabled: bool) {
+        self.snap_state.settings.master_enabled = enabled;
+        if !enabled && self.snap_state.settings.one_shot.is_none() {
+            self.snap = None;
+            self.hover = None;
+        }
+    }
+
+    fn set_apparent_intersections(&mut self, enabled: bool) {
+        if self.snap_state.settings.apparent_intersections != enabled {
+            self.snap_state.settings.apparent_intersections = enabled;
+            self.snap = None;
+            self.hover = None;
+            #[cfg(feature = "occt-brep")]
+            {
+                self.intersection_snap.cancel();
+                self.edge_snap_click = None;
+            }
+        }
+    }
+
     /// Enable or disable one persistent snap kind.
     pub fn set_snap_enabled(&mut self, kind: om9_scene::osnap::SnapKind, enabled: bool) {
         self.snap_state.settings.set(kind, enabled);
-        if !enabled && self.snap.as_ref().is_some_and(|snap| snap.kind == kind) {
+        if !enabled && self.snap_state.settings.one_shot != Some(kind)
+            && self.snap.as_ref().is_some_and(|snap| snap.kind == kind) {
             self.snap = None;
-        }
-        if !enabled && self.snap_state.settings.one_shot == Some(kind) {
-            self.snap_state.settings.one_shot = None;
+            self.hover = None;
         }
     }
 
     /// Set a one-shot snap override for exactly the next accepted pick.
     pub fn set_snap_override(&mut self, kind: Option<om9_scene::osnap::SnapKind>) {
         self.snap_state.settings.one_shot = kind;
+        self.snap = None;
+        self.hover = None;
     }
 
     /// The transient one-shot snap kind, if any.
@@ -2082,6 +3122,8 @@ impl MatrixApp {
         self.smarttrack_enabled = enabled;
         if !enabled {
             self.smarttrack.clear();
+            self.smarttrack_basis = None;
+            self.smarttrack_hover = None;
         }
     }
 
@@ -2097,6 +3139,10 @@ impl MatrixApp {
         &self,
         view: ViewId,
     ) -> Vec<(om9_core::gumball::Handle, egui::Pos2)> {
+        let cage_mode = self.controller.cage_manipulator_mode();
+        if cage_mode.is_some_and(|m| m != om9_scene::gumball_view::Mode::Scale) {
+            return Vec::new();
+        }
         let Some(frame) = self.controller.gumball_pivot() else {
             return Vec::new();
         };
@@ -2117,11 +3163,12 @@ impl MatrixApp {
             return Vec::new();
         };
         let size = (world_per_pixel(&camera, viewport) * 90.0).max(1e-6);
-        let gumball = om9_scene::gumball_view::GumballView::with_size(
-            frame,
-            om9_scene::gumball_view::Mode::Scale,
-            size,
-        );
+        use om9_scene::gumball_view::{GumballView, Mode};
+        let gumball = if cage_mode.is_some() {
+            GumballView::tspline(frame, Mode::Scale, size)
+        } else {
+            GumballView::with_size(frame, Mode::Scale, size)
+        };
         gumball
             .visible_segments(&camera, viewport)
             .into_iter()
@@ -2556,28 +3603,43 @@ impl MatrixApp {
         id: ViewId,
         view: &om9_scene::workspace::ViewState,
         viewport: Viewport,
+        pointer_in_view: bool,
     ) {
+        if self.hover_view == Some(id) && let Some(elevator) = &self.elevator
+            && let Some(point) = self.hover
+            && let (Ok(Some(start)), Ok(Some(end))) = (view.camera.project(elevator.base, viewport), view.camera.project(point, viewport))
+        {
+            painter.line_segment([
+                egui::pos2(start.screen[0] as f32, start.screen[1] as f32),
+                egui::pos2(end.screen[0] as f32, end.screen[1] as f32),
+            ], egui::Stroke::new(1.0, Color32::from_rgb(255, 220, 90)));
+        }
+        if self.hover_view == Some(id) && let Some(lock) = &self.direction_lock
+            && let Some(point) = self.hover
+            && let (Ok(Some(start)), Ok(Some(end))) = (view.camera.project(lock.origin, viewport), view.camera.project(point, viewport))
+        {
+            painter.line_segment([
+                egui::pos2(start.screen[0] as f32, start.screen[1] as f32),
+                egui::pos2(end.screen[0] as f32, end.screen[1] as f32),
+            ], egui::Stroke::new(1.0, Color32::from_rgb(255, 220, 90)));
+        }
         if self.smarttrack_enabled {
             for guide in self.smarttrack.guides() {
-                let (Ok(Some(start)), Ok(Some(end))) = (
-                    view.camera.project(guide.start, viewport),
-                    view.camera.project(guide.end, viewport),
-                ) else {
-                    continue;
-                };
+                let Some([a, b]) = guide.segment_for_view(&view.camera) else { continue; };
+                let Ok(Some([a, b])) = view.camera.clip_segment(a, b) else { continue };
+                let (Ok(Some(start)), Ok(Some(end))) = (view.camera.project(a, viewport), view.camera.project(b, viewport)) else { continue };
                 painter.line_segment(
                     [
                         egui::pos2(start.screen[0] as f32, start.screen[1] as f32),
                         egui::pos2(end.screen[0] as f32, end.screen[1] as f32),
                     ],
-                    egui::Stroke::new(1.0, Color32::from_rgb(220, 190, 80)),
+                    egui::Stroke::new(1.0, Color32::from_gray(200)),
                 );
             }
         }
-        if id != self.controller.workspace.active {
-            return;
-        }
-        if let Some(kind) = self.snap_state.settings.one_shot {
+        if id == self.controller.workspace.active
+            && let Some(kind) = self.snap_state.settings.one_shot
+        {
             painter.text(
                 egui::pos2(
                     viewport.origin[0] as f32 + 12.0,
@@ -2589,10 +3651,17 @@ impl MatrixApp {
                 Color32::from_rgb(255, 220, 90),
             );
         }
-        let Some(snap) = &self.snap else {
+        let Some(snap) = self.snap.as_ref()
+            .filter(|_| pointer_in_view && self.hover_view == Some(id))
+        else {
             return;
         };
-        let at = egui::pos2(snap.screen[0] as f32, snap.screen[1] as f32);
+        let Some(point) = self.hover
+            .and_then(|point| view.camera.project(point, viewport).ok().flatten())
+        else {
+            return;
+        };
+        let at = egui::pos2(point.screen[0] as f32, point.screen[1] as f32);
         let size = 10.0;
         painter.rect_stroke(
             egui::Rect::from_center_size(at, egui::vec2(size, size)),
@@ -3031,7 +4100,7 @@ impl MatrixApp {
     /// command transcript or an open options popup cannot swallow it. A text draft keeps the key.
     fn delete_selection_from_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if self.controller.is_running()
-            || self.controller.selected().is_empty()
+            || (self.controller.selected().is_empty() && self.controller.subselection().is_empty())
             || !self.transcript.draft().is_empty()
             || self.controller.layer_dialog().is_some()
             || self.controller.file_operation().is_some()
@@ -3065,17 +4134,85 @@ impl MatrixApp {
         if self.delete_selected_control_grip() {
             return;
         }
-        let ids: Vec<_> = self.controller.selected().iter().copied().collect();
-        let result = self.controller.delete_objects(&ids).map(|_| ());
+        let result = self.controller.delete_current_selection();
         self.feedback(result);
     }
 
+    fn unpaired_escape_release(&mut self, ui: &egui::Ui) -> bool {
+        if ui.ctx().current_pass_index() != 0 {
+            return false;
+        }
+        // Windows replay delivered an Escape release with a Backspace press.
+        // Winit can also synthesize releases during a focus transition.
+        ui.input(|input| {
+            let mut eligible = input.focused;
+            let mut unpaired = false;
+            for event in &input.raw.events {
+                match event {
+                    egui::Event::Key { key: Key::Escape, pressed: true, .. } => {
+                        self.escape_key_down = true;
+                        eligible = false;
+                    }
+                    egui::Event::Key { key: Key::Escape, physical_key, pressed: false, modifiers, .. } => {
+                        if !std::mem::take(&mut self.escape_key_down)
+                            && *physical_key == Some(Key::Escape) && *modifiers == Modifiers::NONE
+                        {
+                            unpaired = true;
+                        }
+                    }
+                    egui::Event::WindowFocused(_) | egui::Event::Ime(_)
+                    | egui::Event::PointerButton { .. } => {
+                        eligible = false;
+                    }
+                    egui::Event::Key { key, pressed: true, .. } if *key != Key::Backspace => {
+                        eligible = false;
+                    }
+                    _ => {}
+                }
+            }
+            eligible && unpaired
+        })
+    }
+
     pub fn show(&mut self, ui: &mut egui::Ui) {
+        self.service_view_capture(ui.ctx());
+        if !self.controller.from_lines_choices().is_empty()
+            && ui.input_mut(|i| i.consume_key(Modifiers::NONE,Key::Escape)) {
+            self.from_lines_popup=None;
+            let result=self.controller.from_lines_dismiss_choices();
+            self.feedback(result);
+        }
+        if self.undo_settings_draft.is_some()
+            && !egui::Popup::is_any_open(ui.ctx())
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.undo_settings_draft = None;
+            self.options.draft = None;
+            self.focus_cmd = true;
+        }
+        let unpaired_escape_release = self.unpaired_escape_release(ui);
+        self.poll_typed_surface_point(ui.ctx());
+        self.ring_rail_confirmation_ui(ui.ctx());
+        #[cfg(feature = "occt-brep")]
+        if self.controller.metal_worker_pending() {
+            if let Some(result) = self.controller.poll_metal_worker() {
+                self.feedback(result);
+                ui.ctx().request_repaint();
+            } else {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+            }
+        }
+        #[cfg(feature = "occt-brep")]
+        if self.controller.metal_worker_active() && !self.controller.metal_worker_pending() {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+        }
         #[cfg(feature = "occt-brep")]
         {
-            let changed = self.line_surface_click.is_some() && ui.input(|input| input.events.iter().any(|event|
-                matches!(event, egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Paste(_)
-                    | egui::Event::PointerButton { .. } | egui::Event::PointerGone)));
+            let changed = self.line_surface_click.is_some() && ui.input(|input| {
+                !input.focused || input.events.iter().any(|event| matches!(event,
+                    egui::Event::Key { pressed: true, .. } | egui::Event::Text(_) | egui::Event::Paste(_)
+                        | egui::Event::PointerButton { .. } | egui::Event::PointerGone))
+            });
             if changed { self.cancel_line_surface(true); }
             if self.line_surface_scheduler.is_busy() {
                 if let Some(result) = self.line_surface_scheduler.poll(&self.controller) {
@@ -3116,6 +4253,22 @@ impl MatrixApp {
                 ui.disable();
             }
         }
+        if self.controller.file_save_worker_pending() {
+            if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+                if let Some(token) = self.controller.file_operation().map(|operation| operation.token()) {
+                    let result = self.controller.cancel_file_operation(token);
+                    self.feedback(result);
+                }
+                self.status.info("Cancelling Save…");
+            } else if let Some(result) = self.controller.poll_file_save_worker() {
+                let _ = self.file_feedback(ui.ctx(), result);
+                ui.ctx().request_repaint();
+            }
+            if self.controller.file_save_worker_pending() {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+                ui.disable();
+            }
+        }
         if self.controller.history_worker_pending() {
             if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
                 self.controller.cancel();
@@ -3132,6 +4285,83 @@ impl MatrixApp {
             if self.controller.history_worker_pending() {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
                 ui.disable();
+            }
+        }
+        if self.controller.from_lines_pending() {
+            if let Some(result) = self.controller.poll_from_lines() { self.feedback(result); }
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+        }
+        if self.controller.split_curves_pending() {
+            if let Some(result) = self.controller.poll_split_curves() { self.feedback(result); }
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+        }
+        if self.controller.reduce_mesh_worker_pending() {
+            if let Some(result) = self.controller.poll_reduce_mesh() { self.feedback(result); }
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+        }
+        if self.controller.boolean_builder_worker_pending() {
+            if self.boolean_builder_worker_draft.is_none() {
+                self.boolean_builder_worker_draft = Some(self.transcript.draft().to_owned());
+            }
+            if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.controller.cancel_boolean_builder_worker();
+                self.boolean_builder_worker_draft = None;
+                self.status.info("Boolean canceled");
+            } else if self.controller.boolean_builder_worker_preview()
+                && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter)) {
+                let result = self.controller.promote_boolean_builder_preview();
+                self.feedback(result);
+            } else {
+                let promoted = self.controller.boolean_builder_worker_promoted();
+                let new_input = ui.input(|input| input.events.iter().any(|event| match event {
+                    egui::Event::Key { key: Key::Enter, pressed: true, .. } if promoted => false,
+                    egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Key { pressed: true, .. } => true,
+                    _ => false,
+                }));
+                if self.boolean_builder_worker_draft.as_deref() != Some(self.transcript.draft()) || new_input {
+                    self.controller.cancel_boolean_builder_worker_for_input();
+                    self.boolean_builder_worker_draft = None;
+                    self.status.info("Boolean canceled because command input changed");
+                } else {
+                let gesture_active = self.gumball_session.is_some() || self.grip_drag.is_some()
+                    || ui.input(|input| input.pointer.any_down() || [egui::PointerButton::Primary,
+                        egui::PointerButton::Secondary, egui::PointerButton::Middle].into_iter()
+                        .any(|button| input.pointer.button_released(button)));
+                let preview = self.controller.boolean_builder_worker_preview();
+                if !gesture_active && let Some(result) = self.controller.poll_boolean_builder_worker() {
+                    self.boolean_builder_worker_draft = None;
+                    if preview && matches!(&result, Err(Error::Stale(_))) { self.status.info("Updating Boolean preview"); }
+                    else if preview && result.is_ok() { self.status.info("Boolean preview ready"); }
+                    else { self.feedback(result); }
+                    ui.ctx().request_repaint();
+                }
+                }
+            }
+            if self.controller.boolean_builder_worker_pending() {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+            }
+        } else {
+            self.boolean_builder_worker_draft = None;
+            if self.controller.boolean_builder_worker_retiring() {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+            }
+        }
+        if self.controller.join_history_worker_pending() {
+            if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.controller.cancel_join_history_worker();
+                self.status.info("History update canceled");
+            } else {
+                let gesture_active = self.gumball_session.is_some() || self.grip_drag.is_some()
+                    || ui.input(|input| input.pointer.any_down() || [egui::PointerButton::Primary,
+                        egui::PointerButton::Secondary, egui::PointerButton::Middle].into_iter()
+                        .any(|button| input.pointer.button_released(button)));
+                if !gesture_active && let Some(result) = self.controller.poll_join_history_worker() {
+                    self.feedback(result);
+                    ui.ctx().request_repaint();
+                }
+            }
+            if self.controller.join_history_worker_pending() {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
             }
         }
         #[cfg(feature="occt-brep")]
@@ -3307,7 +4537,7 @@ impl MatrixApp {
             }
         }
         #[cfg(feature = "occt-brep")]
-        if self.controller.topology_remesh_pending() {
+        if self.controller.topology_remesh_pending() || self.controller.viewport_detail_pending() {
             // Preserve the image/scene pair for an in-progress pointer gesture.
             // A completed remesh waits until the gesture releases its input.
             let gesture_active = self.gumball_session.is_some() || self.grip_drag.is_some()
@@ -3320,7 +4550,11 @@ impl MatrixApp {
                 }
                 ui.ctx().request_repaint();
             }
-            if let Some(result) = self.controller.poll_viewport_detail() {
+            if self.controller.viewport_detail_pending() && ui.input(|i| i.key_pressed(Key::Escape)) {
+                self.controller.cancel_viewport_detail();
+                self.display_preferences.viewport_detail = self.controller.viewport_detail();
+                self.status.info("Viewport detail update cancelled");
+            } else if !gesture_active && let Some(result) = self.controller.poll_viewport_detail() {
                 match result {
                     Ok(detail) => { self.display_preferences.viewport_detail = detail; self.status.info("Viewport detail updated"); }
                     Err(error) => {
@@ -3330,11 +4564,6 @@ impl MatrixApp {
                 }
                 ui.ctx().request_repaint();
             }
-            if self.controller.viewport_detail_pending() && ui.input(|i| i.key_pressed(Key::Escape)) {
-                self.controller.cancel_viewport_detail();
-                self.display_preferences.viewport_detail = self.controller.viewport_detail();
-                self.status.info("Viewport detail update cancelled");
-            }
             if self.controller.topology_remesh_pending() || self.controller.viewport_detail_pending() {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
             }
@@ -3342,6 +4571,11 @@ impl MatrixApp {
         if self.stl_capture.as_ref().is_some_and(|capture| !capture.belongs_to_session(self.controller.document())) {
             self.cancel_stl_export_options();
             self.status.info("STL export cancelled after document change");
+        }
+        if self.profile_editor.is_some() {
+            self.profile_editor_ui(ui.ctx());
+            ui.ctx().input_mut(|input| input.events.retain(|e| !matches!(e,
+                egui::Event::Key { .. } | egui::Event::Text(_) | egui::Event::Paste(_) | egui::Event::Ime(_))));
         }
         // The export dialog owns Escape; it must not also clear the selection
         // or cancel a viewport gesture in the underlying workspace.
@@ -3378,7 +4612,7 @@ impl MatrixApp {
         self.passes += 1;
         self.addons_frame(ui.ctx());
         self.builder_frame();
-        self.session_dialog_ui(ui.ctx());
+        self.sync_session_dialog();
         self.sync_pictureframe_textures(ui.ctx());
         if self
             .camera_audit
@@ -3399,19 +4633,45 @@ impl MatrixApp {
             }
         }
         if !self.viewport_menu_owns_frame
+            && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F8))
+        {
+            let enabled = !self.controller.ortho();
+            self.controller.set_ortho(enabled);
+            self.status.info(if enabled { "Ortho on" } else { "Ortho off" });
+        }
+        if !self.viewport_menu_owns_frame
             && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F10))
             && !self.controller.is_running()
         {
             self.top11_action("ControlPoints");
         }
-        if self.picking_points() && !self.focus_cmd {
+        if !self.viewport_menu_owns_frame && !self.focus_cmd && !ui.ctx().egui_wants_keyboard_input()
+            && self.controller.gem_surface_manual()
+        {
+            for (key, option) in [(Key::A, "A"), (Key::D, "D"), (Key::W, "W"),
+                (Key::S, "S"), (Key::Q, "Q"), (Key::E, "E")]
+            {
+                if ui.input_mut(|input| input.consume_key(Modifiers::NONE, key)) {
+                    let result = self.controller.submit(option);
+                    self.feedback(result);
+                }
+            }
+        }
+        let point_input = self.picking_points();
+        let idle = !self.controller.is_running() && self.controller.addon_session().is_none();
+        // A file dialog's pointer guard can outlive the dialog for a frame.
+        // Only a live modal or editor owns these keyboard shortcuts.
+        if !self.focus_cmd && !egui::Popup::is_any_open(ui.ctx())
+            && self.controller.file_operation().is_none() && self.controller.layer_dialog().is_none()
+        {
             for (key, kind) in [
                 (Key::E, om9_scene::osnap::SnapKind::End),
                 (Key::M, om9_scene::osnap::SnapKind::Mid),
             ] {
                 // Declared accelerators own their keys. Editors retain normal text.
                 use crate::command_options::CommandOptionInterface;
-                if ui.ctx().egui_wants_keyboard_input()
+                if !(point_input || idle && key == Key::E)
+                    || ui.ctx().egui_wants_keyboard_input()
                     || self.controller.command_options().iter().any(|option| {
                         option.shortcut.is_some_and(|shortcut| {
                             key.name().eq_ignore_ascii_case(&shortcut.to_string())
@@ -3421,16 +4681,67 @@ impl MatrixApp {
                     continue;
                 }
                 if ui.input_mut(|input| input.consume_key(Modifiers::NONE, key)) {
+                    // Native text input can accompany the key in the same frame.
+                    // A viewport shortcut must not also type into CMD.
+                    ui.input_mut(|input| input.events.retain(|event| {
+                        !matches!(event, egui::Event::Text(text) if text.eq_ignore_ascii_case(key.name()))
+                    }));
                     self.set_snap_override(Some(kind));
                     self.status.info(&format!("{} one-shot", kind.label()));
                 }
             }
         }
         // An interactive add-on command waiting for a point snaps like a built-in command.
+        if !self.between_is_current() {
+            self.between = None;
+            self.hover = None;
+            self.snap = None;
+            self.controller.clear_session_hover();
+            self.report_snap_notice("Between cancelled: point prompt changed");
+        }
+        if !self.direction_lock_is_current() {
+            self.direction_lock = None;
+            self.status.info("Direction lock cancelled: point prompt changed");
+        }
+        if !self.elevator_is_current() {
+            self.elevator = None;
+            self.hover = None;
+            let message = "Elevator cancelled: point prompt changed";
+            self.transcript.append_history(message);
+            self.transcript.set_prompt(&self.live_command_prompt());
+            self.status.info(message);
+        }
+        if !self.surface_target_is_current() {
+            self.surface_constraint = None;
+            self.snap = None;
+            self.hover = None;
+            self.report_snap_notice("Surface constraint cancelled: target changed");
+        }
+        if !self.has_nested_point_prompt() && self.surface_constraint.as_ref().is_some_and(|constraint| constraint.target.is_none()) {
+            self.surface_constraint = None;
+            self.report_snap_notice("Surface target selection cancelled: point prompt changed");
+        }
         let picking_points = self.picking_points();
+        #[cfg(feature = "occt-brep")]
+        if !self.has_surface_pick_prompt() {
+            self.edge_snap_pending_view = None;
+            self.edge_snap_click = None;
+            self.edge_snap_sources.cancel();
+            self.edge_snap_bounds.cancel();
+            self.edge_snap_views.cancel();
+            self.intersection_snap.cancel();
+        }
+        #[cfg(feature = "occt-brep")]
+        if ui.input(|input| !input.focused || input.key_pressed(Key::Escape)) {
+            self.edge_snap_click = None;
+        }
         if !picking_points {
             self.snap = None;
-            self.smarttrack.clear();
+            self.direction_lock = None;
+            self.elevator = None;
+            if self.surface_constraint.as_ref().is_some_and(|constraint| !constraint.persistent || constraint.target.is_none()) {
+                self.surface_constraint = None;
+            }
         }
         self.gpu_drawn_views.clear();
         if ui.input(|input| !input.focused || input.key_pressed(Key::Escape)
@@ -3440,6 +4751,7 @@ impl MatrixApp {
         let stale_gesture = self.gumball_basis.as_ref().is_some_and(|basis| {
             basis.epoch != self.controller.coordinator().epoch()
                 || basis.selection != self.controller.selection_state().revision
+                || basis.subselection != self.controller.sub_revision()
                 || (!ui.input(|i| i.focused) && self.os_audit.is_none())
         });
         if stale_gesture {
@@ -3451,7 +4763,7 @@ impl MatrixApp {
             drag.epoch != self.controller.coordinator().epoch()
                 || drag.selection != self.controller.selection_state().revision
                 || self.controller.document().resolve(&drag.source).is_err()
-                || self.controller.top11_grip_mode() != Some(drag.handle.mode)
+                || self.controller.grip_owner_mode(drag.handle.object) != Some(drag.handle.mode)
                 || self.controller.workspace.active != drag.view
                 || self.controller.workspace.maximized != drag.maximized
                 || self
@@ -3482,10 +4794,72 @@ impl MatrixApp {
                 }
             }
         }
+        if self.snap_state.settings.one_shot.is_some() {
+            let recover_release = unpaired_escape_release
+                && (idle || self.has_nested_point_prompt())
+                && !self.focus_cmd && !ui.ctx().egui_wants_keyboard_input()
+                && !self.cmd_ime_composing && !self.file_ime_composing && !self.layer_dialog_ime_composing
+                && !egui::Popup::is_any_open(ui.ctx()) && !self.command_history_open
+                && self.controller.file_operation().is_none() && self.controller.layer_dialog().is_none()
+                && self.stl_profile_draft.is_none() && self.section_drag().is_none();
+            if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) || recover_release {
+                #[cfg(feature = "occt-brep")]
+                if recover_release {
+                    self.edge_snap_click = None;
+                    if self.line_surface_click.is_some() {
+                        self.cancel_line_surface(false);
+                    }
+                }
+                if recover_release && let Some(log) = self.interaction_log.as_mut() {
+                    log.record(serde_json::json!({
+                        "event": "one_shot_escape_release",
+                        "frame_id": ui.ctx().cumulative_frame_nr(),
+                    }));
+                }
+                self.set_snap_override(None);
+                self.status.info("One-shot snap cancelled");
+            }
+        }
+        if self.elevator.is_some()
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.elevator = None;
+            self.hover = None;
+            self.snap = None;
+            self.transcript.append_history("Elevator cancelled");
+            self.transcript.set_prompt(&self.live_command_prompt());
+            self.status.info("Elevator cancelled");
+        }
+        if self.between.is_some()
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.between = None;
+            self.hover = None;
+            self.snap = None;
+            self.controller.clear_session_hover();
+            self.transcript.set_prompt(&self.controller.prompt_with_options());
+            self.report_snap_notice("Between cancelled");
+        }
+        if self.surface_constraint.is_some()
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.surface_constraint = None;
+            self.snap = None;
+            self.hover = None;
+            self.report_snap_notice("Surface constraint cancelled");
+        }
+        if self.direction_lock.is_some()
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            self.direction_lock = None;
+            self.hover = None;
+            self.status.info("Direction lock cancelled");
+        }
         if ui.input(|input| input.key_pressed(Key::Escape)) {
             self.snap = None;
             self.snap_state.cancel();
             self.smarttrack.clear();
+            self.smarttrack_hover = None;
             if self.ambiguous_pos.take().is_some() {
                 self.ambiguous.clear();
                 self.ambiguous_extract_context = None;
@@ -3518,7 +4892,8 @@ impl MatrixApp {
                 } else if self.controller.grips_selected() {
                     self.selected_grips.clear();
                     self.controller.select_grips(&[], crate::session::GripPick::Replace);
-                } else if !dragging && !self.controller.is_running() {
+                } else if !dragging && !self.controller.is_running() && self.controller.cage_paint_mode().is_none()
+                    && !self.controller.addon_session().is_some_and(|s| s.owner == "om9" && (s.code == "tsManipSetPivot" || crate::session::tspline_manipulator::numeric_axis(&s.code).is_some())) {
                     // No gesture in flight: Esc cancels the selection itself, which is the manual's rule.
                     self.controller.clear_selection();
                 }
@@ -3555,11 +4930,13 @@ impl MatrixApp {
             self.view_menu_capture.is_some() && egui::Popup::is_any_open(&ctx);
         let layer_dialog_open = self.controller.layer_dialog().is_some();
         let file_open = self.controller.file_operation().is_some();
+        let options_open = self.undo_settings_draft.is_some();
         self.viewport_menu_owns_frame = viewport_popup_open
             || layer_dialog_open
             || file_open
+            || options_open
             || self.viewport_menu_pointer_guard;
-        if (viewport_popup_open || layer_dialog_open || file_open)
+        if (viewport_popup_open || layer_dialog_open || file_open || options_open)
             && ctx.input(|i| i.pointer.any_down())
         {
             self.viewport_menu_pointer_guard = true;
@@ -3587,18 +4964,27 @@ impl MatrixApp {
         {
             egui::Popup::close_id(&ctx, *id);
             self.view_menu_capture = None;
-            self.focus_cmd = true;
+            self.focus_cmd = self.controller.is_running() || self.controller.addon_session().is_some();
         }
-        if ctx.memory(|m| m.focused().is_none())
+        let ime_pending = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))));
+        let command_active = self.controller.is_running() || self.controller.addon_session().is_some();
+        // Viewport shortcuts have already consumed their matching text. Forward the
+        // remaining printable input to CMD only when no widget owns the keyboard.
+        if !self.viewport_menu_owns_frame
+            && !self.command_history_open
+            && !ime_pending
+            && !self.cmd_ime_composing
+            && !ctx.egui_wants_keyboard_input()
             && ctx.input(|i| {
-                i.events
-                    .iter()
-                    .any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Paste(_)))
+                i.focused && i.events.iter().any(|event| match event {
+                    egui::Event::Text(text) => command_active || !text.trim().is_empty(),
+                    egui::Event::Paste(_) => command_active,
+                    _ => false,
+                })
             })
         {
             self.focus_cmd = true;
         }
-        let ime_pending = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))));
         // Composition follows the OS lifecycle across focus changes. Opening a
         // File prompt must not turn a CMD candidate-confirm Enter into Save.
         ctx.input(|input| {
@@ -3651,7 +5037,7 @@ impl MatrixApp {
                 self.invoke(kind.feature_id(), InvocationOrigin::Menu);
             }
         }
-        let escape = !self.cmd_ime_composing
+        let escape = (self.section_drag().is_some() || (!self.memory_recovery_open && self.stl_profile_draft.is_none())) && !self.cmd_ime_composing
             && !self.layer_dialog_ime_composing
             && !self.file_ime_composing
             && !ime_pending
@@ -3677,31 +5063,49 @@ impl MatrixApp {
             } else if self.viewport_menu_owns_frame || egui::Popup::is_any_open(&ctx) {
                 egui::Popup::close_all(&ctx);
                 self.view_menu_capture = None;
+                self.focus_cmd = self.controller.is_running() || self.controller.addon_session().is_some();
+            } else if self.f6_open && self.f6_editor.take().is_some() {
+                ctx.request_repaint();
+            } else if self.f6_open && !self.f6_pinned {
+                self.f6_open = false;
                 self.focus_cmd = true;
             } else {
-                if !self.f6_pinned {
-                    self.f6_open = false;
-                }
                 self.controller.cancel();
                 self.hover = None;
                 self.hover_view = None;
                 self.transcript.set_draft("");
                 self.transcript
                     .set_prompt(&self.controller.prompt_with_options());
-                self.focus_cmd = true;
+                self.release_command_editor_focus(&ctx);
             }
         }
         self.configure_style(&ctx);
         self.enforce_min_window(&ctx);
         ui.set_style(ctx.style_of(egui::Theme::Light));
+        if std::mem::take(&mut self.restore_panel_sizes) {
+            ctx.data_mut(|data| {
+                for id in ["matrix-sidebar", "command", "matrix-right-dock"] {
+                    data.remove::<egui::containers::panel::PanelState>(egui::Id::new(id));
+                }
+            });
+        }
         let viewport = ui.max_rect().size();
+        self.command_history_shortcut(&ctx);
+        if !self.viewport_menu_owns_frame
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F6))
+        {
+            self.open_context_actions(&ctx);
+        }
+        self.file_f6_rects.clear();
+        self.sync_tools();
+        if !self.tool_host.reveal.is_empty() { ctx.request_discard("measure newly opened panels"); }
         self.refresh_region_plan([viewport.x, viewport.y]);
         // Floating menus are only pulled back inside a window the region check
         // accepts; a window below the minimum must not rewrite stored layout.
         if self.region_error.is_none() {
             self.sync_dock_window([viewport.x, viewport.y]);
         }
-        self.regions = self.dock.resolve([viewport.x, viewport.y]);
+        self.regions = self.dock.resolve_visible([viewport.x, viewport.y], |id| self.tool_visible(id));
         self.update_work_area(viewport);
         let regions = self.regions;
         self.dock_panel_rects.clear();
@@ -3715,7 +5119,7 @@ impl MatrixApp {
             .exact_size(21.)
             .frame(
                 egui::Frame::new()
-                    .fill(Color32::from_rgb(248, 250, 252))
+                    .fill(theme::HEADER)
                     .inner_margin(3),
             )
             .show(ui, |ui| {
@@ -3724,6 +5128,10 @@ impl MatrixApp {
                 }
                 self.menu_ui(ui);
             });
+        if self.restore_panel_sizes {
+            ctx.request_discard("apply selected workspace layout");
+            return;
+        }
         let left_panel = egui::Panel::left("matrix-sidebar")
             .default_size(regions.left_rail)
             .min_size(dock_layout::LEFT_RAIL_MIN)
@@ -3751,7 +5159,7 @@ impl MatrixApp {
         // user mean by 300), not the inner content width.
         self.left_rail_outer_px = left_panel.response.rect.width();
         self.sync_panel_size(PanelId::LeftRail, self.left_rail_outer_px);
-        egui::Panel::top("command")
+        let command_panel = egui::Panel::top("command")
             .default_size(regions.command_line)
             .min_size(dock_layout::COMMAND_MIN)
             .max_size(dock_layout::COMMAND_MAX)
@@ -3759,22 +5167,13 @@ impl MatrixApp {
             .frame(egui::Frame::new().fill(command::COMMAND_BG).inner_margin(3))
             .show(ui, |ui| {
                 ui.set_min_height(ui.available_height());
-                self.sync_panel_size(PanelId::CommandLine, ui.max_rect().height());
                 self.command_ui(ui);
             });
-        egui::Panel::top("matrix-toolbars")
-            .exact_size(67.)
-            .frame(
-                egui::Frame::new()
-                    .fill(Color32::from_rgb(231, 238, 245))
-                    .inner_margin(2),
-            )
-            .show(ui, |ui| {
-                if self.viewport_menu_owns_frame {
-                    ui.disable();
-                }
-                self.toolbars_ui(ui);
-            });
+        self.sync_panel_size(PanelId::CommandLine, command_panel.response.rect.height());
+        // Commands live in the left MAIN MENU, including its Top 11 row.
+        // Do not reserve a second tab/icon/view strip above the canvas.
+        self.toolbar_rect = None;
+        self.file_toolbar_rects.clear();
         // Far-right menu column (documented ~300-pixel mirror of the left one).
         // It only appears when a menu is docked there and yields on a narrow
         // window instead of overlapping the command line or the canvas.
@@ -3820,8 +5219,13 @@ impl MatrixApp {
                 self.status_message_rect = None;
                 self.status_summary_rect = None;
                 self.status_dismiss_rect = None;
-                self.status_bar_ui(ui);
+                // The Dismiss button must not resize the canvas under a pending CAD pick.
+                let row = ui.max_rect();
+                ui.set_min_size(row.size());
+                let mut content = ui.new_child(egui::UiBuilder::new().max_rect(row));
+                self.status_bar_ui(&mut content);
             });
+        self.sync_smarttrack_basis();
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(Color32::BLACK).inner_margin(0))
             .show(ui, |ui| {
@@ -3871,109 +5275,18 @@ impl MatrixApp {
                 }
                 ui.allocate_rect(rect, Sense::hover());
             });
-        if !self.viewport_menu_owns_frame
-            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::F6))
-        {
-            self.f6_open = !self.f6_open;
-        }
-        self.file_f6_rects.clear();
-        if self.f6_open {
-            let stored = self
-                .dock
-                .state(PanelId::CommandSearch)
-                .float
-                .unwrap_or_else(FloatRect::command_search_default);
-            let mut open = self.f6_open;
-            let stored = crate::f6::F6WindowPreference {
-                x: stored.x,
-                y: stored.y,
-                width: stored.width,
-                height: stored.height,
-                pinned: self.f6_pinned,
-            }
-            .clamp(ctx.content_rect());
-            let context = self.f6_context();
-            let custom = self.f6_custom.context();
-            let window = egui::Window::new("F6")
-                // A window named only by its title takes its identity from that
-                // title, so a translated or renamed title would move it (adapted
-                // from the pinned QymCAD window-identity guard).
-                .id(egui::Id::new("om9-command-search"))
-                .default_pos([stored.x, stored.y])
-                .default_size([stored.width, stored.height])
-                .open(&mut open)
-                .show(&ctx, |ui| {
-                    if self.viewport_menu_owns_frame {
-                        ui.disable();
-                    }
-                    ui.checkbox(&mut self.f6_pinned, "Pin");
-                    ui.separator();
-                    ui.label(format!("{} actions", context.title));
-                    for action in &context.actions {
-                        let response = ui.add_enabled(
-                            action.availability.enabled(),
-                            egui::Button::new(&action.label),
-                        );
-                        let response = if let Some(reason) = action.availability.reason() {
-                            response.on_hover_text(reason)
-                        } else {
-                            response
-                        };
-                        if action.availability.enabled() && response.clicked() {
-                            self.invoke(&action.id, InvocationOrigin::F6);
-                        }
-                    }
-                    if !custom.actions.is_empty() {
-                        ui.separator();
-                        ui.label("Custom");
-                        for action in &custom.actions {
-                            let response = ui.add_enabled(
-                                action.availability.enabled(),
-                                egui::Button::new(&action.label),
-                            );
-                            let response = if let Some(reason) = action.availability.reason() {
-                                response.on_hover_text(reason)
-                            } else {
-                                response
-                            };
-                            if action.availability.enabled() && response.clicked() {
-                                self.invoke(&action.id, InvocationOrigin::F6);
-                            }
-                        }
-                    }
-                    ui.separator();
-                    for kind in crate::file_lifecycle::FileKind::ALL {
-                        let response = ui.button(kind.label());
-                        self.file_f6_rects.insert(kind, response.rect);
-                        if response.clicked() {
-                            self.invoke(kind.feature_id(), InvocationOrigin::F6);
-                        }
-                    }
-                });
-            if let Some(window) = window {
-                let rect = window.response.rect;
-                if (rect.min.x - stored.x).abs() > 0.5
-                    || (rect.min.y - stored.y).abs() > 0.5
-                    || (rect.width() - stored.width).abs() > 0.5
-                    || (rect.height() - stored.height).abs() > 0.5
-                {
-                    self.dock.set_float(
-                        PanelId::CommandSearch,
-                        Some(FloatRect {
-                            x: rect.min.x,
-                            y: rect.min.y,
-                            width: rect.width(),
-                            height: rect.height(),
-                        }),
-                    );
-                    self.dock_dirty = true;
-                }
-            }
-            self.f6_open = self.f6_open && open;
-        }
         // Menus dragged out over the model float as owned windows; their
         // rectangle is part of the layout, so it survives the session.
-        self.float_menu_windows(&ctx);
+        // A sidebar button or CMD submission may have opened a panel after the dock pass.
+        // Repeat layout immediately so the first visible frame accepts pointer input.
+        let mounted = self.tool_host.active.clone();
+        let drawn = std::mem::take(&mut self.tool_host.drawn);
+        self.sync_tools();
+        self.tool_host.drawn = drawn;
+        if mounted != self.tool_host.active { ctx.request_discard("updated tool panels"); }
+        self.floating_tools(&ctx);
+        self.tool_host.active = mounted;
+        self.project_dialogs(&ctx);
         // Frame-level recovery of floating menus, then the drag/preview state of
         // the single door (L3-003).
         self.resync_floats();
@@ -3984,23 +5297,23 @@ impl MatrixApp {
             self.right_content_bottom,
         );
         self.panel_drag_frame(&ctx, zones);
+        if self.named_layouts && self.dock_dirty && ctx.input(|i| i.pointer.any_released()) {
+            let _ = self.save_dock_layout();
+        }
         if let Some((id, _)) = &self.view_menu_capture
             && !egui::Popup::is_id_open(&ctx, *id)
         {
             self.view_menu_capture = None;
-            self.focus_cmd = true;
+            self.focus_cmd = self.controller.is_running() || self.controller.addon_session().is_some();
         }
         self.layer_dialog_ui(&ctx);
         self.file_ui(&ctx);
-        self.gumball_settings_ui(&ctx);
         self.undo_settings_ui(&ctx);
         self.memory_recovery_ui(&ctx);
-        self.stl_profile_ui(&ctx);
-        self.stl_progress_ui(&ctx);
         self.persist_gumball_settings();
         self.os_audit_frame(&ctx);
         self.update_file_title(&ctx);
-        if self.focus_cmd
+        if self.focus_cmd && self.profile_editor.is_none()
             && !egui::Popup::is_any_open(&ctx)
             && self.controller.layer_dialog().is_none()
             && self.controller.file_operation().is_none()
@@ -4008,6 +5321,22 @@ impl MatrixApp {
             ctx.memory_mut(|m| m.request_focus(egui::Id::new("matrix-command-transcript")));
         }
         self.audit_receipt(&ctx);
+        self.viewport_keyboard_free_previous = !ctx.egui_wants_keyboard_input()
+            && !egui::Popup::is_any_open(&ctx) && !self.viewport_menu_owns_frame;
+        // Enter in the viewport finishes the running point command (Matrix/Rhino).
+        let addon_point_prompt = (self.controller.session_wants_coordinate() || self.controller.addon_collects_objects())
+            && self.between.is_none()
+            && self.viewport_keyboard_free_previous
+            && self.controller.file_operation().is_none()
+            && self.controller.layer_dialog().is_none();
+        if (self.controller.is_running() || addon_point_prompt)
+            && ui.ctx().memory(|memory| memory.focused().is_none())
+            && ui
+                .ctx()
+                .input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter))
+        {
+            self.submit_draft();
+        }
         if !ctx.input(|i| i.pointer.any_down()) {
             self.viewport_menu_pointer_guard = false;
         }
@@ -4264,7 +5593,7 @@ impl MatrixApp {
                             size: [rect.width() as f64, rect.height() as f64],
                         };
                         if let Some(view) = self.controller.workspace.views.get(id) {
-                            self.navigation.wheel_displayed(
+                            self.navigation.wheel_displayed_with_scale(
                                 *id,
                                 &view.camera,
                                 self.gpu_viewports
@@ -4276,6 +5605,7 @@ impl MatrixApp {
                                 delta.y as f64,
                                 now,
                                 speed,
+                                self.options.preferences.zoom_scale,
                             );
                             self.nav_actions.insert(*id, "zoom");
                         }
@@ -4417,21 +5747,21 @@ impl MatrixApp {
     }
 
     fn viewport_command_point(&self, point: Point3) -> Point3 {
-        let point = self.controller.constrain_point(point).unwrap_or(point);
-        let point = self
-            .snap
-            .as_ref()
-            .map_or(point, |candidate| candidate.world);
-        if self.controller.project() {
-            self.controller.project_to_plane(point).unwrap_or(point)
-        } else {
-            point
-        }
+        point
     }
 
     fn viewport_ui(&mut self, ui: &mut egui::Ui, id: ViewId, rect: Rect, response: egui::Response) {
         #[cfg(feature = "occt-brep")]
+        if response.clicked() && self.edge_snap_click.as_ref().is_some_and(|pending| pending.click.view == id) {
+            self.edge_snap_click = None;
+        }
+        #[cfg(feature = "occt-brep")]
         if self.line_surface_view == Some(id) && !response.hovered() { self.cancel_line_surface(true); }
+        #[cfg(feature = "occt-brep")]
+        if !response.hovered() && self.edge_snap_click.as_ref().is_some_and(|pending| pending.click.view == id) {
+            self.edge_snap_click = None;
+            self.status.info("Edge pick canceled because the pointer left the view");
+        }
         let primary_pressed = ui.input(|input| input.pointer.button_pressed(egui::PointerButton::Primary));
         let primary_press_origin = if primary_pressed {
             ui.input(|input| input.pointer.press_origin().or_else(|| input.events.iter().find_map(|event| {
@@ -4524,6 +5854,7 @@ impl MatrixApp {
             port.hold_publication_on_press(primary_gesture && self.gumball_session.is_none()
                 && self.primary_press_scene.as_ref().is_some_and(|(press_id, _, _, _)| *press_id == id));
             port.set_display_mode(view.mode);
+            port.set_grid_visibility(self.options.preferences.grid(view.mode));
             let drew = port.show(
                 ui,
                 rect,
@@ -4654,20 +5985,32 @@ impl MatrixApp {
             painter.text(rect.min + Vec2::new(8., 56.), egui::Align2::LEFT_TOP,
                 "Preview không khả dụng — đang tính Boolean chính xác", egui::FontId::proportional(13.), Color32::LIGHT_YELLOW);
         }
-        if !temporary_boolean && self.controller.solid_boolean_two_hidden_sources().is_none() {
+        let cage_paint = self.controller.cage_paint_mode().filter(|_| !self.controller.is_running()
+            && self.controller.addon_session().is_none());
+        if let Some(kind) = cage_paint {
+            self.paint_cage_pointer(ui, &response, &view, viewport, rect, kind, published_scene_current);
+        } else {
+            self.cage_paint_stroke = None;
+        }
+        let editing_wire = self.controller.addon_session().is_some_and(|s|
+            matches!(s.code.as_str(),crate::session::from_lines::CODE | crate::session::extrude_lines::CODE | crate::session::extrude_lines::tapered::CODE | crate::session::extrude_point::CODE)
+            && s.reply.want != om9_addon_abi::session::Want::Objects);
+        if !temporary_boolean && !editing_wire && self.controller.solid_boolean_two_hidden_sources().is_none() {
             self.selection_frame(ui, id, &view, viewport, rect);
             self.object_info_label(ui, &view, viewport, rect);
             self.subselection_overlay(ui, &view, viewport, rect);
             self.top11_grip_overlay(ui, &view, viewport, rect);
-            if published_scene_current || self.gumball_session.is_some() {
+            if cage_paint.is_none() && (published_scene_current || self.gumball_session.is_some()) {
                 self.gumball_ui(ui, &response, &view, viewport, rect);
             }
-            if published_scene_current || self.grip_drag.is_some() {
+            if cage_paint.is_none() && (published_scene_current || self.grip_drag.is_some()) {
                 self.top11_grip_drag_ui(ui, &response, &view, viewport);
             }
         }
-        self.builder_handles_ui(ui, &response, &view, viewport, rect);
-        if published_scene_current {
+        if self.builder_ui.rail_toolbar.is_none() || !self.controller.ring_rail_is_open() {
+            self.builder_handles_ui(ui, &response, &view, viewport, rect);
+        }
+        if published_scene_current && cage_paint.is_none() {
             self.selection_band(ui, &response, &view, viewport, rect);
         } else if self.band_view == Some(id) {
             self.band_start = None;
@@ -4687,9 +6030,6 @@ impl MatrixApp {
             self.hover_object = None;
             self.hover_picked_at = None;
             self.hover_retry_at = None;
-        }
-        if !temporary_boolean && self.controller.solid_boolean_two_hidden_sources().is_none() {
-            self.paint_osnap(&painter, id, &view, viewport);
         }
         if let (Some((body, _mode)), Some(placement)) = (self.controller.solid_boolean_two_preview(), self.controller.solid_boolean_two_preview_placement()) {
             for &[a, b, _] in &body.display().segments {
@@ -4753,7 +6093,20 @@ impl MatrixApp {
                 }
             }
         }
+        if self.controller.gem_surface_manual() && published_scene_current {
+            if let Some(pos) = response.hover_pos().filter(|_| !self.viewport_menu_owns_frame) {
+                let ray = view.camera.visible_ray([pos.x.into(), pos.y.into()], viewport).ok();
+                let snap = self.gem_surface_snap_point(&view, viewport, pos);
+                self.controller.gem_surface_hover(ray, snap);
+            } else if self.controller.workspace.active == id {
+                self.controller.gem_surface_hover(None, None);
+            }
+        }
         self.gem_preview_ui(ui, &view, viewport, rect);
+        self.gem_placement_preview_ui(ui, &view, viewport, rect);
+        if published_scene_current {
+            self.gem_curve_handles_ui(ui, id, &view, viewport, rect);
+        }
         self.gem_cluster_preview_ui(ui, &view, viewport, rect);
         self.gem_pave_preview_ui(ui, &view, viewport, rect);
         self.gem_cutters_preview_ui(ui, &view, viewport, rect);
@@ -4800,16 +6153,19 @@ impl MatrixApp {
                 );
             }
         }
-        if !self.viewport_menu_owns_frame && response.hovered() && let Some(pos) = response.hover_pos() {
+        let pointer_pos = response.hover_pos().filter(|_| !self.viewport_menu_owns_frame);
+        if let Some(pos) = pointer_pos {
             let previous_hover = (self.hover, self.hover_view);
             let active = self.controller.workspace.active;
-            if self.controller.top11_transform_is_pending() {
+            if self.picking_points() || self.controller.top11_transform_is_pending() {
                 self.controller.workspace.active = id;
             }
+            self.sync_smarttrack_basis();
             if self.controller.solid_cube_needs_corner() {
                 self.hover = None;
                 self.snap = None;
             }
+            let point_base = self.snap_point_base();
             let world = view
                 .camera
                 .ray([pos.x as f64, pos.y as f64], viewport)
@@ -4823,12 +6179,22 @@ impl MatrixApp {
                             self.controller
                                 .slab_offset_input_plane()
                                 .or_else(|| self.controller.solid_cone_input_plane())
-                                .unwrap_or_else(|| self.controller.input_plane()),
+                                .unwrap_or_else(|| self.controller.pointer_input_plane_with_base(point_base)),
                         )
                     }
                 });
-            let world=world.ok().flatten().map(|point|self.controller.constrain_point(point).unwrap_or(point));
+            let world = world.ok().flatten().map(|point| {
+                if self.picking_points() && self.grip_drag.is_none() {
+                    self.controller.constrain_point_with_base(point, ui.input(|input| input.modifiers.shift), point_base).unwrap_or(point)
+                } else { point }
+            });
             if world.is_some() || self.picking_points() {
+                let active_surface = self.surface_constraint.is_some() && self.has_nested_point_prompt();
+                let deferred = cfg!(feature = "occt-brep") && self.picking_points()
+                    && self.has_surface_pick_prompt() && self.transcript.draft().is_empty()
+                    && !active_surface;
+                #[cfg(feature = "occt-brep")]
+                if !active_surface || !self.controller.project() { self.projected_surface_query = None; }
                 let mut snap = None;
                 let mut unsupported_surface = false;
                 #[allow(unused_mut)]
@@ -4836,21 +6202,59 @@ impl MatrixApp {
                 if self.picking_points()
                     && let Some(scene) = self.controller.scene()
                 {
-                    let from = self.controller.relative_base().map(|point| point.xyz());
-                    let settings = self.snap_state.settings;
-                    let candidates = om9_scene::osnap::candidates(
+                    let from = point_base.map(|point| point.xyz());
+                    let mut settings = self.snap_state.settings;
+                    if active_surface {
+                        settings.one_shot = Some(om9_scene::osnap::SnapKind::Surface);
+                    }
+                    let query = if deferred { om9_scene::osnap::candidates_in_plane_deferred }
+                        else { om9_scene::osnap::candidates_in_plane };
+                    let candidates = query(
                         scene,
                         &view.camera,
                         viewport,
                         [pos.x as f64, pos.y as f64],
                         settings,
                         from,
+                        view.cplane,
                     ).and_then(|mut candidates| {
+                        #[cfg(feature = "occt-brep")]
+                        if deferred {
+                            match self.edge_snap_preview(&view.camera, viewport, [pos.x as f64, pos.y as f64],
+                                settings, from, view.cplane, view.mode, ui.ctx())? {
+                                Some(edges) => {
+                                    self.edge_snap_pending_view = None;
+                                    candidates.try_reserve(edges.len()).map_err(|_| Error::Budget("edge snap candidates"))?;
+                                    candidates.extend(edges);
+                                }
+                                None => {
+                                    self.edge_snap_pending_view = Some(id);
+                                    line_surface_pending = true;
+                                    return Ok(None);
+                                }
+                            }
+                            match self.intersection_snap_preview(&view.camera, viewport, [pos.x as f64, pos.y as f64],
+                                settings, from, view.cplane, view.mode, ui.ctx())? {
+                                Some(intersections) => {
+                                    self.edge_snap_pending_view = None;
+                                    candidates.try_reserve(intersections.len()).map_err(|_| Error::Budget("intersection snap candidates"))?;
+                                    candidates.extend(intersections);
+                                }
+                                None => {
+                                    self.edge_snap_pending_view = Some(id);
+                                    line_surface_pending = true;
+                                    return Ok(None);
+                                }
+                            }
+                        }
+                        if let Some(target) = self.surface_constraint.as_ref().filter(|_| active_surface).and_then(|constraint| constraint.target.as_ref()) {
+                            candidates.retain(|candidate| Self::surface_target_matches(target, candidate));
+                        }
                         if let Some(one_shot) = settings.one_shot {
                             candidates.retain(|candidate| candidate.kind == one_shot);
                         }
                         #[cfg(feature = "occt-brep")]
-                        if self.controller.is_running() && self.controller.active_command_input_snapshot().owner == Some("line")
+                        if self.has_surface_pick_prompt()
                             && self.transcript.draft().is_empty() {
                             return self.line_surface_preview(candidates, &view.camera, viewport,
                                 [pos.x as f64, pos.y as f64], view.mode, id, ui.ctx()).map(|result| {
@@ -4866,15 +6270,23 @@ impl MatrixApp {
                       Ok(best) => {
                         if let Some(candidate) = best {
                             snap = Some(candidate);
-                        } else if !line_surface_pending && self.snap_state.settings.one_shot == Some(om9_scene::osnap::SnapKind::Surface) {
+                        } else if !line_surface_pending && (active_surface || self.snap_state.settings.one_shot == Some(om9_scene::osnap::SnapKind::Surface)) {
                             unsupported_surface = true;
-                            self.status.info("Surface snap unavailable: no surface candidate under the pointer");
+                            let message = "Surface snap unavailable: no surface candidate under the pointer";
+                            if response.clicked() && published_scene_current && !ambiguous_popup_owns_pointer {
+                                self.report_snap_notice(message);
+                            } else {
+                                self.status.info(message);
+                            }
                         }
                       }
                       Err(error) => {
                           #[cfg(feature = "occt-brep")]
-                          if self.controller.active_command_input_snapshot().owner == Some("line") {
-                              self.cancel_line_surface(true);
+                          {
+                              self.edge_snap_pending_view = None;
+                              if self.controller.is_running() || self.controller.session_wants_point() {
+                                  self.cancel_line_surface(true);
+                              }
                           }
                           unsupported_surface = true;
                           let label = if settings.one_shot == Some(om9_scene::osnap::SnapKind::Surface) {
@@ -4887,34 +6299,187 @@ impl MatrixApp {
                     }
                 }
                 if line_surface_pending { unsupported_surface = true; }
-                if self.smarttrack_enabled
-                    && !unsupported_surface
-                    && snap.is_none()
-                    && !self.smarttrack.anchors().is_empty()
-                    && let Some(world)=world
+                let track = self.smarttrack_enabled && !active_surface && !unsupported_surface
+                    && !self.smarttrack.anchors().is_empty();
+                let cursor = [pos.x as f64, pos.y as f64];
+                let radius = self.snap_state.settings.radius_px;
+                use om9_scene::osnap::SnapKind;
+                if track && self.snap_state.settings.is_effective(SnapKind::Perpendicular)
+                    && let Some(base) = point_base
+                    && snap.as_ref().is_none_or(|hit| hit.kind == SnapKind::SmartTrack)
                 {
-                    let tolerance = world_per_pixel(&view.camera, viewport)
-                        * self.snap_state.settings.radius_px;
-                    snap = self.smarttrack.infer(world, tolerance);
+                    match self.smarttrack.infer_perpendicular_in_view(base.xyz(), &view.camera, viewport, cursor, radius) {
+                        Ok(Some(hit)) => snap = Some(hit),
+                        Ok(None) => (),
+                        Err(error) => {
+                            self.status.info(&format!("SmartTrack perpendicular unavailable: {error}"));
+                        }
+                    }
+                }
+                if track
+                    && self.snap_state.settings.one_shot.is_none()
+                    && snap.is_none()
+                    && let Ok(tolerance) = self.controller.document().effective_tolerance()
+                {
+                    // The worker already checks curve hits against shaded occluders.
+                    let curve_hit = if !deferred && let Some(scene) = self.controller.scene() {
+                        self.smarttrack.infer_on_curves(scene, &view.camera, viewport, cursor,
+                            radius, tolerance.absolute_mm)
+                    } else {
+                        Ok(None)
+                    };
+                    let result = match curve_hit {
+                        Ok(None) => self.smarttrack.infer_in_view(&view.camera, viewport, cursor,
+                            radius, tolerance.absolute_mm),
+                        result => result,
+                    };
+                    match result {
+                        Ok(candidate) => snap = candidate,
+                        Err(error) => {
+                            self.status.info(&format!("SmartTrack query unavailable: {error}"));
+                        }
+                    }
                 }
                 if unsupported_surface {
+                    #[cfg(feature = "occt-brep")]
+                    { self.projected_surface_query = None; }
                     self.hover = None;
                     self.snap = None;
                 } else if let Some(candidate) = snap {
-                    self.hover = Some(candidate.world);
-                    self.snap = Some(candidate);
+                    let selecting_target = active_surface && self.surface_constraint.as_ref()
+                        .is_some_and(|constraint| constraint.target.is_none());
+                    let resolved = if self.controller.project() && !selecting_target {
+                        self.controller.project_snap_with_base(candidate.world, point_base)
+                    } else { Ok(candidate.world) };
+                    let constrained_target = active_surface && self.surface_constraint.as_ref()
+                        .is_some_and(|constraint| constraint.target.is_some());
+                    match resolved.and_then(|point| {
+                        if constrained_target {
+                            let tolerance = self.controller.document().effective_tolerance()?.absolute_mm;
+                            let separation = (0..3).map(|axis| (point[axis] - candidate.world[axis]).powi(2)).sum::<f64>().sqrt();
+                            if !separation.is_finite() { return Err(Error::Invalid("projected surface point")); }
+                            if separation > tolerance {
+                                #[cfg(feature = "occt-brep")]
+                                match self.projected_surface_verified(&candidate, point, ui.ctx())? {
+                                    Some(true) => {},
+                                    Some(false) => return Err(Error::Unsupported(PROJECTED_SURFACE_MISS)),
+                                    None => { line_surface_pending = true; self.line_surface_view = Some(id); return Err(Error::Busy); }
+                                }
+                                #[cfg(not(feature = "occt-brep"))]
+                                return Err(Error::Unsupported("Project moves the point off the selected surface"));
+                            } else {
+                                #[cfg(feature = "occt-brep")]
+                                { self.projected_surface_query = None; }
+                            }
+                        }
+                        Ok(point)
+                    }) {
+                        Ok(point) => { self.hover = Some(point); self.snap = Some(candidate); }
+                        Err(error) => { self.hover = None; self.snap = None;
+                            if !line_surface_pending { self.status.info(&format!("Snap unavailable: {error}")); } }
+                    }
+                } else if self.snap_state.settings.one_shot.is_some() || active_surface {
+                    #[cfg(feature = "occt-brep")]
+                    { self.projected_surface_query = None; }
+                    self.hover = None;
+                    self.snap = None;
                 } else {
                     self.hover = world;
                     self.snap = None;
                 }
                 self.hover_view = Some(id);
+                self.snap_view = self.snap.as_ref().map(|_| (id, view.camera.clone(), viewport));
+                self.update_smarttrack_hover(ui, id);
+                let extrude_axis = self.controller.extrude_distance_axis();
+                let height_axis = self.elevator.as_ref().map(|e| (e.base, e.normal)).or(extrude_axis);
+                if let Some((base, normal)) = height_axis {
+                    let height = if let Some(candidate) = &self.snap {
+                        Some((0..3).map(|index| (candidate.world[index] - base[index]) * normal[index]).sum::<f64>())
+                    } else if self.snap_state.settings.one_shot.is_none() {
+                        view.camera.visible_ray([pos.x as f64, pos.y as f64], viewport).ok().and_then(|ray| {
+                            let offset: Point3 = std::array::from_fn(|index| base[index] - ray.origin[index]);
+                            let dot = |a: Point3, b: Point3| (0..3).map(|index| a[index] * b[index]).sum::<f64>();
+                            let nn = dot(normal, normal);
+                            let dd = dot(ray.direction, ray.direction);
+                            let nd = dot(normal, ray.direction);
+                            let determinant = nn * dd - nd * nd;
+                            if determinant <= 1e-12 * nn * dd { return None; }
+                            let height = (nd * dot(ray.direction, offset) - dd * dot(normal, offset)) / determinant;
+                            let ray_distance = (dot(ray.direction, offset) + nd * height) / dd;
+                            (height.is_finite() && ray_distance >= 0.).then_some(height)
+                        })
+                    } else { None };
+                    self.hover = height.map(|height| std::array::from_fn(|index| base[index] + height * normal[index]));
+                    if self.hover.is_none() && self.snap_state.settings.one_shot.is_none() {
+                        if extrude_axis.is_some() && self.elevator.is_none() {
+                            self.controller.clear_session_hover();
+                            self.status.info("View along extrusion axis: type a distance or pick in another viewport");
+                        } else {
+                            self.status.info("Elevator height is not visible in this view; choose another view or type a height");
+                        }
+                    }
+                }
+                if let (Some(lock), Some(point)) = (&self.direction_lock, self.hover) {
+                    let distance = (0..3).map(|index| (point[index] - lock.origin[index]) * lock.direction[index]).sum::<f64>();
+                    self.hover = Some(std::array::from_fn(|index| lock.origin[index] + distance * lock.direction[index]));
+                }
+                if self.picking_points() && self.grip_drag.is_none() && !active_surface && self.elevator.is_none()
+                    && !self.viewport_menu_owns_frame
+                    && (!ui.ctx().egui_wants_keyboard_input() || self.viewport_keyboard_free_previous)
+                    && !egui::Popup::is_any_open(ui.ctx())
+                    && !ui.input(|input| input.pointer.any_pressed())
+                    && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Tab))
+                {
+                    if self.viewport_keyboard_free_previous
+                        && let Some(focus) = ui.ctx().memory(|memory| memory.focused())
+                    {
+                        ui.ctx().memory_mut(|memory| memory.surrender_focus(focus));
+                    }
+                    self.toggle_direction_lock(point_base);
+                }
+                #[cfg(feature = "occt-brep")]
+                if self.edge_snap_click.as_ref().is_some_and(|pending| pending.click.view == id) {
+                    let stale = self.edge_snap_click.as_ref().is_some_and(|pending|
+                        pending.camera != view.camera || pending.viewport != viewport
+                            || pending.cursor != [pos.x as f64, pos.y as f64]
+                            || pending.between_first != self.between.as_ref().map(|state| state.first)
+                            || pending.direction != self.direction_lock.as_ref().map(|state| (state.origin, state.direction))
+                            || pending.elevator != self.elevator.as_ref().map(|state| (state.base, state.normal)));
+                    if stale {
+                        self.edge_snap_click = None;
+                        self.status.info("Edge pick canceled because the input changed");
+                    } else if !line_surface_pending && self.edge_snap_pending_view != Some(id) {
+                        let pending = self.edge_snap_click.take().expect("edge click checked above");
+                        let result = self.finish_deferred_point_click(pending.click,
+                            ui.input(|input| input.modifiers.shift), false);
+                        self.feedback_deferred_point(ui.ctx(), result);
+                    }
+                }
                 #[cfg(feature = "occt-brep")]
                 if !line_surface_pending && self.line_surface_view == Some(id) && self.line_surface_click.is_some() {
-                    let result = self.finish_line_surface_click();
-                    self.feedback(result);
+                    let selecting_target = self.surface_constraint.as_ref()
+                        .is_some_and(|constraint| constraint.target.is_none());
+                    let result = self.finish_line_surface_click(ui.input(|input| input.modifiers.shift));
+                    if selecting_target && result.is_ok() {
+                        self.feedback(result);
+                    } else {
+                        self.feedback_deferred_point(ui.ctx(), result);
+                    }
                 }
-                if let Some(point) = self.hover {
+                if let Some(point) = self.preview_hover_point() {
                     self.controller.session_hover(point);
+                }
+                if response.clicked() && published_scene_current && !ambiguous_popup_owns_pointer
+                    && self.hover.is_none() && !unsupported_surface && !active_surface
+                    && self.has_nested_point_prompt()
+                {
+                    if let Some(kind) = self.snap_state.settings.one_shot {
+                        self.report_one_shot_miss(kind);
+                    } else if world.is_none() && self.elevator.is_none() {
+                        self.report_snap_notice(
+                            "No point on the command plane in this view. Choose another view or type coordinates.",
+                        );
+                    }
                 }
             } else if self.controller.top11_transform_is_pending() {
                 self.hover = None;
@@ -4927,7 +6492,10 @@ impl MatrixApp {
                 ui.ctx().request_repaint();
             }
         }
-        if let Some(point) = self.hover {
+        if !temporary_boolean && self.controller.solid_boolean_two_hidden_sources().is_none() {
+            self.paint_osnap(&painter, id, &view, viewport, pointer_pos.is_some());
+        }
+        if let Some(point) = self.preview_hover_point() {
             if let Ok(Some((record, layout))) = self.controller.annotation_preview(point) {
                 for [a, b] in layout.lines {
                     paint_line(
@@ -5151,6 +6719,7 @@ impl MatrixApp {
             }
         }
         self.paint_builder_preview(&painter, &view.camera, viewport);
+        let wire_click=self.from_lines_view(ui,&painter,&view.camera,viewport,id,&response);
         let title_width = ui.fonts_mut(|fonts| {
             fonts
                 .layout_no_wrap(
@@ -5198,9 +6767,13 @@ impl MatrixApp {
         ));
         if title_response.clicked() || arrow_response.clicked() {
             self.controller.workspace.active = id;
-            self.focus_cmd = true;
         }
-        if title_response.double_clicked() {
+        let maximize = if self.options.preferences.single_click_maximize {
+            title_response.clicked() && !title_response.double_clicked()
+        } else {
+            title_response.double_clicked()
+        };
+        if maximize {
             let r = self.controller.workspace.toggle_maximize(id);
             self.feedback(r);
         }
@@ -5210,15 +6783,28 @@ impl MatrixApp {
             paint_world_datum(&painter, &view.camera, viewport, rect);
         }
         paint_view_marker(&painter, rect, id);
+        if wire_click { return; }
+        if self.controller.curve_direction.is_some() {
+            if published_scene_current && self.curve_direction_view(ui, &painter, &view.camera, viewport, &response) {
+                return;
+            }
+            if !published_scene_current && (response.clicked() || response.secondary_clicked()) {
+                return;
+            }
+        }
         if !self.viewport_menu_owns_frame && !ambiguous_popup_owns_pointer
             && response.hovered()
             && let Some(pos) = response.hover_pos()
         {
+            if cage_paint.is_some() && response.clicked() { return; }
             if response.secondary_clicked() && self.controller.addon_session().is_some() {
                 let result = self.controller.submit_effect("").map(|_| ());
                 self.feedback(result);
                 return;
             }
+            // A later click supersedes any point waiting on source refinement.
+            #[cfg(feature = "occt-brep")]
+            if response.clicked() && self.line_surface_click.is_some() { self.cancel_line_surface(true); }
             // Right-click with nothing running repeats the last add-on command (Rhino).
             if response.secondary_clicked()
                 && !self.controller.is_running()
@@ -5233,8 +6819,55 @@ impl MatrixApp {
             }
             if response.clicked() && !published_scene_current {
                 self.status.info("Viewport is updating; try selecting again");
+            } else if response.clicked() && cfg!(feature = "occt-brep") && {
+                #[cfg(feature = "occt-brep")]
+                { self.edge_snap_pending_view == Some(id) && self.surface_constraint.is_none() && self.has_surface_pick_prompt() }
+                #[cfg(not(feature = "occt-brep"))]
+                { false }
+            } {
+                #[cfg(feature = "occt-brep")]
+                {
+                    self.controller.workspace.active = id;
+                    let captured = self.capture_deferred_point_click(id, view.mode,
+                        ui.input(|input| input.modifiers.shift), ctrl_or_command(ui).1);
+                    match captured {
+                        Ok(click) => {
+                            self.edge_snap_click = Some(DeferredEdgeClick { click, camera: view.camera.clone(), viewport,
+                                cursor: [pos.x as f64, pos.y as f64],
+                                between_first: self.between.as_ref().map(|state| state.first),
+                                direction: self.direction_lock.as_ref().map(|state| (state.origin, state.direction)),
+                                elevator: self.elevator.as_ref().map(|state| (state.base, state.normal)) });
+                            self.status.info("Waiting for edge snaps");
+                        }
+                        Err(error) => self.feedback(Err(error)),
+                    }
+                }
             } else if response.clicked() {
                 self.controller.workspace.active = id;
+                if published_scene_current && !self.controller.is_running() && self.controller.addon_session().is_none()
+                    && !ui.input(|i| i.modifiers.any())
+                    && let Some(mode)=self.controller.cage_manipulator_mode()
+                    && let Some(frame)=self.controller.gumball_pivot() {
+                    use om9_core::gumball::Handle;
+                    let size=(world_per_pixel(&view.camera,viewport)*90.).max(1e-6);
+                    let widget=om9_scene::gumball_view::GumballView::tspline(frame,mode,size);
+                    if let Ok(Some((_,handle)))=widget.nearest_in_view(&view.camera,viewport,[f64::from(pos.x),f64::from(pos.y)],8.) {
+                        if response.double_clicked() && let Handle::MoveAxis(axis)|Handle::Rotate(axis)|Handle::Scale(axis)=handle {
+                            let result=self.controller.start_cage_handle_entry(axis);
+                            if result.is_ok() {self.append_running_prompt(); self.focus_cmd=true;}
+                            self.feedback(result);
+                        }
+                        return;
+                    }
+                }
+                if let Some(result) = self.gem_viewport_click(ui, &view, viewport, pos) {
+                    if result.is_ok() {
+                        self.append_running_prompt();
+                        self.release_after_viewport_point(ui.ctx());
+                    }
+                    self.feedback(result);
+                    return;
+                }
                 if !ctrl_or_command(ui).1 && self.select_control_grip_at(
                     &view,
                     viewport,
@@ -5244,13 +6877,52 @@ impl MatrixApp {
                     self.focus_cmd = false;
                     return;
                 }
-                if !self.controller.is_running() && self.controller.session_wants_point() {
-                    if let Some(point) = self.hover {
-                        let result = self.controller.session_point(point);
-                        if result.is_ok() { self.snap_state.accept(); }
+                if self.surface_constraint.as_ref().is_some_and(|constraint| constraint.target.is_none()) {
+                    if self.snap.is_some() {
+                        let result = self.bind_surface_constraint();
                         self.feedback(result);
+                    } else {
+                        #[cfg(feature = "occt-brep")]
+                        if self.line_surface_view == Some(id) && (self.line_surface_scheduler.is_busy()
+                            || self.projected_surface_query.as_ref().is_some_and(|query| query.job.is_some())) {
+                            let result = self.defer_line_surface_click(id, view.mode, ui.input(|input| input.modifiers.shift), ctrl_or_command(ui).1);
+                            if result.is_ok() { self.status.info("Waiting for surface target"); }
+                            self.feedback(result);
+                        }
                     }
-                } else if self.controller.is_running() {
+                } else if self.between.is_some() {
+                    if let Some(point) = self.hover {
+                        let result = self.elevator_click(point, ctrl_or_command(ui).1)
+                            .unwrap_or_else(|| self.validate_snap_anchor(&self.snap).and_then(|_| self.accept_between_point(point)));
+                        let accepted = result.is_ok();
+                        self.feedback(result);
+                        if accepted { self.release_after_viewport_point(ui.ctx()); }
+                    } else {
+                        #[cfg(feature = "occt-brep")]
+                        if self.line_surface_view == Some(id) && (self.line_surface_scheduler.is_busy()
+                            || self.projected_surface_query.as_ref().is_some_and(|query| query.job.is_some())) {
+                            let result = self.defer_line_surface_click(id, view.mode, ui.input(|input| input.modifiers.shift), ctrl_or_command(ui).1);
+                            if result.is_ok() { self.status.info("Waiting for surface snap"); }
+                            self.feedback(result);
+                        }
+                    }
+                } else if !self.controller.is_running() && self.controller.session_wants_point() {
+                    if let Some(point) = self.hover {
+                        let result = self.elevator_click(point, ctrl_or_command(ui).1)
+                            .unwrap_or_else(|| self.accept_snapped_command_point(point, self.snap.clone()));
+                        let accepted = result.is_ok();
+                        self.feedback(result);
+                        if accepted { self.release_after_viewport_point(ui.ctx()); }
+                    } else {
+                        #[cfg(feature = "occt-brep")]
+                        if self.line_surface_view == Some(id) && (self.line_surface_scheduler.is_busy()
+                            || self.projected_surface_query.as_ref().is_some_and(|query| query.job.is_some())) {
+                            let result = self.defer_line_surface_click(id, view.mode, ui.input(|input| input.modifiers.shift), ctrl_or_command(ui).1);
+                            if result.is_ok() { self.status.info("Waiting for surface snap"); }
+                            self.feedback(result);
+                        }
+                    }
+                } else if self.controller.is_running() && !self.controller.isolating_objects() && !self.controller.boolean_builder_worker_preview() {
                     if self.controller.dupedge_needs_pick() {
                         let hits = self.controller.scene().ok_or(Error::Missing("DupEdge scene"))
                             .and_then(|scene| scene.pick_edge_candidates([pos.x as f64, pos.y as f64], &view.camera,
@@ -5462,7 +7134,6 @@ impl MatrixApp {
                             self.append_running_prompt();
                         }
                         self.feedback(result);
-                        self.focus_cmd = false;
                     } else if self.controller.solid_sphere_brep_edge_stage() == 3 {
                         let candidates = self
                             .controller
@@ -5795,7 +7466,6 @@ impl MatrixApp {
                             self.append_running_prompt();
                         }
                         self.feedback(result);
-                        self.focus_cmd = false;
                     } else if self.controller.solid_boolean_needs_object() {
                         let candidates = self
                             .controller
@@ -6006,32 +7676,27 @@ impl MatrixApp {
                     } else if let Some(point) = self.hover {
                         let anchor = self.snap.clone();
                         let point = self.viewport_command_point(point);
+                        if let Some(result) = self.elevator_click(point, ctrl_or_command(ui).1) {
+                            let accepted = result.is_ok();
+                            self.feedback(result);
+                            if accepted { self.release_after_viewport_point(ui.ctx()); }
+                            return;
+                        }
                         // Matrix Rectangle: Shift while picking a corner makes it square.
                         if self.controller.rect_running() {
                             let shift = ui.input(|input| input.modifiers.shift);
                             let _ = self.controller.set_rect_square(shift);
                         }
-                        let result = self.accept_viewport_command_point(point, &anchor);
-                        if result.is_ok() {
-                            self.snap_state.accept();
-                            if let Some(candidate) = anchor {
-                                let plane = self.controller.input_plane();
-                                let _ = self.smarttrack.push(&candidate, plane);
-                            }
-                            self.append_running_prompt();
-                        }
+                        let result = self.accept_snapped_command_point(point, anchor);
                         self.feedback(result);
                         // After a viewport pick the keyboard belongs to the viewport, so the
                         // End/Mid one-shot shortcuts can be typed without entering command text.
-                        self.focus_cmd = false;
-                        if let Some(focus) = ui.ctx().memory(|memory| memory.focused()) {
-                            ui.ctx().memory_mut(|memory| memory.surrender_focus(focus));
-                        }
+                        self.release_command_editor_focus(ui.ctx());
                     } else {
                         #[cfg(feature = "occt-brep")]
-                        if self.line_surface_view == Some(id) && self.line_surface_scheduler.is_busy()
-                            && self.controller.active_command_input_snapshot().owner == Some("line") {
-                            let result = self.defer_line_surface_click(id, view.mode);
+                        if self.line_surface_view == Some(id) && (self.line_surface_scheduler.is_busy()
+                            || self.projected_surface_query.as_ref().is_some_and(|query| query.job.is_some())) {
+                            let result = self.defer_line_surface_click(id, view.mode, ui.input(|input| input.modifiers.shift), ctrl_or_command(ui).1);
                             if result.is_ok() { self.status.info("Waiting for surface snap"); }
                             self.feedback(result);
                         }
@@ -6128,7 +7793,9 @@ impl MatrixApp {
                         self.ambiguous_extract_context = None;
                         self.ambiguous_sphere_context = None;
                         self.ambiguous_slab_context = None;
-                        self.focus_cmd = true;
+                        if !self.controller.is_running() && self.controller.addon_session().is_none() {
+                            self.release_command_editor_focus(ui.ctx());
+                        }
                         return;
                     }
                     self.ambiguous.clear();
@@ -6137,10 +7804,26 @@ impl MatrixApp {
                     // Reuse it instead of intersecting the same mesh a second time.
                     let picked = candidates.as_ref().and_then(|list| list.first().copied());
                     let (shift, ctrl) = ctrl_or_command(ui);
-                    if shift && ctrl {
+                    let collecting_edges = self.controller.collecting_cage_edges();
+                    let cage_owner = picked.and_then(|id| self.controller.document().entities.get(&id)).is_some_and(om9_core::model::is_tspline_box_cage);
+                    let from_lines_owner = picked.and_then(|id| self.controller.document().entities.get(&id))
+                        .is_some_and(|e|e.extension(om9_core::model::TSPLINE_FROM_LINES_SLOT).is_some());
+                    if collecting_edges && !cage_owner { return; }
+                    let cage_pick = if collecting_edges { Some(om9_scene::scene::PickKind::Edge) }
+                        else { self.controller.cage_pick_kind().filter(|kind| self.controller.addon_session().is_none()
+                            && (cage_owner || from_lines_owner && *kind==om9_scene::scene::PickKind::Face)) };
+                    let boundary_face = self.controller.extrude_picking_boundary() && picked
+                        .and_then(|id| self.controller.document().entities.get(&id))
+                        .is_some_and(|e| matches!(&e.geometry, om9_core::geometry::Geometry::NativeBrep(_)) || matches!(&e.geometry, om9_core::geometry::Geometry::Brep(b) if b.topology().faces.len() > 1));
+                    let kind = if boundary_face { om9_scene::scene::PickKind::Face } else { cage_pick.unwrap_or(self.sub_object_kind) };
+                    let cage_double_click = response.double_clicked()
+                        && self.controller.addon_session().is_none()
+                        && kind == om9_scene::scene::PickKind::Edge
+                        && picked.and_then(|id| self.controller.document().entities.get(&id))
+                            .is_some_and(om9_core::model::is_tspline_box_cage);
+                    if boundary_face || (shift && ctrl) || cage_double_click || cage_pick.is_some() {
                         // Sub-object selection: pick the face, edge or vertex under the pointer and keep its
                         // persistent key next to the object it belongs to.
-                        let kind = self.sub_object_kind;
                         let hit = self.controller.scene().and_then(|scene| {
                             scene
                                 .pick_kind(
@@ -6155,11 +7838,12 @@ impl MatrixApp {
                                 .flatten()
                         });
                         if let Some(hit) = hit {
+                            if (boundary_face || cage_pick.is_some() || cage_double_click && !(shift && ctrl)) && (Some(hit.root) != picked || !hit.path.is_empty()) { return; }
                             let root = hit.root;
                             let subset = hit.subset.clone();
                             // Inside an add-on command the picks add up (edges of several
                             // objects, as Rhino collects them); otherwise the object alone.
-                            let picked = if self.controller.addon_session().is_some() {
+                            let picked = if self.controller.addon_session().is_some() || cage_pick.is_some() && shift {
                                 self.controller.select_root(Some(root), true)
                             } else {
                                 self.controller.select_objects(&[root])
@@ -6179,6 +7863,34 @@ impl MatrixApp {
                                 return;
                             }
                             let reference = crate::session::SelectedSubobject::from_hit(&hit);
+                            if cage_pick.is_some() && !cage_double_click && !(shift && ctrl) {
+                                if !collecting_edges && !shift && !ctrl { self.controller.clear_subselection(); }
+                                let result = if ctrl && self.controller.subselection().contains(&reference) {
+                                    self.controller.toggle_subobject_ref(reference.clone())
+                                } else if ctrl {
+                                    Ok(())
+                                } else {
+                                    self.controller.select_subobject_ref(reference.clone())
+                                };
+                                self.sub_object=self.controller.subselection().contains(&reference).then_some(reference);
+                                self.feedback(result);
+                                return;
+                            }
+                            if cage_double_click && self.controller.document().entities.get(&reference.root)
+                                .is_some_and(om9_core::model::is_tspline_box_cage)
+                                && reference.path.is_empty()
+                                && matches!(reference.subset, om9_scene::scene::Subelement::MeshEdge { .. })
+                            {
+                                if !self.controller.subselection().contains(&reference) && !shift {
+                                    self.controller.clear_subselection();
+                                }
+                                let result = self.controller.select_subobject_ref(reference.clone()).and_then(|_| {
+                                    self.controller.select_cage_components(om9_addon_geom::subd::selection::Operation::Loop)
+                                });
+                                self.sub_object = Some(reference);
+                                self.feedback(result);
+                                return;
+                            }
                             #[cfg(feature="occt-brep")]
                             let native_face_pick = matches!(reference.subset,om9_scene::scene::Subelement::MeshFace(_) | om9_scene::scene::Subelement::BrepFace(_))
                                 && reference.path.is_empty() && self.controller.document().entities.get(&reference.root)
@@ -6247,7 +7959,9 @@ impl MatrixApp {
                         _ => self.controller.select_root(picked, shift || collecting),
                     };
                     self.feedback(result);
-                    self.focus_cmd = true;
+                    if !collecting && !self.controller.is_running() && self.controller.addon_session().is_none() {
+                        self.release_command_editor_focus(ui.ctx());
+                    }
                 }
             }
         }
@@ -6548,6 +8262,14 @@ impl MatrixApp {
         };
         let painter = ui.painter().with_clip_rect(rect);
         let green = Color32::from_rgb(90, 220, 130);
+        if !self.controller.cage_preview_edges().is_empty() {
+            for &[a,b] in self.controller.cage_preview_edges() {
+                if let (Ok(Some(a)),Ok(Some(b)))=(view.camera.project(a,viewport),view.camera.project(b,viewport)) {
+                    painter.line_segment([egui::pos2(a.screen[0] as f32,a.screen[1] as f32),egui::pos2(b.screen[0] as f32,b.screen[1] as f32)],Stroke::new(1.5,green));
+                }
+            }
+            return;
+        }
         for reference in self.controller.subselection().iter().chain(self.controller.dupedge_temporary_picks()) {
             let subset = &reference.subset;
             let Some(object) = scene
@@ -6816,7 +8538,8 @@ impl MatrixApp {
         }
         let modifiers = ui.input(|i| i.modifiers);
         // The stored mode breaks ties between overlapping handles. Alt toggles copy during a gesture.
-        let primary = self.gumball_mode;
+        let cage_mode = self.controller.cage_manipulator_mode();
+        let primary = cage_mode.unwrap_or(self.gumball_mode);
         let Some(frame) = self.controller.gumball_pivot() else {
             if self.gumball_session.is_some() {
                 self.cancel_gumball();
@@ -6825,21 +8548,32 @@ impl MatrixApp {
         };
         // Roughly ninety pixels of handle, independent of zoom and of the projection.
         let size = (world_per_pixel(&view.camera, viewport) * 90.0).max(1e-6);
-        // Matrix9 shows move, rotate and scale on one gumball: draw all three groups, and let the pointer
-        // pick the nearest handle at the press position.
-        let mut views = vec![
-            GumballView::with_size(frame, Mode::Move, size),
-            GumballView::with_size(frame, Mode::Rotate, size),
-            GumballView::with_size(frame, Mode::Scale, size),
-        ];
-        match primary {
-            Mode::Rotate => views.swap(0, 1),
-            Mode::Scale => views.swap(0, 2),
-            Mode::Move => {}
-        }
+        let views = if let Some(mode) = cage_mode {
+            vec![GumballView::tspline(frame, mode, size)]
+        } else {
+            // The ordinary Matrix gumball combines all handles. Its preferred
+            // mode wins ties when two handles project to the same position.
+            let mut modes = [Mode::Move, Mode::Rotate, Mode::Scale];
+            match primary {
+                Mode::Rotate => modes.swap(0, 1),
+                Mode::Scale => modes.swap(0, 2),
+                Mode::Move => {}
+            }
+            modes.into_iter().map(|mode| GumballView::with_size(frame, mode, size)).collect()
+        };
         let painter = ui.painter().with_clip_rect(rect);
 
-        let colour = gumball_colour;
+        let colour = |handle| {
+            use om9_core::gumball::Axis;
+            match (cage_mode,handle) {
+                (Some(_), Handle::MoveAxis(axis) | Handle::Scale(axis) | Handle::Rotate(axis)) => match axis {
+                    Axis::X => Color32::from_rgb(220,48,48),
+                    Axis::Y => Color32::from_rgb(40,185,65),
+                    Axis::Z => Color32::from_rgb(60,100,230),
+                },
+                _ => gumball_colour(handle),
+            }
+        };
         let to_pos = |point: [f64; 2]| egui::pos2(point[0] as f32, point[1] as f32);
         // Arcs first, arrows over them, boxes last: the rotation rings sit behind the arrow cluster.
         let mut draw_order: Vec<om9_scene::gumball_view::GumballView> =
@@ -6895,21 +8629,25 @@ impl MatrixApp {
                         let (start, tip) = (points[0], *points.last().expect("tip"));
                         // Dotted leader crossing the pivot to a hollow box on the far side, as drawn in the
                         // Matrix 8 manual.
-                        let dashes = dashed_line(start, tip, 4.0, 4.0);
-                        for [a, b] in dashes {
-                            painter.line_segment([a, b], Stroke::new(1.0, tint));
+                        let box_rect = Rect::from_center_size(tip, egui::vec2(8., 8.));
+                        if cage_mode.is_some() {
+                            painter.line_segment([start, tip], Stroke::new(1., tint));
+                            painter.rect_filled(box_rect, 0., tint);
+                        } else {
+                            for [a, b] in dashed_line(start, tip, 4., 4.) {
+                                painter.line_segment([a, b], Stroke::new(1., tint));
+                            }
+                            painter.rect_stroke(box_rect, 0., Stroke::new(1.5, tint), egui::StrokeKind::Inside);
                         }
-                        painter.rect_stroke(
-                            Rect::from_center_size(tip, egui::vec2(8.0, 8.0)),
-                            0.0,
-                            Stroke::new(1.5, tint),
-                            egui::StrokeKind::Inside,
-                        );
                     }
-                    Handle::MovePlane(plane) => {
+                    Handle::MovePlane(plane) | Handle::ScalePlane(plane) => {
                         // The "4" icon of the manual: a small grid standing for the two-axis plane, drawn in
                         // the colours of the two axes it moves along ("the two axises are indicated by their
                         // color").
+                        if cage_mode.is_some() {
+                            painter.circle_filled(points[0], 4.5, Color32::GRAY);
+                            continue;
+                        }
                         let (first, second) = plane_colours(plane);
                         let icon = Rect::from_center_size(points[0], egui::vec2(9.0, 9.0));
                         painter.rect_stroke(
@@ -6933,15 +8671,17 @@ impl MatrixApp {
                             Stroke::new(1.0, second),
                         );
                     }
-                    Handle::MoveFree => {}
+                    Handle::MoveFree | Handle::ScaleUniform => {}
                 }
             }
         }
         // The centre of the gumball, as in the manual.
-        if let Ok(Some(centre)) = active_centre(&views, &view.camera, viewport) {
+        if cage_mode != Some(Mode::Rotate)
+            && let Ok(Some(centre)) = active_centre(&views, &view.camera, viewport) {
             // "5 = Free Move Origin": a hollow square on the pivot with a dot inside.
             let origin = Rect::from_center_size(centre, egui::vec2(7.0, 7.0));
-            painter.rect_filled(origin, 0.0, Color32::from_rgb(30, 30, 30));
+            let fill = if cage_mode.is_some() { Color32::from_rgb(32, 174, 176) } else { Color32::from_rgb(30, 30, 30) };
+            painter.rect_filled(origin, 0., fill);
             painter.rect_stroke(
                 origin,
                 0.0,
@@ -6954,7 +8694,7 @@ impl MatrixApp {
         // egui can receive the press and initial motion in one frame and the
         // release in the next without emitting drag_started/drag_stopped. Use
         // only the press bound to the still-published image in this viewport.
-        let short_drag = if self.gumball_session.is_none() && !self.controller.is_running()
+        let short_drag = if self.gumball_session.is_none() && (!self.controller.is_running() || self.controller.isolating_objects() || self.controller.boolean_builder_worker_preview())
             && self.controller.workspace.active == view.id
             && !self.viewport_menu_owns_frame && !egui::Popup::is_any_open(ui.ctx())
             && !response.drag_stopped_by(egui::PointerButton::Primary)
@@ -7028,6 +8768,7 @@ impl MatrixApp {
                             epoch: self.controller.coordinator().epoch(),
                             selection: self.controller.selection_state().revision,
                             alt_held: modifiers.alt,
+                            subselection:self.controller.sub_revision(),
                         });
                     }
                     Err(error) => self.feedback(Err(error)),
@@ -7066,7 +8807,7 @@ impl MatrixApp {
             }
             let action = match self.gumball_handle {
                 Some(Handle::Rotate(_)) => "rotate",
-                Some(Handle::Scale(_)) => "scale",
+                Some(Handle::Scale(_) | Handle::ScalePlane(_) | Handle::ScaleUniform) => "scale",
                 Some(Handle::MoveAxis(_)) => "move",
                 _ => "move",
             };
@@ -7087,7 +8828,7 @@ impl MatrixApp {
             if let Some(session) = self.gumball_session.take() {
                 let name = match self.gumball_handle {
                     Some(Handle::Rotate(_)) => "Rotate",
-                    Some(Handle::Scale(_)) => "Scale",
+                    Some(Handle::Scale(_) | Handle::ScalePlane(_) | Handle::ScaleUniform) => "Scale",
                     _ => "Move",
                 };
                 let result = if session.is_copy() {
@@ -7095,12 +8836,18 @@ impl MatrixApp {
                 } else {
                     self.controller.commit_gumball(&session, name)
                 };
+                let history_pending = result.is_ok() && self.controller.join_history_worker_pending();
                 if let Some(log) = self.interaction_log.as_mut() {
                     log.record(serde_json::json!({"event":"gumball_commit", "frame_id":self.nav_frame_token,
-                        "view":view.id.title(), "success":result.is_ok(), "error":result.as_ref().err().map(ToString::to_string)}));
+                        "view":view.id.title(), "success":result.is_ok() && !history_pending, "pending":history_pending,
+                        "error":result.as_ref().err().map(ToString::to_string)}));
                 }
                 self.controller.clear_gumball_preview();
-                self.feedback(result);
+                if history_pending {
+                    self.status.info(&format!("{name}: updating History"));
+                } else {
+                    self.feedback(result);
+                }
             }
             self.gumball_handle = None;
             self.gumball_last = None;
@@ -7111,9 +8858,77 @@ impl MatrixApp {
     /// Whether the pointer is placing a point: a running command, an add-on prompt waiting for
     /// a point, or a grip being dragged. Object snaps apply only then.
     fn picking_points(&self) -> bool {
-        self.controller.is_running()
+        (self.controller.is_running() && !self.controller.isolating_objects() && !self.controller.boolean_builder_worker_preview())
             || self.controller.session_wants_point()
             || self.grip_drag.is_some()
+    }
+
+    fn sync_smarttrack_basis(&mut self) {
+        let basis = if self.smarttrack_enabled && self.picking_points() {
+            self.controller.scene().map(|scene| SmartTrackBasis {
+                publication: scene.publication_id(),
+                command_run: self.controller.command_run(),
+                addon_session: self.controller.addon_session().map(|session| session.prompt_token().0),
+                plane: self.controller.input_plane(),
+            })
+        } else {
+            None
+        };
+        if self.smarttrack_basis != basis {
+            self.smarttrack.clear();
+            self.smarttrack_hover = None;
+            self.smarttrack_basis = basis;
+        }
+    }
+
+    fn update_smarttrack_hover(&mut self, ui: &egui::Ui, view: ViewId) {
+        use om9_scene::osnap::SnapKind;
+
+        let candidate = self.snap.as_ref().filter(|candidate| {
+            candidate.source.is_some()
+                && matches!(candidate.kind, SnapKind::End | SnapKind::Mid | SnapKind::Center
+                    | SnapKind::Quadrant | SnapKind::Point | SnapKind::Intersection)
+        });
+        let Some(candidate) = candidate.filter(|_| {
+            self.smarttrack_enabled && self.has_surface_pick_prompt()
+                && ui.input(|input| input.focused && !input.pointer.any_down())
+        }) else {
+            self.smarttrack_hover = None;
+            return;
+        };
+        let frame = ui.ctx().cumulative_frame_nr();
+        let now = ui.input(|input| input.time);
+        let continuous = self.smarttrack_hover.as_ref().is_some_and(|hover| {
+            hover.view == view
+                && frame.saturating_sub(hover.frame) <= 1
+                && hover.candidate.kind == candidate.kind
+                && hover.candidate.world == candidate.world
+                && hover.candidate.source == candidate.source
+                && hover.candidate.second_source == candidate.second_source
+        });
+        if !continuous {
+            self.smarttrack_hover = Some(SmartTrackHover {
+                view, candidate: candidate.clone(), since: now, frame, acquired: false,
+            });
+        }
+        let hover = self.smarttrack_hover.as_mut().expect("initialized hover");
+        hover.frame = frame;
+        if hover.acquired {
+            return;
+        }
+        let remaining = f64::from(ui.style().interaction.tooltip_delay) - (now - hover.since);
+        if remaining > 0. {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+        } else if self.validate_snap_anchor(&self.snap).is_ok()
+            && let Ok(tolerance) = self.controller.document().effective_tolerance()
+        {
+            if self.smarttrack.acquire(candidate, self.controller.input_plane(), tolerance.absolute_mm)
+                .unwrap_or(false)
+            {
+                ui.ctx().request_repaint();
+            }
+            self.smarttrack_hover.as_mut().expect("validated hover").acquired = true;
+        }
     }
 
     fn cancel_gumball(&mut self) {
@@ -7129,21 +8944,30 @@ impl MatrixApp {
         self.line_surface_scheduler.cancel();
         self.line_surface_receipt = None;
         self.line_surface_view = None;
+        self.projected_surface_query = None;
         if self.line_surface_click.take().is_some() && explain_click {
             self.status.info("Surface pick canceled because the input changed");
         }
     }
 
     #[cfg(feature = "occt-brep")]
-    fn defer_line_surface_click(&mut self, view: ViewId, mode: om9_scene::workspace::DisplayMode) -> Result<()> {
+    fn defer_line_surface_click(&mut self, view: ViewId, mode: om9_scene::workspace::DisplayMode, shift: bool, ctrl: bool) -> Result<()> {
+        self.line_surface_click = Some(self.capture_deferred_point_click(view, mode, shift, ctrl)?);
+        Ok(())
+    }
+
+    #[cfg(feature = "occt-brep")]
+    fn capture_deferred_point_click(&self, view: ViewId, mode: om9_scene::workspace::DisplayMode, shift: bool, ctrl: bool)
+        -> Result<DeferredLineSurfaceClick> {
         use om9_core::budget::memory::MemoryClass;
         let held = self.controller.scene_cache_usage()?;
         let physical = om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes));
         let mut reservation = self.controller.coordinator().reserve_external_memory_with_held(MemoryClass::CpuCache, 64*1024, physical, held)?;
         reservation.recheck_pending()?;
         let command = self.controller.active_command_input_snapshot();
-        if command.owner != Some("line") || !self.transcript.draft().is_empty() { return Err(Error::Stale("surface pick command")); }
-        let mut bytes = std::mem::size_of::<DeferredLineSurfaceClick>()
+        let addon = self.controller.addon_session().map(|session| session.prompt_token());
+        if !self.has_surface_pick_prompt() || !self.transcript.draft().is_empty() { return Err(Error::Stale("surface pick command")); }
+        let mut bytes = std::mem::size_of::<DeferredEdgeClick>()
             .checked_add(command.options.capacity().checked_mul(std::mem::size_of::<crate::command_options::CommandOption>())
                 .ok_or(Error::Overflow("surface click metadata"))?).ok_or(Error::Overflow("surface click metadata"))?;
         for option in &command.options {
@@ -7156,35 +8980,288 @@ impl MatrixApp {
         if bytes > reservation.bytes() { return Err(Error::Budget("surface click metadata")); }
         reservation.set_allocated_bytes(bytes)?;
         reservation.shrink_to(bytes)?;
-        self.line_surface_click = Some(DeferredLineSurfaceClick { command, plane: self.controller.input_plane(),
-            project: self.controller.project(), snap_settings: self.snap_state.settings, view, mode, _reservation: reservation });
+        Ok(DeferredLineSurfaceClick { command, addon,
+            plane: self.controller.pointer_input_plane_with_base(self.snap_point_base()),
+            project: self.controller.project(), ortho: self.controller.ortho(), planar: self.controller.planar(), shift, ctrl,
+            grid_snap: self.controller.grid_snap(),
+            grid_snap_step_mm: self.controller.grid_snap_step_mm(),
+            snap_settings: self.snap_state.settings, view, mode, _reservation: reservation })
+    }
+
+    fn release_command_editor_focus(&mut self, ctx: &egui::Context) {
+        self.focus_cmd = false;
+        ctx.memory_mut(|memory| memory.surrender_focus(egui::Id::new("matrix-command-transcript")));
+    }
+
+    fn release_after_viewport_point(&mut self, ctx: &egui::Context) {
+        if self.elevator.is_none()
+            && (self.controller.addon_session().is_none() || self.controller.session_wants_coordinate())
+        {
+            self.release_command_editor_focus(ctx);
+        }
+    }
+
+    fn report_snap_notice(&mut self, message: &str) {
+        self.transcript.append_history(message);
+        self.status.info(message);
+    }
+
+    fn report_one_shot_miss(&mut self, kind: om9_scene::osnap::SnapKind) {
+        self.report_snap_notice(&format!(
+            "No {} snap point under the pointer. Click near the source or press Esc to clear the one-shot.",
+            kind.label(),
+        ));
+    }
+
+    #[cfg(feature = "occt-brep")]
+    fn feedback_deferred_point(&mut self, ctx: &egui::Context, result: Result<()>) {
+        let keep_viewport_focus = matches!(&result,
+            Ok(()) | Err(Error::Missing(DEFERRED_SNAP_MISS) | Error::Unsupported(PROJECTED_SURFACE_MISS)));
+        let one_shot_miss = match &result {
+            Err(Error::Missing(DEFERRED_SNAP_MISS)) => self.snap_state.settings.one_shot,
+            _ => None,
+        };
+        if let Some(kind) = one_shot_miss {
+            self.report_one_shot_miss(kind);
+        } else {
+            self.feedback(result);
+        }
+        if keep_viewport_focus {
+            self.release_after_viewport_point(ctx);
+        }
+    }
+
+    fn accept_snapped_command_point(&mut self, point: Point3, anchor: Option<om9_scene::osnap::SnapCandidate>) -> Result<()> {
+        if self.controller.addon_session().is_some() && !self.controller.is_running() {
+            self.validate_snap_anchor(&anchor)?;
+            self.controller.session_point(point)?;
+        } else {
+            self.accept_viewport_command_point(point, &anchor)?;
+        }
+        self.consume_surface_constraint();
+        self.direction_lock = None;
+        self.snap_state.accept();
+        if self.smarttrack_enabled && let Some(candidate) = anchor {
+            let _ = self.smarttrack.push(&candidate, self.controller.input_plane());
+        }
+        self.append_running_prompt();
         Ok(())
     }
 
     #[cfg(feature = "occt-brep")]
-    fn finish_line_surface_click(&mut self) -> Result<()> {
+    fn finish_line_surface_click(&mut self, shift: bool) -> Result<()> {
         let Some(click) = self.line_surface_click.take() else { return Ok(()) };
+        self.finish_deferred_point_click(click, shift, true)
+    }
+
+    #[cfg(feature = "occt-brep")]
+    fn finish_deferred_point_click(&mut self, click: DeferredLineSurfaceClick, shift: bool, surface_view: bool) -> Result<()> {
         let current = self.controller.active_command_input_snapshot();
-        if !self.controller.is_running() || current.owner != click.command.owner || current.run != click.command.run
+        if !self.has_surface_pick_prompt() || current.owner != click.command.owner || current.run != click.command.run || current.input_revision != click.command.input_revision
             || current.phase != click.command.phase || current.options != click.command.options
-            || self.controller.input_plane() != click.plane || self.controller.project() != click.project
+            || self.controller.addon_session().map(|session| session.prompt_token()) != click.addon
+            || self.controller.pointer_input_plane_with_base(self.snap_point_base()) != click.plane || self.controller.project() != click.project
+            || self.controller.ortho() != click.ortho || self.controller.planar() != click.planar || shift != click.shift
+            || self.controller.grid_snap() != click.grid_snap
+            || self.controller.grid_snap_step_mm().to_bits() != click.grid_snap_step_mm.to_bits()
             || self.snap_state.settings.enabled != click.snap_settings.enabled
+            || self.snap_state.settings.master_enabled != click.snap_settings.master_enabled
             || self.snap_state.settings.radius_px.to_bits() != click.snap_settings.radius_px.to_bits()
             || self.snap_state.settings.one_shot != click.snap_settings.one_shot
-            || self.line_surface_view != Some(click.view)
+            || surface_view && self.line_surface_view != Some(click.view)
             || self.controller.workspace.views.get(&click.view).is_none_or(|view| view.mode != click.mode)
             || !self.transcript.draft().is_empty() {
             return Err(Error::Stale("surface pick command"));
         }
-        let point = self.hover.ok_or(Error::Missing("exact surface snap intersection"))?;
+        let point = self.hover.ok_or_else(|| {
+            let projection = self.projected_surface_query.as_ref().and_then(|query| query.result.as_ref());
+            if surface_view && matches!(projection, Some(Ok(false))) {
+                Error::Unsupported(PROJECTED_SURFACE_MISS)
+            } else {
+                Error::Missing(DEFERRED_SNAP_MISS)
+            }
+        })?;
         let anchor = self.snap.clone();
         let point = self.viewport_command_point(point);
-        self.accept_viewport_command_point(point, &anchor)?;
-        self.snap_state.accept();
-        if let Some(candidate) = anchor { let _ = self.smarttrack.push(&candidate, self.controller.input_plane()); }
-        self.append_running_prompt();
-        self.focus_cmd = false;
-        Ok(())
+        if self.surface_constraint.as_ref().is_some_and(|constraint| constraint.target.is_none()) {
+            return self.bind_surface_constraint();
+        }
+        if let Some(result) = self.elevator_click(point, click.ctrl) {
+            return result;
+        }
+        if self.between.is_some() {
+            self.validate_snap_anchor(&anchor)?;
+            return self.accept_between_point(point);
+        }
+        self.accept_snapped_command_point(point, anchor)
+    }
+
+    /// `None` means an edge source or view query is still pending.
+    #[cfg(feature = "occt-brep")]
+    #[allow(clippy::too_many_arguments)]
+    fn edge_snap_preview(&mut self, camera: &Camera, viewport: Viewport, cursor: [f64; 2],
+        settings: om9_scene::osnap::SnapSettings, from: Option<Point3>, cplane: om9_scene::camera::CPlane,
+        mode: om9_scene::workspace::DisplayMode, ctx: &egui::Context)
+        -> Result<Option<Vec<om9_scene::osnap::SnapCandidate>>> {
+        use om9_core::budget::memory::MemoryClass;
+        use om9_scene::osnap::SnapKind;
+        let edge_query = [SnapKind::End, SnapKind::Mid, SnapKind::Near, SnapKind::Quadrant, SnapKind::Center]
+            .into_iter().any(|kind| settings.is_effective(kind))
+            || from.is_some() && (settings.is_effective(SnapKind::Tangent) || settings.is_effective(SnapKind::Perpendicular));
+        let track_query = self.smarttrack_enabled && settings.one_shot.is_none() && !self.smarttrack.guides().is_empty();
+        if !edge_query && !settings.is_effective(SnapKind::Intersection) && !track_query { return Ok(Some(Vec::new())); }
+        let scene = self.controller.scene().ok_or(Error::Missing("edge snap scene"))?;
+        let mut sources = Vec::new();
+        let mut source_bytes = 0usize;
+        for (index, object) in scene.objects.iter().enumerate() {
+            if !object.visible || !(object.selectable || object.reference_snappable) { continue; }
+            let entity = scene.entity_for(&scene.document, object)?;
+            if matches!(entity.geometry, om9_core::geometry::Geometry::Brep(_) | om9_core::geometry::Geometry::NativeBrep(_)
+                | om9_core::geometry::Geometry::Surface(_))
+                || matches!(&entity.geometry, om9_core::geometry::Geometry::Curve(curve)
+                    if om9_scene::osnap::contains_nurbs(curve)
+                        || (settings.is_effective(SnapKind::Mid) || settings.is_effective(SnapKind::Near)
+                            || from.is_some() && settings.is_effective(SnapKind::Perpendicular))
+                            && om9_scene::osnap::contains_circle(curve)) {
+                source_bytes = source_bytes.checked_add(std::mem::size_of::<om9_scene::osnap::SnapSource>())
+                    .and_then(|n| n.checked_add(object.path.len().checked_mul(std::mem::size_of::<om9_core::identity::ObjectId>())?))
+                    .ok_or(Error::Overflow("edge snap occurrences"))?;
+                if sources.len() as u64 >= self.controller.coordinator().limits().max_outputs
+                    || source_bytes as u64 > self.controller.coordinator().limits().max_bytes {
+                    return Err(Error::Budget("edge snap visible occurrences"));
+                }
+                sources.try_reserve(1).map_err(|_| Error::Budget("edge snap visible occurrences"))?;
+                sources.push(om9_scene::osnap::occurrence_source(scene, index)?);
+            }
+        }
+        self.edge_snap_bounds.poll(&self.controller)?;
+        for source in &sources {
+            if self.edge_snap_bounds.may_hit(&self.controller, source, camera, viewport, cursor, settings.radius_px)?.is_some() { continue; }
+            if !self.edge_snap_bounds.is_busy() {
+                let held = self.controller.scene_cache_usage()?;
+                let physical = om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes));
+                let reservation = self.controller.coordinator().reserve_external_memory_with_held(
+                    MemoryClass::Kernel, 32 * 1024 * 1024, physical, held)?;
+                self.edge_snap_bounds.request(&self.controller, source.clone(), reservation)?;
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            return Ok(None);
+        }
+        let mut broadphase_error = None;
+        sources.retain(|source| if settings.is_effective(SnapKind::Center) { true } else { match self.edge_snap_bounds.may_hit(&self.controller, source, camera, viewport, cursor, settings.radius_px) {
+            Ok(Some(keep)) => keep,
+            Ok(None) => { broadphase_error = Some(Error::Stale("edge bounds cache")); false },
+            Err(error) => { broadphase_error = Some(error); false },
+        }});
+        if let Some(error) = broadphase_error { return Err(error); }
+        self.edge_snap_sources.poll(&self.controller)?;
+        for source in &sources {
+            if self.edge_snap_sources.ready(&self.controller, source).is_some() { continue; }
+            if !self.edge_snap_sources.is_busy() {
+                let held = self.controller.scene_cache_usage()?;
+                let physical = om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes));
+                let reservation = self.controller.coordinator().reserve_external_memory_with_held(
+                    MemoryClass::Kernel, 32 * 1024 * 1024, physical, held)?;
+                self.edge_snap_sources.request(&self.controller, source.clone(), reservation)?;
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            return Ok(None);
+        }
+        if !edge_query { return Ok(Some(Vec::new())); }
+        let input = crate::session::EdgeSnapViewInput { camera: camera.clone(), viewport, cursor, settings, from, cplane, mode,
+            guides: [None; om9_scene::osnap::MAX_SMARTTRACK_GUIDES] };
+        self.edge_snap_views.poll(&self.controller)?;
+        let mut result = Vec::new();
+        for source in &sources {
+            let receipt = self.edge_snap_sources.ready(&self.controller, source).ok_or(Error::Stale("edge snap cache"))?;
+            if !settings.is_effective(SnapKind::Center)
+                && !receipt.may_hit(&self.controller, camera, viewport, cursor, settings.radius_px)? { continue; }
+            if let Some(candidates) = self.edge_snap_views.ready(&self.controller, &receipt, &input) {
+                let count = result.len().checked_add(candidates.len()).ok_or(Error::Overflow("edge snap results"))?;
+                if count as u64 > self.controller.coordinator().limits().max_outputs {
+                    return Err(Error::Budget("edge snap results"));
+                }
+                result.try_reserve(candidates.len()).map_err(|_| Error::Budget("edge snap results"))?;
+                result.extend_from_slice(candidates);
+                continue;
+            }
+            if self.edge_snap_views.is_busy() {
+                if !self.edge_snap_views.matches_active(&receipt, &input) { self.edge_snap_views.cancel(); }
+            } else {
+                let bytes = crate::session::EdgeSnapViewJob::required_bytes(&receipt, &input, self.controller.coordinator().limits())?;
+                let held = self.controller.scene_cache_usage()?;
+                let physical = om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes));
+                let reservation = self.controller.coordinator().reserve_external_memory_with_held(MemoryClass::CpuCache, bytes, physical, held)?;
+                self.edge_snap_views.request(&self.controller, receipt, input.clone(), reservation)?;
+            }
+            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+            return Ok(None);
+        }
+        Ok(Some(result))
+    }
+
+    #[cfg(feature = "occt-brep")]
+    #[allow(clippy::too_many_arguments)]
+    fn intersection_snap_preview(&mut self, camera: &Camera, viewport: Viewport, cursor: [f64; 2],
+        settings: om9_scene::osnap::SnapSettings, from: Option<Point3>, cplane: om9_scene::camera::CPlane,
+        mode: om9_scene::workspace::DisplayMode, ctx: &egui::Context)
+        -> Result<Option<Vec<om9_scene::osnap::SnapCandidate>>> {
+        use om9_core::budget::memory::MemoryClass;
+        use om9_core::geometry::Geometry;
+        let track_query = self.smarttrack_enabled && settings.one_shot.is_none() && !self.smarttrack.guides().is_empty();
+        if !settings.is_effective(om9_scene::osnap::SnapKind::Intersection) && !track_query {
+            self.intersection_snap.cancel();
+            return Ok(Some(Vec::new()));
+        }
+        let scene = self.controller.scene().ok_or(Error::Missing("intersection snap scene"))?;
+        let mut occurrences = Vec::new();
+        for (index, object) in scene.objects.iter().enumerate() {
+            if !object.visible || !(object.selectable || object.reference_snappable) { continue; }
+            let entity = scene.entity_for(&scene.document, object)?;
+            if !matches!(entity.geometry, Geometry::Curve(_) | Geometry::Surface(_) | Geometry::Brep(_) | Geometry::NativeBrep(_)) {
+                continue;
+            }
+            if occurrences.len() as u64 >= self.controller.coordinator().limits().max_outputs {
+                return Err(Error::Budget("intersection occurrences"));
+            }
+            let source = om9_scene::osnap::occurrence_source(scene, index)?;
+            let edges = if matches!(entity.geometry, Geometry::Brep(_) | Geometry::NativeBrep(_))
+                || matches!(entity.geometry, Geometry::Surface(_))
+                    && entity.extensions.contains_key(om9_core::model::TRIM_SURFACE_EXTENSION_SLOT) {
+                match self.edge_snap_bounds.may_hit(&self.controller, &source, camera, viewport, cursor, settings.radius_px)? {
+                    Some(false) => continue,
+                    Some(true) => {},
+                    None => return Err(Error::Stale("intersection edge bounds")),
+                }
+                let receipt = self.edge_snap_sources.ready(&self.controller, &source).ok_or(Error::Stale("intersection edge cache"))?;
+                if !receipt.may_hit(&self.controller, camera, viewport, cursor, settings.radius_px)? { continue; }
+                Some(receipt)
+            } else { None };
+            occurrences.try_reserve(1).map_err(|_| Error::Budget("intersection occurrences"))?;
+            occurrences.push(crate::session::IntersectionOccurrence { source, transform: object.display_transform()?, edges });
+        }
+        if occurrences.is_empty() { self.intersection_snap.cancel(); return Ok(Some(Vec::new())); }
+        let mut guides = [None; om9_scene::osnap::MAX_SMARTTRACK_GUIDES];
+        if track_query {
+            for (slot, guide) in guides.iter_mut().zip(self.smarttrack.guides()) { *slot = Some(*guide); }
+        }
+        let input = crate::session::EdgeSnapViewInput { camera: camera.clone(), viewport, cursor, settings, from, cplane, mode, guides };
+        self.intersection_snap.poll(&self.controller)?;
+        if let Some(candidates) = self.intersection_snap.ready(&self.controller, &occurrences, &input) {
+            let mut result = Vec::new();
+            result.try_reserve_exact(candidates.len()).map_err(|_| Error::Budget("intersection results"))?;
+            result.extend_from_slice(candidates);
+            return Ok(Some(result));
+        }
+        if !self.intersection_snap.matches(&self.controller, &occurrences, &input) {
+            let bytes = crate::session::IntersectionJob::required_bytes(&occurrences)?;
+            let held = self.controller.scene_cache_usage()?;
+            let physical = om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes));
+            let reservation = self.controller.coordinator().reserve_external_memory_with_held(MemoryClass::CpuCache, bytes, physical, held)?;
+            self.intersection_snap.request(&self.controller, occurrences, input, reservation)?;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+        Ok(None)
     }
 
     /// `None` means work is pending; `Some(None)` means no source hit.
@@ -7371,6 +9448,7 @@ impl MatrixApp {
         snapped: Option<om9_scene::osnap::SnapCandidate>,
         alt: bool,
     ) -> Result<()> {
+        let mode = self.gumball_mode();
         let basis = self
             .gumball_basis
             .as_mut()
@@ -7380,6 +9458,7 @@ impl MatrixApp {
             || basis.view != self.controller.workspace.active
             || basis.epoch != self.controller.coordinator().epoch()
             || basis.selection != self.controller.selection_state().revision
+                || basis.subselection != self.controller.sub_revision()
         {
             return Err(Error::Stale("gumball gesture context"));
         }
@@ -7412,7 +9491,7 @@ impl MatrixApp {
             self.gumball_last = Some(pointer);
             return self.controller.preview_gumball(delta);
         }
-        let view = om9_scene::gumball_view::GumballView::new(*session.frame(), self.gumball_mode);
+        let view = om9_scene::gumball_view::GumballView::new(*session.frame(), mode);
         let mut input = snapped
             .as_ref()
             .map_or(pointer, |candidate| candidate.screen);
@@ -7454,7 +9533,7 @@ impl MatrixApp {
             return;
         };
         let source = *session.frame();
-        let query = om9_scene::gumball_view::GumballView::new(source, self.gumball_mode);
+        let query = om9_scene::gumball_view::GumballView::new(source, self.gumball_mode());
         let Ok(Some(Drag::Angle(angle))) = query.drag(
             &basis.camera,
             basis.viewport,
@@ -7849,8 +9928,7 @@ impl MatrixApp {
     }
 }
 /// Responsive icon scale: 1.0 at the 1280x900 design size, gently shrinking on
-/// smaller screens and growing on larger ones. Bounded so the 67-pt toolbar and
-/// the 240..460-pt rail keep their documented allocations.
+/// smaller screens and growing on larger ones, within the rail's allocations.
 fn responsive_icon_scale(rect: Rect) -> f32 {
     if !rect.width().is_finite()
         || !rect.height().is_finite()
@@ -7961,7 +10039,7 @@ fn paint_view_marker(painter: &egui::Painter, rect: Rect, id: ViewId) {
     ));
 }
 /// World units per screen pixel at the target distance, so a pan follows the cursor's scale.
-fn world_per_pixel(camera: &Camera, viewport: Viewport) -> f64 {
+pub(crate) fn world_per_pixel(camera: &Camera, viewport: Viewport) -> f64 {
     let height = viewport.size[1].max(1.0);
     match camera.projection {
         om9_scene::camera::Projection::Perspective { vertical_fov_rad } => {
@@ -8004,18 +10082,14 @@ fn paint_line(
 }
 impl MatrixApp {
     /// Separate dock-style Object Health Report window (not a status line).
-    fn health_panel_ui(&mut self, ctx: &egui::Context) {
+    fn health_panel_ui(&mut self, ui: &mut egui::Ui) {
         if !self.health_panel_open {
             return;
         }
         let entries = self.controller.health_entries();
         let summary = self.controller.health_summary();
-        let mut open = true;
-        egui::Window::new("Object Health Report")
-            .id(egui::Id::new("om9-object-health-report"))
-            .open(&mut open)
-            .default_width(520.0)
-            .show(ctx, |ui| {
+
+        ui.scope(|ui| {
                 ui.label(summary);
                 ui.horizontal(|ui| {
                     ui.label("Feature angle");
@@ -8061,7 +10135,36 @@ impl MatrixApp {
                         }
                     });
             });
-        self.health_panel_open = open;
+
+    }
+}
+impl MatrixApp {
+    #[cfg(feature = "test-fixtures")]
+    pub fn test_start_project_catalog(&mut self) { self.open_project_catalog(); }
+
+    #[cfg(feature = "test-fixtures")]
+    pub fn test_service_project_background(&mut self, context: &egui::Context) { self.service_project_background(context); }
+
+    #[cfg(feature = "test-fixtures")]
+    pub fn test_service_window_close(&mut self, context: &egui::Context) -> bool { self.service_window_close(context) }
+
+    #[cfg(feature = "test-fixtures")]
+    pub fn test_project_close_waiting(&self) -> bool { self.project_capture_close_wait }
+
+    fn service_project_background(&mut self, context: &egui::Context) {
+        self.update_project_thumbnails(context, false);
+        self.update_project_capture(context);
+        self.update_project_brep_insert(context);
+        self.update_project_brep_open(context);
+        self.update_project_document_capture(context);
+        self.update_project_import(context);
+        self.update_project_export(context);
+        self.update_project_root(context);
+        self.service_project_catalog(context);
+        if self.project_capture_close_wait && self.project_capture_worker.is_none() && !self.project_brep_insert_pending() && !self.project_brep_open_pending() && self.project_document_worker.is_none() && self.project_import_worker.is_none() && self.project_export_worker.is_none() && self.project_root_worker.is_none() && self.project_catalog_load_worker.is_none() && self.project_thumbnail_worker.is_none() {
+            self.project_capture_close_wait = false;
+            context.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
     }
 }
 impl eframe::App for MatrixApp {
@@ -8079,6 +10182,7 @@ impl eframe::App for MatrixApp {
             self.feedback(Ok(()));
             ctx.request_repaint();
         }
+        self.service_project_background(ctx);
         self.service_window_close(ctx);
         self.service_stl_export(ctx);
     }
@@ -8088,40 +10192,26 @@ impl eframe::App for MatrixApp {
         }
         self.attach_clipboard_shortcuts(frame);
         self.show(ui);
-        self.health_panel_ui(ui.ctx());
-        self.gem_window_ui(ui.ctx());
-        self.gem_cluster_window_ui(ui.ctx());
-        self.gem_pave_window_ui(ui.ctx());
-        self.gem_cutters_window_ui(ui.ctx());
-        self.row_cutters_window_ui(ui.ctx());
-        self.gem_edits_window_ui(ui.ctx());
-        // Enter in the viewport finishes the running point command (Matrix/Rhino).
-        if self.controller.is_running()
-            && ui.ctx().memory(|memory| memory.focused().is_none())
-            && ui
-                .ctx()
-                .input_mut(|input| input.consume_key(Modifiers::NONE, Key::Enter))
-        {
-            self.submit_draft();
-        }
         // Delete removes the selected objects when no text editor owns the keyboard.
         if !self.controller.is_running()
-            && !self.controller.selected().is_empty()
+            && (!self.controller.selected().is_empty() || !self.controller.subselection().is_empty())
             && ui.ctx().memory(|memory| memory.focused().is_none())
             && ui
                 .ctx()
                 .input_mut(|input| input.consume_key(Modifiers::NONE, Key::Delete))
         {
             if !self.delete_selected_control_grip() {
-                let ids: Vec<_> = self.controller.selected().iter().copied().collect();
-                let result = self.controller.delete_objects(&ids).map(|_| ());
+                let result = self.controller.delete_current_selection();
                 self.feedback(result);
             }
         }
         self.service_file_close_probe(ui.ctx(), frame);
         self.service_native_file_picker(ui.ctx(), frame);
         self.service_three_dm_picker(ui.ctx(), frame);
+        self.service_project_background(ui.ctx());
+        self.service_project_file_picker(frame);
         self.service_stl_picker(ui.ctx(), frame);
+        self.service_view_capture_picker(ui.ctx(), frame);
         self.service_addon_picker(ui.ctx(), frame);
         if !self.light_motion_baseline
             && self.controller.viewport_detail() == crate::display::ViewportDetail::Light
@@ -8443,6 +10533,7 @@ fn launch_with(mut app: MatrixApp, config: &crate::startup::AppConfig) -> Result
     // Add-ons read the user's configuration; audits stay deterministic without them.
     if app.audit.is_none() {
         app.attach_addons();
+        app.open_project_catalog();
     }
     if app.dock_layout_path().is_none()
         && let Some(path) = &config.layout_path
@@ -8666,6 +10757,8 @@ fn gumball_colour(handle: om9_core::gumball::Handle) -> Color32 {
     match handle {
         Handle::MoveAxis(axis) | Handle::Scale(axis) | Handle::Rotate(axis) => axis_colour(axis),
         Handle::MovePlane(plane) => plane_colours(plane).0,
+        Handle::ScalePlane(_) => Color32::GRAY,
+        Handle::ScaleUniform => Color32::from_rgb(32, 174, 176),
         Handle::MoveFree => Color32::from_rgb(245, 245, 245),
     }
 }
@@ -8749,6 +10842,171 @@ mod tests {
     use crate::dock_layout::SectionId;
     use eframe::egui;
     use om9_core::model::Document;
+
+    #[test]
+    fn elevator_inside_between_preserves_nested_prompt_and_single_outer_point() {
+        let mut app = MatrixApp::new(Document::new("nested elevator")).unwrap();
+        app.controller.submit("Line").unwrap();
+        let phase = app.controller.active_command_input_snapshot().phase;
+        app.begin_between();
+        app.begin_elevator([1., 2., 0.]);
+        assert_eq!(app.live_command_prompt(), "Elevator: height: ");
+        app.accept_elevator_point([1., 2., 3.]).unwrap();
+        assert!(app.elevator.is_none());
+        assert_eq!(app.between.as_ref().unwrap().first, Some([1., 2., 3.]));
+        assert_eq!(app.live_command_prompt(), "Between: second point: ");
+        assert_eq!(app.controller.active_command_input_snapshot().phase, phase);
+        assert!(app.controller.document().entities.is_empty());
+        app.accept_between_point([3., 2., 1.]).unwrap();
+        assert!(app.between.is_none());
+        assert_eq!(app.controller.relative_base().unwrap().xyz(), [2., 2., 2.]);
+        assert!(app.controller.document().entities.is_empty());
+    }
+
+    #[test]
+    fn cmd_between_and_snap_toggles_share_one_point_transaction() {
+        let mut app = MatrixApp::new(Document::with_template_tolerance("CMD snap workflow")).unwrap();
+        for command in ["GridSnap On", "SnapSize 0.25", "OSnap Off", "OSnap On"] {
+            app.transcript.set_draft(command);
+            app.submit_draft();
+            assert!(app.transcript.draft().is_empty(), "{command}");
+        }
+        assert!(app.controller.grid_snap());
+        assert_eq!(app.controller.grid_snap_step_mm(), 0.25);
+        assert!(app.object_snaps_enabled() && app.snap_enabled(om9_scene::osnap::SnapKind::End)
+            && app.snap_enabled(om9_scene::osnap::SnapKind::Mid));
+        app.controller.submit("Line").unwrap();
+        let stage = app.controller.active_command_input_snapshot().phase;
+        for command in ["Between", "0.1,0.2,0", "2.1,2.2,0"] {
+            app.transcript.set_draft(command);
+            app.submit_draft();
+            assert!(app.transcript.draft().is_empty(), "{command}");
+            assert!(app.controller.document().entities.is_empty());
+        }
+        assert!(app.between.is_none());
+        assert_ne!(app.controller.active_command_input_snapshot().phase, stage);
+        let first = app.controller.relative_base().unwrap().xyz();
+        assert!((first[0] - 1.1).abs() < 1e-9 && (first[1] - 1.2).abs() < 1e-9);
+        app.controller.accept_world_point([4., 1.2, 0.]).unwrap();
+        assert_eq!(app.controller.document().entities.len(), 1);
+        app.controller.undo().unwrap();
+        assert!(app.controller.document().entities.is_empty());
+        app.controller.redo().unwrap();
+        assert_eq!(app.controller.document().entities.len(), 1);
+    }
+
+    #[cfg(feature = "occt-brep")]
+    #[test]
+    fn projected_surface_query_checks_the_projected_source_point() {
+        use om9_core::{budget::Limits, geometry::Geometry, model::Entity, surface_kernel};
+        use om9_scene::{camera::Viewport, osnap::{SnapCandidate, SnapKind, SurfaceCandidateSource, occurrence_source}};
+        let limits = Limits::default();
+        let surface = surface_kernel::plane([0.; 3], [1., 0., 0.], [0., 0., 1.], 4., 4., &limits).unwrap();
+        let entity = Entity::new("vertical surface", Geometry::Surface(surface), None);
+        let id = entity.id;
+        let mut document = Document::with_template_tolerance("projected surface");
+        document.entities.insert(id, entity);
+        let mut app = MatrixApp::new(document).unwrap();
+        app.controller.submit("Line").unwrap();
+        let scene = app.controller.scene().unwrap();
+        let index = scene.objects.iter().position(|object| object.root == id).unwrap();
+        let object = &scene.objects[index];
+        let generic = occurrence_source(scene, index).unwrap();
+        let camera = app.controller.workspace.views[&app.controller.workspace.active].camera.clone();
+        let viewport = Viewport { origin: [0., 0.], size: [800., 600.] };
+        let source = SurfaceCandidateSource { path: object.path.clone(), leaf: object.leaf,
+            leaf_generation: object.leaf_generation, leaf_geometry_revision: object.leaf_geometry_revision,
+            brep_display_fingerprint: object.brep_display_fingerprint.clone(), source: object.source,
+            scene_epoch: scene.epoch, scene_publication: scene.publication_id(), placement: object.display_transform().unwrap(),
+            camera, viewport, cursor: [400., 300.], face: None, face_witness: None,
+            face_witness_triangle: None, native_face_count: None };
+        let candidate = SnapCandidate { kind: SnapKind::Surface, root: Some(id), world: [1., 0., 2.],
+            screen: [400., 300.], distance_px: 0., normal: None, parameter: None, tracking_tangent: None,
+            source: Some(generic), second_source: None, surface_source: Some(source.clone()), apparent: false };
+        app.surface_constraint = Some(super::SurfaceConstraint { kind: super::SurfaceConstraintKind::Surface,
+            persistent: true, target: Some(super::SurfaceConstraintTarget { root: id, source }) });
+        let ctx = egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut query = |point| loop {
+            match app.projected_surface_verified(&candidate, point, &ctx).unwrap() {
+                Some(value) => break value,
+                None => { assert!(std::time::Instant::now() < deadline); std::thread::sleep(std::time::Duration::from_millis(5)); }
+            }
+        };
+        assert!(query([1., 0., 0.]));
+        assert!(!query([1., 1., 0.]));
+        assert_eq!(app.controller.document().entities.len(), 1);
+    }
+
+    #[cfg(feature = "occt-brep")]
+    #[test]
+    fn brep_end_and_center_use_source_points_for_preview_and_deferred_click() {
+        use egui::{Event, Modifiers, PointerButton, Pos2, Rect, Vec2};
+        use om9_core::{budget::Limits, geometry::Geometry, model::Entity};
+        use om9_scene::{camera::Viewport, osnap::SnapKind, workspace::{DisplayMode, ViewId}};
+        for kind in [SnapKind::End, SnapKind::Center] {
+            let limits = Limits::default();
+            let body = if kind == SnapKind::End {
+                om9_kernel::brep::sphere_brep(2., 0.1, &limits).unwrap()
+            } else {
+                om9_kernel::creation::primitive(om9_kernel::creation::Primitive::Cylinder { radius_mm: 2., height_mm: 4. },
+                    0.1, &limits).unwrap()
+            };
+            let mut document = Document::with_template_tolerance("source point snap");
+            let entity = Entity::new("source", Geometry::Brep(body), None);
+            let id = entity.id;
+            document.entities.insert(id, entity);
+            let mut app = MatrixApp::new(document).unwrap();
+            app.controller.submit("Line").unwrap();
+            app.controller.workspace.views.get_mut(&ViewId::LookingDown).unwrap().mode = DisplayMode::Wireframe;
+            app.set_snap_override(Some(kind));
+            let ctx = egui::Context::default();
+            let frame = |app: &mut MatrixApp, events: Vec<Event>| {
+                let mut raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280., 720.))), events, ..Default::default() };
+                eframe::App::raw_input_hook(app, &ctx, &mut raw);
+                let mut output = ctx.run_ui(raw, |ui| app.show(ui));
+                output.textures_delta.clear();
+            };
+            for _ in 0..4 { frame(&mut app, vec![]); }
+            let rect = app.view_rects[&ViewId::LookingDown];
+            let viewport = Viewport { origin: [rect.min.x as f64, rect.min.y as f64], size: [rect.width() as f64, rect.height() as f64] };
+            let cursor = app.controller.workspace.views[&ViewId::LookingDown].camera
+                .project([0., 0., if kind == SnapKind::End { 2. } else { 4. }], viewport).unwrap().unwrap().screen;
+            let pos = Pos2::new(cursor[0] as f32, cursor[1] as f32);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            if kind == SnapKind::End {
+                let permit = app.controller.coordinator().external_memory_account().try_acquire_surface_snap().unwrap();
+                frame(&mut app, vec![Event::PointerMoved(pos)]);
+                frame(&mut app, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+                frame(&mut app, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+                assert!(app.edge_snap_click.is_some());
+                drop(permit);
+                while app.edge_snap_click.is_some() {
+                    assert!(std::time::Instant::now() < deadline);
+                    frame(&mut app, vec![]);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                let point = app.controller.relative_base().unwrap().xyz();
+                assert!(point[0].abs() < 1e-6 && point[1].abs() < 1e-6 && (point[2].abs() - 2.).abs() < 1e-6, "{point:?}");
+            } else {
+                frame(&mut app, vec![Event::PointerMoved(pos)]);
+                while app.snap.as_ref().is_none_or(|candidate| candidate.kind != kind) {
+                    assert!(std::time::Instant::now() < deadline);
+                    frame(&mut app, vec![]);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                assert_eq!(app.snap.as_ref().unwrap().root, Some(id));
+                let preview = app.hover.unwrap();
+                frame(&mut app, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+                frame(&mut app, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+                assert_eq!(app.controller.relative_base().unwrap().xyz(), preview);
+                assert!(preview[0].abs() < 1e-6 && preview[1].abs() < 1e-6
+                    && (preview[2].abs() < 1e-6 || (preview[2] - 4.).abs() < 1e-6), "{preview:?}");
+            }
+            assert_eq!(app.snap_override(), None);
+            assert_eq!(app.controller.document().entities.len(), 1);
+        }
+    }
 
     #[cfg(feature = "occt-brep")]
     #[test]
@@ -9301,23 +11559,32 @@ mod tests {
         };
         let display = std::sync::Arc::downgrade(&native.display);
         let payload = std::sync::Arc::downgrade(&native.payload);
-        let body = Entity::new("body", Geometry::NativeBrep(native), None);
+        let (source, representation) = native.into_source_and_representation();
+        let body = Entity::new("body", Geometry::NativeBrep(source.clone()), None);
         document.entities.insert(body.id, body);
-        let mut app = MatrixApp::new(document).unwrap();
+        let displays = om9_core::legacy_v4::LegacyDisplays { occt: vec![], native: vec![(source, representation)] };
+        let controller = crate::session::Controller::test_with_legacy_displays(document, om9_core::budget::Limits::default(), displays).unwrap();
+        let mut app = MatrixApp::from_controller(controller).unwrap();
         let weak = std::sync::Arc::downgrade(&app.controller.scene().unwrap().document);
         let mib = 1024 * 1024;
         let snapshot = app.capture_hover_snapshot(Some((1024 * mib, 1024 * mib))).unwrap();
         app.controller.begin_file_operation(crate::file_lifecycle::FileKind::New).unwrap();
         let super::HoverSnapshot { scene, _buffers, _sources, reservation } = snapshot;
         assert!(weak.upgrade().is_none(), "pick snapshot must not retain the old document");
-        assert!(display.upgrade().is_none());
         assert!(payload.upgrade().is_none());
+        // The detached snapshot owns an accounted display pin independently
+        // of the document and orphaned representation cache.
+        app.controller.coordinator().prune_orphaned_native_representations();
+        assert!(display.upgrade().is_some());
+        let before_release = app.controller.coordinator().external_reserved_bytes(MemoryClass::CpuCache);
+        let snapshot_charge = reservation.bytes() + _sources.bytes();
         drop(scene);
+        assert!(display.upgrade().is_none());
         drop(_buffers);
         drop(_sources);
         drop(reservation);
-        assert_eq!(app.controller.coordinator().external_reserved_bytes(MemoryClass::CpuCache),
-            app.controller.scene().unwrap().memory_allowance_bytes());
+        assert!(app.controller.coordinator().external_reserved_bytes(MemoryClass::CpuCache)
+            <= before_release.saturating_sub(snapshot_charge));
     }
 
     #[test]
@@ -10672,7 +12939,7 @@ mod tests {
             let mut output = ctx.run_ui(egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900., 600.))),
                 focused: true, events, ..Default::default()
-            }, |ui| app.stl_profile_ui(ui.ctx()));
+            }, |ui| app.stl_profile_ui(ui));
             output.textures_delta.clear();
         }
         fn click(app: &mut MatrixApp, ctx: &egui::Context, pos: egui::Pos2) {

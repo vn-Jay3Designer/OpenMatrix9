@@ -6,6 +6,7 @@
 //! placement and document records. This module owns the action catalogue, the
 //! availability rule and the pure entity/geometry builders; the host commits them in
 //! one transaction.
+pub mod split_network;
 use crate::{
     Error, Result,
     budget::Limits,
@@ -127,6 +128,16 @@ impl Top11Action {
         Self::ALL
             .into_iter()
             .find(|action| action.label().eq_ignore_ascii_case(label))
+    }
+
+    /// Resolve the Matrix menu catalog key (distinct from the authored SVG name).
+    pub fn from_catalog(code: &str) -> Option<Self> {
+        let name = code.strip_prefix("TopIcon")?;
+        match name {
+            "EditPointsOn" => Some(Self::EditPoints),
+            "ControlPointsOn" => Some(Self::ControlPoints),
+            _ => Self::from_icon(name),
+        }
     }
 
     pub fn from_icon(icon: &str) -> Option<Self> {
@@ -394,6 +405,131 @@ pub fn explode_entities(
     Ok(pieces)
 }
 
+/// Copy one source polygon and its vertex/corner channels without triangulation.
+fn copy_mesh_face(
+    mesh: &Mesh,
+    face: &[u32],
+    uv_offset: usize,
+    part: &mut Mesh,
+    remap: &mut BTreeMap<u32, u32>,
+) -> Result<()> {
+    let mut output = Vec::with_capacity(face.len());
+    for &old in face {
+        let new = match remap.entry(old) {
+            std::collections::btree_map::Entry::Occupied(entry) => *entry.get(),
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                let new = u32::try_from(part.vertices.len())
+                    .map_err(|_| Error::Overflow("mesh vertex index"))?;
+                let i = old as usize;
+                part.vertices.push(mesh.vertices[i]);
+                if !mesh.normals.is_empty() {
+                    part.normals.push(mesh.normals[i]);
+                }
+                if !mesh.colors.is_empty() {
+                    part.colors.push(mesh.colors[i]);
+                }
+                *entry.insert(new)
+            }
+        };
+        output.push(new);
+    }
+    part.faces.push(output);
+    if !mesh.corner_uvs.is_empty() {
+        part.corner_uvs
+            .extend_from_slice(&mesh.corner_uvs[uv_offset..uv_offset + face.len()]);
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MeshFaceSide {
+    Selected,
+    Remaining,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct MeshFaceSubset {
+    pub mesh: Mesh,
+    pub uv: Option<crate::rhino_semantics::MeshUv>,
+}
+
+/// Extract document polygons and preserve both mesh channels and independent texture seams.
+pub fn mesh_face_subset(
+    mesh: &Mesh,
+    selected: &BTreeSet<u32>,
+    side: MeshFaceSide,
+    mut texture: Option<crate::rhino_semantics::MeshUv>,
+    limits: &Limits,
+) -> Result<Option<MeshFaceSubset>> {
+    let mut usage = mesh.validate(limits)?;
+    if selected.is_empty() {
+        return Err(Error::Invalid("select mesh faces"));
+    }
+    if selected
+        .last()
+        .is_some_and(|&index| index as usize >= mesh.faces.len())
+    {
+        return Err(Error::Stale("mesh face index"));
+    }
+    let retained = match side {
+        MeshFaceSide::Selected => selected.len(),
+        MeshFaceSide::Remaining => mesh.faces.len() - selected.len(),
+    };
+    if retained == 0 {
+        return Ok(None);
+    }
+    let corners = retained
+        .checked_mul(4)
+        .ok_or(Error::Overflow("mesh corners"))?;
+    usage.add(crate::budget::Usage::array::<[u8; 192]>(corners)?, limits)?;
+    if let Some(uv) = &texture {
+        uv.validate(limits)?;
+        if (!uv.uvs.is_empty() && uv.uvs.len() != mesh.vertices.len())
+            || (!uv.corners.is_empty()
+                && uv.corners.len() != mesh.faces.iter().map(Vec::len).sum::<usize>())
+        {
+            return Err(Error::Invalid("mesh texture channel size"));
+        }
+    }
+    let mut part = Mesh {
+        vertices: Vec::new(),
+        faces: Vec::with_capacity(retained),
+        normals: Vec::new(),
+        colors: Vec::new(),
+        corner_uvs: Vec::new(),
+    };
+    let mut remap = BTreeMap::new();
+    let mut uv_offset = 0;
+    let mut texture_corners = Vec::new();
+    for (index, face) in mesh.faces.iter().enumerate() {
+        let index = u32::try_from(index).map_err(|_| Error::Overflow("mesh face index"))?;
+        if selected.contains(&index) == (side == MeshFaceSide::Selected) {
+            copy_mesh_face(mesh, face, uv_offset, &mut part, &mut remap)?;
+            if let Some(uv) = &texture
+                && !uv.corners.is_empty()
+            {
+                texture_corners.extend_from_slice(&uv.corners[uv_offset..uv_offset + face.len()]);
+            }
+        }
+        uv_offset += face.len();
+    }
+    if let Some(uv) = &mut texture {
+        uv.corners = texture_corners;
+        if !uv.uvs.is_empty() {
+            let mut mapped = vec![[0.; 2]; part.vertices.len()];
+            for (old, new) in remap {
+                mapped[new as usize] = uv.uvs[old as usize];
+            }
+            uv.uvs = mapped;
+        }
+    }
+    part.validate(limits)?;
+    Ok(Some(MeshFaceSubset {
+        mesh: part,
+        uv: texture,
+    }))
+}
+
 /// Separate face components connected by welded (shared-index) mesh edges.
 fn explode_mesh(mesh: &Mesh, limits: &Limits) -> Result<Vec<Mesh>> {
     mesh.validate(limits)?;
@@ -438,19 +574,7 @@ fn explode_mesh(mesh: &Mesh, limits: &Limits) -> Result<Vec<Mesh>> {
     for (index,face) in mesh.faces.iter().enumerate() {
         let key=root(&mut parent,index);
         let (part,map)=groups.entry(key).or_insert_with(||(Mesh{vertices:Vec::new(),faces:Vec::new(),normals:Vec::new(),colors:Vec::new(),corner_uvs:Vec::new()},BTreeMap::new()));
-        let mut output=Vec::with_capacity(face.len());
-        for old in face {
-            let new=if let Some(new)=map.get(old) {*new} else {
-                let new=u32::try_from(part.vertices.len()).map_err(|_| Error::Overflow("mesh vertex index"))?;
-                let i=*old as usize;part.vertices.push(mesh.vertices[i]);
-                if !mesh.normals.is_empty(){part.normals.push(mesh.normals[i]);}
-                if !mesh.colors.is_empty(){part.colors.push(mesh.colors[i]);}
-                map.insert(*old,new);new
-            };
-            output.push(new);
-        }
-        part.faces.push(output);
-        if !mesh.corner_uvs.is_empty(){part.corner_uvs.extend_from_slice(&mesh.corner_uvs[uv..uv+face.len()]);}
+        copy_mesh_face(mesh, face, uv, part, map)?;
         uv+=face.len();
     }
     // Isolated vertices are not assigned to any face component. Keep them once,
@@ -480,24 +604,63 @@ pub fn join_entities(
     if ids.len() < 2 {
         return Err(Error::Invalid("join selection"));
     }
-    let mut source: Option<&Entity> = None;
-    let mut curves = Vec::new();
+    let mut entities = Vec::new();
     for id in ids {
         let entity = document.entities.get(id).ok_or(Error::Missing("object"))?;
-        let curve = curve_of(document, *id)?;
-        if source.is_none() { source = Some(entity); }
+        entities.push(entity);
+    }
+    let joined = join_curve_entities(&entities, tolerance, limits)?;
+    Ok(clone_entity(
+        entities[0],
+        Geometry::Curve(joined),
+        Transform::identity(),
+    ))
+}
+
+/// Join canonical curve entities in world coordinates, preserving the caller's input order.
+pub fn join_curve_entities(
+    entities: &[&Entity],
+    tolerance: f64,
+    limits: &Limits,
+) -> Result<Curve> {
+    join_curve_entities_guarded(entities, tolerance, limits, &mut || Ok(()))
+}
+
+/// Join with a cooperative check between pieces and within the endpoint sweep.
+/// A caller must discard the private result when its check refuses the operation.
+pub fn join_curve_entities_guarded(
+    entities: &[&Entity],
+    tolerance: f64,
+    limits: &Limits,
+    check: &mut dyn FnMut() -> Result<()>,
+) -> Result<Curve> {
+    check()?;
+    if entities.len() < 2 {
+        return Err(Error::Invalid("join selection"));
+    }
+    let mut curves = Vec::new();
+    curves
+        .try_reserve_exact(entities.len())
+        .map_err(|_| Error::Budget("join curves"))?;
+    for entity in entities {
+        check()?;
+        let Geometry::Curve(curve) = &entity.geometry else {
+            return Err(Error::Unsupported("curve operation needs a curve"));
+        };
         curves.push(if entity.placement == Transform::identity() {
             curve.clone()
         } else {
             bake_curve(curve, entity.placement)?
         });
     }
-    let curves = chain_curves(curves, tolerance, limits)?;
+    let curves = chain_curves(curves, tolerance, limits, check)?;
+    check()?;
     let joined = curve_ops::join_curves(&curves, tolerance, limits)?;
-    let joined = heal_joined_curve(joined, tolerance, limits)?;
+    check()?;
+    let joined = heal_joined_curve(joined, tolerance, limits, check)?;
+    check()?;
     joined.validate(limits)?;
-    let source = source.ok_or(Error::Missing("join source"))?;
-    Ok(clone_entity(source, Geometry::Curve(joined), Transform::identity()))
+    Ok(joined)
 }
 
 /// Replace a curve endpoint while retaining the other poles and parameters where possible.
@@ -529,9 +692,10 @@ fn set_join_endpoint(curve: &Curve, start: bool, target: Point3, tolerance: f64,
 }
 
 /// Replace each pair of tolerated endpoints by their common world-space midpoint.
-fn heal_joined_curve(curve: Curve, tolerance: f64, limits: &Limits) -> Result<Curve> {
+fn heal_joined_curve(curve: Curve, tolerance: f64, limits: &Limits, check: &mut dyn FnMut() -> Result<()>) -> Result<Curve> {
     let Curve::Polycurve { mut segments, reversed: false } = curve else { return Ok(curve) };
     for i in 1..segments.len() {
+        check()?;
         let a=curve_ops::curve_endpoints(&segments[i-1],limits)?[1];
         let b=curve_ops::curve_endpoints(&segments[i],limits)?[0];
         if distance(a,b)>tolerance { return Err(Error::Invalid("join continuity")); }
@@ -560,7 +724,8 @@ fn distance(a: Point3, b: Point3) -> f64 {
 }
 
 /// Order curves as a continuous trail, including loops encountered along the way.
-fn chain_curves(curves: Vec<Curve>, tolerance: f64, limits: &Limits) -> Result<Vec<Curve>> {
+fn chain_curves(mut curves: Vec<Curve>, tolerance: f64, limits: &Limits, check: &mut dyn FnMut() -> Result<()>) -> Result<Vec<Curve>> {
+    check()?;
     if curves.len() < 2 { return Err(Error::Invalid("join selection")); }
     if !tolerance.is_finite() || tolerance < 0.0 { return Err(Error::Invalid("join tolerance")); }
     let endpoint_count = curves.len().checked_mul(2).ok_or(Error::Overflow("join endpoints"))?;
@@ -572,7 +737,7 @@ fn chain_curves(curves: Vec<Curve>, tolerance: f64, limits: &Limits) -> Result<V
     scratch.add(crate::budget::Usage::array::<(usize, usize, bool)>(endpoint_count)?, limits)?;
     let mut endpoints = Vec::new();
     endpoints.try_reserve_exact(endpoint_count).map_err(|_| Error::Budget("join endpoints"))?;
-    for curve in &curves { endpoints.extend(curve_ops::curve_endpoints(curve, limits)?); }
+    for curve in &curves { check()?; endpoints.extend(curve_ops::curve_endpoints(curve, limits)?); }
     let mut parent = Vec::new();
     parent.try_reserve_exact(endpoint_count).map_err(|_| Error::Budget("join nodes"))?;
     parent.extend(0..endpoint_count);
@@ -592,10 +757,14 @@ fn chain_curves(curves: Vec<Curve>, tolerance: f64, limits: &Limits) -> Result<V
     let mut order = Vec::new();
     order.try_reserve_exact(endpoint_count).map_err(|_| Error::Budget("join sweep"))?;
     order.extend(0..endpoint_count);
+    check()?;
     order.sort_unstable_by(|&a, &b| endpoints[a][axis].total_cmp(&endpoints[b][axis]).then(a.cmp(&b)));
+    check()?;
     for position in 0..endpoint_count {
+        check()?;
         let i = order[position];
-        for &j in order[..position].iter().rev() {
+        for (index, &j) in order[..position].iter().rev().enumerate() {
+            if index % 256 == 0 { check()?; }
             if endpoints[i][axis] - endpoints[j][axis] > tolerance { break; }
             if distance(endpoints[i], endpoints[j]) <= tolerance {
                 let a = root(&mut parent, i); let b = root(&mut parent, j);
@@ -607,6 +776,7 @@ fn chain_curves(curves: Vec<Curve>, tolerance: f64, limits: &Limits) -> Result<V
     adjacency.try_reserve_exact(endpoint_count).map_err(|_| Error::Budget("join adjacency"))?;
     adjacency.resize_with(endpoint_count, Vec::new);
     for index in 0..curves.len() {
+        check()?;
         let a = root(&mut parent, index * 2); let b = root(&mut parent, index * 2 + 1);
         adjacency[a].try_reserve(1).map_err(|_| Error::Budget("join adjacency"))?;
         adjacency[a].push((index, b, false));
@@ -620,6 +790,7 @@ fn chain_curves(curves: Vec<Curve>, tolerance: f64, limits: &Limits) -> Result<V
     let mut stack = vec![(start, None)];
     let mut trail = Vec::new();
     while let Some(&(vertex, _)) = stack.last() {
+        check()?;
         let next = loop {
             match adjacency[vertex].pop() {
                 Some((edge, other, reverse)) if !used[edge] => break Some((edge, other, reverse)),
@@ -636,11 +807,16 @@ fn chain_curves(curves: Vec<Curve>, tolerance: f64, limits: &Limits) -> Result<V
     let mut ordered = Vec::new();
     ordered.try_reserve_exact(curves.len()).map_err(|_| Error::Budget("join trail"))?;
     for (edge, reverse) in trail {
-        ordered.push(if reverse { curve_ops::reverse_curve(&curves[edge], limits)? } else { curves[edge].clone() });
+        check()?;
+        // Each edge occurs once in the trail. Move it out instead of retaining
+        // a second copy of every forward curve until the whole join finishes.
+        let curve = std::mem::replace(&mut curves[edge], Curve::Polycurve { segments: Vec::new(), reversed: false });
+        ordered.push(if reverse { curve_ops::reverse_curve(&curve, limits)? } else { curve });
     }
     // Tolerance clusters can be non-transitive: reject any consecutive endpoints
     // farther apart than the requested tolerance instead of inventing a connection.
     for pair in ordered.windows(2) {
+        check()?;
         let end = curve_ops::curve_endpoints(&pair[0], limits)?[1];
         let start = curve_ops::curve_endpoints(&pair[1], limits)?[0];
         if distance(end, start) > tolerance { return Err(Error::Invalid("join ambiguous tolerance cluster")); }
@@ -816,7 +992,8 @@ pub fn inverse_affine(placement: Transform) -> Result<Transform> {
 
 /// Exact affine image of a circle: a rational quadratic NURBS ellipse. The weights and
 /// knots are unchanged by an affine map, so only the Cartesian poles are transformed.
-pub(crate) fn affine_circle(
+/// Express a placed circular arc as an exact rational quadratic curve.
+pub fn affine_circle(
     center: Point3,
     x: Point3,
     y: Point3,
@@ -1207,10 +1384,20 @@ pub fn grip_handles(
     mode: GripMode,
     limits: &Limits,
 ) -> Result<Vec<GripHandle>> {
+    grip_handles_for_owners(document, ids.iter().map(|id| (*id, mode)), limits)
+}
+
+pub fn grip_handles_for_owners(
+    document: &Document,
+    owners: impl IntoIterator<Item = (ObjectId, GripMode)>,
+    limits: &Limits,
+) -> Result<Vec<GripHandle>> {
     let mut handles = Vec::new();
     let mut compatible = false;
-    for id in ids {
-        let entity = document.entities.get(id).ok_or(Error::Missing("object"))?;
+    let mut requested = false;
+    for (id, mode) in owners {
+        requested = true;
+        let entity = document.entities.get(&id).ok_or(Error::Missing("object"))?;
         let source: Vec<Point3> = match &entity.geometry {
             Geometry::Curve(curve) => {
                 compatible = true;
@@ -1243,14 +1430,14 @@ pub fn grip_handles(
                 continue;
             }
             handles.push(GripHandle {
-                object: *id,
+                object: id,
                 index,
                 mode,
                 point: entity.placement.point(*point)?,
             });
         }
     }
-    if !ids.is_empty() && !compatible { return Err(Error::Unsupported("grips need a curve or surface")); }
+    if requested && !compatible { return Err(Error::Unsupported("grips need a curve or surface")); }
     Ok(handles)
 }
 
@@ -1443,6 +1630,34 @@ fn intersection_fractions(
     }
     Ok(fractions)
 }
+
+/// Limit an infinite line cutter to a conservative interval covering the target.
+pub fn extended_trim_line(target: &Curve, cutter: &Curve, tolerance: f64) -> Result<Curve> {
+    let bounds = crate::utilities::bounds(&Geometry::Curve(target.clone()))
+        .ok_or(Error::Invalid("empty Trim target"))?;
+    extended_trim_line_to_box(cutter, crate::cage::box_corners(bounds.min, bounds.max), tolerance)
+}
+
+pub fn extended_trim_line_to_box(cutter: &Curve, corners: [Point3; 8], tolerance: f64) -> Result<Curve> {
+    let Curve::Line { start, end, .. } = cutter else {
+        return Err(Error::Invalid("Trim extension requires a line cutter"));
+    };
+    let delta: Point3 = std::array::from_fn(|i| end[i] - start[i]);
+    let length = delta[0].hypot(delta[1]).hypot(delta[2]);
+    if !length.is_finite() || length == 0. {
+        return Err(Error::Invalid("degenerate Trim cutter"));
+    }
+    let unit = delta.map(|v| v / length);
+    let (mut lo, mut hi) = (0_f64, length);
+    for corner in corners {
+        let distance: f64 = (0..3).map(|i| (corner[i] - start[i]) * unit[i]).sum();
+        lo = lo.min(distance);
+        hi = hi.max(distance);
+    }
+    let point = |t: f64| std::array::from_fn(|i| start[i] + t * unit[i]);
+    Ok(Curve::Line { start: point(lo - tolerance), end: point(hi + tolerance), domain: [0., 1.] })
+}
+
 
 /// Sort intersection fractions and merge only cuts within tolerance along the placed curve.
 pub fn normalize_cut_fractions(

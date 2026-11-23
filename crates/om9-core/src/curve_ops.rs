@@ -7,6 +7,9 @@
 //! segment-uniform one already used by `surface_kernel::sample_curve`: global fraction
 //! `f` maps to segment `floor(f * segments)` and the local fraction inside that segment.
 //! The mapping is documented here because split/trim/divide must agree with sampling.
+
+pub mod extrude_lines;
+pub mod linear_path;
 use crate::{
     Error, Result,
     budget::Limits,
@@ -53,6 +56,21 @@ fn check_fraction(fraction: f64) -> Result<()> {
         return Err(Error::Invalid("curve fraction"));
     }
     Ok(())
+}
+
+/// The parent fractions at each child's start and end, in storage order.
+/// Reversal reverses each interval and the order of the intervals along the parent.
+pub fn polycurve_segment_ranges(
+    parent: [f64; 2],
+    count: usize,
+    reversed: bool,
+) -> impl Iterator<Item = [f64; 2]> {
+    let [start, end] = if reversed { [parent[1], parent[0]] } else { parent };
+    (0..count).map(move |index| {
+        [index, index + 1].map(|boundary| {
+            start + (end - start) * (boundary as f64 / count as f64)
+        })
+    })
 }
 
 /// Evaluate `curve` at a global fraction, returning `D0..Dorder` in world coordinates.
@@ -439,6 +457,41 @@ pub fn reverse_curve(curve: &Curve, limits: &Limits) -> Result<Curve> {
             }
         }
     })
+}
+
+/// Reverse a curve for Rhino Dir. Native parameter `t` moves to `-t`.
+/// Composite curves retain their stored segments and their individual intervals.
+pub fn reverse_curve_for_dir(curve: &Curve, limits: &Limits) -> Result<Curve> {
+    fn reflect_parameters(curve: &mut Curve) {
+        match curve {
+            Curve::Line { domain, .. } | Curve::Circle { domain, .. } => {
+                *domain = [-domain[1], -domain[0]];
+            }
+            Curve::Nurbs(n) => {
+                // Reflect the entire basis, including knots outside a trimmed interval.
+                // reverse_curve already toggled traversal. Keep the new orientation
+                // when exchanging that reversed traversal for a reflected basis.
+                n.poles.reverse();
+                n.weights.reverse();
+                n.knots.reverse();
+                for knot in &mut n.knots {
+                    *knot = -*knot;
+                }
+                n.domain = [-n.domain[1], -n.domain[0]];
+                n.seam = n.seam.map(|t| -t);
+                n.reversed = !n.reversed;
+            }
+            Curve::Polycurve { segments, .. } => {
+                for segment in segments {
+                    reflect_parameters(segment);
+                }
+            }
+        }
+    }
+    let mut flipped = reverse_curve(curve, limits)?;
+    reflect_parameters(&mut flipped);
+    flipped.validate(limits)?;
+    Ok(flipped)
 }
 
 /// Apply a polycurve's `reversed` flag so the result traverses forward.
@@ -1066,10 +1119,8 @@ mod join_active_interval_tests {
     }
 }
 
+/// Return the lower and upper native intervals, preserving traversal on each piece.
 fn split_nurbs(nurbs: &NurbsCurve, parameter: f64, limits: &Limits) -> Result<(Curve, Curve)> {
-    if nurbs.reversed {
-        return Err(Error::Unsupported("split of a reversed NURBS record"));
-    }
     let [start, end] = nurbs.domain;
     if !parameter.is_finite() || parameter <= start || parameter >= end {
         return Err(Error::Invalid("split parameter"));
@@ -1107,7 +1158,7 @@ fn split_nurbs(nurbs: &NurbsCurve, parameter: f64, limits: &Limits) -> Result<(C
         knots: left_knots,
         domain: [start, parameter],
         periodic: false,
-        reversed: false,
+        reversed: nurbs.reversed,
         seam: None,
     };
     let right = NurbsCurve {
@@ -1117,7 +1168,7 @@ fn split_nurbs(nurbs: &NurbsCurve, parameter: f64, limits: &Limits) -> Result<(C
         knots: right_knots,
         domain: [parameter, end],
         periodic: false,
-        reversed: false,
+        reversed: nurbs.reversed,
         seam: None,
     };
     left.validate(limits)?;
@@ -1267,6 +1318,50 @@ pub fn trim_curve(curve: &Curve, from: f64, to: f64, limits: &Limits) -> Result<
     }
     if let Curve::Nurbs(n)=curve && n.seam.is_some() {
         return trim_seamed_nurbs(n,from,to,limits);
+    }
+    if let Curve::Nurbs(nurbs) = curve && !nurbs.periodic {
+        nurbs.validate(limits)?;
+        let [start, end] = nurbs.domain;
+        let span = end - start;
+        let knot_fraction = |knot| {
+            let forward = (knot - start) / span;
+            if nurbs.reversed { 1.0 - forward } else { forward }
+        };
+        let native_parameter = |fraction| {
+            if fraction == 0.0 {
+                return if nurbs.reversed { end } else { start };
+            }
+            if fraction == 1.0 {
+                return if nurbs.reversed { start } else { end };
+            }
+            // Recover exact knots from their normalized fractions. Mapping a
+            // fraction back by multiplication can put the cut one ULP across a knot.
+            let index = nurbs.knots.partition_point(|&knot| {
+                let at_knot = knot_fraction(knot);
+                if nurbs.reversed { at_knot > fraction } else { at_knot < fraction }
+            });
+            nurbs.knots.get(index).copied()
+                .filter(|&knot| knot_fraction(knot) == fraction)
+                .unwrap_or_else(|| {
+                    if nurbs.reversed { end - fraction * span } else { start + fraction * span }
+                })
+        };
+        let (from, to) = if nurbs.reversed { (to, from) } else { (from, to) };
+        let (low, high) = (native_parameter(from), native_parameter(to));
+        if low >= high {
+            return Err(Error::Invalid("trim interval"));
+        }
+        let head = if high < end {
+            split_nurbs(nurbs, high, limits)?.0
+        } else {
+            curve.clone()
+        };
+        if low == start {
+            return Ok(head);
+        }
+        let Curve::Nurbs(head) = head else { unreachable!("NURBS split returns NURBS") };
+        // Use the original native parameter for the second cut as well.
+        return split_nurbs(&head, low, limits).map(|(_, tail)| tail);
     }
     if let Curve::Polycurve { segments, reversed } = curve {
         if *reversed {
@@ -2184,26 +2279,8 @@ pub(crate) fn fuse_smooth_control_polycurve(
     if before.len() < 2 || before.len() != after.len() {
         return Ok(None);
     }
-    let vector = |v: Point3| -> Point3 {
-        std::array::from_fn(|r| (0..3).map(|c| placement.0[r][c] * v[c]).sum())
-    };
-    let smooth = |first: &Curve, second: &Curve| -> Result<bool> {
-        let end = curve_endpoints(first, limits)?[1];
-        let start = curve_endpoints(second, limits)?[0];
-        if !joint_within(end, start, placement, tolerance)? {
-            return Ok(false);
-        }
-        let (Ok(a), Ok(b)) = (
-            tangent_at(first, 1.0, limits),
-            tangent_at(second, 0.0, limits),
-        ) else {
-            return Ok(false);
-        };
-        let (Ok(a), Ok(b)) = (unit(vector(a)), unit(vector(b))) else {
-            return Ok(false);
-        };
-        Ok(dot(a, b).clamp(-1.0, 1.0).acos() <= angular_tolerance)
-    };
+    let smooth =
+        |a: &Curve, b: &Curve| tangent_joint(a, b, placement, tolerance, angular_tolerance, limits);
     for pair in before.windows(2) {
         if !smooth(&pair[0], &pair[1])? {
             return Ok(None);
@@ -2216,8 +2293,46 @@ pub(crate) fn fuse_smooth_control_polycurve(
     {
         return Ok(None);
     }
+    fuse_clamped_segments(&after, 0.0, limits)
+}
+
+fn tangent_joint(
+    first: &Curve,
+    second: &Curve,
+    placement: Transform,
+    tolerance: f64,
+    angular_tolerance: f64,
+    limits: &Limits,
+) -> Result<bool> {
+    let vector = |v: Point3| -> Point3 {
+        std::array::from_fn(|r| (0..3).map(|c| placement.0[r][c] * v[c]).sum())
+    };
+    let end = curve_endpoints(first, limits)?[1];
+    let start = curve_endpoints(second, limits)?[0];
+    if !joint_within(end, start, placement, tolerance)? {
+        return Ok(false);
+    }
+    let (Ok(a), Ok(b)) = (
+        tangent_at(first, 1.0, limits),
+        tangent_at(second, 0.0, limits),
+    ) else {
+        return Ok(false);
+    };
+    let (Ok(a), Ok(b)) = (unit(vector(a)), unit(vector(b))) else {
+        return Ok(false);
+    };
+    Ok(dot(a, b).clamp(-1.0, 1.0).acos() <= angular_tolerance)
+}
+
+/// Join the exact rational pieces on adjacent parameter intervals. The optional
+/// endpoint allowance accounts for roundoff converting trigonometric arc ends.
+fn fuse_clamped_segments(
+    segments: &[Curve],
+    roundoff: f64,
+    limits: &Limits,
+) -> Result<Option<Curve>> {
     let mut parts = Vec::new();
-    for part in &after {
+    for part in segments {
         let candidate = match part {
             Curve::Line { start, end, .. } => line_to_nurbs(*start, *end, limits)?,
             Curve::Circle {
@@ -2293,7 +2408,10 @@ pub(crate) fn fuse_smooth_control_polycurve(
         .try_reserve_exact(knot_count)
         .map_err(|_| Error::Budget("fused curve knots"))?;
     for (i, part) in parts.iter().enumerate() {
-        if i > 0 && *poles.last().unwrap() != part.poles[0] {
+        if i > 0
+            && *poles.last().unwrap() != part.poles[0]
+            && (roundoff == 0. || distance(*poles.last().unwrap(), part.poles[0]) > roundoff)
+        {
             return Ok(None);
         }
         let factor = if i == 0 {

@@ -104,6 +104,40 @@ fn registry() -> ProducerRegistry {
 }
 
 #[test]
+fn rail_history_restores_model_units_frame_and_reset_identity() {
+    use om9_core::{geometry::Unit, request::Value, units::LengthMm};
+    let mut document = Document::with_template_tolerance("rail history");
+    document.page_unit = Unit::Inch;
+    let mut session = BuilderSession::new(BuilderKind::RingRail, &document, &[]).unwrap();
+    session.set_field("diameter_mm", Value::length(LengthMm::try_new(19.).unwrap())).unwrap();
+    session.refresh(&document, &registry()).unwrap();
+    let plan = session.plan(&document).unwrap();
+    let Geometry::Curve(Curve::Circle { radius, x, y, .. }) = &plan.entity.geometry else { panic!("circle") };
+    assert!((radius * 2. * 25.4 - 19.).abs() < 1e-10);
+    assert_eq!((*x, *y), ([0.,0.,1.], [1.,0.,0.]));
+    document.entities.insert(plan.entity.id, plan.entity.clone());
+    document.history.recipes.insert(plan.recipe.id, plan.recipe.clone());
+    let mut restored = BuilderSession::from_history(BuilderKind::RingRail, &document, plan.entity.id, &plan.recipe).unwrap();
+    restored.refresh(&document, &registry()).unwrap();
+    assert_eq!(restored.preview().unwrap().geometry, plan.entity.geometry);
+    restored.set_field("diameter_mm", Value::length(LengthMm::try_new(20.).unwrap())).unwrap();
+    let revision = restored.revision();
+    restored.reset(&document, &[]).unwrap();
+    assert!(restored.revision() > revision);
+    assert_eq!((restored.output(), restored.recipe()), (plan.entity.id, plan.recipe.id));
+    restored.refresh(&document, &registry()).unwrap();
+    assert_eq!(restored.preview().unwrap().geometry, plan.entity.geometry);
+
+    let mut legacy = plan.recipe.clone();
+    legacy.parameters.remove("rail_frame");
+    legacy.parameters.remove("model_mm_per_unit");
+    let mut restored = BuilderSession::from_history(BuilderKind::RingRail, &document, plan.entity.id, &legacy).unwrap();
+    restored.refresh(&document, &registry()).unwrap();
+    let Geometry::Curve(Curve::Circle { radius, x, y, .. }) = &restored.preview().unwrap().geometry else { panic!("legacy circle") };
+    assert_eq!((*radius, *x, *y), (9.5, [1.,0.,0.], [0.,1.,0.]));
+}
+
+#[test]
 fn a_us_ring_size_resolves_through_the_frozen_table_and_an_unknown_locale_is_refused() {
     let document = Document::new("ring-size");
     let registry = registry();
@@ -121,7 +155,7 @@ fn a_us_ring_size_resolves_through_the_frozen_table_and_an_unknown_locale_is_ref
     let summary = session.preview().unwrap().summary.clone();
     assert!(summary.contains("US size 8"), "{summary}");
     assert!(summary.contains("diameter 18.13 mm"), "{summary}");
-    assert!(summary.contains("ISO 8653"), "{summary}");
+    assert!(summary.contains("Stuller"), "{summary}");
     let Geometry::Curve(Curve::Circle { radius, .. }) = &session.preview().unwrap().geometry else {
         panic!("ring rail circle");
     };
@@ -304,4 +338,36 @@ fn a_builder_ring_sweep_refuses_an_open_rail_and_accepts_a_custom_closed_one() {
         open_session.refresh(&open, &registry),
         Err(Error::Invalid("ring rail not closed"))
     );
+}
+
+#[test]
+fn picker_regions_round_trip_each_size_and_reject_values_between_ticks() {
+    use std::f64::consts::PI;
+    use om9_core::ring_size::{rail_size_steps, rail_diameter_mm, rail_size_for_diameter};
+    for (system, sample, diameter) in [("britain", 13., 16.7), ("japan", 0., 12.67),
+        ("swiss", 12., 52. / PI), ("european", 52., 52. / PI), ("france", 52.5, 52.5 / PI),
+        ("german", 16.5, 16.5), ("us", 7., 17.32)] {
+        assert!((rail_diameter_mm(system, sample).unwrap() - diameter).abs() < 1e-10);
+        let mut doc = Document::with_template_tolerance(system);
+        let mut builder = BuilderSession::new(BuilderKind::RingRail, &doc, &[]).unwrap();
+        let standard = if system == "us" { "US" } else { system };
+        builder.set_field("standard", om9_core::request::Value::Choice(standard.into())).unwrap();
+        builder.set_field("us_size", om9_core::request::Value::ratio(sample).unwrap()).unwrap();
+        builder.refresh(&doc, &registry()).unwrap();
+        let plan = builder.plan(&doc).unwrap();
+        let Geometry::Curve(Curve::Circle { radius, .. }) = &plan.entity.geometry else { panic!("circle") };
+        assert!((2. * radius - diameter).abs() < 1e-10);
+        doc.entities.insert(plan.entity.id, plan.entity.clone());
+        doc.history.recipes.insert(plan.recipe.id, plan.recipe.clone());
+        let mut restored = BuilderSession::from_history(BuilderKind::RingRail, &doc, plan.entity.id, &plan.recipe).unwrap();
+        restored.refresh(&doc, &registry()).unwrap();
+        assert_eq!(restored.preview().unwrap().geometry, plan.entity.geometry);
+        let (lo, hi, step) = rail_size_steps(system).unwrap();
+        for q in (lo..=hi).step_by(step) {
+            let size = q as f64 / 4.;
+            let diameter = rail_diameter_mm(system, size).unwrap();
+            assert_eq!(rail_size_for_diameter(system, diameter).unwrap(), size);
+            assert!(rail_diameter_mm(system, size + 0.1).is_err());
+        }
+    }
 }

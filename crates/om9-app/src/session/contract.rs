@@ -73,6 +73,16 @@ impl super::Controller {
     /// Drop selected objects that no longer exist (OM9-L3-01-03-010). Returns
     /// true when the selection changed, which is the caller's redraw signal.
     pub fn prune_selection(&mut self) -> bool {
+        let document = &self.coordinator.world().documents[&self.document];
+        let previous = self.grip_owners.len();
+        self.grip_owners.retain(|id, (generation, _)| {
+            document.entities.get(id).is_some_and(|e| e.generation == *generation
+                && (matches!(e.geometry, om9_core::geometry::Geometry::Curve(_) | om9_core::geometry::Geometry::Surface(_)) || super::transform::cage::is_cage(e)))
+        });
+        if previous != self.grip_owners.len() {
+            self.grip_selection.retain(|(owner, _)| self.grip_owners.contains_key(owner));
+            self.grip_revision = self.grip_revision.wrapping_add(1);
+        }
         let stale: Vec<om9_core::identity::ObjectId> = {
             let document = self.document();
             self.selection
@@ -188,6 +198,11 @@ impl super::Controller {
     /// replacement controller and keep the replaced document as the diff
     /// baseline, so a replacement is published as one ordered batch.
     pub(crate) fn move_contract_state(&mut self, previous: &mut Self) {
+        // Background command capability belongs to the application session. Keep the
+        // permit shared too, so a canceled worker cannot overlap its replacement.
+        previous.cancel_boolean_builder_worker();
+        self.background_boolean_builder = previous.background_boolean_builder;
+        self.boolean_builder_active = previous.boolean_builder_active.clone();
         self.observers = std::mem::take(&mut previous.observers);
         self.observer_diagnostics = std::mem::take(&mut previous.observer_diagnostics);
         self.changes = std::mem::take(&mut previous.changes);

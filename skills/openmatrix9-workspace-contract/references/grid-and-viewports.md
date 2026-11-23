@@ -11,6 +11,18 @@ Keep the grid unpickable, outside document geometry and excluded from model fit 
 
 Reference: user's finite grid screenshot (registry other_private_references key `matrix-finite-grid.png`; resolve docs/openmatrix9-reference-locations.json in checkout).
 
+## Grid Snap ở đúng nửa bước
+
+Người dùng duyệt ghi quy tắc này ngày 2026-11-21. Khi chỉ bật Grid Snap, bắt điểm chuột về vạch lưới gần nhất theo từng trục X và Y của CPlane. Khi điểm nằm đúng giữa hai vạch, chọn vạch có tọa độ lớn hơn trên trục đang xét, kể cả phía âm. Công thức là `floor(coordinate / step + 0.5) * step`.
+
+Với bước 0,5 mm trong Looking Down và CPlane World Top, X thô `−2,25 mm` bắt về `−2,0 mm`. X thô `+2,25 mm` bắt về `+2,5 mm`. Khi kiểm hồi quy, xác nhận điểm thô đúng nửa bước, preview và điểm cuối Line đã lưu trùng nhau, rồi Undo. Bằng chứng đo trực tiếp Matrix9 và replay OM9 nằm trong `docs/validation/2026-11-17-snaps-p07.md#om9-matches-the-matrix9-standalone-grid-snap-tie` của checkout.
+
+## Giao điểm biểu kiến khi khởi động
+
+Người dùng duyệt ghi quy tắc này ngày 2026-11-21. OM9 bật sẵn tùy chọn giao điểm biểu kiến khi khởi động, giống Matrix9. Tùy chọn có hiệu lực khi bật **Int** để bắt điểm tại nơi hai đường giao nhau trên màn hình. Người dùng có thể đổi tùy chọn qua menu chuột phải của O-Snap hoặc lệnh `ApparentIntersections On/Off`.
+
+Khi kiểm hồi quy, mở một phiên OM9 mới, bật Int và kiểm hai đường khác cao độ chỉ giao nhau trên màn hình. Viewport phải hiện `Apparent Int` và Line phải nhận đúng điểm nguồn. Bằng chứng nằm trong `docs/validation/2026-11-17-snaps-p07.md#om9-starts-with-apparent-intersections-enabled` của checkout.
+
 ## Viewport titles and layout
 
 Each native view has a small top-left label and a separate small dropdown arrow. Keep the original names: **Looking Down**, **Perspective**, **Side View**, **Through Finger**. Active label uses Matrix green; inactive labels use gray.
@@ -29,9 +41,9 @@ User-approved CAD Wireframe contract (2026-10-08): for BReps, show native CAD bo
 
 ### Object line colours (user instruction, 2026-10-30)
 
-All object lines and points in the viewport are green `#008255` when unselected and magenta `#FF00FF` when selected, independent of the stored object or layer colour. Do not recolour faces, mutate the document, change picking or add geometry merely to display these colours. The reference also requests face-midpoint lines on rectangular boxes and three great-circle lines on spheres, green normally and magenta when selected. Box and sphere guides are presentation-only. Current tested guide recognition covers six-face/twelve-triangle rectangular meshes and full single-face spherical meshes; broader representations and desktop screenshot parity remain unverified. The existing selected guide overlay can show through an unrelated foreground object. See `docs/validation/2026-10-30-object-line-colours.md`, `docs/validation/2026-10-30-rectangular-box-display.md`, and `docs/validation/2026-10-30-sphere-viewport-guides.md`.
+Except for gem wires, object lines and points in the viewport are green `#008255` when unselected and magenta `#FF00FF` when selected, independent of the stored object or layer colour. Do not recolour faces, mutate the document, change picking or add geometry merely to display these colours. The reference also requests face-midpoint lines on rectangular boxes and three great-circle lines on spheres, green normally and magenta when selected. Box and sphere guides are presentation-only. Current tested guide recognition covers six-face/twelve-triangle rectangular meshes and full single-face spherical meshes; broader representations and desktop screenshot parity remain unverified. The existing selected guide overlay can show through an unrelated foreground object. See `docs/validation/2026-10-30-object-line-colours.md`, `docs/validation/2026-10-30-rectangular-box-display.md`, and `docs/validation/2026-10-30-sphere-viewport-guides.md`.
 
-Isocurves are display guides, unpickable and outside document geometry; native CAD edge/vertex picking remains available. Trim guides against pcurves/holes, skip interior guides on analytical planes, and invalidate caches on shape/density/color changes. Adapt sources behind external/nested/reflected Links; on workbench exit restore canonical provider modes across documents before removing shared scene nodes, without forwarding stale Link modes into sources. Rendering must not change shapes, archive bytes/UUID graphs, source files or Undo.
+Isocurves are display guides, unpickable and outside document geometry; native CAD edge/vertex picking remains available. Trim guides against pcurves/holes, skip interior guides on analytical planes except for the Round Diamond facet guides described below, and invalidate caches on shape/density/color changes. Adapt sources behind external/nested/reflected Links; on workbench exit restore canonical provider modes across documents before removing shared scene nodes, without forwarding stale Link modes into sources. Rendering must not change shapes, archive bytes/UUID graphs, source files or Undo.
 
 Density semantics: -1 means boundaries only; 0 means knot wires; 1 adds an interior wire when there are no internal knots; N>=2 adds N-1 wires per knot span. Current display caps density at32 with a warning while retaining the raw source property. Display chord deflection0.005mm is not a geometry tolerance. Preview limits are4096 parameter lines per face,65536 points per guide and2 million points per object; report preview failure and keep CAD boundaries. Newly inserted providers normalize on the next workspace update/activation (currently a200ms timer).
 
@@ -40,3 +52,9 @@ Verified limits: affine compound previews do not retain distinct per-member dens
 Verify original names, active marks, double-click and dropdown toggles, independent view modes, exit/reactivation, document/view replacement and pending Polyline preservation. Check actual native geometry and both menu/mouse and CMD entry paths where available; matching screenshots alone is not acceptance.
 
 For CAD display changes, use an independent planar BRep to detect unwanted triangle diagonals and verify face/edge picking; include a trimmed curved face with a hole, knot/density variants, a separate mesh, inactive external/nested reflected Links, edit/cache and .om9 reopen. Compare source/shape hashes, Undo and neighboring view images; run OM9 UI Import/Export actions to cover the actual menu callback. Keep the supplied ring fixtures as regression. Report binary-bound evidence and unresolved properties rather than a completion percentage.
+
+### Round Diamond Wireframe
+
+Quy tắc OM9 được duyệt ngày 2026-11-22. Trong Wireframe, gem chưa chọn lấy màu cơ sở từ layer của nhóm đá. Khi chọn gem, dùng màu magenta `#FF00FF`. Với Round Diamond, cạnh thật gần camera dày và sáng hơn, cạnh ở xa mảnh và nhạt hơn. Xác định độ sâu theo camera của từng viewport để nét thay đổi theo góc nhìn.
+
+Trên nền đen, vẽ đường giữa theo hai hướng tham số U và V của từng mặt đá, cắt mỗi đường tại biên mặt. Các đường này rộng một pixel và chỉ dùng để hiển thị. Khi đối chiếu hình, dùng ảnh Top của chính Round Diamond. Xem [quy tắc cấp layer cho gem](../../openmatrix9-feature-port/references/feature-contract.md#gem-layer-palette) và bằng chứng trong checkout OM9 tại `docs/validation/2026-11-22-round-wire-palette.md`.

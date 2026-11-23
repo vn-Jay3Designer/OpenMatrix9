@@ -4,15 +4,10 @@
 use super::*;
 use egui::{Align2, FontId, RichText};
 
+#[cfg(test)]
 const GREEN: Color32 = Color32::from_rgb(130, 180, 140);
-pub(super) const PANEL_BG: Color32 = super::command::COMMAND_BG;
-const PANEL_ALT: Color32 = Color32::from_rgb(0, 81, 38);
-const PANEL_EDGE: Color32 = Color32::from_rgb(35, 107, 72);
-pub(super) const PANEL_INK: Color32 = Color32::from_rgb(255, 244, 214);
-pub(super) const PANEL_MUTED: Color32 = Color32::from_rgb(205, 226, 210);
-const PANEL_TITLE: Color32 = Color32::from_rgb(253, 216, 128);
-const ACCENT: Color32 = Color32::from_rgb(45, 212, 191);
-const SELECTED_CARD: Color32 = Color32::from_rgb(18, 58, 42);
+pub(super) use super::theme::{DOCK as PANEL_BG, INK as PANEL_INK, MUTED as PANEL_MUTED};
+use super::theme::{HEADER as PANEL_ALT, EDGE as PANEL_EDGE, TITLE as PANEL_TITLE, SELECTED as SELECTED_CARD};
 const CATEGORY_COLORS: [Color32; 12] = [
     Color32::from_rgb(201, 173, 46),  // Curve: sampled from Matrix8 p14
     Color32::from_rgb(71, 186, 143),  // Surface
@@ -42,6 +37,7 @@ const CATEGORIES: [&str; 12] = [
     "Cutters",
     "Render",
 ];
+#[cfg(test)]
 const TABS: [&str; 21] = [
     "Standard",
     "CPlanes",
@@ -66,69 +62,22 @@ const TABS: [&str; 21] = [
     "Top 11",
 ];
 
-fn apply_dock_theme(ui: &mut egui::Ui) {
-    let visuals = ui.visuals_mut();
-    visuals.override_text_color = Some(PANEL_INK);
-    visuals.weak_text_color = Some(PANEL_MUTED);
-    visuals.disabled_alpha = 0.78;
-    visuals.panel_fill = PANEL_BG;
-    visuals.hyperlink_color = PANEL_TITLE;
-    visuals.selection.bg_fill = PANEL_EDGE;
-    visuals.selection.stroke = Stroke::new(1., PANEL_INK);
-    for widget in [
-        &mut visuals.widgets.noninteractive,
-        &mut visuals.widgets.inactive,
-        &mut visuals.widgets.hovered,
-        &mut visuals.widgets.active,
-        &mut visuals.widgets.open,
-    ] {
-        widget.fg_stroke = Stroke::new(1., PANEL_INK);
+#[derive(Clone, Copy)]
+pub(super) enum ProfileEditor { Create, Rename, Duplicate }
+
+impl ProfileEditor {
+    fn title(self) -> &'static str {
+        match self { Self::Create => "Create profile", Self::Rename => "Rename profile", Self::Duplicate => "Duplicate profile" }
     }
-    visuals.widgets.inactive.bg_fill = PANEL_ALT;
-    visuals.widgets.inactive.weak_bg_fill = PANEL_ALT;
-    visuals.widgets.hovered.bg_fill = PANEL_EDGE;
-    visuals.widgets.hovered.weak_bg_fill = PANEL_EDGE;
-    visuals.widgets.active.bg_fill = PANEL_EDGE;
-    visuals.widgets.active.weak_bg_fill = PANEL_EDGE;
 }
 
 impl MatrixApp {
     pub(super) fn configure_style(&mut self, ctx: &egui::Context) {
-        if self.style_ready {
-            return;
+        if !self.style_ready {
+            self.style_ready = true;
+            super::typography::configure_fonts(ctx);
+            theme::install(ctx);
         }
-        self.style_ready = true;
-        super::typography::configure_fonts(ctx);
-        let mut style = (*ctx.style_of(egui::Theme::Light)).clone();
-        style.visuals = egui::Visuals::light();
-        style.spacing.item_spacing = Vec2::new(2., 2.);
-        style.spacing.button_padding = Vec2::new(3., 1.);
-        style.spacing.interact_size = Vec2::new(18., 17.);
-        style
-            .text_styles
-            .insert(egui::TextStyle::Body, FontId::proportional(11.));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Button, FontId::proportional(11.));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Small, FontId::proportional(10.));
-        style
-            .text_styles
-            .insert(egui::TextStyle::Monospace, FontId::monospace(12.));
-        style.visuals.widgets.inactive.corner_radius = 4.into();
-        style.visuals.widgets.hovered.corner_radius = 4.into();
-        style.visuals.widgets.active.corner_radius = 4.into();
-        style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(238, 243, 248);
-        style.visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(220, 235, 250);
-        style.visuals.widgets.active.weak_bg_fill = Color32::from_rgb(199, 232, 227);
-        style.visuals.text_options.font_hinting = true;
-        style.visuals.text_options.subpixel_binning = true;
-        style.visuals.selection.bg_fill = ACCENT;
-        style.visuals.selection.stroke = Stroke::new(1., Color32::from_rgb(15, 23, 42));
-        style.visuals.window_corner_radius = 8.into();
-        ctx.set_theme(egui::ThemePreference::Light);
-        ctx.set_style_of(egui::Theme::Light, style);
     }
     pub(super) fn menu_ui(&mut self, ui: &mut egui::Ui) {
         self.menu_rects.clear();
@@ -220,38 +169,75 @@ impl MatrixApp {
                         }
                     }
                     "File" => {
-                        for kind in crate::file_lifecycle::FileKind::ALL {
-                            let label=if kind==crate::file_lifecycle::FileKind::New {kind.label().to_owned()} else {format!("{}…",kind.label())};
-                            let response=ui.button(label).on_hover_text("Native OM9 document (.om9)");
-                            self.file_menu_items.insert(kind,response.rect);
-                            if response.clicked() {self.invoke(kind.feature_id(),InvocationOrigin::Menu);ui.close();}
-                        }
-                        for (label, export) in [("Import 3DM…", false), ("Export 3DM…", true)] {
-                            let response = ui
-                                .add_enabled(
-                                    !self.controller.is_running(),
-                                    egui::Button::new(label),
-                                )
-                                .on_hover_text(
-                                    "Native Rhino 3DM reader/writer (requires the admitted OM9 exchange executable)",
-                                );
-                            if response.clicked() {
-                                self.three_dm_request = Some(export);
+                        use crate::file_lifecycle::FileKind;
+                        // Empty labels mark the same groups as the Matrix File menu.
+                        let rows = [
+                            ("New", "FileNew", "Ctrl+N", Some(FileKind::New), 0),
+                            ("Open...", "FileOpen", "Ctrl+O", Some(FileKind::Open), 0),
+                            ("Open RVOC...", "", "", None, 0),
+                            ("", "", "", None, 0),
+                            ("Save", "FileSave", "Ctrl+S", Some(FileKind::Save), 0),
+                            ("Save As...", "FileSaveAs", "", Some(FileKind::SaveAs), 0),
+                            ("", "", "", None, 0),
+                            ("Save Small", "FileSaveSmall", "", None, 0),
+                            ("Save Small As...", "FileSaveSmallAs", "", None, 0),
+                            ("", "", "", None, 0),
+                            ("Incremental Save", "", "", None, 0),
+                            ("User Library", "FileUserLibrary", "", None, 0),
+                            ("User Library Add...", "FileUserLibraryAdd", "", None, 0),
+                            ("Submit to CAD/CAM", "FileStullerSubmit", "", None, 0),
+                            ("Export and Zip", "", "", None, 0),
+                            ("Insert...", "", "Ctrl+I", None, 0),
+                            ("Import...", "FileImport", "", None, 1),
+                            ("Export Selected...", "FileExportSelected", "", None, 2),
+                            ("Export with Origin...", "", "", None, 0),
+                            ("Notes", "FileNotes", "", None, 0),
+                            ("", "", "", None, 0),
+                            ("Properties...", "", "", None, 5),
+                            ("Print...", "FilePrint", "Ctrl+P", None, 0),
+                            ("", "", "", None, 0),
+                            ("Send...", "", "", None, 0),
+                            ("Exit", "", "", None, 3),
+                            ("", "", "", None, 0),
+                            ("Export 3DM...", "FileExportSelected", "", None, 4),
+                        ];
+                        ui.set_min_width(285.);
+                        let max_height = (ui.ctx().content_rect().height() - 45.).max(100.);
+                        egui::ScrollArea::vertical().max_height(max_height).show(ui, |ui| {
+                        for (label, icon, shortcut, kind, action) in rows {
+                            if label.is_empty() { ui.separator(); continue; }
+                            let enabled = kind.is_some() || action == 3 || (action != 0 && !self.controller.is_running());
+                            let (rect, response) = ui.allocate_exact_size(egui::vec2(285., 29.), egui::Sense::click());
+                            if enabled && response.hovered() { ui.painter().rect_filled(rect, 0., theme::HOVER); }
+                            if !icon.is_empty() {
+                                let icon_rect = egui::Rect::from_min_size(rect.min + egui::vec2(2., 2.), egui::vec2(25., 25.));
+                                self.icons.paint_with_opacity(ui, icon_rect, icon, if enabled {255} else {100});
+                            }
+                            let color = if enabled { PANEL_INK } else { PANEL_MUTED };
+                            ui.painter().text(rect.left_center() + egui::vec2(38., 0.), Align2::LEFT_CENTER, label, FontId::proportional(11.), color);
+                            ui.painter().text(rect.right_center() - egui::vec2(8., 0.), Align2::RIGHT_CENTER, shortcut, FontId::proportional(11.), color);
+                            if let Some(kind) = kind { self.file_menu_items.insert(kind, rect); }
+                            let response = match action {
+                                1 => response.on_hover_text("Import Rhino 3DM"),
+                                2 => response.on_hover_text("Export selected objects as STL"),
+                                4 => response.on_hover_text("Export Rhino 3DM"),
+                                _ if !enabled => response.on_hover_text("Not yet supported"),
+                                _ => response,
+                            };
+                            if enabled && response.clicked() {
+                                if let Some(kind) = kind { self.invoke(kind.feature_id(), InvocationOrigin::Menu); }
+                                else { match action {
+                                    1 => self.three_dm_request = Some(false),
+                                    2 => self.invoke("OM9-FILE-001", InvocationOrigin::Menu),
+                                    3 => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                                    4 => self.three_dm_request = Some(true),
+                                    5 => self.invoke("DocumentProperties", InvocationOrigin::Menu),
+                                    _ => {}
+                                }}
                                 ui.close();
                             }
                         }
-                        let stl = ui
-                            .add_enabled(
-                                !self.controller.is_running(),
-                                egui::Button::new("Export Selected STL…"),
-                            )
-                            .on_hover_text(
-                                "Selected meshes and editable B-Rep solids, binary STL in millimetres",
-                            );
-                        if stl.clicked() {
-                            self.invoke("OM9-FILE-001", InvocationOrigin::Menu);
-                            ui.close();
-                        }
+                        });
                     }
                     "Edit" => {
                         let can_copy = !self.controller.is_running() && !self.controller.selected().is_empty();
@@ -368,6 +354,16 @@ impl MatrixApp {
                             }
                         }
                         ui.separator();
+                        ui.menu_button("Layout Profiles", |ui| self.layout_profiles_menu(ui));
+                        ui.menu_button("Workspace panels", |ui| {
+                            for id in SectionId::ALL {
+                                if id.is_reserved() { continue; }
+                                let mut visible = self.dock.section(id).visible;
+                                if ui.checkbox(&mut visible, id.title()).changed() {
+                                    self.set_workspace_panel_visible(id, visible);
+                                }
+                            }
+                        });
                         // Documented menu configuration commands.
                         ui.menu_button("Matrix Menus", |ui| {
                             if ui
@@ -457,6 +453,91 @@ impl MatrixApp {
             }
         });
     }
+    fn layout_profiles_menu(&mut self, ui: &mut egui::Ui) {
+        use crate::layout_profiles::ProfileAction;
+        let names: Vec<_> = self.layout_profiles.layouts.keys().cloned().collect();
+        let mut action = None;
+        for name in &names {
+            if ui.selectable_label(name == &self.layout_profiles.active, name).clicked() {
+                action = Some(ProfileAction::Switch(name));
+            }
+        }
+        ui.separator();
+        for edit in [ProfileEditor::Create, ProfileEditor::Rename, ProfileEditor::Duplicate] {
+            if ui.button(edit.title()).clicked() {
+                self.profile_name_input.clear();
+                self.profile_editor = Some(edit);
+                ui.close();
+            }
+        }
+        ui.menu_button("Startup profile", |ui| {
+            for name in &names {
+                if ui.selectable_label(name == &self.layout_profiles.startup, name).clicked() {
+                    action = Some(ProfileAction::Startup(name));
+                }
+            }
+        });
+        if ui.button("Reset Layout").clicked() { action = Some(ProfileAction::Reset); }
+        if let Some(action) = action {
+            match self.edit_layout_profile(action) {
+                Ok(()) => { self.profile_name_input.clear(); ui.close(); }
+                Err(e) => { ui.colored_label(theme::ERROR, e.to_string()); self.status.warning(&e.to_string()); }
+            }
+        }
+    }
+
+    pub(super) fn profile_editor_ui(&mut self, ctx: &egui::Context) {
+        let Some(edit) = self.profile_editor else { return; };
+        let mut accepted = false;
+        let mut cancelled = false;
+        let modal = theme::modal(ctx, egui::Id::new("layout-profile-editor")).show(ctx, |ui| {
+            ui.heading(edit.title());
+            ui.label("Profile name");
+            let field = ui.text_edit_singleline(&mut self.profile_name_input);
+            field.request_focus();
+            ui.horizontal(|ui| {
+                accepted = ui.add_enabled(!self.profile_name_input.trim().is_empty(), theme::apply_button("Save")).clicked();
+                cancelled = ui.button("Cancel").clicked();
+            });
+        });
+        if modal.is_top_modal {
+            accepted |= ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+            cancelled |= ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+        }
+        if cancelled { self.profile_editor = None; }
+        else if accepted {
+            use crate::layout_profiles::ProfileAction;
+            let name = self.profile_name_input.trim().to_owned();
+            let action = match edit { ProfileEditor::Create => ProfileAction::Create(&name),
+                ProfileEditor::Rename => ProfileAction::Rename(&name), ProfileEditor::Duplicate => ProfileAction::Duplicate(&name) };
+            match self.edit_layout_profile(action) {
+                Ok(()) => self.profile_editor = None,
+                Err(e) => { self.status.warning(&e.to_string()); }
+            }
+        }
+    }
+
+    fn workspace_position_menu(&mut self, ui: &mut egui::Ui, id: SectionId) {
+        for (side, label) in [(DockSide::Left, "Dock left"), (DockSide::Right, "Dock right")] {
+            if ui.button(label).clicked() { self.dock_menu_section(id, side); ui.close(); }
+        }
+        if self.dock.section(id).dock == DockSide::Floating && ui.button("Dock home").clicked() {
+            self.close_float_menu(id); ui.close();
+        }
+        if ui.button("Float").clicked() {
+            if self.dock.section(id).dock != DockSide::Floating {
+                let center = ui.ctx().content_rect().center();
+                let rect = self.dock.section(id).float.unwrap_or_else(|| crate::panel_ops::float_drop_rect([center.x, center.y]));
+                self.float_menu_section(id, rect);
+            }
+            ui.close();
+        }
+    }
+
+    fn set_workspace_panel_visible(&mut self, id: SectionId, visible: bool) {
+        let _ = self.apply_panel_op(crate::panel_ops::PanelOp::SetVisible { section: id, visible });
+    }
+
     fn activate_view(&mut self, id: ViewId) {
         self.controller.workspace.active = id;
         if self.controller.workspace.maximized.is_some() {
@@ -469,12 +550,20 @@ impl MatrixApp {
     /// Title bar of one Matrix menu section. Left-click rolls it up, dragging
     /// reorders it inside its column, docks it to the right mirror column or
     /// floats it over the model — the documented Matrix menu behavior.
-    fn section(&mut self, ui: &mut egui::Ui, id: SectionId) -> bool {
+    pub(super) fn section(&mut self, ui: &mut egui::Ui, id: SectionId) -> bool {
         let state = self.dock.section(id);
-        let (rect, response) = ui.allocate_exact_size(
-            Vec2::new(ui.available_width(), 14.),
-            Sense::click_and_drag(),
-        );
+        let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 14.), Sense::hover());
+        let mut rect = row;
+        if id.is_movable() {
+            rect.max.x -= 36.;
+            let menu = ui.put(Rect::from_min_max(rect.right_top(), row.right_bottom() - Vec2::new(17., 0.)),
+                egui::Button::new("≡").small());
+            theme::menu(&menu).show(|ui| self.workspace_position_menu(ui, id));
+            if ui.put(Rect::from_min_max(row.right_top() - Vec2::new(16., 0.), row.right_bottom()), egui::Button::new("×").small()).clicked() {
+                self.set_workspace_panel_visible(id, false);
+            }
+        }
+        let response = ui.interact(rect, ui.id().with(("workspace-title",id.key())), Sense::click_and_drag());
         let accent = section_accent(id);
         ui.painter().rect_filled(rect, 4, PANEL_ALT);
         ui.painter().rect_filled(
@@ -502,8 +591,9 @@ impl MatrixApp {
             );
         }
         self.section_rects.insert(id.key(), rect);
-        self.panel_bars
-            .push((id, crate::panel_ops::ColumnSide::Left, rect));
+        if let Some(column) = crate::panel_ops::ColumnSide::from_dock_side(state.dock) {
+            self.panel_bars.push((id, column, rect));
+        }
         if response.clicked() {
             self.toggle_menu_section(id);
         }
@@ -512,54 +602,17 @@ impl MatrixApp {
         }
         let collapsed = self.dock.section(id).collapsed;
         if collapsed && id.keeps_controls_while_collapsed() {
-            self.closed_bar_controls.insert(id.key());
             self.section_bar_controls(ui, id);
         }
         !collapsed
     }
     /// Snaps and Layers keep important controls on their closed title bar.
     fn section_bar_controls(&mut self, ui: &mut egui::Ui, id: SectionId) {
+        self.closed_bar_controls.insert(id.key());
         ui.horizontal_wrapped(|ui| match id {
             SectionId::Snaps => {
-                for name in ["GridSnap", "Ortho", "Planar", "Project"] {
-                    let enabled = matches!(name, "Ortho" | "Planar" | "Project");
-                    let active = match name {
-                        "Ortho" => self.controller.ortho(),
-                        "Planar" => self.controller.planar(),
-                        "Project" => self.controller.project(),
-                        _ => false,
-                    };
-                    let response = if enabled {
-                        self.icon_toggle(ui, name, active, name)
-                    } else {
-                        self.icon(ui, name, false, name)
-                    };
-                    if enabled && response.clicked() {
-                        match name {
-                            "Ortho" => {
-                                let enabled = !self.controller.ortho();
-                                self.controller.set_ortho(enabled);
-                                self.status
-                                    .info(if enabled { "Ortho on" } else { "Ortho off" });
-                            }
-                            "Planar" => {
-                                let enabled = !self.controller.planar();
-                                self.controller.set_planar(enabled);
-                                self.status
-                                    .info(if enabled { "Planar on" } else { "Planar off" });
-                            }
-                            "Project" => {
-                                let enabled = !self.controller.project();
-                                self.controller.set_project(enabled);
-                                self.status.info(if enabled {
-                                    "Project on"
-                                } else {
-                                    "Project off"
-                                });
-                            }
-                            _ => {}
-                        }
-                    }
+                for icon in ["GridSnapON", "OrthoSnapON", "PlanarSnapON", "ProjectSnapON"] {
+                    self.snap_constraint_icon(ui, icon);
                 }
             }
             SectionId::Layers => {
@@ -592,16 +645,28 @@ impl MatrixApp {
         } else {
             format!("{}: {}", action.label(), state.reason)
         };
+        let secondary = match action {
+            om9_core::top11::Top11Action::Mirror => Some("Mirror World Center"),
+            om9_core::top11::Top11Action::Rotate => Some("Rotate Copy"),
+            om9_core::top11::Top11Action::Split => Some("Split with Point"),
+            _ => None,
+        };
+        let tooltip = secondary.map_or(tooltip.clone(), |label| format!("{tooltip}\nRight-click: {label}"));
         let response = self.icon(ui, name, state.enabled, &tooltip);
+        if response.secondary_clicked() && secondary.is_some() {
+            let result = self.controller.top11_alternate(action);
+            self.top11_feedback(action, result);
+        }
         if response.clicked() {
             self.top11_action(name);
         }
         response
     }
 
+    #[cfg(test)]
     fn subd_flyout(&mut self, ui: &mut egui::Ui, name: &str) {
         let response = self.icon(ui, name, true, name);
-        egui::Popup::menu(&response).width(260.).show(|ui| {
+        theme::menu(&response).width(260.).show(|ui| {
             ui.set_max_height(360.);
             egui::ScrollArea::vertical()
                 .id_salt(("subd-flyout", name))
@@ -617,21 +682,23 @@ impl MatrixApp {
         });
     }
 
-    /// A clickable icon whose active state is drawn as a bright frame instead of
-    /// being disabled: snap toggles must stay clickable while they are off.
+    /// Toggle state changes the frame and, for SNAPS, icon opacity.
+    /// The off state remains clickable.
     pub(super) fn icon_toggle(
         &mut self,
         ui: &mut egui::Ui,
         name: &str,
         active: bool,
         help: &str,
+        dim_when_off: bool,
     ) -> egui::Response {
-        let response = self.icon_slot(ui, name, true, help, None);
+        let opacity = if dim_when_off && !active { 140 } else { 255 };
+        let response = self.icon_slot_with_opacity(ui, name, true, help, None, opacity);
         if active {
             ui.painter().rect_stroke(
                 response.rect.shrink(1.5),
                 4,
-                Stroke::new(1.5, Color32::from_rgb(90, 190, 245)),
+                Stroke::new(1.5, theme::SNAP_ON),
                 egui::StrokeKind::Inside,
             );
         }
@@ -645,6 +712,18 @@ impl MatrixApp {
         help: &str,
         right_click: Option<&str>,
     ) -> egui::Response {
+        self.icon_slot_with_opacity(ui, name, enabled, help, right_click, 255)
+    }
+
+    fn icon_slot_with_opacity(
+        &mut self,
+        ui: &mut egui::Ui,
+        name: &str,
+        enabled: bool,
+        help: &str,
+        right_click: Option<&str>,
+        opacity: u8,
+    ) -> egui::Response {
         // Menu columns draw at the width-driven edge; every other caller (the
         // toolbars) keeps the responsive base because `column_icon_edge` is reset after
         // each column.
@@ -656,25 +735,11 @@ impl MatrixApp {
                 Sense::hover()
             },
         );
-        let fill = if !enabled {
-            PANEL_BG
-        } else if response.hovered() {
-            Color32::from_rgb(38, 62, 78)
-        } else {
-            Color32::from_rgb(24, 36, 48)
-        };
+        let fill = if !enabled { PANEL_BG } else if response.hovered() { theme::HOVER } else { theme::BODY };
         ui.painter().rect_filled(rect, 4, fill);
         ui.painter().rect_stroke(
-            rect.shrink(0.5),
-            4,
-            Stroke::new(
-                1.,
-                if enabled {
-                    Color32::from_rgb(72, 99, 121)
-                } else {
-                    Color32::from_rgb(49, 65, 81)
-                },
-            ),
+            rect.shrink(0.5), 4,
+            Stroke::new(1., if response.has_focus() { theme::ACCENT } else { theme::EDGE }),
             egui::StrokeKind::Inside,
         );
         // The icon fills more of its existing slot; no extra rows or dock
@@ -687,7 +752,7 @@ impl MatrixApp {
             Stroke::new(1., Color32::from_white_alpha(if enabled { 65 } else { 28 })),
         );
         let inset = if self.toolbar_drawing { 1.125 } else { 1.5 };
-        self.icons.paint(ui, rect.shrink(inset), name);
+        self.icons.paint_with_opacity(ui, rect.shrink(inset), name, opacity);
         match self.icon_column {
             IconColumn::Left => self.rail_icon_rects.push(rect),
             IconColumn::Right => self.right_dock_icon_rects.push(rect),
@@ -711,8 +776,14 @@ impl MatrixApp {
         response
     }
     fn feature_icon(&mut self, ui: &mut egui::Ui, id: &str, name: &str) {
+        if let Some(action) = om9_core::top11::Top11Action::from_catalog(name)
+            .or_else(|| om9_core::top11::Top11Action::from_icon(name))
+        {
+            self.top11_icon(ui, action.icon());
+            return;
+        }
         if name == "RhinoOptions" {
-            if self.icon(ui, name, true, "Options: General / Undo").clicked() {
+            if self.icon(ui, name, true, "Options").clicked() {
                 self.invoke(name, InvocationOrigin::Menu);
             }
             return;
@@ -778,7 +849,12 @@ impl MatrixApp {
                     .and_then(|f| f.right_click.as_deref())
                     .filter(|command| Controller::availability(command).is_ok())
             };
-            if self.icon_slot(ui, name, enabled, &help, right).clicked() {
+            let response = self.icon_slot(ui, name, enabled, &help, right);
+            if let Some(kind) = name.strip_prefix("File").and_then(crate::file_lifecycle::FileKind::from_command) {
+                ui.ctx().memory_mut(|memory| memory.data.insert_temp(
+                    egui::Id::new(("file-sidebar", kind.feature_id())), response.rect));
+            }
+            if response.clicked() {
                 self.invoke(&actual, InvocationOrigin::Menu);
             }
         } else {
@@ -805,7 +881,7 @@ impl MatrixApp {
         })
     }
     pub(super) fn sidebar_ui(&mut self, ui: &mut egui::Ui) {
-        apply_dock_theme(ui);
+        ui.visuals_mut().panel_fill = PANEL_BG;
         // Reserve a narrow gutter: a floating bar covers the far-right menu
         // page buttons, Grid Snap and layer controls on narrow docks.
         ui.spacing_mut().scroll = egui::style::ScrollStyle {
@@ -829,7 +905,9 @@ impl MatrixApp {
                     if !self.dock.section(id).visible {
                         continue;
                     }
-                    if self.section(ui, id) {
+                    if let SectionId::Tool(tool) = id {
+                        self.tool_panel_ui(ui, tool, DockSide::Left);
+                    } else if self.section(ui, id) {
                         self.sidebar_section_ui(ui, id);
                     }
                 }
@@ -840,12 +918,20 @@ impl MatrixApp {
             scrolled.inner_rect.right_top() + Vec2::new(2., 0.),
             Vec2::new(4., scrolled.inner_rect.height()),
         ));
-        self.left_content_bottom = scrolled.inner_rect.bottom();
+        self.left_content_bottom = (scrolled.inner_rect.top() + scrolled.content_size.y - scrolled.state.offset.y)
+            .min(scrolled.inner_rect.bottom());
         self.sidebar_scroll = scrolled.state.offset.y;
+        if let Some(bar) = self.tool_host.reveal.iter().filter(|tool|
+            self.dock.section(SectionId::Tool(**tool)).dock == DockSide::Left
+        ).find_map(|tool| self.section_rect(tool.key())) {
+            let max_scroll = (scrolled.content_size.y - scrolled.inner_rect.height()).max(0.);
+            self.sidebar_scroll = (self.sidebar_scroll + bar.top() - scrolled.inner_rect.top()).clamp(0., max_scroll);
+            ui.ctx().request_repaint();
+        }
     }
     /// Body of one Matrix menu section. Builders open in the reserved area below
     /// Projects; the slot itself never owns a builder model.
-    fn sidebar_section_ui(&mut self, ui: &mut egui::Ui, id: SectionId) {
+    pub(super) fn sidebar_section_ui(&mut self, ui: &mut egui::Ui, id: SectionId) {
         match id {
             SectionId::IconHistory => {
                 ui.horizontal_wrapped(|ui| {
@@ -1106,220 +1192,24 @@ impl MatrixApp {
                 self.projects_ui(ui);
             }
 
+            SectionId::Tool(_) => unreachable!("tool bodies use the shared host"),
             SectionId::BuilderSlot => {
-                self.builder_slot_ui(ui);
+                self.builder_slot_rect = Some(ui.available_rect_before_wrap());
             }
         }
     }
     /// PROJECTS: the Project Manager area of the left column.
-    fn projects_ui(&mut self, ui: &mut egui::Ui) {
-        self.project_row_rects.clear();
-        self.jobbag_slot_rects.clear();
-        self.project_action_rects.clear();
-        let active_id = self.project_manager.active().id;
-        let active_index = self.project_manager.active_index();
-        let rows: Vec<(crate::project_manager::ProjectId, String)> = self
-            .project_manager
-            .rows()
-            .iter()
-            .map(|row| (row.id, row.name.clone()))
-            .collect();
-        ui.horizontal_wrapped(|ui| {
-            for (index, (id, name)) in rows.into_iter().enumerate() {
-                let response = ui.selectable_label(index == active_index, &name);
-                self.project_row_rects.insert(id, response.rect);
-                if response.clicked()
-                    && let Err(error) = self.project_manager.select(id)
-                {
-                    self.feedback(Err(error));
-                }
-            }
-            let add = ui.small_button("+");
-            self.project_action_rects.insert("new-project", add.rect);
-            if add.on_hover_text("Create a project row").clicked() {
-                let name = format!("Project {}", self.project_manager.rows().len() + 1);
-                let revision = self.controller.document().revision;
-                let result = self
-                    .project_manager
-                    .create_project(&name, revision)
-                    .map(|_| ());
-                self.feedback(result);
-            }
-        });
-        let active = self.project_manager.active();
-        let mut name = active.name.clone();
-        let mut notes = active.notes.clone();
-        let mut customer = active.customer.clone();
-        ui.horizontal(|ui| {
-            ui.label("Name");
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut name)
-                    .desired_width(104.)
-                    .id_salt("project-name"),
-            );
-            if response.changed()
-                && let Err(error) = self.project_manager.rename_project(active_id, &name)
-            {
-                self.feedback(Err(error));
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label("Customer");
-            let response = ui.add(
-                egui::TextEdit::singleline(&mut customer)
-                    .desired_width(104.)
-                    .id_salt("project-customer"),
-            );
-            if response.changed()
-                && let Err(error) = self.project_manager.set_customer(&customer)
-            {
-                self.feedback(Err(error));
-            }
-        });
-        let notes_response = ui.add(
-            egui::TextEdit::singleline(&mut notes)
-                .hint_text("Project notes")
-                .desired_width(ui.available_width().min(220.))
-                .id_salt("project-notes"),
-        );
-        if notes_response.changed()
-            && let Err(error) = self.project_manager.set_notes(&notes)
-        {
-            self.feedback(Err(error));
-        }
-        type SlotRow = (usize, Option<(String, usize, String, u64)>, bool);
-        let slots: Vec<SlotRow> = (0..3)
-            .map(|slot| {
-                let info = self
-                    .project_manager
-                    .active()
-                    .slot(slot)
-                    .and_then(|slot| slot.snapshot.as_ref())
-                    .map(|snapshot| {
-                        (
-                            snapshot.thumbnail.label.clone(),
-                            snapshot.thumbnail.count,
-                            snapshot.thumbnail.kind.clone(),
-                            snapshot.thumbnail.source_revision,
-                        )
-                    });
-                let available = self
-                    .project_manager
-                    .slot_available(slot, self.controller.document());
-                (slot, info, available)
-            })
-            .collect();
-        for (slot, info, available) in slots {
-            ui.horizontal(|ui| {
-                let (rect, response) = ui.allocate_exact_size(Vec2::new(76., 44.), Sense::click());
-                self.jobbag_slot_rects.insert(slot, rect);
-                let fill = if available {
-                    Color32::from_rgb(22, 58, 42)
-                } else {
-                    Color32::from_rgb(28, 34, 32)
-                };
-                ui.painter().rect_filled(rect, 4, fill);
-                bevel(ui.painter(), rect);
-                ui.painter().rect_stroke(
-                    rect.shrink(0.5),
-                    4,
-                    egui::Stroke::new(1., PANEL_EDGE),
-                    egui::StrokeKind::Inside,
-                );
-                if let Some((label, count, kind, revision)) = info.as_ref() {
-                    self.icons.paint(ui, rect.shrink(7.), "Project");
-                    ui.painter().text(
-                        rect.left_top() + Vec2::new(3., 2.),
-                        Align2::LEFT_TOP,
-                        format!("{count} {kind}"),
-                        FontId::proportional(9.),
-                        PANEL_INK,
-                    );
-                    ui.painter().text(
-                        rect.left_bottom() + Vec2::new(3., -2.),
-                        Align2::LEFT_BOTTOM,
-                        format!("{label} r{revision}"),
-                        FontId::proportional(9.),
-                        PANEL_TITLE,
-                    );
-                    response
-                        .clone()
-                        .on_hover_text("Jobbag slot; click Restore below");
-                } else {
-                    ui.painter().text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        "Empty slot",
-                        FontId::proportional(9.),
-                        PANEL_TITLE,
-                    );
-                }
-                ui.vertical(|ui| {
-                    if ui.small_button(format!("Capture {}", slot + 1)).clicked() {
-                        let selected = self.controller.jobbag_selected_entities();
-                        let result = match selected {
-                            Ok(entities) => self
-                                .project_manager
-                                .capture(slot, entities, self.controller.document())
-                                .map(|_| ()),
-                            Err(error) => Err(error),
-                        };
-                        self.feedback(result);
-                    }
-                    if available && ui.small_button("Restore").clicked() {
-                        let result = (|| {
-                            let entities = self.project_manager.restore_entities(slot)?;
-                            self.controller.insert_jobbag_entities(entities)?;
-                            Ok(())
-                        })();
-                        self.feedback(result);
-                    }
-                });
-            });
-        }
-        ui.horizontal(|ui| {
-            let capture = ui.small_button("Capture Master");
-            self.project_action_rects
-                .insert("capture-master", capture.rect);
-            if capture.clicked() {
-                let result = self
-                    .project_manager
-                    .capture_master(self.controller.document())
-                    .map(|_| ());
-                self.feedback(result);
-            }
-            if let Some(master) = self.project_manager.master_document() {
-                ui.label(format!(
-                    "Master: {} objects, {} layers r{}",
-                    master.entities.len(),
-                    master.layer_order.len(),
-                    master.revision
-                ));
-            }
-        });
-        ui.horizontal(|ui| {
-            let restore = ui.add_enabled(
-                self.project_manager.master_document().is_some(),
-                egui::Button::new("Restore Master"),
-            );
-            self.project_action_rects
-                .insert("restore-master", restore.rect);
-            if restore.clicked() {
-                let result = self.restore_master_live();
-                self.feedback(result);
-            }
-        });
-    }
     /// BUILDERS: the builder panel in the space below the Project Manager. The tab row
     /// switches modes and each tab keeps its own parameters; the active tab paints its typed
     /// fields, the preview summary, Apply/Reset/Cancel, the profile library button and the
     /// handle read-outs.
-    fn builder_slot_ui(&mut self, ui: &mut egui::Ui) {
-        if self.builder_panel_ui(ui) {
+    pub(super) fn builder_slot_ui(&mut self, ui: &mut egui::Ui) {
+        if self.ring_rail_toolbar_ui(ui) || self.builder_panel_ui(ui) {
             self.builder_slot_rect = Some(ui.min_rect());
             return;
         }
         self.builder_slot_rect = Some(ui.available_rect_before_wrap());
+        if self.controller.builder().is_none() { return; }
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new("BUILDERS").strong());
             for (kind, active) in self.controller.builder_tabs() {
@@ -1363,6 +1253,9 @@ impl MatrixApp {
         if let Some(summary) = self.controller.builder_summary() {
             ui.label(summary);
         }
+        if self.controller.builder().is_some_and(|builder| builder.kind() == om9_core::builder::BuilderKind::RingRail) {
+            self.ring_rail_shape_ui(ui);
+        }
         if !self.controller.builder_editable() {
             ui.label(
                 egui::RichText::new("Read-only: the builder input is on a locked layer")
@@ -1377,13 +1270,13 @@ impl MatrixApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.label(field.label);
                     let mut chosen = selected.clone();
-                    egui::ComboBox::from_id_salt(("builder-choice", field.name))
-                        .selected_text(chosen.clone())
+                    ui.add_enabled_ui(editable, |ui| { egui::ComboBox::from_id_salt(("builder-choice", field.name))
+                        .selected_text(self.controller.builder_choice_label(field.name, &chosen))
                         .show_ui(ui, |ui| {
                             for choice in &choices {
-                                ui.selectable_value(&mut chosen, choice.clone(), choice);
+                                ui.selectable_value(&mut chosen, choice.clone(), self.controller.builder_choice_label(field.name, choice));
                             }
-                        });
+                        }); });
                     if chosen != selected {
                         let result = self.controller.builder_set_field(
                             field.name,
@@ -1465,7 +1358,7 @@ impl MatrixApp {
                 || self.controller.builder().is_some_and(|session| session.preview_for_document(self.controller.document()).is_some());
             #[cfg(not(feature = "occt-brep"))]
             let ready = true;
-            let apply = ui.add_enabled(editable && ready, egui::Button::new("Apply"));
+            let apply = ui.add_enabled(editable && ready, super::theme::apply_button("Apply"));
             #[cfg(test)]
             ui.ctx().memory_mut(|memory| {
                 memory
@@ -1502,14 +1395,11 @@ impl MatrixApp {
                 ui.label(format!("{} {:.2} mm", handle.label, handle.value));
             }
         });
-        self.builder_profile_window_ui(ui);
-        self.history_window_ui(ui);
-        self.builder_style_window_ui(ui);
     }
 
     /// The Matrix History report (`OM9-L3-03-13-003`, `-004`, `-005`): the recorded
     /// features, their state, the broken rows, and per-row Edit/Clear actions.
-    fn history_window_ui(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn history_panel_ui(&mut self, ui: &mut egui::Ui) {
         if !self.history_window {
             return;
         }
@@ -1520,12 +1410,8 @@ impl MatrixApp {
         let mut chosen_update: Option<bool> = None;
         let mut edit: Option<om9_core::identity::ObjectId> = None;
         let mut clear: Option<om9_core::identity::ObjectId> = None;
-        let mut open = true;
-        egui::Window::new("History")
-            .id(egui::Id::new("om9-history-report"))
-            .open(&mut open)
-            .resizable(true)
-            .show(ui.ctx(), |ui| {
+
+        ui.scope(|ui| {
                 ui.horizontal(|ui| {
                     if ui.checkbox(&mut record, "Record").changed() {
                         chosen_record = Some(record);
@@ -1569,7 +1455,6 @@ impl MatrixApp {
                         }
                     });
             });
-        self.history_window = open;
         if let Some(value) = chosen_record {
             let result = self.controller.set_history_record(value).map(|_| ());
             self.feedback(result);
@@ -1597,7 +1482,7 @@ impl MatrixApp {
     /// parameters into the preview only, and a save field that snapshots the current session
     /// under a new user name. An entry for another mode stays visible but disabled, so the
     /// list explains a refusal instead of hiding it.
-    fn builder_style_window_ui(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn builder_style_panel_ui(&mut self, ui: &mut egui::Ui) {
         if !self.builder_style_window {
             return;
         }
@@ -1610,13 +1495,8 @@ impl MatrixApp {
         let mut chosen: Option<String> = None;
         let mut saved: Option<String> = None;
         let mut matched = false;
-        let mut open = true;
-        egui::Window::new("Builder Styles")
-            .id(egui::Id::new("om9-builder-styles"))
-            .open(&mut open)
-            .resizable(false)
-            .default_width(260.0)
-            .show(ui.ctx(), |ui| {
+
+        ui.scope(|ui| {
                 for row in &rows {
                     ui.horizontal(|ui| {
                         // A missing or corrupt thumbnail paints the placeholder square with
@@ -1722,12 +1602,11 @@ impl MatrixApp {
                 }
             }
         }
-        self.builder_style_window = open;
     }
 
     /// The profile library window: one row per preset with the selected state and a Remove
     /// action. Choosing only changes the builder preview; the document is untouched.
-    fn builder_profile_window_ui(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn builder_profile_panel_ui(&mut self, ui: &mut egui::Ui) {
         if !self.builder_profile_window {
             return;
         }
@@ -1735,12 +1614,8 @@ impl MatrixApp {
         let selected = self.controller.builder_selected_preset();
         let mut chosen: Option<String> = None;
         let mut removed: Option<String> = None;
-        let mut open = true;
-        egui::Window::new("Profile Library")
-            .id(egui::Id::new("om9-builder-profile-library"))
-            .open(&mut open)
-            .resizable(false)
-            .show(ui.ctx(), |ui| {
+
+        ui.scope(|ui| {
                 for preset in &presets {
                     ui.horizontal(|ui| {
                         let is_selected = selected == Some(*preset);
@@ -1767,8 +1642,9 @@ impl MatrixApp {
             let result = self.controller.builder_remove_preset(&name);
             self.feedback(result);
         }
-        self.builder_profile_window = open;
     }
+    /// Historical component fixtures; the workspace uses the left MAIN MENU.
+    #[cfg(test)]
     pub(super) fn toolbars_ui(&mut self, ui: &mut egui::Ui) {
         self.toolbar_icon_edge = (dock_layout::ICON_BASE_EDGE * self.screen_icon_scale)
             .clamp(dock_layout::ICON_MIN_EDGE, 32.)
@@ -1975,10 +1851,11 @@ impl MatrixApp {
     /// menus the user docked there. Each menu keeps the same title bar behavior
     /// (roll up, reorder, re-dock, float).
     pub(super) fn right_dock_ui(&mut self, ui: &mut egui::Ui) {
-        apply_dock_theme(ui);
+        ui.visuals_mut().panel_fill = PANEL_BG;
         ui.set_min_width(ui.available_width());
         self.right_dock_icon_rects.clear();
-        let sections = self.dock.right_sections();
+        let sections: Vec<_> = self.dock.right_sections().into_iter()
+            .filter(|id| self.dock.section(*id).visible && self.tool_visible(*id)).collect();
         if sections.is_empty() {
             ui.label(
                 RichText::new("Drag a menu title bar here to dock it")
@@ -1987,7 +1864,12 @@ impl MatrixApp {
             );
             return;
         }
+        egui::ScrollArea::vertical().id_salt("right-dock-scroll").show(ui, |ui| {
         for (index, id) in sections.iter().enumerate() {
+            if let SectionId::Tool(tool) = *id {
+                self.tool_panel_ui(ui, tool, DockSide::Right);
+                continue;
+            }
             let state = self.dock.section(*id);
             let mut move_by: Option<i32> = None;
             let mut toggle = false;
@@ -2022,6 +1904,8 @@ impl MatrixApp {
                 if down.clicked() {
                     move_by = Some(1);
                 }
+                ui.menu_button("≡", |ui| self.workspace_position_menu(ui, *id));
+                if ui.small_button("×").clicked() { self.set_workspace_panel_visible(*id, false); }
                 dock_left = ui
                     .small_button("◀")
                     .on_hover_text("Dock this menu back in the left column")
@@ -2058,95 +1942,15 @@ impl MatrixApp {
                 continue;
             }
             if self.dock.section(*id).collapsed {
+                if id.keeps_controls_while_collapsed() {
+                    self.section_bar_controls(ui, *id);
+                }
                 continue;
             }
             self.sidebar_section_ui(ui, *id);
         }
         self.right_content_bottom = ui.min_rect().bottom();
-    }
-    /// Floating menus live in owned windows whose rectangle is layout state.
-    pub(super) fn float_menu_windows(&mut self, ctx: &egui::Context) {
-        for id in self.dock.floating_sections() {
-            let state = self.dock.section(id);
-            if !state.visible {
-                continue;
-            }
-            let stored = state
-                .float
-                .unwrap_or_else(FloatRect::command_search_default);
-            let mut open = true;
-            let mut dock_left = false;
-            let mut dock_right = false;
-            let work = self.work_area.map(|area| {
-                egui::Rect::from_min_size(
-                    egui::pos2(area.x, area.y),
-                    Vec2::new(area.width, area.height),
-                )
-            });
-            // The framework uses a pale active window header. Keep its title
-            // dark, with a cream inactive header for the same clear contrast.
-            let mut builder = egui::Window::new(RichText::new(id.title()).color(PANEL_BG))
-                .id(egui::Id::new(("om9-float-menu", id.key())))
-                .default_pos([stored.x, stored.y])
-                .default_size([stored.width, stored.height])
-                .frame(
-                    egui::Frame::window(&ctx.style_of(egui::Theme::Light))
-                        .fill(PANEL_BG)
-                        .stroke(Stroke::new(1., PANEL_EDGE)),
-                )
-                .title_frame(
-                    egui::Frame::window(&ctx.style_of(egui::Theme::Light))
-                        .fill(PANEL_INK)
-                        .stroke(Stroke::new(1., PANEL_EDGE)),
-                )
-                .open(&mut open);
-            if let Some(work) = work {
-                builder = builder.constrain_to(work);
-            }
-            let window = builder.show(ctx, |ui| {
-                apply_dock_theme(ui);
-                ui.horizontal(|ui| {
-                    dock_left = ui
-                        .small_button("◀ Dock left")
-                        .on_hover_text("Return this menu to the left column")
-                        .clicked();
-                    dock_right = ui
-                        .small_button("Dock right ▶")
-                        .on_hover_text("Dock this menu to the right mirror column")
-                        .clicked();
-                });
-                self.sidebar_section_ui(ui, id);
-            });
-            if let Some(window) = window {
-                let rect = window.response.rect;
-                if (rect.min.x - stored.x).abs() > 0.5
-                    || (rect.min.y - stored.y).abs() > 0.5
-                    || (rect.width() - stored.width).abs() > 0.5
-                    || (rect.height() - stored.height).abs() > 0.5
-                {
-                    // The readback goes through the same door as every other
-                    // placement operation (recovery included).
-                    self.readback_float(
-                        id,
-                        FloatRect {
-                            x: rect.min.x,
-                            y: rect.min.y,
-                            width: rect.width(),
-                            height: rect.height(),
-                        },
-                    );
-                }
-            }
-            if dock_left {
-                self.dock_menu_section(id, DockSide::Left);
-            } else if dock_right {
-                self.dock_menu_section(id, DockSide::Right);
-            } else if !open {
-                // Closing a floating menu returns it to the documented home
-                // column instead of losing it.
-                self.close_float_menu(id);
-            }
-        }
+        });
     }
     /// Always-visible status/error line. It shows the current state, keeps an
     /// unacknowledged failure on screen and never consumes Escape.
@@ -2243,6 +2047,7 @@ impl MatrixApp {
 fn category_palette(category: &str) -> &'static [&'static str] {
     crate::menu_catalog::category(category).unwrap_or(&[])
 }
+#[cfg(test)]
 fn subd_flyout_items(name: &str) -> impl Iterator<Item = &'static &'static str> {
     let items: &'static [&'static str] = match name {
         "SubD Primitives" => &[
@@ -2315,6 +2120,7 @@ fn subd_flyout_items(name: &str) -> impl Iterator<Item = &'static &'static str> 
     };
     items.iter()
 }
+#[cfg(test)]
 fn subd_label(icon: &str) -> String {
     let name = icon
         .strip_prefix("ClayooPrimitives")
@@ -2598,7 +2404,7 @@ fn section_accent(id: SectionId) -> Color32 {
         SectionId::InfoSettings => CATEGORY_COLORS[3],
         SectionId::Layers => CATEGORY_COLORS[5],
         SectionId::Projects => CATEGORY_COLORS[0],
-        SectionId::BuilderSlot => CATEGORY_COLORS[3],
+        SectionId::BuilderSlot | SectionId::Tool(_) => CATEGORY_COLORS[3],
     }
 }
 
@@ -2739,14 +2545,12 @@ mod chrome_tests {
     }
 
     #[test]
-    fn native_brep_top11_buttons_are_visible_but_not_clickable() {
+    fn native_brep_top11_buttons_follow_kernel_capability() {
         use om9_core::{
             geometry::{Geometry, Mesh, NativeBrep},
             model::Entity,
         };
-        let entity = Entity::new(
-            "native",
-            Geometry::NativeBrep(NativeBrep {
+        let (source, representation) = NativeBrep {
                 display: std::sync::Arc::new(Mesh {
                     vertices: vec![[0., 0., 0.], [2., 0., 0.], [0., 2., 0.]],
                     faces: vec![vec![0, 1, 2]],
@@ -2756,13 +2560,14 @@ mod chrome_tests {
                 }),
                 payload: vec![1, 2, 3].into(),
                 crc: 0,
-            }),
-            None,
-        );
+            }.into_source_and_representation();
+        let entity = Entity::new("native", Geometry::NativeBrep(source.clone()), None);
         let id = entity.id;
         let mut doc = Document::new("native toolbar");
         doc.entities.insert(id, entity);
-        let mut app = MatrixApp::new(doc).unwrap();
+        let displays = om9_core::legacy_v4::LegacyDisplays { occt: vec![], native: vec![(source, representation)] };
+        let controller = crate::session::Controller::test_with_legacy_displays(doc, om9_core::budget::Limits::default(), displays).unwrap();
+        let mut app = MatrixApp::from_controller(controller).unwrap();
         app.controller.select_objects(&[id]).unwrap();
         let context = egui::Context::default();
         let mut output = context.run_ui(
@@ -2773,7 +2578,7 @@ mod chrome_tests {
             |ui| {
                 let split = app.top11_icon(ui, "Split");
                 assert!(split.rect.is_positive());
-                assert_eq!(split.sense, egui::Sense::hover());
+                assert_eq!(split.sense, if cfg!(feature = "occt-brep") { egui::Sense::click() } else { egui::Sense::hover() });
                 let explode = app.top11_icon(ui, "Explode");
                 assert!(explode.rect.is_positive());
                 assert_eq!(
