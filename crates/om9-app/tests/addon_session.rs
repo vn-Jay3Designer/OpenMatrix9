@@ -2351,7 +2351,8 @@ fn transform_previews_stay_within_the_segment_budget() {
         let (previews, _, _) = drive(&mut c, "TransformArrayPolar", &[vec!["@0,0,0", "10000"], hover(), vec![""]].concat());
         assert!(!previews.is_empty());
         for p in &previews {
-            assert!(!p.is_empty() && p.len() <= 30_000, "array: {} lines", p.len());
+            // 30 000 for the copies, plus the command's own few guide lines (angle arc …).
+            assert!(!p.is_empty() && p.len() <= 30_256, "array: {} lines", p.len());
         }
         // Committing 10 000 copies may meet the document's point budget (a core limit).
         assert!(drive_errors().iter().all(|e| e.contains("Budget")), "{:?}", drive_errors());
