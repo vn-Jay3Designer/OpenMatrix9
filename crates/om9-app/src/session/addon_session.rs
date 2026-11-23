@@ -21,14 +21,86 @@ use om9_core::{
 use serde_json::Value;
 
 /// Samples drawn per previewed curve.
-const PREVIEW_SAMPLES: usize = 129;
+pub(super) const PREVIEW_SAMPLES: usize = 129;
 /// Most selected objects described to an add-on per step.
 const MAX_SELECTION: usize = 20_000;
 /// Most triangles sent with the selection to a `mesh_data` command per step.
 const MAX_SELECTION_TRIANGLES: usize = 2_000_000;
 
+pub(super) type BooleanDefinitions = std::collections::BTreeMap<om9_core::identity::DefinitionId, u64>;
+
+/// Resolve a direct mesh or a chain of single-member mesh instances in document space.
+pub(super) fn boolean_mesh_source<'a>(document: &'a om9_core::model::Document, root: &'a Entity, max_depth: usize)
+    -> Result<Option<(&'a Mesh, Transform, BooleanDefinitions)>> {
+    let mut entity = root;
+    let mut placement = Transform::identity();
+    let mut definitions = BooleanDefinitions::new();
+    loop {
+        placement = placement.compose(entity.placement)?;
+        match &entity.geometry {
+            Geometry::Mesh(mesh) => return Ok(Some((mesh, placement, definitions))),
+            Geometry::Instance(id) => {
+                if definitions.len() >= max_depth { return Err(Error::Budget("Boolean instance depth")); }
+                let definition = document.definitions.get(id).ok_or(Error::Missing("Boolean instance definition"))?;
+                if definitions.insert(*id, definition.revision).is_some() { return Err(Error::Invalid("Boolean instance cycle")); }
+                if definition.members.len() != 1 { return Err(Error::Unsupported("Boolean instance requires one mesh member")); }
+                entity = &definition.members[0];
+            }
+            _ if definitions.is_empty() => return Ok(None),
+            _ => return Err(Error::Unsupported("Boolean instance requires a mesh member")),
+        }
+    }
+}
+
+/// Build Boolean mesh input from document geometry, never from display buffers.
+/// Planar polygon faces use bounded source triangulation; invalid faces refuse.
+pub(super) fn boolean_source_mesh(mesh: &Mesh, placement: &Transform, k: f64, tolerance_mm: f64, cancel: Option<&om9_core::transaction::Cancellation>) -> Result<s::SelectedMesh> {
+    let check_cancel = || if cancel.is_some_and(om9_core::transaction::Cancellation::is_canceled) { Err(Error::Canceled) } else { Ok(()) };
+    check_cancel()?;
+    let count = mesh.faces.iter().enumerate().try_fold(0usize, |sum, (index, face)| {
+        if index & 255 == 0 { check_cancel()?; }
+        if face.len() < 3 { return Err(Error::Invalid("Boolean mesh face")); }
+        sum.checked_add(face.len().checked_sub(2).ok_or(Error::Invalid("Boolean mesh face"))?)
+            .ok_or(Error::Overflow("Boolean mesh triangles"))
+    })?;
+    if count > 25_000 { return Err(Error::Budget("Boolean mesh triangles")); }
+    let mut vertices = Vec::new();
+    vertices.try_reserve_exact(mesh.vertices.len()).map_err(|_| Error::Budget("Boolean mesh vertices"))?;
+    for (index, point) in mesh.vertices.iter().enumerate() {
+        if index & 255 == 0 { check_cancel()?; }
+        let world = mm(placement.point(*point)?, k);
+        if world.iter().any(|coordinate| !coordinate.is_finite()) { return Err(Error::Invalid("Boolean mesh world vertex")); }
+        vertices.push(world);
+    }
+    let mut triangles = Vec::new();
+    triangles.try_reserve_exact(count).map_err(|_| Error::Budget("Boolean mesh triangles"))?;
+    let mut triangulation_work = 0;
+    for face in &mesh.faces {
+        check_cancel()?;
+        if face.len() > 3 {
+            let result = if let Some(cancel) = cancel {
+                om9_core::mesh_triangulation::triangulate_face_cancellable(&vertices, face, tolerance_mm, &mut triangulation_work, 2_000_000, cancel)
+            } else {
+                om9_core::mesh_triangulation::triangulate_face(&vertices, face, tolerance_mm, &mut triangulation_work, 2_000_000)
+            }?;
+            triangles.extend(result);
+            continue;
+        }
+        let point = |index: u32| vertices.get(index as usize).copied().ok_or(Error::Invalid("Boolean mesh face index"));
+        let a = point(face[0])?;
+        let normal = s::cross(s::sub(point(face[1])?, a), s::sub(point(face[2])?, a));
+        let normal_len = s::norm(normal);
+        if !normal_len.is_finite() || normal_len == 0.0 { return Err(Error::Invalid("Boolean mesh degenerate face")); }
+        for i in 1..face.len() - 1 { triangles.push([face[0], face[i], face[i + 1]]); }
+    }
+    Ok(s::SelectedMesh { vertices, triangles })
+}
+
 #[derive(Debug, Clone)]
 pub struct AddonSession {
+    extract_edges: Option<std::sync::Arc<super::tspline_edges::ExtractEdges>>,
+    prompt_session: uuid::Uuid,
+    prompt_revision: u64,
     pub code: String,
     pub label: String,
     pub typed: Option<String>,
@@ -54,7 +126,15 @@ pub struct AddonSession {
     brep_data: bool,
     /// Every object selected at some step: a command that asks for two groups (Boolean
     /// Difference: first the objects, then the cutters) may change all of them.
-    seen: std::collections::BTreeSet<om9_core::identity::ObjectId>,
+    pub(super) seen: std::collections::BTreeSet<om9_core::identity::ObjectId>,
+    /// Boolean Builder's accepted first group is retained by its add-on state.
+    pub(super) boolean_sources: std::collections::BTreeMap<om9_core::identity::ObjectId, om9_core::identity::SourceStamp>,
+    /// Selected inputs used for the last Boolean preview, including the current cutters.
+    pub(super) boolean_preview_sources: std::collections::BTreeMap<om9_core::identity::ObjectId, om9_core::identity::SourceStamp>,
+    pub(super) boolean_definitions: BooleanDefinitions,
+    pub(super) boolean_preview_definitions: BooleanDefinitions,
+    pub(super) boolean_source_tolerance: Option<f64>,
+    boolean_preview_tolerance: Option<f64>,
     /// Where the last selecting click landed (document units): Fillet, Extend, Match … read
     /// which part of a curve was picked.
     pick: Option<Point3>,
@@ -85,6 +165,10 @@ const PREVIEW_SEGMENT_BUDGET: usize = 30_000;
 const HOVER_EPSILON_MM: f64 = 1e-4;
 
 impl AddonSession {
+    /// Identity of the current advancing input state, excluding ordinary hover previews.
+    pub fn prompt_token(&self) -> (uuid::Uuid, u64) {
+        (self.prompt_session, self.prompt_revision)
+    }
     /// `Close=No`, `Length`, `Undo` … as shown above the command line, in the interface
     /// language (`Khép kín=Không` in Vietnamese). The first item stays the option's name.
     pub fn tokens(&self, tr: &om9_addons::i18n::Tr) -> Vec<(String, String)> {
@@ -466,6 +550,10 @@ fn preview_lines(g: &Geo, k: f64, limits: &om9_core::budget::Limits) -> Vec<[Poi
     let strip =
         |pts: &[Point3]| -> Vec<[Point3; 2]> { pts.windows(2).map(|w| [w[0], w[1]]).collect() };
     match g {
+        Geo::Line { start, end } => {
+            let (a,b) = (doc(*start,k), doc(*end,k));
+            if a != b && a.iter().chain(&b).all(|v| v.is_finite()) { vec![[a,b]] } else { Vec::new() }
+        }
         Geo::Point { point } => {
             let p = doc(*point, k);
             let d = 0.3 / k;
@@ -1068,17 +1156,67 @@ impl Controller {
             .is_some_and(|s| matches!(s.reply.want, Want::Point | Want::Number))
     }
 
+    /// A coordinate prompt, as distinct from a numeric prompt that also accepts
+    /// viewport input. Nested point aids must not consume number-only input.
+    pub fn session_wants_coordinate(&self) -> bool {
+        self.addon_session.as_ref().is_some_and(|session| matches!(session.reply.want, Want::Point))
+    }
+
+    pub(super) fn boolean_definitions_current(&self, definitions: &BooleanDefinitions) -> bool {
+        definitions.iter().all(|(id, revision)| self.document().definitions.get(id).is_some_and(|definition| definition.revision == *revision))
+    }
+
+    pub(super) fn invalidate_boolean_preview(&mut self) {
+        if let Some(session) = self.addon_session.as_mut() {
+            session.lines.clear();
+            session.hover_lines.clear();
+            session.reply.preview.clear();
+            session.selection_seen = self.selection_revision.wrapping_sub(1);
+        }
+    }
+
+    pub(super) fn accept_boolean_worker_preview(&mut self, mut reply: Reply) -> Result<()> {
+        // Preview does not publish the retained exact results.
+        reply.replace = Vec::new();
+        reply.delete = Vec::new();
+        let k = self.document().page_unit.factor();
+        let mut lines = Vec::new();
+        lines.try_reserve_exact(reply.preview.len()).map_err(|_| Error::Budget("Boolean preview lines"))?;
+        for geometry in &reply.preview {
+            let Geo::Line { start, end } = geometry else { return Err(Error::Invalid("Boolean preview geometry")); };
+            lines.push([doc(*start, k), doc(*end, k)]);
+        }
+        let session = self.addon_session.as_mut().ok_or(Error::Stale("Boolean preview session"))?;
+        session.lines = lines;
+        session.hover_lines.clear();
+        session.reply.prompt = reply.prompt;
+        session.reply.preview = reply.preview;
+        session.reply.error = None;
+        Ok(())
+    }
+
+    fn boolean_selection_definitions(&self) -> Result<BooleanDefinitions> {
+        let mut all = BooleanDefinitions::new();
+        for id in &self.selection {
+            let entity = self.document().entities.get(id).ok_or(Error::Missing("Boolean source"))?;
+            if let Some((_, _, definitions)) = boolean_mesh_source(self.document(), entity, self.coordinator.limits().max_depth)? {
+                all.extend(definitions);
+            }
+        }
+        Ok(all)
+    }
+
     /// The selection as add-ons see it (world millimetres).
-    fn session_selection(&self, k: f64, mesh_data: bool, brep_data: bool) -> Vec<Selected> {
+    fn session_selection(&self, k: f64, mesh_data: bool, brep_data: bool, boolean_source: bool) -> Result<Vec<Selected>> {
         use om9_scene::scene::RenderBuffers;
         let mut out: Vec<Selected> = Vec::new();
         let mut triangles_sent = 0usize;
         // Nothing picked: nothing to walk (the scene can hold a whole large file).
         if self.selection.is_empty() {
-            return out;
+            return Ok(out);
         }
         let Some(scene) = self.scene.as_ref() else {
-            return out;
+            return Ok(out);
         };
         let mut index = std::collections::BTreeMap::new();
         for object in self.selected_scene_objects(scene) {
@@ -1138,7 +1276,7 @@ impl Controller {
                 RenderBuffers::Mesh { vertices, .. } => (vertices, false),
             };
             let sel = &mut out[slot];
-            if mesh_data
+            if mesh_data && !boolean_source
                 && let RenderBuffers::Mesh { triangles, .. } = object.buffers.as_ref()
                 && triangles_sent + triangles.len() <= MAX_SELECTION_TRIANGLES
             {
@@ -1168,6 +1306,23 @@ impl Controller {
                 }
             }
         }
+        if boolean_source {
+            for (id, slot) in &index {
+                let sel = &mut out[*slot];
+                let entity = self.document().entities.get(id).ok_or(Error::Missing("Boolean source"))?;
+                let Some((mesh, placement, _)) = boolean_mesh_source(self.document(), entity, self.coordinator.limits().max_depth)? else { continue };
+                let source = boolean_source_mesh(mesh, &placement, k, self.document().effective_tolerance()?.absolute_mm, None)?;
+                sel.kind = "mesh".into();
+                triangles_sent = triangles_sent.checked_add(source.triangles.len()).ok_or(Error::Overflow("Boolean selection triangles"))?;
+                if triangles_sent > MAX_SELECTION_TRIANGLES { return Err(Error::Budget("Boolean selection triangles")); }
+                sel.bbox = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+                for p in &source.vertices { for axis in 0..3 {
+                    sel.bbox[0][axis] = sel.bbox[0][axis].min(p[axis]);
+                    sel.bbox[1][axis] = sel.bbox[1][axis].max(p[axis]);
+                }}
+                sel.mesh = Some(source);
+            }
+        }
         for sel in &mut out {
             if sel.kind == "curve" && sel.points.len() > 2 {
                 let (a, b) = (sel.points[0], sel.points[sel.points.len() - 1]);
@@ -1177,7 +1332,7 @@ impl Controller {
                 }
             }
         }
-        out
+        Ok(out)
     }
 
     /// The key of what is selected now (objects in pick order, sub-picks, the scene's
@@ -1384,8 +1539,27 @@ impl Controller {
             .as_ref()
             .and_then(|h| h.lock().ok()?.command_info(code))
             .is_some_and(|i| i.command.brep_data);
+        self.start_interactive_session(code, label, owner, mesh_data, brep_data)
+    }
+
+    pub(super) fn start_mesh_outline(&mut self) -> Result<()> {
+        self.start_interactive_session("MeshOutline", "Mesh Outline", "om9".into(), false, false)
+    }
+
+    pub(super) fn start_reduce_mesh(&mut self) -> Result<()> {
+        self.start_interactive_session("ReduceMesh", "Reduce Mesh", "om9".into(), false, false)
+    }
+
+    pub(super) fn start_mesh_boolean(&mut self, op: super::mesh_boolean::MeshBoolean) -> Result<()> {
+        self.start_interactive_session(op.name(), op.label(), "om9".to_owned(), true, false)
+    }
+
+    pub(super) fn start_interactive_session(&mut self, code: &str, label: &str, owner: String, mesh_data: bool, brep_data: bool) -> Result<()> {
         self.cancel();
         self.addon_session = Some(AddonSession {
+            extract_edges: if code == super::tspline_edges::OFFSET && owner == "om9" { Some(std::sync::Arc::new(super::tspline_edges::ExtractEdges::capture(self)?)) } else { None },
+            prompt_session: uuid::Uuid::new_v4(),
+            prompt_revision: 0,
             code: code.to_owned(),
             label: label.to_owned(),
             typed: self.addon_typed.get(code).cloned(),
@@ -1401,6 +1575,12 @@ impl Controller {
             mesh_data,
             brep_data,
             seen: Default::default(),
+            boolean_sources: Default::default(),
+            boolean_preview_sources: Default::default(),
+            boolean_definitions: Default::default(),
+            boolean_preview_definitions: Default::default(),
+            boolean_source_tolerance: None,
+            boolean_preview_tolerance: None,
             pick: None,
             sel_key: None,
             preview_shapes: None,
@@ -1420,13 +1600,50 @@ impl Controller {
 
     /// Send one input; adopt the reply (or, for `hover`, only its preview).
     pub(super) fn session_step(&mut self, input: Input) -> Result<()> {
+        if self.boolean_builder_worker_pending() { return Err(Error::Busy); }
+        if matches!(input, Input::Enter) && self.request_ring_rail_confirmation()? { return Ok(()); }
         let Some(session) = self.addon_session.as_ref() else {
             return Err(Error::Missing("interactive command"));
         };
+        if session.boolean_sources.values().any(|stamp| self.document().resolve(stamp).is_err())
+            || !self.boolean_definitions_current(&session.boolean_definitions)
+            || session.boolean_source_tolerance.is_some_and(|t| !self.document().effective_tolerance().is_ok_and(|current| current.absolute_mm == t)) {
+            if let Some(session) = self.addon_session.as_mut() {
+                session.lines.clear();
+                session.hover_lines.clear();
+            }
+            return Err(Error::Stale("Boolean Builder source; restart command"));
+        }
+        let mesh_op = super::mesh_boolean::MeshBoolean::from_name(&session.code);
+        let extrude_lines = matches!(session.code.as_str(),super::extrude_lines::CODE | super::extrude_lines::tapered::CODE) && session.owner == "om9";
+        let extrude_point = session.code == super::extrude_point::CODE && session.owner == "om9";
+        let from_lines = session.code == super::from_lines::CODE && session.owner == "om9";
+        let split_curves = session.code == super::split_curves::CODE && session.owner=="om9";
+        let reduce = session.code == "ReduceMesh";
+        let outline = session.code == "MeshOutline";
+        let ts_plane = session.code == "tsPlane" && session.owner == "om9";
+        let pick_edges = self.collecting_cage_edges();
+        if pick_edges && matches!(&input,Input::Option{name,..} if name=="Offset") {
+            if self.tspline_component_kind()!=Some(om9_scene::scene::PickKind::Edge) { return Err(Error::Invalid("Select T-Spline edges")); }
+            return self.extract_cage_edges(true);
+        }
+        let extract_edges = session.extract_edges.clone();
+        let ts_pivot = session.code == "tsManipSetPivot" && session.owner == "om9";
+        let ts_axis = super::tspline_manipulator::numeric_axis(&session.code).filter(|_| session.owner == "om9");
+        let mesh_groups = mesh_op.is_some_and(|op| op != super::mesh_boolean::MeshBoolean::Union);
+        let capture_boolean_sources = (session.code == "BuilderBooleanBuilder" || mesh_groups)
+            && session.boolean_sources.is_empty() && matches!(input, Input::Enter);
+        let boolean_tolerance = if mesh_op.is_some() || session.code == "BuilderBooleanBuilder" {
+            Some(self.document().effective_tolerance()?.absolute_mm)
+        } else { None };
+        let candidate_sources = if capture_boolean_sources {
+            self.selection.iter().map(|id| self.document().stamp(*id).map(|stamp| (*id, stamp)))
+                .collect::<Result<Vec<_>>>()?
+        } else { Vec::new() };
         let k = self.document().page_unit.factor();
         let hover = matches!(input, Input::Hover { .. });
         let plane = self.input_plane();
-        let settings = self
+        let mut settings: std::collections::BTreeMap<String, Value> = self
             .addon_builder
             .as_ref()
             .filter(|b| b.code == session.code)
@@ -1448,21 +1665,58 @@ impl Controller {
                 (key, json)
             })
             .collect();
+        if mesh_op.is_some() || session.code == "BuilderBooleanBuilder" {
+            settings.insert("_om9_document_tolerance_mm".into(), Value::from(boolean_tolerance.expect("Boolean tolerance")));
+        }
+        if matches!(session.code.as_str(), "BuilderRingRail" | "TopIconRingRail")
+            && matches!(session.owner.as_str(), "om9_matrix" | "om9_tools" | "om9_top11")
+            && let Some(shape) = &self.ring_rail_shape {
+                settings.insert("_om9_ring_rail_shape".into(), serde_json::to_value(shape).map_err(|_| Error::Invalid("custom Ring Rail shape"))?);
+            }
         let current: Vec<_> = self.selection.iter().copied().collect();
+        let preview_definitions = if session.code == "BuilderBooleanBuilder" || (mesh_groups && capture_boolean_sources) {
+            Some(self.boolean_selection_definitions()?)
+        } else { None };
+        let accepted_definitions = if capture_boolean_sources { preview_definitions.clone() } else { None };
+        let preview_sources = if session.code == "BuilderBooleanBuilder" {
+            Some(current.iter().map(|id| self.document().stamp(*id).map(|stamp| (*id, stamp)))
+                .collect::<Result<std::collections::BTreeMap<_, _>>>()?)
+        } else { None };
         if let Some(s) = self.addon_session.as_mut() {
             s.seen.extend(current);
+            if let Some(stamps) = preview_sources { s.boolean_preview_sources = stamps; }
+            if let Some(definitions) = preview_definitions { s.boolean_preview_definitions = definitions; }
+            s.boolean_preview_tolerance = boolean_tolerance;
         }
         let Some(session) = self.addon_session.as_ref() else {
             return Err(Error::Missing("interactive command"));
         };
+        let worker_roots: Vec<_> = if self.background_boolean_builder && matches!(input, Input::Enter | Input::Selection)
+            && matches!(session.owner.as_str(), "om9_matrix" | "om9_boolean_builder")
+            && session.code == "BuilderBooleanBuilder"
+            && session.reply.state.get("objects").and_then(Value::as_array).is_some_and(|objects| !objects.is_empty()) {
+                self.scene.as_ref().into_iter().flat_map(|scene| &scene.objects)
+                    .filter(|object| self.selection.contains(&object.root))
+                    .map(|object| object.root).collect::<std::collections::BTreeSet<_>>().into_iter().take(MAX_SELECTION).collect()
+            } else { Vec::new() };
+        let worker = session.reply.state.get("objects").and_then(Value::as_array).is_some_and(|objects|
+            worker_roots.iter().any(|id| !objects.iter().any(|object| object.get(0).and_then(Value::as_str) == Some(id.to_string().as_str()))));
+        let host_step = worker || mesh_op.is_some() || reduce || extrude_point || extrude_lines || from_lines || split_curves || outline || ts_plane || ts_pivot || extract_edges.is_some() || pick_edges || ts_axis.is_some();
         // The same selection the add-on keeps (a pointer move, a click, Enter …): no selection
-        // is sent again. With 20 000 stones that was most of the cost of every step.
-        let key = if self.addon_selection_reuse { self.selection_key(k, session.mesh_data, session.brep_data) } else { None };
+        // is sent again. With 20 000 stones that was most of the cost of every step. Steps the
+        // host answers itself keep their own selection rules.
+        let key = if self.addon_selection_reuse && !host_step {
+            self.selection_key(k, session.mesh_data, session.brep_data)
+        } else {
+            None
+        };
         let reuse = key.is_some() && session.sel_key == key;
-        let selection = if reuse {
+        let selection = if mesh_op.is_some() && matches!(input, Input::Enter) {
+            self.selected_ordered().into_iter().map(|id| Selected { id: id.to_string(), ..Default::default() }).collect()
+        } else if host_step || reuse {
             Vec::new()
         } else {
-            self.session_selection(k, session.mesh_data, session.brep_data)
+            self.session_selection(k, session.mesh_data, session.brep_data, session.code == "BuilderBooleanBuilder")?
         };
         // Nothing to keep (a selected id with no scene object yet): no key, or the add-on would
         // read the empty selection as "use the kept one".
@@ -1471,7 +1725,7 @@ impl Controller {
         if let Some(key) = key {
             settings.insert(s::SELECTION_KEY.into(), Value::from(key));
         }
-        let event = Event {
+        let mut event = Event {
             command: session.code.clone(),
             input: input.clone(),
             state: session.reply.state.clone(),
@@ -1484,32 +1738,91 @@ impl Controller {
             pick: session.pick.map(|p| mm(p, k)),
             settings,
         };
-        let bytes = serde_json::to_vec(&event).map_err(|e| Error::Io(e.to_string()))?;
-        let host = self
-            .addons
-            .clone()
-            .ok_or(Error::Unsupported("add-on host"))?;
-        let answer = host
-            .lock()
-            .map_err(|_| Error::Io("add-on host poisoned".into()))?
-            .session(&event.command, &bytes);
-        let reply: Reply = match answer {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|e| Error::Io(format!("{}: trả lời không hợp lệ: {e}", event.command)))?,
-            // The add-on no longer holds the selection: send it again.
-            Err(e) if reuse && e.contains(s::SELECTION_CACHE_MISS) => {
-                if let Some(session) = self.addon_session.as_mut() {
-                    session.sel_key = None;
-                }
-                return self.session_step(input);
+        if worker {
+                let preview = matches!(event.input, Input::Selection);
+                return self.request_boolean_builder_worker(event, preview, Some(worker_roots), k);
             }
-            Err(e) => {
-                if !hover {
-                    self.cancel_addon_session();
+        let center_edges = if pick_edges && event.input==Input::Enter { Some(super::tspline_edges::ExtractEdges::capture(self)?) } else { None };
+        let reply: Reply = if pick_edges {
+            Reply { prompt:"Select T-Spline edges, Enter to extract".into(),want:Want::Objects,
+                options:vec![s::OptionToken::action("Offset")],done:center_edges.is_some(),..Default::default() }
+        } else if let Some(extract) = &extract_edges {
+            extract.step(self, &event)?
+        } else if let Some(axis) = ts_axis {
+            self.cage_number_step(axis, &event)?
+        } else if ts_pivot {
+            self.cage_pivot_step(&event)?
+        } else if ts_plane {
+            super::tspline_faces::plane_step(&event, self.coordinator.limits())?
+        } else if outline {
+            self.mesh_outline_step(&event.input)?
+        } else if extrude_point {
+            self.extrude_point_step(&event)?
+        } else if extrude_lines {
+            self.extrude_lines_step(&event)?
+        } else if from_lines {
+            self.from_lines_step(&event.input)?
+        } else if split_curves {
+            self.split_curves_step(&event.input)?
+        } else if reduce {
+            self.reduce_mesh_step(&event.input)?
+        } else if let Some(op) = mesh_op {
+            match op.step(&mut event)? {
+                Some(reply) => reply,
+                None if self.background_boolean_builder => {
+                    // Union has one selection stage and therefore no earlier accepted-source stamp.
+                    if let Some(session) = self.addon_session.as_mut() {
+                        session.boolean_source_tolerance = boolean_tolerance;
+                    }
+                    return self.request_boolean_builder_worker(event, false, None, k);
                 }
-                return Err(Error::Io(e));
+                None => super::mesh_boolean::Operands::read(&event)?.compute(
+                    self.document(), event.clone(), self.coordinator.limits(), &Default::default())?,
+            }
+        } else {
+            let bytes = serde_json::to_vec(&event).map_err(|e| Error::Io(e.to_string()))?;
+            let host = self
+                .addons
+                .clone()
+                .ok_or(Error::Unsupported("add-on host"))?;
+            let answer = host
+                .lock()
+                .map_err(|_| Error::Io("add-on host poisoned".into()))?
+                .session(&event.command, &bytes);
+            match answer {
+                Ok(bytes) => serde_json::from_slice(&bytes)
+                    .map_err(|e| Error::Io(format!("{}: trả lời không hợp lệ: {e}", event.command)))?,
+                // The add-on no longer holds the selection: send it again.
+                Err(e) if reuse && e.contains(s::SELECTION_CACHE_MISS) => {
+                    if let Some(session) = self.addon_session.as_mut() {
+                        session.sel_key = None;
+                    }
+                    return self.session_step(input);
+                }
+                Err(e) => {
+                    if !hover {
+                        self.cancel_addon_session();
+                    }
+                    return Err(Error::Io(e));
+                }
             }
         };
+        if event.settings.contains_key("_om9_ring_rail_shape") && reply.error.is_none()
+            && reply.state.get("_om9_ring_rail_curve").is_none() {
+                return Err(Error::Unsupported("update the Ring Rail add-on to use custom shapes"));
+            }
+        if capture_boolean_sources && reply.error.is_none() && !reply.done
+            && let Some(objects) = reply.state.get("objects").and_then(Value::as_array)
+            && let Some(session) = self.addon_session.as_mut() {
+                if let Some(definitions) = accepted_definitions { session.boolean_definitions = definitions; }
+                session.boolean_source_tolerance = boolean_tolerance;
+                let accepted: std::collections::BTreeSet<_> = objects.iter().filter_map(|entry| entry.get(0)?.as_str()).collect();
+                for (id, stamp) in candidate_sources {
+                    if accepted.contains(id.to_string().as_str()) {
+                        session.boolean_sources.insert(id, stamp);
+                    }
+                }
+            }
         if let Some(session) = self.addon_session.as_mut() {
             session.sel_key = if reply.selection_cached { key } else { None };
         }
@@ -1532,6 +1845,9 @@ impl Controller {
                 session.rubber_from = rubber.or(session.rubber_from);
                 // A command that follows the pointer (Sketch) keeps what the move added.
                 if reply.track && reply.error.is_none() && !reply.done {
+                    if session.reply.state != reply.state {
+                        session.prompt_revision = session.prompt_revision.wrapping_add(1);
+                    }
                     session.reply.state = reply.state.clone();
                 }
             }
@@ -1545,9 +1861,30 @@ impl Controller {
                 let s = self.addon_session.as_ref().expect("session");
                 (s.code.clone(), s.label.clone(), s.seen.clone())
             };
-            self.addon_session = None;
+            let canonical_ring = matches!(code.as_str(), "BuilderRingRail" | "TopIconRingRail")
+                && self.addon_session.as_ref().is_some_and(|session| matches!(session.owner.as_str(), "om9_matrix" | "om9_tools" | "om9_top11"));
+            let replacing_ring = canonical_ring && self.ring_rail_replacing();
+            let before_revision = self.document().revision;
+            if !canonical_ring { self.addon_session = None; }
             self.addon_last = Some(code.clone());
-            let created = self.commit_session_result(&code, &label, &reply, &seen)?;
+            let created = if extrude_point || extrude_lines { reply.state.as_u64().unwrap_or_default() as usize } else if from_lines { 1 } else if split_curves { 0 } else if let Some(extract) = center_edges {
+                extract.publish_center(self,false)?
+            } else if let Some(extract) = extract_edges {
+                extract.finish_offset(self, &reply)?
+            } else if ts_axis.is_some() {
+                self.commit_cage_number(&reply)?;
+                0
+            } else if ts_pivot {
+                let Input::Point { point }=event.input else {return Err(Error::Missing("pivot point"))};
+                self.set_cage_pivot(point.map(|v|v/k))?;
+                0
+            } else if ts_plane {
+                self.commit_tspline_plane(&reply)?;
+                1
+            } else {
+                self.commit_session_result(&code, &label, &reply, &seen)?
+            };
+            self.addon_session = None;
             // The command's panel closes with it, however it was finished (Enter in the
             // command line, right-click, Accept); its values become the next defaults.
             if let Some(b) = self
@@ -1556,12 +1893,16 @@ impl Controller {
             {
                 self.store_builder_values(&b);
             }
-            self.events.emit(
-                crate::command_events::EventKind::Finished,
-                &code,
-                &format!("created {created} objects"),
-                Some(crate::command_events::EventOutcome::Committed),
-            );
+            if self.join_history_worker_pending() {
+                self.events.emit(crate::command_events::EventKind::Progress, &code, "updating History", None);
+            } else {
+                self.events.emit(
+                    crate::command_events::EventKind::Finished,
+                    &code,
+                    &if split_curves { reply.messages.last().cloned().unwrap_or_default() } else if ts_axis.is_some() { "Manipulator applied".into() } else if ts_pivot { "Pivot placed".into() } else if replacing_ring { if before_revision == self.document().revision { "Ring Rail unchanged".into() } else { "Ring Rail replaced".into() } } else { format!("created {created} objects") },
+                    Some(crate::command_events::EventOutcome::Committed),
+                );
+            }
             return Ok(());
         }
         let mut lines: Vec<[Point3; 2]> = reply
@@ -1572,8 +1913,10 @@ impl Controller {
         lines.extend(self.transformed_selection_lines(&reply.preview_transforms, k));
         let error = reply.error.clone();
         if let Some(session) = self.addon_session.as_mut() {
+            session.prompt_revision = session.prompt_revision.wrapping_add(1);
             session.rubber_from = reply.rubber_from.map(|p| doc(p, k));
             session.hover_lines.clear();
+            if extrude_point || extrude_lines { session.hover_at = None; }
             session.lines = lines;
             session.reply = reply;
         }
@@ -1619,6 +1962,13 @@ impl Controller {
         self.addon_selection_reuse = on;
     }
 
+    pub(crate) fn clear_session_hover(&mut self) {
+        if let Some(session) = self.addon_session.as_mut() {
+            session.hover_at = None;
+            session.hover_lines.clear();
+        }
+    }
+
     /// The add-on command right-click or an empty Enter would run again.
     pub fn addon_repeatable(&self) -> Option<&str> {
         self.addon_last.as_deref()
@@ -1632,7 +1982,35 @@ impl Controller {
         let Some(code) = self.addon_last.clone() else {
             return Ok(false);
         };
-        self.run_addon_command(&code)?;
+        if let Some(axis) = super::tspline_manipulator::numeric_axis(&code) {
+            self.start_cage_handle_entry(axis)?;
+        } else if code == super::tspline_edges::PICK {
+            self.start_edge_selection()?;
+        } else if code == super::tspline_edges::OFFSET {
+            self.extract_cage_edges(true)?;
+        } else if code == "tsManipSetPivot" {
+            self.start_cage_pivot()?;
+        } else if code == "tsPlane" {
+            self.start_tspline_plane()?;
+        } else if code == super::extrude_point::CODE {
+            self.start_extrude_point()?;
+        } else if code == super::extrude_lines::tapered::CODE {
+            self.start_tapered()?;
+        } else if code == super::extrude_lines::CODE {
+            self.start_extrude_lines()?;
+        } else if code == super::from_lines::CODE {
+            self.start_from_lines()?;
+        } else if code == super::split_curves::CODE {
+            self.start_split_curves()?;
+        } else if code == "ReduceMesh" {
+            self.start_reduce_mesh()?;
+        } else if code == "MeshOutline" {
+            self.start_mesh_outline()?;
+        } else if let Some(op) = super::mesh_boolean::MeshBoolean::from_name(&code) {
+            self.start_mesh_boolean(op)?;
+        } else {
+            self.run_addon_command(&code)?;
+        }
         Ok(true)
     }
 
@@ -1640,6 +2018,7 @@ impl Controller {
     /// window adds to what was picked before, instead of replacing it (the command reads the
     /// earlier picks from the selection).
     pub fn addon_collects_objects(&self) -> bool {
+        if self.isolated_selection.is_some() { return true; }
         self.addon_session
             .as_ref()
             .is_some_and(|s| matches!(s.reply.want, Want::Objects))
@@ -1657,18 +2036,66 @@ impl Controller {
 
     /// Called every frame: a session waiting for objects hears about selection changes.
     pub fn refresh_addon_session(&mut self) {
+        if self.addon_session.as_ref().and_then(|s|s.extract_edges.as_ref()).is_some_and(|edges|!edges.current(self)) {
+            self.cancel_addon_session();
+            self.addon_messages.push("Extract Edges Offset: source selection changed".into());
+            return;
+        }
+        if self.extrude_point.as_ref().is_some_and(|s| !s.current(self)) {
+            self.cancel_addon_session();
+            self.addon_messages.push("ExtrudeCrvToPoint: inputs changed".into());
+            return;
+        }
+        if self.extrude_lines.as_ref().is_some_and(|s| !s.current(self)) {
+            self.cancel_addon_session();
+            self.addon_messages.push("Extrude Lines: inputs changed".into());
+            return;
+        }
+        if self.from_lines.as_ref().is_some_and(|s|!s.current(self)) {
+            self.cancel_addon_session();
+            self.addon_messages.push("From Lines: inputs changed".into());
+            return;
+        }
+        if self.split_curves.as_ref().is_some_and(|s|!s.current(self)) {
+            self.cancel_addon_session();
+            self.addon_messages.push("Split Curves: inputs changed".into());
+            return;
+        }
+        if self.reduce_mesh.as_ref().is_some_and(|r| !r.sources_current(self.document())) {
+            self.cancel_addon_session();
+            self.addon_messages.push("Reduce Mesh: source changed".into());
+            return;
+        }
+        if self.boolean_builder_worker_pending() { return; }
         let Some(s) = self.addon_session.as_ref() else {
             return;
         };
-        // Subobject picks count only for commands that receive them (`brep_data`).
+        if s.boolean_sources.values().any(|stamp| self.document().resolve(stamp).is_err())
+            || !self.boolean_definitions_current(&s.boolean_definitions)
+            || s.boolean_source_tolerance.is_some_and(|t| !self.document().effective_tolerance().is_ok_and(|current| current.absolute_mm == t)) {
+            if let Some(s) = self.addon_session.as_mut() {
+                s.lines.clear();
+                s.hover_lines.clear();
+            }
+            return;
+        }
+        let changed_source = s.boolean_preview_sources.values().any(|stamp| self.document().resolve(stamp).is_err())
+            || !self.boolean_definitions_current(&s.boolean_preview_definitions)
+            || s.boolean_preview_tolerance.is_some_and(|t| !self.document().effective_tolerance().is_ok_and(|current| current.absolute_mm == t));
         let sub = if s.brep_data { self.sub_revision() } else { s.sub_seen };
-        if s.selection_seen != self.selection_revision || s.sub_seen != sub {
+        if s.selection_seen != self.selection_revision || s.sub_seen != sub || changed_source {
             let rev = self.selection_revision;
             if let Some(s) = self.addon_session.as_mut() {
                 s.selection_seen = rev;
                 s.sub_seen = sub;
+                if s.code == "BuilderBooleanBuilder" {
+                    s.lines.clear();
+                    s.hover_lines.clear();
+                }
             }
-            let _ = self.session_step(Input::Selection);
+            if matches!(self.session_step(Input::Selection), Err(Error::Busy)) && self.boolean_builder_worker_retiring() {
+                self.invalidate_boolean_preview();
+            }
         }
     }
 
@@ -1679,7 +2106,8 @@ impl Controller {
             return Ok(false);
         };
         let t = text.trim();
-        if t.is_empty() {
+        if t.is_empty() || (t.eq_ignore_ascii_case("Apply")
+            && matches!(session.code.as_str(), "BuilderRingRail" | "TopIconRingRail")) {
             self.session_step(Input::Enter)?;
             return Ok(true);
         }
@@ -1745,9 +2173,11 @@ impl Controller {
         // Coordinates and numbers belong to the session; another command name closes it.
         let k = self.document().page_unit.factor();
         let plane = self.input_plane();
-        let last = session.last_point.map(|p| mm(p, k));
+        let cage_coordinates = session.owner == "om9" && matches!(session.code.as_str(), "tsPlane" | "tsManipSetPivot" | super::tspline_edges::OFFSET | super::extrude_lines::CODE | super::extrude_lines::tapered::CODE | super::extrude_point::CODE);
+        let coordinate_unit = if cage_coordinates { 1.0 } else { k };
+        let last = session.last_point.map(|p| mm(p, coordinate_unit));
         let splane = s::Plane {
-            origin: mm(plane.origin, k),
+            origin: mm(plane.origin, coordinate_unit),
             x: plane.x,
             y: plane.y,
         };
@@ -1761,8 +2191,9 @@ impl Controller {
         if let Some(p) = s::parse_point(t, &splane, last)
             && matches!(session.reply.want, Want::Point)
         {
-            let point = doc(p, k);
-            self.session_step(Input::Point { point: p })?;
+            let point = doc(p, coordinate_unit);
+            let millimetres = if cage_coordinates { mm(p,k) } else { p };
+            self.session_step(Input::Point { point: millimetres })?;
             if let Some(s) = self.addon_session.as_mut() {
                 s.last_point = Some(point);
             }
@@ -1774,6 +2205,13 @@ impl Controller {
 
     /// Esc: close the session; nothing is created.
     pub fn cancel_addon_session(&mut self) -> bool {
+        self.reduce_mesh = None;
+        self.split_curves = None;
+        self.from_lines = None;
+        self.restore_extrude_inputs();
+        self.restore_extrude_point_inputs();
+        if self.addon_session.as_ref().is_some_and(|session| matches!(session.code.as_str(), "BuilderRingRail" | "TopIconRingRail")) { self.ring_rail_replace = None; }
+        self.cancel_boolean_builder_worker();
         match self.addon_session.take() {
             Some(s) => {
                 if s.sel_key.is_some() {
@@ -1825,19 +2263,71 @@ impl Controller {
     }
 
     /// Create the geometry and apply the transform of a finished session, in one transaction.
-    fn commit_session_result(
+    /// Official Ring Rail add-ons adapt the canonical builder publication, including
+    /// its recipe. F6 can therefore edit either entry through the direct owner.
+    fn commit_addon_ring_rail(&mut self, code: &str, reply: &Reply) -> Result<usize> {
+        use om9_core::{builder::{BuilderKind, BuilderSession}, request::Value as Parameter, units::LengthMm};
+        use om9_addons::settings::SettingValue;
+        let custom = self.ring_rail_shape.clone();
+        if reply.create.len() != usize::from(custom.is_none()) || !reply.replace.is_empty() || !reply.delete.is_empty()
+            || !reply.records.is_empty() || reply.transform.is_some() { return Err(Error::Invalid("Ring Rail reply")); }
+        if custom.is_none() && !matches!(&reply.create[0], Geo::Circle { .. }) { return Err(Error::Invalid("Ring Rail circular source")); }
+        let (system, size, center) = {
+            let builder = self.addon_builder.as_ref().ok_or(Error::Missing("Ring Rail builder"))?;
+            let prefix = if code == "TopIconRingRail" { "t11" } else { "rr" };
+            let Some(SettingValue::Str(system)) = builder.value(&format!("{prefix}_size_system")) else { return Err(Error::Invalid("Ring Rail size system")) };
+            let Some(SettingValue::Float(size)) = builder.value(&format!("{prefix}_ring_size")) else { return Err(Error::Invalid("Ring Rail size")) };
+            let coordinate = |name| match builder.value(name) {
+                Some(SettingValue::Float(value)) => Ok(*value), None => Ok(0.), _ => Err(Error::Invalid("Ring Rail center")),
+            };
+            (system.clone(), *size, [coordinate("rr_center_x")?, coordinate("rr_center_y")?, coordinate("rr_center_z")?])
+        };
+        let diameter = om9_core::ring_size::rail_diameter_mm(&system, size)?;
+        let standard = match system.as_str() { "us" => "US", "vnm" => "VNM", "diameter" => "explicit", other => other };
+        let mut session = BuilderSession::new(BuilderKind::RingRail, self.document(), &[])?;
+        session.set_rail_shape(custom.clone(), self.coordinator.limits())?;
+        session.set_field("diameter_mm", Parameter::length(LengthMm::try_new(diameter)?))?;
+        session.set_field("standard", Parameter::Choice(standard.into()))?;
+        session.set_field("us_size", Parameter::ratio(size)?)?;
+        for (name, coordinate) in ["center_x_mm", "center_y_mm", "center_z_mm"].into_iter().zip(center) {
+            session.set_field(name, Parameter::length(LengthMm::try_new(coordinate)?))?;
+        }
+        session.refresh(self.document(), &self.builder_registry()?)?;
+        if let Some(shape) = custom {
+            let curve: Curve = serde_json::from_value(reply.state.get("_om9_ring_rail_curve").cloned()
+                .ok_or(Error::Missing("custom Ring Rail source"))?).map_err(|_| Error::Invalid("custom Ring Rail source"))?;
+            curve.validate(self.coordinator.limits())?;
+            if curve != shape.sized_curve(diameter, center, "front", 1., self.coordinator.limits())? {
+                return Err(Error::Invalid("custom Ring Rail source mismatch"));
+            }
+        } else {
+            let (geometry, _, _) = to_geometry(&reply.create[0], self.document().page_unit.factor())?;
+            if session.preview().is_none_or(|preview| preview.geometry != geometry) { return Err(Error::Invalid("Ring Rail source mismatch")); }
+        }
+        self.builder = Some(session);
+        let result = self.builder_apply();
+        if result.is_err() { self.builder = None; }
+        result.map(|_| 1)
+    }
+
+    pub(super) fn commit_session_result(
         &mut self,
         code: &str,
         label: &str,
         reply: &Reply,
         seen: &std::collections::BTreeSet<om9_core::identity::ObjectId>,
     ) -> Result<usize> {
+        if matches!(code, "BuilderRingRail" | "TopIconRingRail")
+            && self.addon_session.as_ref().is_some_and(|session| matches!(session.owner.as_str(), "om9_matrix" | "om9_tools" | "om9_top11")) {
+            return self.commit_addon_ring_rail(code, reply);
+        }
         let k = self.document().page_unit.factor();
         let layer = self.document().current_layer;
         #[cfg(feature = "occt-brep")]
         NEW_BREPS.with(|c| c.borrow_mut().clear());
         let mut mutations = Vec::new();
         let mut created_ids = Vec::new();
+        let mut explicit_layers = std::collections::BTreeSet::new();
         for g in &reply.create {
             let (geometry, meta, name) = to_geometry(g, k)?;
             let layer = layer_of(g)
@@ -1859,11 +2349,15 @@ impl Controller {
                 entity.extensions.insert(GEM_EXTENSION_SLOT.to_owned(), x);
             }
             created_ids.push(entity.id);
+            if layer_of(g).is_some() { explicit_layers.insert(entity.id); }
             mutations.push(Mutation::Insert {
                 document: self.document,
                 entity,
             });
         }
+        let creation_count = mutations.len();
+        self.route_gem_inserts(&mut mutations, &explicit_layers)?;
+        let added_layer_count = mutations.len() - creation_count;
         let selected = |id: &str| -> Result<om9_core::identity::ObjectId> {
             self.selection
                 .iter()
@@ -2003,9 +2497,27 @@ impl Controller {
         }
         let scene = self.scene.as_ref().ok_or(Error::Missing("command scene"))?;
         if scene.epoch != self.coordinator.epoch() { return Err(Error::Stale("command scene")); }
-        let count = mutations.len();
-        let mut held = self.scene_cache_usage()?;
+        let count = mutations.len() - added_layer_count;
         let undo_label = crate::icons::icon_name(code).unwrap_or(label).to_owned();
+        if code == "MeshOutline" {
+            self.publish_request_with_selection(TransactionRequest::new(&undo_label, mutations), Some(&created_ids))?;
+            return Ok(count);
+        }
+        let touches_history = mutations.iter().any(|mutation| match mutation {
+            Mutation::Geometry { source, .. } | Mutation::Placement { source, .. } | Mutation::Delete { source } =>
+                self.source_edits_update_join_history(std::slice::from_ref(&source.object)),
+            _ => false,
+        });
+        if touches_history {
+            if !self.source_mutations_update_join_history(&mutations) {
+                return Err(Error::Unsupported("add-on History edit includes unsupported mutations"));
+            }
+            let (completion, owner) = self.reserve_addon_history_completion(code)?;
+            self.request_join_history_edit_worker(TransactionRequest::new(&undo_label, mutations))?;
+            self.mark_addon_history_completion(completion, owner);
+            return Ok(count);
+        }
+        let mut held = self.scene_cache_usage()?;
         // One new object (Line, Circle …): add it to the scene incrementally, as OM9's own
         // commands do, instead of rebuilding the scene of the whole document.
         #[cfg(feature = "occt-brep")]

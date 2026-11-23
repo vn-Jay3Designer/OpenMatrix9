@@ -8,6 +8,8 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod entity_wire;
+
 /// Scratch for a caller-admitted storage inventory. It is not document state.
 #[derive(Default)]
 pub(crate) struct BrepStorageIndex {
@@ -76,24 +78,21 @@ fn not_hidden(value: &bool) -> bool {
 fn is_zero_u32(value: &u32) -> bool {
     *value == 0
 }
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Entity {
     pub id: ObjectId,
     pub label: String,
     pub generation: u64,
     pub geometry_revision: u64,
     pub attributes_revision: u64,
+    /// Document revision and insertion index assigned by a committed creation.
+    /// Imported or older records may carry no known creation order.
+    pub creation_order: Option<[u64; 2]>,
     pub geometry: Geometry,
     pub placement: Transform,
     pub attributes: Attributes,
     /// Versioned jewellery semantic slots (OM9-L3-01-03-009). Optional and
     /// additive: an entity without extensions stays byte-identical on save.
-    #[serde(
-        default,
-        skip_serializing_if = "BTreeMap::is_empty",
-        deserialize_with = "crate::identity::unique_named_slot_map"
-    )]
     pub extensions: BTreeMap<String, Extension>,
 }
 impl Entity {
@@ -115,6 +114,7 @@ impl Entity {
             generation: 1,
             geometry_revision: 1,
             attributes_revision: 1,
+            creation_order: None,
             geometry,
             placement: Transform::identity(),
             attributes: Attributes {
@@ -160,6 +160,21 @@ impl Entity {
 /// A cage box created by `Transform > Create Cage` (the corners it was created with) and, on a
 /// caged object, the back pointer to that cage.
 pub const CAGE_EXTENSION_SLOT: &str = "om9.cage";
+/// Authored T-Spline box-mode cage. Mesh face indices are the editable control faces.
+pub const TSPLINE_BOX_CAGE_SLOT: &str = "om9.tspline.box_cage";
+/// The authored From Lines polygons and the logical face IDs behind the display mesh.
+pub const TSPLINE_FROM_LINES_SLOT: &str = "om9.tspline.from_lines";
+pub const TSPLINE_BOX_METADATA: &str = r#"{"representation":"polygon_cage"}"#;
+
+pub fn is_tspline_box_cage(entity: &Entity) -> bool {
+    matches!(entity.geometry, Geometry::Mesh(_))
+        && entity.extension(TSPLINE_BOX_CAGE_SLOT).is_some_and(|ext| {
+            ext.version == 1
+                && (ext.payload == TSPLINE_BOX_METADATA
+                    || serde_json::from_str::<serde_json::Value>(&ext.payload)
+                        .is_ok_and(|v| v["representation"] == "polygon_cage"))
+        })
+}
 /// A Smart Flow link on a flowed object: the base and target surfaces, whether the transport is
 /// rigid, the revision and the ACTIVE/BROKEN state.
 pub const FLOW_EXTENSION_SLOT: &str = "om9.flow";
@@ -167,6 +182,7 @@ pub const GEM_EXTENSION_SLOT: &str = "om9.gem";
 /// The curve/surface a placed gem follows (`OM9-L3-04-10-011`): the source object, the
 /// station, the source revision and the `ACTIVE`/`BROKEN`/`CONFLICT` state.
 pub const GEM_PLACEMENT_EXTENSION_SLOT: &str = "om9.gem.placement";
+pub const GEM_CURVE_ROW_SLOT: &str = "om9.gem.curve_row";
 /// The halo/cluster/baguette feature that owns a group of accent gems (`OM9-L3-04-11-007`):
 /// the typed layout parameters, the center stone or wall curves and the ordered child ids.
 pub const GEM_CLUSTER_EXTENSION_SLOT: &str = "om9.gem.cluster";
@@ -210,6 +226,7 @@ pub fn extension_slot_known(slot: &str) -> bool {
         slot,
         GEM_EXTENSION_SLOT
             | GEM_PLACEMENT_EXTENSION_SLOT
+            | GEM_CURVE_ROW_SLOT
             | GEM_CLUSTER_EXTENSION_SLOT
             | GEM_PAVE_EXTENSION_SLOT
             | crate::annotation::SLOT
@@ -221,6 +238,8 @@ pub fn extension_slot_known(slot: &str) -> bool {
             | FOUR_RAIL_PROFILE_EXTENSION_SLOT
             | MESH_UV_EXTENSION_SLOT
             | EXTRUSION_EXTENSION_SLOT
+            | TSPLINE_BOX_CAGE_SLOT
+            | TSPLINE_FROM_LINES_SLOT
             | CAGE_EXTENSION_SLOT
             | FLOW_EXTENSION_SLOT
             | SETTINGS_PRONG_SLOT
@@ -303,6 +322,8 @@ impl Extension {
     pub(crate) fn storage_usage_for_slot(&self, slot: &str, l: &Limits) -> Result<Usage> {
         if slot == TRIM_SURFACE_EXTENSION_SLOT {
             self.storage_usage(&Limits { max_name_bytes: trim_surface_payload_limit(l), ..*l })
+        } else if slot == TSPLINE_FROM_LINES_SLOT {
+            self.storage_usage(&Limits { max_name_bytes: usize::try_from(l.max_bytes).unwrap_or(usize::MAX), ..*l })
         } else { self.storage_usage(l) }
     }
     pub(crate) fn storage_usage(&self, l: &Limits) -> Result<Usage> {
@@ -554,6 +575,18 @@ struct DefinitionPath<'a> {
     parent: Option<&'a DefinitionPath<'a>>,
 }
 impl Document {
+    pub(crate) fn record_creation_order(&self, entity: &mut Entity, next: &mut u64) -> Result<()> {
+        // Preserve opaque future versions of the creation metadata on a copy.
+        if entity.extensions.contains_key(entity_wire::CREATION_ORDER_SLOT) {
+            entity.creation_order = None;
+            return Ok(());
+        }
+        let revision = self.revision.checked_add(1).ok_or(Error::Overflow("document revision"))?;
+        entity.creation_order = Some([revision, *next]);
+        *next = next.checked_add(1).ok_or(Error::Overflow("object creation order"))?;
+        Ok(())
+    }
+
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             id: DocumentId::new(),
@@ -901,8 +934,20 @@ impl Document {
                     Geometry::Surface(_) => return Err(Error::Invalid("trimmed surface underlying mismatch")),
                     _ => return Err(Error::Invalid("trimmed surface requires surface geometry")),
                 }
+            } else if slot == TSPLINE_FROM_LINES_SLOT {
+                crate::cage::from_lines::CageRecord::read_with_limits(e,l)?;
             } else {
                 crate::rhino_semantics::validate_extension(slot, &extension.payload, l)?;
+            }
+            if slot == MESH_UV_EXTENSION_SLOT {
+                let uv = crate::rhino_semantics::MeshUv::from_extension(extension, l)?;
+                if let Some(texture) = uv.pbr.texture.as_deref().filter(|value| value.starts_with("om9-resource:")) {
+                    let id = crate::rhino_semantics::embedded_texture_id(texture)?;
+                    let resource = self.resources.get(&id).ok_or(Error::Missing("mesh texture resource"))?;
+                    if !matches!(resource.kind, crate::resource::ResourceKind::OpaqueBinary) {
+                        return Err(Error::Invalid("mesh texture resource kind"));
+                    }
+                }
             }
             if slot==crate::annotation::SLOT&&extension.version==1 {
                 crate::annotation::Annotation::read(e)?.layout(l)?;
@@ -1550,7 +1595,7 @@ impl Document {
                 if !crate::layers::valid_label(slot, &layer.name) {
                     return Err(Error::Invalid("OM9 preset label"));
                 }
-                if !slot.is_custom() && layer.color != slot.color() {
+                if !slot.accepts_stored_color(layer.color) {
                     return Err(Error::Invalid("OM9 basic preset palette"));
                 }
                 // Generic imported layers may share display labels. An OM9

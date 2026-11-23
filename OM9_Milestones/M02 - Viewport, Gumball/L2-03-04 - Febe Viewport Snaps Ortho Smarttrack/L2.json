@@ -137,6 +137,83 @@
         "OM9-L3-03-04-005": "5/5"
       },
       "manual_gate": "M02-UI"
+    },
+    "snaps_p07_windows_review_build_2026_11_19": {
+      "status": "WINDOWS_DESKTOP_REPLAY_VALIDATED_MANUAL_UI_PENDING",
+      "scope": "The current isolated desktop build confirms the O-Snap menu route, panel Project toggle, Apparent Int cue at the same viewport pixel, active/dim icon feedback, and idle E followed by Escape. A two-Line drawing is staged for reviewer inspection.",
+      "evidence": ["docs/validation/2026-11-17-snaps-p07.md#windows-snaps-review-build"]
+    },
+    "snaps_p07_matrix9_two_line_world_2026_11_21": {
+      "status": "TWO_LINE_PROJECT_WORLD_CONFIRMED_IN_MATRIX9",
+      "scope": "The user's two Matrix9 screenshots show EvaluatePt in Top moving the accepted Int point from Z=8 to Z=0 when the SNAPS Project control is turned on, with the same XY. This matches the two-Line OM9 desktop result.",
+      "evidence": ["docs/validation/2026-11-17-snaps-p07.md#matrix9-world-coordinates-with-project-off-and-on"]
+    },
+    "snaps_p07_om9_imported_int_project_2026_11_21": {
+      "status": "WINDOWS_NATIVE_IMPORT_AND_SIMULATED_VIEWPORT_VALIDATED",
+      "scope": "At the exact crossing after importing either Rhino 5 sample, the viewport resolves the source point at Z=2 and Project commits the Line start at Z=0 on World Top.",
+      "evidence": ["docs/validation/2026-11-17-snaps-p07.md#om9-int-after-repeated-import-of-the-two-rhino-5-archives"]
+    },
+    "snaps_m02_ui_computer_use_2026_11_21": {
+      "status": "SCOPED_WINDOWS_DESKTOP_CHECKS_PASSED",
+      "scope": "Computer Use verified Project tooltip and state across both panel layouts, standalone Grid step selection with Grid off, the SmartTrack guide, visible Tab preview and commit against an unlocked control, and the 8 mm to 0 mm Project height change from the same apparent intersection. Undo restored the original drawing.",
+      "closeout": "The user requested closeout of the Windows SNAPS plan on 2026-11-21.",
+      "evidence": ["docs/validation/2026-11-17-snaps-p07.md#four-m02-ui-snaps-checks-using-computer-use", "docs/validation/2026-11-17-snaps-p07.md#windows-snaps-plan-closeout"]
+    },
+    "snaps_p07_post_commit_windows_2026_11_20": {
+      "status": "WINDOWS_POST_COMMIT_P07_REVALIDATED_MATRIX9_PENDING",
+      "scope": "On commit 103261a86, 288 distinct P07 cases passed after the viewport title-menu test was updated to check Artistic and Pen. The Windows desktop follow-up verified Tab direction lock, SmartTrack guides and the Project height change in the four-view workspace. The standalone Grid Snap half-step rule and remaining M02-UI checks are open.",
+      "evidence": ["docs/validation/2026-11-17-snaps-p07.md#p07-on-commit-103261a86", "docs/validation/2026-11-17-snaps-p07.md#windows-desktop-on-commit-103261a86"]
+    },
+    "snaps_p07_grouped_current_windows_2026_11_19": {
+      "status": "WINDOWS_AUTOMATED_REVALIDATED_MANUAL_UI_PENDING",
+      "scope": "P07 passed 286 tests on Windows. The two-Line OM9 scratch drawing and manual checklist cover palette appearance, tooltips, one-shot, CMD, SmartTrack, Tab and Project for M02-UI review.",
+      "evidence": ["docs/validation/2026-11-17-snaps-p07.md#grouped-p07-after-the-nurbs-knot-trim-fix", "docs/plans/2026-11-17-snaps-menu-gap-plan.md#các-mục-còn-chờ-xác-nhận-m02-ui"]
+    },
+    "snaps_remaining_cmd_routes_2026_11_19": {
+      "status": "WINDOWS_SNAP_UI_ROUTES_VALIDATED_USER_REVIEW_RECORDED",
+      "scope": "Exact snap names at a Line point prompt use the point dispatcher before fuzzy command suggestions. Six palette and one-shot routes pass. The user confirmed the previously tried SNAPS workflows at group level.",
+      "evidence": ["docs/validation/2026-11-17-snaps-p07.md#user-review-and-remaining-snap-routes"]
+    },
+    "snaps_p07_polyline_enter_recheck_2026_11_19": {
+      "status": "WINDOWS_AUTOMATED_REVALIDATED_MANUAL_UI_PENDING",
+      "scope": "The latest grouped replay covers snap-panel and CMD interaction. Current Windows mouse input enabled the apparent option through the O-Snap context menu and compared both Project states in packaged Polyline.",
+      "evidence": ["docs/validation/2026-11-17-snaps-p07.md#p07-recheck-after-the-viewport-enter-fix"]
+    },
+    "snaps_p07_current_worktree_2026_11_19": {
+      "status": "WINDOWS_AUTOMATED_REVALIDATED_MANUAL_UI_PENDING",
+      "scope": "The current Windows app integration replay covers expanded and compact state, all four grid steps, one-shot indicator behavior, CMD routes, and point-input modes. Earlier desktop evidence recorded all 21 tooltips. Human M02-UI remains pending.",
+      "evidence": ["docs/validation/2026-11-17-snaps-p07.md#p07-current-worktree-acceptance-audit"]
+    },
+    "snaps_menu_audit_2026_11_17": {
+      "date": "2026-11-17",
+      "status": "STATIC_AUDIT_GAPS_OPEN_IMPLEMENTATION_NOT_STARTED",
+      "plan": "docs/plans/2026-11-17-snaps-menu-gap-plan.md",
+      "receipt": "docs/validation/2026-11-17-snaps-menu-audit.json",
+      "gap_ids": [
+        "G01",
+        "G02",
+        "G03",
+        "G04",
+        "G05",
+        "G06",
+        "G07",
+        "G08",
+        "G09",
+        "G10",
+        "G11",
+        "G12",
+        "G13"
+      ],
+      "current_complete_menu_acceptance": false,
+      "tests_this_audit": "NOT_RUN_USER_DEFERRED_TO_FINAL_P07",
+      "historical_evidence_preserved": true,
+      "human_gate_promoted": false,
+      "qualification": "Historical technical_scope_complete is limited to its recorded fixtures; it is not current whole-menu acceptance"
+    },
+    "snaps_p07_partial_2026_11_17": {
+      "status": "IMPLEMENTATION_IN_PROGRESS_PARTIALLY_VALIDATED",
+      "receipt": "docs/validation/2026-11-17-snaps-p07.md",
+      "qualification": "Selected core, scene, panel, coordinate, CMD and native adapter fixtures passed. Native UI and app-library tests remain blocked by stale BRep test APIs; desktop, SDK end-to-end and human M02-UI review remain pending. Historical evidence is not promoted to whole-menu acceptance."
     }
   }
 }

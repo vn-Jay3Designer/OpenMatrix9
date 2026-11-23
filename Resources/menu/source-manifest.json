@@ -469,6 +469,7 @@
     "ToolsObjectSnapTangentTo",
     "ToolsObjectSnapQuadrant",
     "ToolsObjectSnapKnot",
+    "SnapObjectMaster",
     "SnapBetween",
     "SnapOnSurface",
     "SnapOnPolysurface",
@@ -7680,6 +7681,22 @@
       "sha256": "df5c9ed0d97920f33944b8fd41477a2fba56470cb50d955b93d34f237ee700d2",
       "mapping": "authored-command-symbol"
     },
+    "SnapObjectMaster": {
+      "symbol": "SnapObjectMaster",
+      "label": "O-Snap",
+      "meaning": "Toggle persistent object snaps",
+      "style": "minimal-core-v1",
+      "spec_id": "OM9-L3-03-04-001",
+      "semantic_source": "local behavior specification",
+      "design_note": "A magnet and snap point use the blue and white of the SNAPS palette.",
+      "palette": [
+        "#80A9E8",
+        "#D5E7FF",
+        "#FFFFFF"
+      ],
+      "sha256": "4e94913cfd16e2ae44a66a1d9f4429f25a3f61ad6d4d288cdf4b0710cdad0310",
+      "mapping": "authored-command-symbol"
+    },
     "SnapBetween": {
       "symbol": "SnapBetween",
       "label": "Between Snap",
@@ -8313,11 +8330,9 @@
       "semantic_source": "native operation or reference cue; see design note",
       "design_note": "Native UI / previously authored generic asset; retained existing blue/gold palette. No reference PNG exists.",
       "palette": [
-        "#2678c9",
-        "#FFFFFF",
         "#f5b400"
       ],
-      "sha256": "e3aa9efaa3e2159cbaa4caff7606e11b366882c68cafdd2a24542e4fa1d49000",
+      "sha256": "54c6c4159da615ece63754e80e8ab02283ef9fa7d2d89f00e1b414b696a33e14",
       "mapping": "authored-command-symbol"
     },
     "ProjectOut": {
@@ -8330,10 +8345,9 @@
       "design_note": "Native UI / previously authored generic asset; retained existing blue/gold palette. No reference PNG exists.",
       "palette": [
         "#2678c9",
-        "#FFFFFF",
         "#f5b400"
       ],
-      "sha256": "2dd95586c493717350894b611a52956def86db48278b7d4747eb8fd29b2f6024",
+      "sha256": "90b620c03819a48f1ade2e202cadaafa572f241d3af1c777fe3d10a81cff23ed",
       "mapping": "authored-command-symbol"
     },
     "ProjectIn": {
@@ -8376,11 +8390,9 @@
       "semantic_source": "native operation or reference cue; see design note",
       "design_note": "Native UI / previously authored generic asset; retained existing blue/gold palette. No reference PNG exists.",
       "palette": [
-        "#2678c9",
-        "#FFFFFF",
         "#e66352"
       ],
-      "sha256": "8366116e224d475f004985617b647cb2fb384f8a252d76e995f9f748aae8e045",
+      "sha256": "3e064b0185d48bd62e49a60f2dff184aea502f2fdff44a40c7fd6af271fa6d87",
       "mapping": "authored-command-symbol"
     },
     "ProjectManager": {
@@ -9693,6 +9705,36 @@
         "#FFFF05",
         "#FFFFFF"
       ]
+    },
+    "F6ModeGeneral": {
+      "symbol": "F6ModeGeneral",
+      "mapping": "authored-panel-symbol",
+      "sha256": "feaee02cc9804a9427c1638b80a4bef9738c7f9330da46c25e6f1a9cf32731ae"
+    },
+    "F6ModeSurface": {
+      "symbol": "F6ModeSurface",
+      "mapping": "authored-panel-symbol",
+      "sha256": "f1bc532a33b89ac274684eccec51a8cb04933279b6646c12f02c57be85a6308d"
+    },
+    "F6ModeTSplines": {
+      "symbol": "F6ModeTSplines",
+      "mapping": "authored-panel-symbol",
+      "sha256": "9b35b337a17608e8c86bda95158f168c118d6f81de87647894f0176cd770f77c"
+    },
+    "F6ModeUser": {
+      "symbol": "F6ModeUser",
+      "mapping": "authored-panel-symbol",
+      "sha256": "8b3bfb8a8d29bf6fe91639795797d0321d3e81ebcb0ca401bf82112e4c7cf470"
+    },
+    "F6ModeReport": {
+      "symbol": "F6ModeReport",
+      "mapping": "authored-panel-symbol",
+      "sha256": "a8dd5f6b4e50d8a08072a223ddf7fd1581efe806862761093bdbca2556c64f1e"
+    },
+    "F6ModeMaterials": {
+      "symbol": "F6ModeMaterials",
+      "mapping": "authored-panel-symbol",
+      "sha256": "3aba7be2cc16130e0a169479550b0d7e0a49053b0b719b8fcc608bbf39925a73"
     }
   },
   "curve_icon_style": {
@@ -9806,7 +9848,7 @@
   },
   "core_icon_style": {
     "name": "minimal-core-v1",
-    "count": 154,
+    "count": 155,
     "source": "OpenMatrix9-authored-svg",
     "generator": "tools/core_icons.py",
     "geometry": "independent primitives; no traced/embedded bitmap data",

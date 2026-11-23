@@ -2,11 +2,17 @@
 #![forbid(unsafe_code)]
 pub mod addons;
 mod brep_bridge;
+#[cfg(all(feature = "occt-brep", not(feature = "test-fixtures")))]
+mod brep_restore_host;
+#[cfg(all(feature = "occt-brep", feature = "test-fixtures"))]
+pub mod brep_restore_host;
 pub mod command_events;
 pub mod command_options;
 pub mod curve_menu;
 pub mod display;
 pub mod dock_layout;
+pub mod layout_profiles;
+pub mod tool_panel;
 pub mod f6;
 pub mod file_lifecycle;
 pub mod gpu_viewport;
@@ -24,6 +30,10 @@ pub mod panel_ops;
 pub mod pictureframe;
 pub mod polyline_options;
 pub mod project_manager;
+#[cfg(not(feature = "test-fixtures"))]
+mod project_catalog;
+#[cfg(feature = "test-fixtures")]
+pub mod project_catalog;
 pub mod report;
 pub mod session;
 pub mod solid_menu;
@@ -36,6 +46,7 @@ pub mod transform_menu;
 pub mod transcript;
 pub mod ui;
 pub mod ui_replay;
+mod viewport_capture;
 pub mod utilities;
 pub mod viewport_menu;
 mod window_identity_guard;

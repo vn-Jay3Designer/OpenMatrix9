@@ -13,9 +13,12 @@ use om9_core::{
 };
 use std::collections::BTreeSet;
 
+mod candidate;
+use candidate::Top11Candidate;
+
 /// Mirrored copies plus replacement geometry for the delete-input option.
 type MirrorBatch = (Vec<Entity>, Vec<(ObjectId, Geometry)>, Vec<(ObjectId, Transform)>,
-    Vec<om9_core::transaction::ExternalMemoryReservation>, Option<om9_core::transaction::ExternalMemoryReservation>);
+    Vec<Top11Candidate>, Option<om9_core::transaction::ExternalMemoryReservation>);
 
 /// What a Top 11 toolbar result means for the status line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +66,7 @@ pub enum Top11Pending {
     SelectObjects {
         action: Top11Action,
         split_point: bool,
+        alternate: bool,
         explode_blocks: bool,
     },
     Duplicate {
@@ -229,6 +233,9 @@ impl Top11Pending {
     }
     /// Command-line options available for the current Top11 action and stage.
     pub fn option_tokens(&self) -> Vec<(&'static str, &'static str)> {
+        if matches!(self, Self::SelectObjects { action: Top11Action::Trim, .. } | Self::TrimMutual { completed: 0, .. }) {
+            return vec![("ExtendLines", "ExtendLines"), ("ApparentIntersections", "ApparentIntersections")];
+        }
         if let Self::SplitMany {
             cutters,
             isocurve_allowed,
@@ -426,7 +433,7 @@ fn top11_duplicate_key(key: &str) -> bool {
     )
 }
 
-fn child_entity(source: &Entity, geometry: Geometry) -> Entity {
+pub(super) fn child_entity(source: &Entity, geometry: Geometry) -> Entity {
     let mut entity = source.clone();
     entity.id = ObjectId::new();
     entity.generation = 1;
@@ -435,6 +442,9 @@ fn child_entity(source: &Entity, geometry: Geometry) -> Entity {
     entity.geometry = geometry;
     entity
 }
+
+mod explode_special;
+use explode_special::{annotation_parts, cage_parts};
 
 fn dot(a: Point3, b: Point3) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
@@ -569,6 +579,41 @@ impl Controller {
         }
         Ok(wire)
     }
+    /// A retained 3DM is converted in a private candidate. The document keeps
+    /// its original source, placement and undo stamp until the edit commits.
+    fn top11_exact_entity<'a>(&self, entity: &'a Entity) -> Result<std::borrow::Cow<'a, Entity>> {
+        if let Geometry::NativeBrep(native) = &entity.geometry {
+            #[cfg(feature = "occt-brep")]
+            {
+                let limits = self.coordinator.limits();
+                let body = om9_kernel::brep::from_3dm(native.payload(),
+                    self.document().effective_tolerance()?.absolute_mm,
+                    om9_kernel::creation::DEFAULT_DEFLECTION_MM, limits)
+                    .map_err(|error| Error::Io(format!("Top11 retained BRep: {error}")))?;
+                let topology = om9_kernel::creation::measure(&body, limits)
+                    .map_err(|error| Error::Io(format!("Top11 retained topology: {error}")))?;
+                if topology.faces == 0 || topology.faces != body.topology().faces.len() {
+                    return Err(Error::Invalid("Top11 retained face topology"));
+                }
+                let mut candidate = entity.clone();
+                candidate.geometry = Geometry::Brep(body.into_canonical_and_representation().0);
+                return Ok(std::borrow::Cow::Owned(candidate));
+            }
+            #[cfg(not(feature = "occt-brep"))]
+            { let _ = native; return Err(Error::Unsupported("retained BRep requires OCCT")); }
+        }
+        Ok(std::borrow::Cow::Borrowed(entity))
+    }
+
+    #[cfg(feature = "occt-brep")]
+    fn top11_deflection(&self, id: ObjectId) -> Result<f64> {
+        if self.document().entities.get(&id).is_some_and(|e| matches!(e.geometry, Geometry::NativeBrep(_) | Geometry::Surface(_))) {
+            Ok(om9_kernel::creation::DEFAULT_DEFLECTION_MM)
+        } else {
+            self.solid_output_deflection(id)
+        }
+    }
+
     pub fn top11_context(&self) -> Top11Context {
         Top11Context::capture(self.document(), &self.selection, self.is_running())
     }
@@ -590,6 +635,10 @@ impl Controller {
                     enabled: true,
                     reason: "",
                 };
+            }
+            if !self.is_running() && matches!(item.action, Top11Action::ControlPoints | Top11Action::EditPoints)
+                && self.selection.iter().any(|id| self.has_cage_grips(*id)) {
+                *item = Top11Availability { action: item.action, enabled: true, reason: "" };
             }
             if matches!(item.action, Top11Action::Split | Top11Action::Trim) {
                 let context = self.top11_context();
@@ -659,6 +708,7 @@ impl Controller {
                 let mut actionable=false;
                 let all_supported=self.selection.iter().all(|id| {
                     self.document().entities.get(id).is_some_and(|e| match &e.geometry {
+                        _ if e.extensions.contains_key(om9_core::annotation::SLOT) => {actionable=true;true}
                         Geometry::Curve(_) | Geometry::Mesh(_) => {actionable=true;true}
                         Geometry::Brep(_) if cfg!(feature="occt-brep") => {actionable=true;true}
                         Geometry::NativeBrep(_) if cfg!(feature="occt-brep") => {actionable=true;true}
@@ -681,7 +731,7 @@ impl Controller {
                     };
                 }
             }
-            if !self.is_running() && has_native_brep && (matches!(item.action, Top11Action::Join | Top11Action::Split | Top11Action::Trim) || (item.action == Top11Action::Explode && !cfg!(feature="occt-brep"))) {
+            if !cfg!(feature="occt-brep") && !self.is_running() && has_native_brep && matches!(item.action, Top11Action::Join | Top11Action::Split | Top11Action::Trim | Top11Action::Explode) {
                 *item = Top11Availability {
                     action: item.action,
                     enabled: false,
@@ -705,31 +755,86 @@ impl Controller {
     }
 
     pub fn top11_grip_mode(&self) -> Option<GripMode> {
-        self.top11_grip
+        if self.isolating_objects() { return None; }
+        let mut mode = None;
+        for id in self.grip_owners.keys() {
+            if let Some(active) = self.grip_owner_mode(*id) {
+                if active == GripMode::Control { return Some(active); }
+                mode = Some(active);
+            }
+        }
+        mode
+    }
+
+    pub(crate) fn grip_owner_mode(&self, id: ObjectId) -> Option<GripMode> {
+        let &(generation, mode) = self.grip_owners.get(&id)?;
+        let entity = self.document().entities.get(&id)?;
+        (entity.generation == generation && self.document().permissions(id, false).ok()?.selectable)
+            .then_some(mode)
+    }
+
+    pub(crate) fn grip_display_revision(&self) -> u64 { self.grip_revision }
+
+    pub(super) fn clear_grip_owners(&mut self) {
+        self.grip_owners.clear();
+        self.grip_selection.clear();
+        self.grip_revision = self.grip_revision.wrapping_add(1);
+    }
+
+    pub(super) fn turn_off_owner_grips(&mut self, ids: &[ObjectId]) {
+        for id in ids { self.grip_owners.remove(id); }
+        self.grip_selection.retain(|(id, _)| self.grip_owners.contains_key(id));
+        self.grip_revision = self.grip_revision.wrapping_add(1);
     }
 
     pub fn top11_grip_points(&self) -> Result<Vec<Point3>> {
-        match self.top11_grip {
-            Some(mode) => top11::grip_points(
-                self.document(),
-                &self.selection,
-                mode,
-                self.coordinator.limits(),
-            ),
-            None => Ok(Vec::new()),
-        }
+        Ok(self.top11_grip_handles()?.into_iter().map(|handle| handle.point).collect())
     }
 
     pub fn top11_grip_handles(&self) -> Result<Vec<top11::GripHandle>> {
-        match self.top11_grip {
-            Some(mode) => top11::grip_handles(
-                self.document(),
-                &self.selection,
-                mode,
-                self.coordinator.limits(),
-            ),
-            None => Ok(Vec::new()),
+        if self.isolating_objects() { return Ok(Vec::new()); }
+        let mut cages = Vec::new();
+        let owners = self.grip_owners.keys().filter_map(|id| {
+            let mode = self.grip_owner_mode(*id)?;
+            let entity = &self.document().entities[id];
+            if let Geometry::Mesh(mesh) = &entity.geometry {
+                cages.push((*id, mode, entity.placement, mesh));
+                None
+            } else { Some((*id, mode)) }
+        });
+        let mut handles = top11::grip_handles_for_owners(self.document(), owners, self.coordinator.limits())?;
+        for (object, mode, placement, mesh) in cages {
+            for (index, p) in om9_core::cage::mesh_corners(mesh)?.into_iter().enumerate() {
+                handles.push(top11::GripHandle { object, mode, index, point: placement.point(p)? });
+            }
         }
+        Ok(handles)
+    }
+
+    pub(crate) fn has_cage_grips(&self, id: ObjectId) -> bool {
+        self.document().entities.get(&id).is_some_and(super::transform::cage::is_cage)
+    }
+
+    fn moved_grip_geometries(&self, moves: &[(top11::GripHandle, Point3)]) -> Result<Vec<(ObjectId, Geometry)>> {
+        if !moves.iter().any(|(handle, _)| self.has_cage_grips(handle.object)) {
+            return top11::move_grips_geometry(self.document(), moves, self.coordinator.limits());
+        }
+        let mut cages = std::collections::BTreeMap::<ObjectId, Vec<(usize, Point3)>>::new();
+        let mut other = Vec::new();
+        for &(handle, point) in moves {
+            if self.has_cage_grips(handle.object) {
+                cages.entry(handle.object).or_default().push((handle.index, point));
+            } else { other.push((handle, point)); }
+        }
+        let mut edits = top11::move_grips_geometry(self.document(), &other, self.coordinator.limits())?;
+        let mut touched: BTreeSet<_> = edits.iter().map(|(id,_)| *id).collect();
+        for (owner, positions) in cages {
+            for (id, geometry) in super::transform::cage::corner_grip_edits(self, owner, &positions)? {
+                if !touched.insert(id) { return Err(Error::Invalid("cage and captive edited together")); }
+                edits.push((id, geometry));
+            }
+        }
+        Ok(edits)
     }
 
     /// Commit one grip drag as a geometry edit.
@@ -738,9 +843,14 @@ impl Controller {
         handle: top11::GripHandle,
         world: Point3,
     ) -> Result<Top11Result> {
+        if self.has_cage_grips(handle.object) { return self.top11_move_grips(&[(handle, world)]); }
         let geometry =
             top11::move_grip_geometry(self.document(), handle, world, self.coordinator.limits())?;
         let source = self.document().stamp(handle.object)?;
+        if self.source_edits_update_join_history(&[handle.object]) {
+            self.request_join_history_edit_worker(TransactionRequest::new("Grip edit", vec![Mutation::Geometry { source, geometry }]))?;
+            return Ok(Top11Result::Awaiting { label: "Grip edit", prompt: "updating History" });
+        }
         self.commit_top11(
             if handle.mode == GripMode::Edit {
                 Top11Action::EditPoints
@@ -769,7 +879,7 @@ impl Controller {
         let mut groups: std::collections::BTreeMap<ObjectId, BTreeSet<usize>> =
             std::collections::BTreeMap::new();
         for handle in handles {
-            if !current.contains(handle)
+            if handle.mode != GripMode::Control || !current.contains(handle)
                 || !groups
                     .entry(handle.object)
                     .or_default()
@@ -839,7 +949,7 @@ impl Controller {
 
     /// Whether at least one grip is picked (the gumball then acts on grips).
     pub fn grips_selected(&self) -> bool {
-        self.top11_grip.is_some() && !self.grip_selection.is_empty()
+        self.top11_grip_mode().is_some() && !self.grip_selection.is_empty()
     }
 
     /// Whether this grip is picked.
@@ -888,13 +998,39 @@ impl Controller {
         self.grip_edit_preview(&moves)
     }
 
-    /// Sample the curves produced by moving `moves`, in world space, for a drag preview.
+    /// Sample edited curves and draw the twelve live cage edges in world space.
     pub fn grip_edit_preview(&self, moves: &[(top11::GripHandle, Point3)]) -> Vec<Vec<Point3>> {
         let limits = self.coordinator.limits();
+        let mut out = Vec::new();
+        let mut other = Vec::new();
+        let mut cages = std::collections::BTreeMap::new();
+        let moves = if moves.iter().any(|(h, _)| self.has_cage_grips(h.object)) {
+            for &(handle, position) in moves {
+                if self.has_cage_grips(handle.object) {
+                    let corners = match cages.entry(handle.object) {
+                        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                        std::collections::btree_map::Entry::Vacant(entry) => {
+                            let Ok(points) = super::transform::cage::world_corners(self, handle.object) else { return out; };
+                            entry.insert(points)
+                        }
+                    };
+                    let Some(corner) = corners.get_mut(handle.index) else { return out; };
+                    *corner = position;
+                } else { other.push((handle, position)); }
+            }
+            for corners in cages.values() {
+                // Toggling a single U/V/W index bit joins adjacent box corners.
+                for (index, point) in corners.iter().enumerate() {
+                    for axis in [1, 2, 4] {
+                        if index & axis == 0 { out.push(vec![*point, corners[index | axis]]); }
+                    }
+                }
+            }
+            &other
+        } else { moves };
         let Ok(edited) = top11::move_grips_geometry(self.document(), moves, limits) else {
             return Vec::new();
         };
-        let mut out = Vec::new();
         for (id, geometry) in edited {
             let (Some(entity), om9_core::geometry::Geometry::Curve(curve)) =
                 (self.document().entities.get(&id), &geometry)
@@ -929,7 +1065,7 @@ impl Controller {
                 return Err(Error::Invalid("stale or duplicate grip"));
             }
         }
-        let edited = top11::move_grips_geometry(self.document(), moves, self.coordinator.limits())?;
+        let edited = self.moved_grip_geometries(moves)?;
         let mut mutations = Vec::with_capacity(edited.len());
         let mut ids = Vec::with_capacity(edited.len());
         for (id, geometry) in edited {
@@ -939,6 +1075,10 @@ impl Controller {
         }
         let objects = ids.len();
         let selection: Vec<ObjectId> = self.selection.iter().copied().collect();
+        if self.source_edits_update_join_history(&ids) {
+            self.request_join_history_edit_worker(TransactionRequest::new("Grip edit", mutations))?;
+            return Ok(Top11Result::Awaiting { label: "Grip edit", prompt: "updating History" });
+        }
         self.commit_top11(
             if first.0.mode == GripMode::Edit {
                 Top11Action::EditPoints
@@ -993,8 +1133,9 @@ impl Controller {
                 .entities
                 .get(&target)
                 .ok_or(Error::Missing("split surface"))?;
+            let exact = self.top11_exact_entity(entity)?;
             om9_kernel::measurement::surface_ray_hit(
-                &entity.geometry,
+                &exact.geometry,
                 entity.placement,
                 ray.origin,
                 ray.direction,
@@ -1285,6 +1426,8 @@ impl Controller {
             Ok((index, *target, pieces, remaining))
         })();
         let result = match result {
+            Ok((_, target, _, _)) if self.source_edits_update_join_history(&[target]) =>
+                Err(Error::Unsupported("multi-target Trim with Join History is not yet supported")),
             Ok((index, target, pieces, remaining)) => self
                 .commit_cut(Top11Action::Trim, target, pieces)
                 .map(|ids| {
@@ -1322,7 +1465,7 @@ impl Controller {
                 if cutter.id == target.id {
                     continue;
                 }
-                match self.cutter_fractions_between(target, cutter, true) {
+                match self.cutter_fractions_between(target, cutter, true, true) {
                     Ok(hit) => cuts.extend(hit),
                     Err(Error::Invalid("cutting object has no intersection")) => {}
                     Err(Error::Unsupported("curve may overlap surface")) => {}
@@ -1348,8 +1491,11 @@ impl Controller {
     }
 
     fn start_trim_mutual(&mut self) -> Result<Top11Result> {
-        let objects: Vec<_> = self
-            .selection
+        self.start_trim_objects(&self.selection.iter().copied().collect::<Vec<_>>())
+    }
+
+    fn start_trim_objects(&mut self, ids: &[ObjectId]) -> Result<Top11Result> {
+        let objects: Vec<_> = ids
             .iter()
             .map(|id| {
                 self.document()
@@ -1358,6 +1504,8 @@ impl Controller {
                     .ok_or(Error::Missing("trim object"))
             })
             .collect::<Result<_>>()?;
+        let exact = objects.into_iter().map(|entity| self.top11_exact_entity(entity)).collect::<Result<Vec<_>>>()?;
+        let objects: Vec<&Entity> = exact.iter().map(AsRef::as_ref).collect();
         #[cfg(feature = "occt-brep")]
         let mut curve_targets_only = false;
         #[cfg(not(feature = "occt-brep"))]
@@ -1413,13 +1561,10 @@ impl Controller {
                 })
             {
                 let face = faces[0];
-                let cutters: Vec<_> = objects
-                    .iter()
-                    .filter(|e| e.id != face.id)
-                    .map(|e| (&e.geometry, e.placement))
-                    .collect();
+                let owned_cutters = self.trim_face_cutters(face, objects.iter().map(|e| &**e))?;
+                let cutters: Vec<_> = owned_cutters.iter().map(|(g, p)| (g.as_ref(), *p)).collect();
                 let deflection = match &face.geometry {
-                    Geometry::Brep(brep) => self.solid_output_deflection(face.id)?,
+                    Geometry::Brep(_) => self.top11_deflection(face.id)?,
                     _ => om9_kernel::creation::DEFAULT_DEFLECTION_MM,
                 };
                 let merge_regions = match &face.geometry {
@@ -1498,18 +1643,52 @@ impl Controller {
     }
 
     #[cfg(feature = "occt-brep")]
+    fn trim_face_cutters<'a>(&self, face: &Entity, objects: impl Iterator<Item = &'a Entity>)
+        -> Result<Vec<(std::borrow::Cow<'a, Geometry>, Transform)>> {
+        use std::borrow::Cow;
+        let mut world_bounds = None;
+        objects.filter(|e| e.id != face.id).map(|cutter| {
+            if self.trim_extend_lines && let Geometry::Curve(line @ Curve::Line { .. }) = &cutter.geometry {
+                if world_bounds.is_none() {
+                    let (min, max) = match &face.geometry {
+                        Geometry::Brep(body) => {
+                            let b = om9_kernel::creation::measure(body, self.coordinator.limits())
+                                .map_err(|e| Error::Io(format!("Trim face bounds: {e}")))?.bounds_mm;
+                            ([b[0],b[1],b[2]], [b[3],b[4],b[5]])
+                        }
+                        _ => {
+                            let b = om9_core::utilities::bounds(&face.geometry).ok_or(Error::Missing("Trim face bounds"))?;
+                            (b.min, b.max)
+                        }
+                    };
+                    let mut corners = om9_core::cage::box_corners(min, max);
+                    for p in &mut corners { *p = face.placement.point(*p)?; }
+                    world_bounds = Some(corners);
+                }
+                let line = top11::bake_curve(line, cutter.placement)?;
+                let extended = top11::extended_trim_line_to_box(&line, world_bounds.unwrap(),
+                    self.document().effective_tolerance()?.absolute_mm)?;
+                Ok((Cow::Owned(Geometry::Curve(extended)), Transform::identity()))
+            } else {
+                Ok((Cow::Borrowed(&cutter.geometry), cutter.placement))
+            }
+        }).collect()
+    }
+
+    #[cfg(feature = "occt-brep")]
     fn trim_original_world(
         &self,
         entity: &Entity,
         brep: &om9_core::brep::CanonicalBrep,
     ) -> Result<om9_core::brep::Brep> {
-        let world = if entity.placement == Transform::identity() {
+        let registered = self.coordinator.brep_representation(brep).is_ok();
+        let world = if entity.placement == Transform::identity() && registered {
             self.coordinator.materialize_brep_with_held(brep, self.scene_cache_usage()?)?
         } else {
             om9_kernel::transform_ops::transform_brep(
                 brep,
                 &entity.placement,
-                self.solid_output_deflection(entity.id)?,
+                self.top11_deflection(entity.id)?,
                 self.coordinator.limits(),
             )
             .map_err(|error| Error::Io(format!("Trim original edges: {error}")))?
@@ -1534,16 +1713,13 @@ impl Controller {
             if matches!(face.geometry, Geometry::Curve(_)) {
                 continue;
             }
-            let cutters: Vec<_> = objects
-                .iter()
-                .filter(|cutter| cutter.id != face.id)
-                .map(|cutter| (&cutter.geometry, cutter.placement))
-                .collect();
+            let owned_cutters = self.trim_face_cutters(face, objects.iter().map(|e| &**e))?;
+                let cutters: Vec<_> = owned_cutters.iter().map(|(g, p)| (g.as_ref(), *p)).collect();
             if cutters.is_empty() {
                 continue;
             }
             let deflection = match &face.geometry {
-                Geometry::Brep(brep) => self.solid_output_deflection(face.id)?,
+                Geometry::Brep(_) => self.top11_deflection(face.id)?,
                 Geometry::Surface(_) => om9_kernel::creation::DEFAULT_DEFLECTION_MM,
                 _ => return Err(Error::Invalid("mutual surface Trim expects surfaces")),
             };
@@ -1648,7 +1824,7 @@ impl Controller {
             #[cfg(not(feature = "occt-brep"))]
             {
                 let _ = (point, picked);
-                Err::<(_, _, _, _, _, Option<om9_core::transaction::ExternalMemoryReservation>), _>(Error::Unsupported(
+                Err::<(_, _, _, _, _, Option<Top11Candidate>), _>(Error::Unsupported(
                     "surface Trim needs the OCCT kernel feature",
                 ))
             }
@@ -1734,7 +1910,7 @@ impl Controller {
                     None
                 };
                 let (local, guard) = match local {
-                    Some(body) => { let (source, guard) = self.reserve_solid_candidate(body)?; (Some(source), Some(guard)) },
+                    Some(body) => { let (source, guard) = self.reserve_top11_candidate(body)?; (Some(source), Some(guard)) },
                     None => (None, None),
                 };
                 let mut next: Vec<Entity> = objects
@@ -1743,9 +1919,7 @@ impl Controller {
                     .map(|id| {
                         self.document()
                             .entities
-                            .get(id)
-                            .cloned()
-                            .ok_or(Error::Missing("trim surface"))
+                            .get(id).ok_or(Error::Missing("trim surface")).and_then(|e| self.top11_exact_entity(e).map(|exact| exact.into_owned()))
                     })
                     .collect::<Result<_>>()?;
                 if let Some(local) = &local {
@@ -1836,6 +2010,9 @@ impl Controller {
             } else {
                 Vec::new()
             };
+            if self.source_edits_update_join_history(&[picked]) && pieces.len() != 1 {
+                return Err(Error::Unsupported("Trim cannot replace a Join History parent with multiple pieces"));
+            }
             let mut replacements = Vec::new();
             let mut mutations = Vec::new();
             if pieces.len() == 1 {
@@ -1866,9 +2043,7 @@ impl Controller {
                 .map(|id| {
                     self.document()
                         .entities
-                        .get(id)
-                        .cloned()
-                        .ok_or(Error::Missing("trim object"))
+                        .get(id).ok_or(Error::Missing("trim object")).and_then(|e| self.top11_exact_entity(e).map(|exact| exact.into_owned()))
                 })
                 .collect::<Result<_>>()?;
             next.extend(replacements.iter().cloned());
@@ -1883,6 +2058,11 @@ impl Controller {
             Ok((mutations, selected, ids, next_partitions, next_fractions))
         })();
         let result = match result {
+            Ok((mutations, _, next_ids, next_partitions, next_fractions)) if self.source_mutations_update_join_history(&mutations) => {
+                let before = Top11Pending::TrimSurfaces { objects, partitions, original_edges: original_edges.clone(), fractions, completed };
+                let after = Top11Pending::TrimSurfaces { objects: next_ids, partitions: next_partitions, original_edges, fractions: next_fractions, completed: completed + 1 };
+                return self.start_trim_history_resume(mutations, before, after);
+            }
             Ok((mutations, selected, next_ids, next_partitions, next_fractions)) => self
                 .commit_top11(Top11Action::Trim, mutations, Some(selected))
                 .map(|_| {
@@ -2037,7 +2217,7 @@ impl Controller {
                     None
                 };
                 let (local, mut guard) = match local {
-                    Some(body) => { let (source, guard) = self.reserve_solid_candidate(body)?; (Some(source), Some(guard)) },
+                    Some(body) => { let (source, guard) = self.reserve_top11_candidate(body)?; (Some(source), Some(guard)) },
                     None => (None, None),
                 };
                 let source = self.document().stamp(target)?;
@@ -2047,9 +2227,7 @@ impl Controller {
                     .map(|id| {
                         self.document()
                             .entities
-                            .get(id)
-                            .cloned()
-                            .ok_or(Error::Missing("trim object"))
+                            .get(id).ok_or(Error::Missing("trim object")).and_then(|e| self.top11_exact_entity(e).map(|exact| exact.into_owned()))
                     })
                     .collect::<Result<_>>()?;
                 if let Some(local) = &local {
@@ -2178,6 +2356,9 @@ impl Controller {
             } else {
                 Vec::new()
             };
+            if self.source_edits_update_join_history(&[*curve_id]) && pieces.len() != 1 {
+                return Err(Error::Unsupported("Trim cannot replace a Join History parent with multiple pieces"));
+            }
             let mut replacements = Vec::new();
             let mut mutations = Vec::new();
             if pieces.len() == 1 {
@@ -2208,9 +2389,7 @@ impl Controller {
                 .map(|id| {
                     self.document()
                         .entities
-                        .get(id)
-                        .cloned()
-                        .ok_or(Error::Missing("trim object"))
+                        .get(id).ok_or(Error::Missing("trim object")).and_then(|e| self.top11_exact_entity(e).map(|exact| exact.into_owned()))
                 })
                 .collect::<Result<_>>()?;
             next.extend(replacements.iter().cloned());
@@ -2218,16 +2397,13 @@ impl Controller {
             let next_fractions = self.mutual_trim_fractions(&refs)?;
             #[cfg(feature = "occt-brep")]
             let next_partition = if let Some(face) = next.iter().find(|e| e.id == face_id) {
-                let cutters: Vec<_> = next
-                    .iter()
-                    .filter(|e| e.id != face_id)
-                    .map(|e| (&e.geometry, e.placement))
-                    .collect();
+                let owned_cutters = self.trim_face_cutters(face, next.iter())?;
+                let cutters: Vec<_> = owned_cutters.iter().map(|(g, p)| (g.as_ref(), *p)).collect();
                 if cutters.is_empty() {
                     None
                 } else {
                     let deflection = match &face.geometry {
-                        Geometry::Brep(brep) => self.solid_output_deflection(face.id)?,
+                        Geometry::Brep(_) => self.top11_deflection(face.id)?,
                         _ => om9_kernel::creation::DEFAULT_DEFLECTION_MM,
                     };
                     match om9_kernel::measurement::split_surface_by_geometry(
@@ -2258,6 +2434,11 @@ impl Controller {
             Ok((mutations, selected, ids, next_fractions, next_partition))
         })();
         let result = match result {
+            Ok((mutations, _, next_ids, next_fractions, next_partition)) if self.source_mutations_update_join_history(&mutations) => {
+                let before = Top11Pending::TrimFace { target: face_id, partition, merge_regions, original_edges: original_edges.clone(), objects, fractions, completed };
+                let after = Top11Pending::TrimFace { target: face_id, partition: next_partition, merge_regions, original_edges, objects: next_ids, fractions: next_fractions, completed: completed + 1 };
+                return self.start_trim_history_resume(mutations, before, after);
+            }
             Ok((mutations, selected, next_ids, next_fractions, next_partition)) => self
                 .commit_top11(Top11Action::Trim, mutations, Some(selected))
                 .map(|_| {
@@ -2281,6 +2462,58 @@ impl Controller {
             label: Top11Action::Trim.label(),
             prompt: "pick portions to remove (Enter to finish)",
         })
+    }
+
+    fn trim_surface_resume_bytes(&self, state: &Top11Pending) -> Result<u64> {
+        use om9_core::budget::Usage;
+        let limits = self.coordinator.limits();
+        let mut usage = Usage { bytes: std::mem::size_of::<Top11Pending>() as u64, ..Usage::default() };
+        let mut add_brep = |body: &om9_core::brep::Brep| -> Result<()> {
+            usage.add(Usage { bytes: body.storage_usage(limits)?.bytes, ..Usage::default() }, limits)
+        };
+        match state {
+            Top11Pending::TrimFace { partition, original_edges, .. } => {
+                if let Some(body) = partition { add_brep(body)?; }
+                if let Some(body) = original_edges { add_brep(body)?; }
+            }
+            Top11Pending::TrimSurfaces { partitions, original_edges, .. } => {
+                for (_, body) in partitions.iter().chain(original_edges) { add_brep(body)?; }
+            }
+            _ => return Err(Error::Invalid("Trim History continuation")),
+        }
+        let (objects, fractions) = match state {
+            Top11Pending::TrimFace { objects, fractions, .. } | Top11Pending::TrimSurfaces { objects, fractions, .. } => (objects, fractions),
+            _ => unreachable!(),
+        };
+        usage.add(Usage::array::<ObjectId>(objects.capacity())?, limits)?;
+        usage.add(Usage::array::<(ObjectId, Vec<f64>)>(fractions.capacity())?, limits)?;
+        for (_, values) in fractions { usage.add(Usage::array::<f64>(values.capacity())?, limits)?; }
+        if let Top11Pending::TrimSurfaces { partitions, original_edges, .. } = state {
+            usage.add(Usage::array::<(ObjectId, om9_core::brep::Brep)>(partitions.capacity())?, limits)?;
+            usage.add(Usage::array::<(ObjectId, om9_core::brep::Brep)>(original_edges.capacity())?, limits)?;
+        }
+        Ok(usage.bytes)
+    }
+
+    fn start_trim_history_resume(&mut self, mutations: Vec<Mutation>, before: Top11Pending, after: Top11Pending) -> Result<Top11Result> {
+        use om9_core::budget::memory::MemoryClass;
+        let owner = (|| {
+            let bytes = self.trim_surface_resume_bytes(&before)?.checked_add(self.trim_surface_resume_bytes(&after)?)
+                .ok_or(Error::Overflow("Trim History continuation"))?.max(1);
+            let held = self.scene_cache_usage()?;
+            self.coordinator.reserve_external_memory_with_held(MemoryClass::CpuCache, bytes,
+                om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes)), held)
+        })();
+        let owner = match owner {
+            Ok(owner) => owner,
+            Err(error) => { self.top11_pending = Some(before); return Err(error); }
+        };
+        if let Err(error) = self.request_join_history_edit_worker(TransactionRequest::new(Top11Action::Trim.command(), mutations)) {
+            self.top11_pending = Some(before);
+            return Err(error);
+        }
+        self.resume_trim_after_history(before, after, owner);
+        Ok(Top11Result::Awaiting { label: Top11Action::Trim.label(), prompt: "updating History" })
     }
 
     fn apply_trim_mutual(
@@ -2359,6 +2592,9 @@ impl Controller {
             } else {
                 Vec::new()
             };
+            if self.source_edits_update_join_history(&[*target]) && pieces.len() != 1 {
+                return Err(Error::Unsupported("Trim cannot replace a Join History parent with multiple pieces"));
+            }
             let mut replacements = Vec::new();
             let mut mutations = Vec::new();
             if pieces.len() == 1 {
@@ -2407,6 +2643,34 @@ impl Controller {
         let mut next_objects = objects;
         let mut next_fractions = fractions;
         let result = match result {
+            Ok((mutations, _, prospective_objects, prospective_fractions)) if self.source_mutations_update_join_history(&mutations) => {
+                use om9_core::budget::{Usage, memory::MemoryClass};
+                let bytes = (|| -> Result<u64> {
+                    let mut usage = Usage::array::<ObjectId>(next_objects.capacity())?;
+                    usage.add(Usage::array::<ObjectId>(prospective_objects.capacity())?, self.coordinator.limits())?;
+                    usage.add(Usage::array::<(ObjectId, Vec<f64>)>(next_fractions.capacity())?, self.coordinator.limits())?;
+                    usage.add(Usage::array::<(ObjectId, Vec<f64>)>(prospective_fractions.capacity())?, self.coordinator.limits())?;
+                    for (_, values) in next_fractions.iter().chain(&prospective_fractions) {
+                        usage.add(Usage::array::<f64>(values.capacity())?, self.coordinator.limits())?;
+                    }
+                    usage.bytes.checked_add(2 * std::mem::size_of::<Top11Pending>() as u64)
+                        .ok_or(Error::Overflow("Trim History continuation"))
+                })();
+                let owner = bytes.and_then(|bytes| self.coordinator.reserve_external_memory_with_allocated(
+                    MemoryClass::CpuCache, bytes.max(1), bytes, om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes)), self.scene_cache_usage()?));
+                let owner = match owner {
+                    Ok(owner) => owner,
+                    Err(error) => { self.top11_pending = Some(Top11Pending::TrimMutual { objects: next_objects, fractions: next_fractions, completed }); return Err(error); }
+                };
+                if let Err(error) = self.request_join_history_edit_worker(TransactionRequest::new(Top11Action::Trim.command(), mutations)) {
+                    self.top11_pending = Some(Top11Pending::TrimMutual { objects: next_objects, fractions: next_fractions, completed });
+                    return Err(error);
+                }
+                let before = Top11Pending::TrimMutual { objects: next_objects, fractions: next_fractions, completed };
+                let after = Top11Pending::TrimMutual { objects: prospective_objects, fractions: prospective_fractions, completed: completed + 1 };
+                self.resume_trim_after_history(before, after, owner);
+                return Ok(Top11Result::Awaiting { label: Top11Action::Trim.label(), prompt: "updating History" });
+            }
             Ok((mutations, selected, prospective_objects, prospective_fractions)) => self
                 .commit_top11(Top11Action::Trim, mutations, Some(selected))
                 .map(|_| {
@@ -2540,6 +2804,7 @@ impl Controller {
             Top11Pending::SelectObjects {
                 action,
                 split_point,
+                alternate,
                 explode_blocks,
             } => {
                 if self.selection.is_empty() {
@@ -2550,7 +2815,9 @@ impl Controller {
                 }
                 self.top11_pending = None;
                 let result = self.top11_invoke_route(action,explode_blocks).and_then(|result| {
-                    if split_point {
+                    if alternate {
+                        self.top11_apply_alternate(action)
+                    } else if split_point {
                         self.top11_split_point_mode()
                     } else {
                         Ok(result)
@@ -2560,6 +2827,7 @@ impl Controller {
                     self.top11_pending = Some(Top11Pending::SelectObjects {
                         action,
                         split_point,
+                        alternate,
                         explode_blocks,
                     });
                 }
@@ -2681,11 +2949,13 @@ impl Controller {
                 .entities
                 .get(&target)
                 .ok_or(Error::Missing("split curve"))?;
+            let exact = self.top11_exact_entity(entity)?;
+            let entity = exact.as_ref();
             #[cfg(feature = "occt-brep")]
             if matches!(entity.geometry, Geometry::Surface(_) | Geometry::Brep(_)) {
                 let limits = self.coordinator.limits();
                 let deflection = match &entity.geometry {
-                    Geometry::Brep(_) => self.solid_output_deflection(entity.id)?,
+                    Geometry::Brep(_) => self.top11_deflection(entity.id)?,
                     _ => om9_kernel::creation::DEFAULT_DEFLECTION_MM,
                 };
                 let tools: Vec<_> = cutters
@@ -2696,9 +2966,10 @@ impl Controller {
                             .entities
                             .get(id)
                             .ok_or(Error::Missing("cutting object"))?;
-                        Ok((&cutter.geometry, cutter.placement))
+                        self.top11_exact_entity(cutter)
                     })
                     .collect::<Result<_>>()?;
+                let tools: Vec<_> = tools.iter().map(|e| (&e.geometry, e.placement)).collect();
                 let result = match &entity.geometry {
                     Geometry::Brep(_) => om9_kernel::measurement::split_boundary_by_geometry(
                         &entity.geometry,
@@ -2761,7 +3032,7 @@ impl Controller {
                         )
                         .map_err(|error| Error::Io(format!("Split surface transform: {error}")))?
                     };
-                    let (candidate, guard) = self.reserve_solid_candidate(local)?;
+                    let (candidate, guard) = self.reserve_top11_candidate(local)?;
                     guards.push(guard);
                     let child = child_entity(entity, Geometry::Brep(candidate));
                     selected.push(child.id);
@@ -2943,7 +3214,49 @@ impl Controller {
 
     /// Run an immediate Top 11 action or start its point prompt.
     pub fn top11_invoke(&mut self, action: Top11Action) -> Result<Top11Result> {
+        if self.is_running() { return Err(Error::Busy); }
+        if action != Top11Action::RingRail {
+            self.cancel_addon_builder();
+            self.cancel_addon_session();
+        }
+        if action == Top11Action::Trim {
+            self.trim_extend_lines = false;
+            self.trim_apparent_view = None;
+        }
         self.top11_invoke_route(action,false)
+    }
+
+    pub fn top11_alternate(&mut self, action: Top11Action) -> Result<Top11Result> {
+        if !matches!(action, Top11Action::Mirror | Top11Action::Rotate | Top11Action::Split) {
+            return Err(Error::Unsupported("Top 11 secondary action"));
+        }
+        if action == Top11Action::Split && !self.selection.is_empty() &&
+            (self.selection.len() != 1 || !self.selection.iter().all(|id|
+                matches!(self.document().entities[id].geometry, Geometry::Curve(_)))) {
+            return Err(Error::Invalid("Split Point requires one curve"));
+        }
+        let start = self.top11_invoke(action)?;
+        if let Some(Top11Pending::SelectObjects { alternate, split_point, .. }) = &mut self.top11_pending {
+            *alternate = true;
+            *split_point = action == Top11Action::Split;
+            return Ok(start);
+        }
+        self.top11_apply_alternate(action)
+    }
+
+    fn top11_apply_alternate(&mut self, action: Top11Action) -> Result<Top11Result> {
+        match action {
+            Top11Action::Mirror => self.top11_accept_point([0.; 3]),
+            Top11Action::Rotate => {
+                let Some(Top11Pending::Rotate { copy, .. }) = &mut self.top11_pending else {
+                    return Err(Error::Invalid("rotate copy session"));
+                };
+                *copy = true;
+                Ok(Top11Result::Awaiting { label: action.label(), prompt: "pick rotation center" })
+            }
+            Top11Action::Split => self.top11_split_point_mode(),
+            _ => Err(Error::Unsupported("Top 11 secondary action")),
+        }
     }
 
     fn top11_invoke_route(&mut self, action: Top11Action, explode_blocks: bool) -> Result<Top11Result> {
@@ -2955,6 +3268,7 @@ impl Controller {
             self.top11_pending = Some(Top11Pending::SelectObjects {
                 action,
                 split_point: false,
+                alternate: false,
                 explode_blocks,
             });
             return Ok(Top11Result::Awaiting {
@@ -2965,7 +3279,7 @@ impl Controller {
         let context = self.top11_context();
         let availability = if matches!(
             action,
-            Top11Action::RingRail
+            Top11Action::RingRail | Top11Action::EditPoints | Top11Action::ControlPoints
                 | Top11Action::Explode
                 | Top11Action::Join
                 | Top11Action::Split
@@ -3019,6 +3333,7 @@ impl Controller {
                 }).collect();
                 let mut pieces = Vec::new();
                 let mut replacements = std::collections::BTreeMap::new();
+                let mut removed_cages = BTreeSet::new();
                 for id in &originals {
                     let first=pieces.len();
                     let entity = self
@@ -3027,6 +3342,13 @@ impl Controller {
                         .get(id)
                         .ok_or(Error::Missing("object"))?;
                     match &entity.geometry {
+                        _ if entity.extensions.contains_key(om9_core::annotation::SLOT) => {
+                            pieces.extend(annotation_parts(entity, self.coordinator.limits())?);
+                        }
+                        Geometry::Mesh(mesh) if super::transform::cage::is_cage(entity) => {
+                            pieces.extend(cage_parts(entity, mesh)?);
+                            removed_cages.insert(*id);
+                        }
                         Geometry::Curve(_) | Geometry::Mesh(_) => pieces.extend(top11::explode_entities(
                             self.document(),
                             &BTreeSet::from([*id]),
@@ -3064,11 +3386,11 @@ impl Controller {
                                     let face = om9_kernel::editing::extract_face(
                                         brep,
                                         index,
-                                        self.solid_output_deflection(entity.id)?,
+                                        self.top11_deflection(entity.id)?,
                                         limits,
                                     )
                                     .map_err(|error| Error::Io(format!("BRep explode: {error}")))?;
-                                    let (candidate, guard) = self.reserve_solid_candidate(face)?;
+                                    let (candidate, guard) = self.reserve_top11_candidate(face)?;
                                     guards.push(guard);
                                     pieces.push(child_entity(entity, Geometry::Brep(candidate)));
                                 }
@@ -3108,6 +3430,18 @@ impl Controller {
                         })
                     })
                     .collect::<Result<_>>()?;
+                if !removed_cages.is_empty() {
+                    let detached = |entity: &Entity| super::transform::cage::link_of(entity)
+                        .is_some_and(|id| removed_cages.contains(&id));
+                    for entity in &mut pieces {
+                        if detached(entity) { entity.extensions.remove(om9_core::model::CAGE_EXTENSION_SLOT); }
+                    }
+                    for entity in self.document().entities.values().filter(|e| detached(e) && !replacements.contains_key(&e.id)) {
+                        let mut extensions = entity.extensions.clone();
+                        extensions.remove(om9_core::model::CAGE_EXTENSION_SLOT);
+                        mutations.push(Mutation::Extensions { source: self.document().stamp(entity.id)?, extensions });
+                    }
+                }
                 mutations.extend(pieces.into_iter().map(|entity| Mutation::Insert {
                     document: self.document,
                     entity,
@@ -3145,8 +3479,9 @@ impl Controller {
             Top11Action::Join => {
                 let result = (|| {
                 let originals: Vec<ObjectId> = self.selection.iter().copied().collect();
-                let (joined, mut guard): (Entity, Option<om9_core::transaction::ExternalMemoryReservation>) = if context.selected >= 2 && context.breps + context.surfaces == context.selected
-                    && (context.surfaces > 0 || context.breps > 2) {
+                let (joined, mut guard): (Entity, Option<Top11Candidate>) = if context.selected >= 2 && context.breps + context.surfaces == context.selected
+                    && (context.surfaces > 0 || context.breps > 2 || originals.iter().any(|id|
+                        matches!(self.document().entities[id].geometry, Geometry::NativeBrep(_)))) {
                     #[cfg(feature = "occt-brep")]
                     {
                         let (entity, guard) = self.join_many_breps(&originals)?;
@@ -3170,8 +3505,8 @@ impl Controller {
                         };
                         let limits = self.coordinator.limits();
                         let tolerance = self.document().effective_tolerance()?.absolute_mm;
-                        let first_profile = self.solid_output_deflection(first.id)?;
-                        let second_profile = self.solid_output_deflection(second.id)?;
+                        let first_profile = self.top11_deflection(first.id)?;
+                        let second_profile = self.top11_deflection(second.id)?;
                         let output_profile = first_profile.min(second_profile);
                         let world_a = if first.placement == Transform::identity() {
                             self.coordinator.materialize_brep_with_held(a, self.scene_cache_usage()?)?
@@ -3228,7 +3563,7 @@ impl Controller {
                             )
                             .map_err(|e| Error::Io(format!("BRep join: {e}")))?
                         };
-                        let (source, guard) = self.reserve_solid_candidate(local)?;
+                        let (source, guard) = self.reserve_top11_candidate(local)?;
                         (child_entity(first, Geometry::Brep(source)), Some(guard))
                     }
                     #[cfg(not(feature = "occt-brep"))]
@@ -3276,7 +3611,7 @@ impl Controller {
                     let isocurve_allowed = if self.selection.len() == 1 {
                         let entity =
                             &self.document().entities[self.selection.iter().next().unwrap()];
-                        match &entity.geometry {
+                        match &self.top11_exact_entity(entity)?.geometry {
                             Geometry::Surface(_) => true,
                             #[cfg(feature = "occt-brep")]
                             Geometry::Brep(brep) => {
@@ -3291,7 +3626,7 @@ impl Controller {
                     let mut has_surface = false;
                     let mut shrink_supported = true;
                     for id in &self.selection {
-                        match &self.document().entities[id].geometry {
+                        match &self.top11_exact_entity(&self.document().entities[id])?.geometry {
                             Geometry::Curve(_) => {}
                             Geometry::Surface(surface) => {
                                 has_surface = true;
@@ -3351,13 +3686,31 @@ impl Controller {
                 } else {
                     GripMode::Control
                 };
-                let next = if self.top11_grip == Some(mode) {
-                    None
-                } else {
-                    Some(mode)
-                };
-                self.top11_grip = next;
-                self.grip_selection.clear();
+                let owners: Vec<_> = self.selection.iter().filter_map(|id| {
+                    let entity = self.document().entities.get(id)?;
+                    (matches!(entity.geometry, Geometry::Curve(_) | Geometry::Surface(_)) || super::transform::cage::is_cage(entity))
+                        .then_some((*id, entity.generation))
+                }).collect();
+                if owners.is_empty() { return Err(Error::Unsupported("grips need a curve or surface")); }
+                let turn_off = owners.iter().all(|(id, generation)| {
+                    self.grip_owners.get(id) == Some(&(*generation, mode))
+                });
+                let next = (!turn_off).then_some(mode);
+                if !turn_off {
+                    let additional = owners.iter().filter(|(id, _)| !self.grip_owners.contains_key(id)).count();
+                    let count = self.grip_owners.len().checked_add(additional).ok_or(Error::Overflow("grip owners"))?;
+                    if count as u64 > self.coordinator.limits().max_outputs { return Err(Error::Budget("grip owners")); }
+                    if additional > 0 {
+                        let mut held = self.scene_cache_usage()?;
+                        held.add(om9_core::budget::Usage::btree::<ObjectId, (u64, GripMode)>(additional)?, self.coordinator.limits())?;
+                    }
+                }
+                self.grip_selection.retain(|(owner, _)| !self.selection.contains(owner));
+                for (id, generation) in owners {
+                    if turn_off { self.grip_owners.remove(&id); }
+                    else { self.grip_owners.insert(id, (generation, mode)); }
+                }
+                self.grip_revision = self.grip_revision.wrapping_add(1);
                 Ok(Top11Result::GripMode {
                     label: action.label(),
                     mode: next,
@@ -3397,7 +3750,11 @@ impl Controller {
                 })
             }
             Top11Action::RingRail => {
-                self.begin_builder(om9_core::builder::BuilderKind::RingRail)?;
+                if let Some(code) = self.addon_code("TopIconRingRail").or_else(|| self.addon_code("BuilderRingRail")) {
+                    self.run_addon_command(&code)?;
+                } else {
+                    self.begin_builder(om9_core::builder::BuilderKind::RingRail)?;
+                }
                 Ok(Top11Result::Awaiting {
                     label: "Ring Rail",
                     prompt: "builder panel",
@@ -3420,10 +3777,10 @@ impl Controller {
             .get(&target)
             .ok_or(Error::Missing("split surface"))?;
         #[cfg(feature = "occt-brep")]
-        if matches!(&entity.geometry, Geometry::Brep(_)) {
-            let entity = entity.clone();
+        if matches!(&entity.geometry, Geometry::Brep(_) | Geometry::NativeBrep(_)) {
+            let entity = self.top11_exact_entity(entity)?.into_owned();
             let limits = *self.coordinator.limits();
-            let deflection = self.solid_output_deflection(entity.id)?;
+            let deflection = self.top11_deflection(entity.id)?;
             let tolerance = if enforce_tolerance {
                 Some(self.document().effective_tolerance()?.absolute_mm)
             } else {
@@ -3468,7 +3825,7 @@ impl Controller {
                     om9_kernel::transform_ops::transform_brep(&face, &inverse, deflection, &limits)
                         .map_err(|error| Error::Io(format!("Split isocurve transform: {error}")))?
                 };
-                let (candidate, guard) = self.reserve_solid_candidate(local)?;
+                let (candidate, guard) = self.reserve_top11_candidate(local)?;
                 guards.push(guard);
                 let child = child_entity(&entity, Geometry::Brep(candidate));
                 ids.push(child.id);
@@ -3607,11 +3964,13 @@ impl Controller {
             Top11Pending::SelectObjects {
                 action,
                 split_point,
+                alternate,
                 explode_blocks,
             } => {
                 self.top11_pending = Some(Top11Pending::SelectObjects {
                     action,
                     split_point,
+                alternate,
                     explode_blocks,
                 });
                 Err(Error::Invalid("select an object"))
@@ -3869,6 +4228,9 @@ impl Controller {
                 };
                 self.commit_cut(Top11Action::Trim, target, pieces)?;
                 self.top11_pending = None;
+                if self.join_history_worker_pending() {
+                    return Ok(Top11Result::Awaiting { label: Top11Action::Trim.label(), prompt: "updating History" });
+                }
                 Ok(Top11Result::Completed {
                     label: Top11Action::Trim.label(),
                     objects: self.selection.len(),
@@ -3897,6 +4259,10 @@ impl Controller {
                 let (delta,_,_)=translation.ok_or(Error::Invalid("move candidate"))?;
                 let moves = top11::translate_placements(self.document(), &ids, delta)?;
                 let mutations = self.placement_mutations(moves)?;
+                if self.source_mutations_update_join_history(&mutations) {
+                    self.request_join_history_edit_worker(TransactionRequest::new(Top11Action::Move.command(), mutations))?;
+                    return Ok(Top11Result::Awaiting { label: Top11Action::Move.label(), prompt: "updating History" });
+                }
                 self.commit_top11(Top11Action::Move, mutations, None)?;
                 Ok(Top11Result::Completed {
                     label: Top11Action::Move.label(),
@@ -3954,6 +4320,9 @@ impl Controller {
                 let degrees =
                     signed_degrees(axis, vector(center, reference), vector(center, point))?;
                 self.commit_top11_rotation(&ids, center, axis, degrees, copy)?;
+                if self.join_history_worker_pending() {
+                    return Ok(Top11Result::Awaiting { label: Top11Action::Rotate.label(), prompt: "updating History" });
+                }
                 Ok(Top11Result::Completed {
                     label: Top11Action::Rotate.label(),
                     objects: ids.len(),
@@ -3985,6 +4354,9 @@ impl Controller {
                 }
                 let (origin, normal) = mirror_plane(&points[..points.len()-1], point, three_point, self.input_plane())?;
                 self.commit_top11_mirror_axis(&ids, origin, normal, copy)?;
+                if self.join_history_worker_pending() {
+                    return Ok(Top11Result::Awaiting { label: Top11Action::Mirror.label(), prompt: "updating History" });
+                }
                 Ok(Top11Result::Completed {
                     label: Top11Action::Mirror.label(),
                     objects: ids.len(),
@@ -4004,6 +4376,7 @@ impl Controller {
             Top11Pending::SelectObjects {
                 action,
                 split_point,
+                alternate,
                 explode_blocks,
             } => {
                 let mut ids: Vec<ObjectId> = self.selection.iter().copied().collect();
@@ -4014,6 +4387,7 @@ impl Controller {
                 self.top11_pending = Some(Top11Pending::SelectObjects {
                     action,
                     split_point,
+                alternate,
                     explode_blocks,
                 });
                 result?;
@@ -4062,7 +4436,7 @@ impl Controller {
                     if targets.iter().any(|target| {
                         matches!(
                             self.document().entities[target].geometry,
-                            Geometry::Surface(_) | Geometry::Brep(_)
+                            Geometry::Surface(_) | Geometry::Brep(_) | Geometry::NativeBrep(_)
                         )
                     }) {
                         let cutter = self
@@ -4072,7 +4446,7 @@ impl Controller {
                             .ok_or(Error::Missing("cutting object"))?;
                         return if matches!(
                             cutter.geometry,
-                            Geometry::Curve(_) | Geometry::Surface(_) | Geometry::Brep(_)
+                            Geometry::Curve(_) | Geometry::Surface(_) | Geometry::Brep(_) | Geometry::NativeBrep(_)
                         ) {
                             Ok(())
                         } else {
@@ -4299,7 +4673,7 @@ impl Controller {
         let cutter = self.document().entities.get(&cutter).ok_or(Error::Missing("cutting object"))?;
         let Geometry::Curve(curve) = &target.geometry else { return Err(Error::Missing("target curve")); };
         let closed = top11::curve_closed_for_cut(curve, self.coordinator.limits())?;
-        self.cutter_fractions_between(target, cutter, closed)
+        self.cutter_fractions_between(target, cutter, closed, true)
     }
 
     fn cutter_fractions_for_entity(
@@ -4316,7 +4690,7 @@ impl Controller {
             return Err(Error::Missing("target curve"));
         };
         let closed = top11::curve_closed_for_cut(curve, self.coordinator.limits())?;
-        self.cutter_fractions_between(target_entity, cutter_entity, closed)
+        self.cutter_fractions_between(target_entity, cutter_entity, closed, false)
     }
 
     fn cutter_fractions_between(
@@ -4324,15 +4698,24 @@ impl Controller {
         target_entity: &Entity,
         cutter_entity: &Entity,
         include_endpoints: bool,
+        trim: bool,
     ) -> Result<Vec<f64>> {
         let Geometry::Curve(target_curve) = &target_entity.geometry else {
             return Err(Error::Missing("target curve"));
         };
         let tolerance = self.document().effective_tolerance()?.absolute_mm;
         let world_target = top11::bake_curve(target_curve, target_entity.placement)?;
-        let mut fractions: Vec<f64> = match &cutter_entity.geometry {
+        let exact = self.top11_exact_entity(cutter_entity)?;
+        let mut fractions: Vec<f64> = match &exact.geometry {
             Geometry::Curve(cutter_curve) => {
                 let cutter_curve = top11::bake_curve(cutter_curve, cutter_entity.placement)?;
+                if trim && let Some(camera) = &self.trim_apparent_view {
+                    om9_scene::osnap::trim_view_fractions(&world_target, &cutter_curve, camera,
+                        self.trim_extend_lines, tolerance, self.coordinator.limits())?
+                } else {
+                let cutter_curve = if trim && self.trim_extend_lines && matches!(cutter_curve, Curve::Line { .. }) {
+                    top11::extended_trim_line(&world_target, &cutter_curve, tolerance)?
+                } else { cutter_curve };
                 om9_core::curve_surface_ops::curve_curve_intersections(
                     &world_target,
                     &cutter_curve,
@@ -4342,6 +4725,7 @@ impl Controller {
                 .into_iter()
                 .map(|hit| hit.first_fraction)
                 .collect()
+                }
             }
             Geometry::Surface(surface) => {
                 let Geometry::Surface(surface) = top11::bake_geometry(
@@ -4372,7 +4756,7 @@ impl Controller {
                         transformed = om9_kernel::transform_ops::transform_brep(
                             brep,
                             &cutter_entity.placement,
-                            self.solid_output_deflection(cutter_entity.id)?,
+                            self.top11_deflection(cutter_entity.id)?,
                             self.coordinator.limits(),
                         )
                         .map_err(|error| Error::Io(format!("BRep cutter transform: {error}")))?;
@@ -4422,7 +4806,7 @@ impl Controller {
         let mut fractions = Vec::new();
         for cutter in cutters {
             let cutter = self.document().entities.get(cutter).ok_or(Error::Missing("cutting object"))?;
-            match self.cutter_fractions_between(entity, cutter, closed) {
+            match self.cutter_fractions_between(entity, cutter, closed, false) {
                 Ok(hit) => fractions.extend(hit),
                 Err(Error::Invalid("cutting object has no intersection")) => {},
                 Err(error) => return Err(error),
@@ -4449,6 +4833,10 @@ impl Controller {
         if pieces.len() == 1 {
             let geometry = Geometry::Curve(pieces.into_iter().next().expect("one piece"));
             let source = self.document().stamp(target)?;
+            if self.source_edits_update_join_history(&[target]) {
+                self.request_join_history_edit_worker(TransactionRequest::new(action.command(), vec![Mutation::Geometry { source, geometry }]))?;
+                return Ok(vec![target]);
+            }
             self.commit_top11(
                 action,
                 vec![Mutation::Geometry { source, geometry }],
@@ -4539,7 +4927,7 @@ impl Controller {
                     om9_kernel::transform_ops::transform_brep(
                         brep,
                         &entity.placement,
-                        self.solid_output_deflection(entity.id)?,
+                        self.top11_deflection(entity.id)?,
                         self.coordinator.limits(),
                     )
                     .map_err(|error| Error::Io(format!("BRep mirror: {error}")))?
@@ -4552,7 +4940,7 @@ impl Controller {
                 )
                 .map_err(|error| Error::Io(format!("BRep mirror: {error}")))?;
                 if copy {
-                    let (source, guard) = self.reserve_solid_candidate(reflected)?;
+                    let (source, guard) = self.reserve_top11_candidate(reflected)?;
                     guards.push(guard);
                     copies.push(child_entity(entity, Geometry::Brep(source)));
                 } else {
@@ -4571,7 +4959,7 @@ impl Controller {
                         )
                         .map_err(|error| Error::Io(format!("BRep mirror: {error}")))?
                     };
-                    let (source, guard) = self.reserve_solid_candidate(local)?;
+                    let (source, guard) = self.reserve_top11_candidate(local)?;
                     guards.push(guard);
                     replacements.push((id, Geometry::Brep(source)));
                 }
@@ -4591,7 +4979,7 @@ impl Controller {
     }
 
     #[cfg(feature = "occt-brep")]
-    fn join_many_breps(&self, ids: &[ObjectId]) -> Result<(Entity, om9_core::transaction::ExternalMemoryReservation)> {
+    fn join_many_breps(&self, ids: &[ObjectId]) -> Result<(Entity, Top11Candidate)> {
         let limits = self.coordinator.limits();
         let tolerance = self.document().effective_tolerance()?.absolute_mm;
         let first = self
@@ -4609,13 +4997,15 @@ impl Controller {
                 .entities
                 .get(id)
                 .ok_or(Error::Missing("BRep"))?;
-            let (world, profile) = match &entity.geometry {
+            let retained = matches!(entity.geometry, Geometry::NativeBrep(_));
+            let exact = self.top11_exact_entity(entity)?;
+            let (world, profile) = match &exact.geometry {
                 Geometry::Surface(surface) => (om9_kernel::measurement::surface_to_face(
                     surface,entity.placement,om9_kernel::creation::DEFAULT_DEFLECTION_MM,limits,
                 ).map_err(|e| Error::Io(format!("surface join: {e}")))?, om9_kernel::creation::DEFAULT_DEFLECTION_MM),
-                Geometry::Brep(brep) if entity.placement == Transform::identity() => (self.coordinator.materialize_brep_with_held(brep, self.scene_cache_usage()?)?, self.solid_output_deflection(entity.id)?),
+                Geometry::Brep(brep) if entity.placement == Transform::identity() && !retained => (self.coordinator.materialize_brep_with_held(brep, self.scene_cache_usage()?)?, self.top11_deflection(entity.id)?),
                 Geometry::Brep(brep) => {
-                    let profile = self.solid_output_deflection(entity.id)?;
+                    let profile = self.top11_deflection(entity.id)?;
                     (om9_kernel::transform_ops::transform_brep(
                         brep, &entity.placement, profile, limits,
                     ).map_err(|e| Error::Io(format!("BRep join: {e}")))?, profile)
@@ -4681,7 +5071,7 @@ impl Controller {
             )
             .map_err(|e| Error::Io(format!("BRep join: {e}")))?
         };
-        let (source, guard) = self.reserve_solid_candidate(local)?;
+        let (source, guard) = self.reserve_top11_candidate(local)?;
         Ok((child_entity(first, Geometry::Brep(source)), guard))
     }
 
@@ -4708,6 +5098,9 @@ impl Controller {
         let placements = top11::rotate_placements(self.document(), ids, center, axis, degrees)?;
         if !copy {
             let mutations = self.placement_mutations(placements)?;
+            if self.source_mutations_update_join_history(&mutations) {
+                return self.request_join_history_edit_worker(TransactionRequest::new(Top11Action::Rotate.command(), mutations));
+            }
             return self.commit_top11(Top11Action::Rotate, mutations, None);
         }
         let mut mutations = Vec::with_capacity(placements.len());
@@ -4737,7 +5130,10 @@ impl Controller {
         copy: bool,
     ) -> Result<()> {
         let result = (|| {
-        let (copies, replacements, placements, mut guards, _guard_storage) = self.mirror_entities(ids, origin, normal, copy)?;
+        if !copy && ids.iter().any(|id| self.source_edits_update_join_history(std::slice::from_ref(id))) {
+            return self.request_join_history_mirror(ids, origin, normal);
+        }
+        let (copies, replacements, placements, mut guards, guard_storage) = self.mirror_entities(ids, origin, normal, copy)?;
         let mut mutations = Vec::with_capacity(replacements.len() + copies.len() + placements.len());
         for (id,placement) in placements {mutations.push(Mutation::Placement {source:self.document().stamp(id)?,placement});}
         for (id, geometry) in replacements {
@@ -4756,6 +5152,11 @@ impl Controller {
         } else {
             ids.iter().copied().collect()
         };
+        if !copy && self.source_mutations_update_join_history(&mutations) {
+            let guards = guards.into_iter().map(|candidate| candidate.reservation
+                .ok_or(Error::Missing("Mirror source reservation"))).collect::<Result<Vec<_>>>()?;
+            return self.request_join_history_edit_worker_with_guards(TransactionRequest::new(Top11Action::Mirror.command(), mutations), guards, guard_storage);
+        }
         if guards.is_empty() {
             self.commit_top11(Top11Action::Mirror, mutations, Some(selection))
         } else {
@@ -4775,13 +5176,42 @@ impl Controller {
         self.commit_top11_inner(action, mutations, selection, None)
     }
     fn commit_top11_inner(&mut self, action: Top11Action, mutations: Vec<Mutation>, selection: Option<Vec<ObjectId>>,
-        reservations: Option<&mut [om9_core::transaction::ExternalMemoryReservation]>) -> Result<()> {
+        reservations: Option<&mut [Top11Candidate]>) -> Result<()> {
+        // Source edits supported by History are routed through its worker before reaching
+        // this ordinary publication path. Refuse any remaining edit or replacement of an
+        // update-enabled parent rather than silently leaving dependent curves stale.
+        if mutations.iter().any(|mutation| match mutation {
+            Mutation::Geometry { source, .. } | Mutation::Placement { source, .. } | Mutation::Delete { source } =>
+                self.source_edits_update_join_history(std::slice::from_ref(&source.object)),
+            _ => false,
+        }) {
+            return Err(Error::Unsupported("Top 11 History source edit"));
+        }
         let old_scene=self.scene.as_ref().ok_or(Error::Missing("top11 scene"))?;
         if old_scene.epoch!=self.coordinator.epoch() {return Err(Error::Stale("top11 scene"));}
         let held = self.scene_cache_usage()?;
+        #[cfg(feature = "occt-brep")]
+        let proof_owners: std::collections::BTreeMap<_, _> = mutations.iter().filter_map(|mutation| match mutation {
+            Mutation::Insert { entity, .. } => Some((entity.id, &entity.geometry)),
+            Mutation::Geometry { source, geometry } => Some((source.object, geometry)),
+            _ => None,
+        }).filter_map(|(id, geometry)| match geometry {
+            Geometry::Brep(source) => Some((source.canonical_fingerprints().1, id)),
+            _ => None,
+        }).collect();
         let request = TransactionRequest::new(action.command(), mutations);
+        #[cfg(feature = "occt-brep")]
+        let mut proofs = Vec::new();
         let prepared = match reservations {
-            Some(guards) => self.coordinator.prepare_with_reserved_brep_mutations(request, held, guards)?,
+            Some(candidates) => {
+                let mut guards = Vec::with_capacity(candidates.len());
+                for candidate in candidates {
+                    guards.push(candidate.reservation.take().ok_or(Error::Missing("Top11 source reservation"))?);
+                    #[cfg(feature = "occt-brep")]
+                    proofs.push(candidate.proof.take().ok_or(Error::Missing("Top11 topology proof"))?);
+                }
+                self.coordinator.prepare_with_reserved_brep_mutations(request, held, &mut guards)?
+            },
             None => self.coordinator.prepare_with_held_usage(request, held)?,
         };
         let candidate=prepared.candidate_world().documents.get(&self.document)
@@ -4795,6 +5225,16 @@ impl Controller {
         if receipt.published {
             if unchanged { self.clear_scene(); }
             self.sync_published(om9_core::changes::ChangeCause::Edit);
+            #[cfg(feature = "occt-brep")]
+            for (identity, proof, storage) in proofs {
+                if let Some(id) = proof_owners.get(&identity) {
+                    let retained = self.retain_published_brep_proof(*id, proof, storage);
+                    if let Err(error) = retained {
+                        self.events.emit(crate::command_events::EventKind::Warn, action.command(),
+                            &format!("Could not retain BRep save evidence: {error}"), None);
+                    }
+                }
+            }
             if let Some(ids) = selection {
                 // An edit may produce hidden, locked or non-renderable members.
                 // The document is already committed: do not report its success as
@@ -4819,8 +5259,41 @@ impl Controller {
     }
 
     /// Parse a Matrix command name or `top11 <action> [values]`.
+    fn trim_option(&mut self, token: &str) -> Option<Result<Top11Result>> {
+        let (name, value) = token.split_once('=').map_or((token, None), |(k,v)| (k, Some(v)));
+        let apparent = match name.to_ascii_lowercase().as_str() {
+            "extendlines" => false,
+            "apparentintersections" | "useapparentintersections" => true,
+            _ => return None,
+        };
+        let old = (self.trim_extend_lines, self.trim_apparent_view.clone());
+        let enabled = match value.map(str::to_ascii_lowercase).as_deref() {
+            None => !(if apparent { old.1.is_some() } else { old.0 }),
+            Some("yes" | "on" | "true") => true,
+            Some("no" | "off" | "false") => false,
+            _ => return Some(Err(Error::Invalid("Trim option expects Yes or No"))),
+        };
+        if apparent {
+            self.trim_apparent_view = enabled.then(|| self.workspace.views[&self.workspace.active].camera.clone());
+        } else {
+            self.trim_extend_lines = enabled;
+        }
+        if let Some(Top11Pending::TrimMutual { objects, .. }) = &self.top11_pending {
+            let result = self.start_trim_objects(&objects.clone());
+            if result.is_err() { (self.trim_extend_lines, self.trim_apparent_view) = old; }
+            return Some(result);
+        }
+        Some(Ok(Top11Result::Awaiting { label: "Trim", prompt: "select objects (Enter to continue)" }))
+    }
+
     pub fn top11_submit(&mut self, text: &str) -> Option<Result<Top11Result>> {
         let text = text.trim();
+        if matches!(self.top11_pending, Some(Top11Pending::SelectObjects { action: Top11Action::Trim, .. }
+            | Top11Pending::TrimMutual { completed: 0, .. }))
+            && let Some(result) = self.trim_option(text)
+        {
+            return Some(result);
+        }
         if text.is_empty() {
             return None;
         }
@@ -4953,9 +5426,10 @@ impl Controller {
             if result.is_err() {
                 self.top11_pending = pending;
             }
-            return Some(result.map(|_| Top11Result::Completed {
-                label: Top11Action::Rotate.label(),
-                objects: ids.len(),
+            return Some(result.map(|_| if self.join_history_worker_pending() {
+                Top11Result::Awaiting { label: Top11Action::Rotate.label(), prompt: "updating History" }
+            } else {
+                Top11Result::Completed { label: Top11Action::Rotate.label(), objects: ids.len() }
             }));
         }
         if let Some(Top11Pending::Move { vertical, .. }) = self.top11_pending.as_mut()
@@ -4996,9 +5470,10 @@ impl Controller {
                 if result.is_err() {
                     self.top11_pending = pending;
                 }
-                return Some(result.map(|_| Top11Result::Completed {
-                    label: Top11Action::Mirror.label(),
-                    objects: ids.len(),
+                return Some(result.map(|_| if self.join_history_worker_pending() {
+                    Top11Result::Awaiting { label: Top11Action::Mirror.label(), prompt: "updating History" }
+                } else {
+                    Top11Result::Completed { label: Top11Action::Mirror.label(), objects: ids.len() }
                 }));
             }
             if let Some(value) = text
@@ -5140,8 +5615,10 @@ impl Controller {
                     Ok(result) => result,
                     Err(error) => return Some(Err(error)),
                 };
-                if let Some(Top11Pending::Rotate { copy, .. }) = self.top11_pending.as_mut() {
-                    *copy = value;
+                match &mut self.top11_pending {
+                    Some(Top11Pending::Rotate { copy, .. }) => *copy = value,
+                    Some(Top11Pending::SelectObjects { alternate, .. }) => *alternate = value,
+                    _ => {}
                 }
                 Ok(result)
             }
@@ -5164,6 +5641,17 @@ impl Controller {
                 self.top11_split_point_mode()
             }
             Top11Action::Trim if values.len() >= 2 => self.top11_trim(values[0], values[1]),
+            Top11Action::Trim => {
+                if self.is_running() { return Some(Err(Error::Busy)); }
+                self.trim_extend_lines = false;
+                self.trim_apparent_view = None;
+                for option in &option_words {
+                    if let Err(error) = self.trim_option(option).unwrap_or(Err(Error::Invalid("unknown Trim option"))) {
+                        return Some(Err(error));
+                    }
+                }
+                self.top11_invoke_route(action, false)
+            }
             _ => self.top11_invoke_route(action,action==Top11Action::Explode),
         })
     }
@@ -5207,6 +5695,10 @@ impl Controller {
         let geometry =
             top11::trim_entity(self.document(), id, from, to, self.coordinator.limits())?;
         let source = self.document().stamp(id)?;
+        if self.source_edits_update_join_history(&[id]) {
+            self.request_join_history_edit_worker(TransactionRequest::new(Top11Action::Trim.command(), vec![Mutation::Geometry { source, geometry }]))?;
+            return Ok(Top11Result::Awaiting { label: Top11Action::Trim.label(), prompt: "updating History" });
+        }
         self.commit_top11(
             Top11Action::Trim,
             vec![Mutation::Geometry { source, geometry }],
@@ -5220,8 +5712,7 @@ impl Controller {
 
     pub fn clear_top11(&mut self) {
         self.top11_pending = None;
-        self.top11_grip = None;
-        self.grip_selection.clear();
+        self.clear_grip_owners();
     }
 }
 
