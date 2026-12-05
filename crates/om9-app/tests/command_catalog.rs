@@ -18,13 +18,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-/// The groups the catalog covers, in menu order (`Clayoo` is the SubD menu).
+/// The groups the catalog covers, in menu order (`Clayoo` is the SubD menu, shown as TSClay).
 const MENUS: &[(&str, &str)] = &[
     ("Curve", "Curve"),
     ("Surface", "Surface"),
     ("Solid", "Solid"),
     ("Transform", "Transform"),
-    ("Clayoo", "SubD (Clayoo)"),
+    ("Clayoo", "SubD (TSClay)"),
     ("Builder", "Builder"),
     ("Tools", "Tools"),
     ("Gems", "Gems"),

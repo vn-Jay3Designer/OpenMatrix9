@@ -23,7 +23,7 @@ the icon table and the bundled add-on manifests. Do not edit by hand; regenerate
 | Surface | 38 | 40 | 0 | 40 |
 | Solid | 0 | 30 | 13 | 43 |
 | Transform | 37 | 40 | 0 | 40 |
-| SubD (Clayoo) | 0 | 58 | 0 | 58 |
+| SubD (TSClay) | 0 | 58 | 0 | 58 |
 | Builder | 0 | 16 | 0 | 16 |
 | Tools | 10 | 31 | 0 | 31 |
 | Gems | 5 | 35 | 0 | 35 |
@@ -257,7 +257,7 @@ Menu colour: TRed. OM9 built in: 37, OM9 Matrix add-on: 40, neither: 0 of 40.
 | 39 | `TransformSoftMove` | Soft Move | `transform-minimal/TransformSoftMove.svg` | add-on `om9_matrix` (OM9 also has it) |
 | 40 | `TransformCageEditingCreateCage` | Create Cage | `transform-minimal/TransformCageEditingCreateCage.svg` | add-on `om9_matrix` (OM9 also has it) |
 
-## SubD (Clayoo)
+## SubD (TSClay)
 
 Menu colour: tred. OM9 built in: 0, OM9 Matrix add-on: 58, neither: 0 of 58.
 

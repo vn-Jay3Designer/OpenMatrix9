@@ -562,14 +562,14 @@ const APPLICATION: Page = branch(
             )],
         ),
         branch(
-            "Clayoo",
-            &["Requires the Clayoo plug-in"],
+            "TSClay",
+            &["Built into OM9 (TSClay add-on)"],
             &[
-                leaf("License", &["Clayoo license status"]),
-                leaf("Hotkeys", &["Clayoo shortcut assignments"]),
+                leaf("License", &["TSClay license status"]),
+                leaf("Hotkeys", &["TSClay shortcut assignments"]),
                 leaf(
                     "Update and statistics",
-                    &["Clayoo update preferences", "Clayoo statistics preferences"],
+                    &["TSClay update preferences", "TSClay statistics preferences"],
                 ),
             ],
         ),
@@ -758,7 +758,7 @@ fn tree_node(
                 continue;
             };
             let name = match preset {
-                DisplayPreset::ClayooSculpt => "Clayoo Sculpt",
+                DisplayPreset::ClayooSculpt => "TSClay Sculpt",
                 DisplayPreset::DetectNakedEdges => "Detect Naked Edge",
                 _ => entry.label,
             };
