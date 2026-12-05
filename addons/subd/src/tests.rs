@@ -676,3 +676,111 @@ fn merge_flatten_uniform_extrude_along_weight_smooth_toggle() {
     assert_eq!(cage.faces.len(), p.faces.len());
     assert_eq!(creases("st", &cage).len(), n0);
 }
+
+#[test]
+fn qa_round_one_fixes() {
+    // Symmetry repeats a crease of the kept side on the mirror side.
+    let (s, p) = cube("qa-sym");
+    let e0 = p
+        .edge_faces()
+        .keys()
+        .copied()
+        .find(|e| {
+            let (a, b) = (p.verts[e.0 as usize], p.verts[e.1 as usize]);
+            a[0] > 0.1 && b[0] > 0.1 && (a[2] - 1.0).abs() < 1e-9 && (b[2] - 1.0).abs() < 1e-9 && (a[1] - b[1]).abs() > 0.5
+        })
+        .unwrap();
+    let mid = scale(add(p.verts[e0.0 as usize], p.verts[e0.1 as usize]), 0.5);
+    run(CREASE, vec![s.clone()], json!({}), vec![opt("Pick", "Edge"), pt(mid)]);
+    let r = run(SYMMETRY, vec![s], json!({}), vec![Input::Enter]);
+    let (_, q) = back("qa-sym", &r);
+    let cr = creases("qa-sym", &q);
+    assert_eq!(cr.len(), 2, "crease and its mirror");
+    assert!(cr.iter().any(|e| q.verts[e.0 as usize][0] < -0.1));
+
+    // OM9 moves the object itself: the creases follow by index.
+    let (s, p) = cube("qa-moved");
+    run(CREASE, vec![s], json!({}), vec![pt([0.5, -1.0, 1.0])]);
+    let n = creases("qa-moved", &p).len();
+    let mut moved = p.clone();
+    for v in &mut moved.verts {
+        v[0] += 7.0;
+    }
+    assert_eq!(creases("qa-moved", &moved).len(), n);
+
+    // Insert Point refuses positions at or past the ends.
+    let (s, _) = plate("qa-ip");
+    for t in [0.0, 1.0, 1.5, -0.3] {
+        let mut e = event(INSERT_POINT, Input::Start, vec![s.clone()], json!({}));
+        e.state = SubD::step(&e).unwrap().state;
+        e.input = num(t);
+        e.state = SubD::step(&e).unwrap().state;
+        e.input = pt([4.0, 2.5, 0.0]);
+        let r = SubD::step(&e).unwrap();
+        assert!(!r.done && r.error.as_deref().unwrap_or("").contains("between 0 and 1"), "{t}: {:?}", r.error);
+    }
+
+    // Merge: two plates side by side are not openings to join with Enter.
+    let (a, pa) = plate("qa-mg-a");
+    let mut pb = pa.clone();
+    for v in &mut pb.verts {
+        v[0] += 4.2;
+    }
+    let r = SubD::step(&event(MERGE, Input::Enter, vec![a, obj("qa-mg-b", &pb)], json!({}))).unwrap();
+    assert!(!r.done && r.error.as_deref().unwrap_or("").contains("not facing"), "{:?}", r.error);
+
+    // Remove Creases leaves a weighted point alone; Weight leaves a creased point a corner.
+    let (s, p) = cube("qa-wt");
+    run(WEIGHT, vec![s.clone()], json!({}), vec![num(3.0), pt([1.0, 1.0, 1.0])]);
+    let r = SubD::step(&event(REMOVE_CREASES, Input::Enter, vec![s.clone()], json!({}))).unwrap();
+    assert!(r.error.as_deref().unwrap_or("").contains("no creases"), "{:?}", r.error);
+    assert_eq!(sharpness("qa-wt", &p).verts.len(), 1);
+    run(CREASE, vec![s.clone()], json!({}), vec![opt("Pick", "Vertex"), pt([1.0, 1.0, 1.0])]);
+    let mut e = event(WEIGHT, Input::Start, vec![s.clone()], json!({}));
+    e.state = SubD::step(&e).unwrap().state;
+    e.input = num(1.0);
+    e.state = SubD::step(&e).unwrap().state;
+    e.input = pt([1.0, 1.0, 1.0]);
+    let r = SubD::step(&e).unwrap();
+    assert!(r.error.as_deref().unwrap_or("").contains("creased"), "{:?}", r.error);
+    assert!(sharpness("qa-wt", &p).verts.values().all(|k| k.is_infinite()));
+
+    // Unweld of one inner edge cannot open anything: it says so.
+    let (s, _) = plate("qa-uw");
+    let mut e = event(UNWELD, Input::Start, vec![s], json!({}));
+    for i in [opt("Pick", "Edge"), pt([2.0, 2.5, 0.0])] {
+        e.state = SubD::step(&e).unwrap().state;
+        e.input = i;
+    }
+    let r = SubD::step(&e).unwrap();
+    assert!(!r.done && r.error.as_deref().unwrap_or("").contains("nothing opens"), "{:?}", r.error);
+
+    // Smooth Toggle after OM9 moved the smooth object: the cage comes back where it is now.
+    let (s, p) = cube("qa-st");
+    let r = run(SMOOTH_TOGGLE, vec![s], json!({}), vec![]);
+    let (_, mut smooth) = back("qa-st", &r);
+    for v in &mut smooth.verts {
+        v[0] += 10.0;
+    }
+    let r = run(SMOOTH_TOGGLE, vec![obj("qa-st", &smooth)], json!({}), vec![]);
+    let (_, cage) = back("qa-st", &r);
+    assert_eq!(cage.faces.len(), p.faces.len());
+    let cx = cage.verts.iter().map(|v| v[0]).sum::<f64>() / cage.verts.len() as f64;
+    assert!((cx - 10.0).abs() < 1e-6, "{cx}");
+
+    // Thicken too thick for the curvature refuses.
+    let rows: Vec<Vec<Vec3>> = (0..12)
+        .map(|i| {
+            let a = TAU * i as f64 / 12.0;
+            (0..4).map(|j| [8.5 * a.cos(), 8.5 * a.sin(), -3.0 + 2.0 * j as f64]).collect()
+        })
+        .collect();
+    let band = finalize(&subd::grid(&rows, true, false));
+    let mut e = event(THICKEN, Input::Start, vec![obj("qa-band", &band)], json!({}));
+    for i in [opt("Direction", "Reverse"), num(20.0)] {
+        e.state = SubD::step(&e).unwrap().state;
+        e.input = i;
+    }
+    let r = SubD::step(&e).unwrap();
+    assert!(!r.done && r.error.as_deref().unwrap_or("").contains("too thick"), "{:?}", r.error);
+}

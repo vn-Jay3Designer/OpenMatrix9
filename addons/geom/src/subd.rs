@@ -20,6 +20,28 @@ pub mod ts;
 
 pub type Edge = (u32, u32);
 
+/// (edge, face) pairs sorted by edge then face: the faces of an edge without a map of vectors
+/// (fast on big cages).
+struct EdgeIndex(Vec<(Edge, usize)>);
+
+impl EdgeIndex {
+    fn new(faces: &[Vec<u32>]) -> EdgeIndex {
+        let mut v = Vec::with_capacity(faces.iter().map(Vec::len).sum());
+        for (i, f) in faces.iter().enumerate() {
+            for k in 0..f.len() {
+                v.push((edge(f[k], f[(k + 1) % f.len()]), i));
+            }
+        }
+        v.sort_unstable();
+        EdgeIndex(v)
+    }
+    fn faces(&self, e: Edge) -> &[(Edge, usize)] {
+        let lo = self.0.partition_point(|x| x.0 < e);
+        let hi = lo + self.0[lo..].partition_point(|x| x.0 == e);
+        &self.0[lo..hi]
+    }
+}
+
 pub fn edge(a: u32, b: u32) -> Edge {
     (a.min(b), a.max(b))
 }
@@ -208,6 +230,24 @@ impl Poly {
         }
     }
 
+    /// Whether every edge has exactly two faces.
+    pub fn is_closed(&self) -> bool {
+        let idx = EdgeIndex::new(&self.faces);
+        let k = &idx.0;
+        let mut i = 0;
+        while i < k.len() {
+            let mut j = i + 1;
+            while j < k.len() && k[j].0 == k[i].0 {
+                j += 1;
+            }
+            if j - i != 2 {
+                return false;
+            }
+            i = j;
+        }
+        true
+    }
+
     /// Edge → faces using it.
     pub fn edge_faces(&self) -> BTreeMap<Edge, Vec<usize>> {
         polygon_edge_faces(&self.faces)
@@ -311,7 +351,7 @@ impl Poly {
     /// The same faces wound consistently (each edge run both ways by its two faces), face by
     /// face from the first face of every connected piece.
     pub fn oriented(&self) -> Poly {
-        let ef = self.edge_faces();
+        let idx = EdgeIndex::new(&self.faces);
         let mut faces = self.faces.clone();
         let mut seen = vec![false; faces.len()];
         for start in 0..faces.len() {
@@ -324,7 +364,7 @@ impl Poly {
                 let face = faces[f].clone();
                 for k in 0..face.len() {
                     let (a, b) = (face[k], face[(k + 1) % face.len()]);
-                    for &g in &ef[&edge(a, b)] {
+                    for &(_, g) in idx.faces(edge(a, b)) {
                         if g == f || seen[g] {
                             continue;
                         }

@@ -227,6 +227,9 @@ impl Interactive for SubD {
 struct StoredSharp {
     edges: BTreeMap<[[i64; 3]; 2], f64>,
     verts: BTreeMap<[i64; 3], f64>,
+    /// The same by index, with the cage's signature: used when OM9 itself moved, turned or
+    /// scaled the object (its points are no longer where they were, its topology is the same).
+    by_index: Option<((usize, usize), Sharpness)>,
 }
 
 /// Face selections, saved sets, creases (by position), the SubD working plane, and the cages
@@ -237,7 +240,7 @@ struct State {
     creases: BTreeMap<String, StoredSharp>,
     plane: Option<(Vec3, Vec3)>,
     /// Object → (signature of the smooth mesh shown, the cage, its sharpness).
-    smooth: BTreeMap<String, ((usize, usize), Poly, StoredSharp)>,
+    smooth: BTreeMap<String, (Vec<Vec3>, Poly, StoredSharp)>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -288,7 +291,16 @@ fn edge_key(p: &Poly, e: &Edge) -> [[i64; 3]; 2] {
 }
 
 fn stored_of(p: &Poly, s: &Sharpness) -> StoredSharp {
+    // The signature OM9 will give back (faces of five or more sides come back split).
+    let sig = if s.is_empty() {
+        (0, 0)
+    } else if p.faces.iter().all(|f| f.len() <= 4) {
+        signature(p)
+    } else {
+        signature(&Poly::from_mesh(&finalize(p).to_mesh()))
+    };
     StoredSharp {
+        by_index: (!s.is_empty()).then(|| (sig, s.clone())),
         edges: s.edges.iter().map(|(e, k)| (edge_key(p, e), *k)).collect(),
         verts: s
             .verts
@@ -313,6 +325,15 @@ fn sharp_of(p: &Poly, st: &StoredSharp) -> Sharpness {
         if let Some(k) = st.verts.get(&key(*v)) {
             s.verts.insert(i as u32, *k);
         }
+    }
+    // Nothing found where it was, but the same cage: OM9 moved the object. Take them by index.
+    if s.is_empty()
+        && let Some((sig, by)) = &st.by_index
+        && *sig == signature(p)
+    {
+        let ef = p.edge_faces();
+        s.edges = by.edges.iter().filter(|(e, _)| ef.contains_key(e)).map(|(e, k)| (*e, *k)).collect();
+        s.verts = by.verts.iter().filter(|(v, _)| (**v as usize) < p.verts.len()).map(|(v, k)| (*v, *k)).collect();
     }
     s
 }
@@ -349,12 +370,25 @@ fn levels(e: &Event) -> usize {
 /// The cage wound consistently, outward when it is closed.
 pub fn finalize(p: &Poly) -> Poly {
     let p = p.oriented();
-    let m = p.to_mesh();
-    if m.is_closed() && m.volume() < -1e-12 {
-        p.flipped()
-    } else {
-        p
+    // Closed: every edge has two faces (oriented() made them run opposite ways).
+    let closed = p.is_closed();
+    if !closed {
+        return p;
     }
+    let volume: f64 = p
+        .faces
+        .iter()
+        .map(|f| {
+            (1..f.len().saturating_sub(1))
+                .map(|k| {
+                    let (a, b, c) = (p.verts[f[0] as usize], p.verts[f[k] as usize], p.verts[f[k + 1] as usize]);
+                    dot(a, cross(b, c))
+                })
+                .sum::<f64>()
+        })
+        .sum::<f64>()
+        / 6.0;
+    if volume < -1e-12 { p.flipped() } else { p }
 }
 
 /// A cage as the result: smoothed `levels` times (0: the cage itself).
@@ -460,14 +494,15 @@ fn commit_sharp(
     set_sharpness(id, p, sh);
     with_state(|s| s.smooth.remove(id));
     let mut r = Reply::finish(Vec::new()).say(format!("{label}: {what}"));
-    r.replace.push(Replacement {
-        id: id.to_owned(),
-        geo: out_geo(p, 0, "SubD", &BTreeSet::new()),
-    });
+    let fin = finalize(p);
+    let mesh = fin.to_mesh();
     // The stored selection refers to the new cage as OM9 will give it back (faces of five or
     // more sides come back split, then the selection is dropped).
-    let fin = finalize(p);
-    let back = Poly::from_mesh(&fin.to_mesh());
+    let back = Poly::from_mesh(&mesh);
+    r.replace.push(Replacement {
+        id: id.to_owned(),
+        geo: mesh.geo("SubD", None, None),
+    });
     let keep = if back.faces.len() == fin.faces.len() {
         faces.unwrap_or_default()
     } else {
@@ -1827,13 +1862,13 @@ fn weld(e: &Event) -> Reply {
 
 fn symmetry(e: &Event) -> Reply {
     let axis = e.text("sd_symmetry", "x").to_owned();
-    whole(e, "Symmetry", Carry::Position, |p, _| {
-        let (o, n) = with_state(|s| s.plane)
-            .map(|(o, _)| (o, if axis == "y" { e.plane.y } else { e.plane.x }))
-            .unwrap_or((
-                e.plane.origin,
-                if axis == "y" { e.plane.y } else { e.plane.x },
-            ));
+    let (o, n) = with_state(|s| s.plane)
+        .map(|(o, _)| (o, if axis == "y" { e.plane.y } else { e.plane.x }))
+        .unwrap_or((
+            e.plane.origin,
+            if axis == "y" { e.plane.y } else { e.plane.x },
+        ));
+    whole(e, "Symmetry", Carry::Mirror(o, unit(n)), |p, _| {
         let side = |v: Vec3| dot(sub(v, o), n);
         // Keep the positive half (faces with their center on it), snap the seam, mirror.
         let drop: BTreeSet<usize> = (0..p.faces.len())

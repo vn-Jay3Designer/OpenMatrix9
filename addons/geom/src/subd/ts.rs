@@ -20,6 +20,9 @@ pub enum Carry {
     Index(Vec<(u32, u32)>),
     /// Vertices were renumbered (weld, symmetry, delete): creases are found again by position.
     Position,
+    /// Symmetry through the plane at `origin` with unit `normal`: creases on the kept side
+    /// (`normal` side) are found again by position and repeated on their mirror image.
+    Mirror(Vec3, Vec3),
 }
 
 fn pos_key(v: Vec3) -> [i64; 3] {
@@ -35,6 +38,22 @@ pub fn carry(old: &Poly, s: &Sharpness, new: &Poly, how: &Carry) -> Sharpness {
     let mut out = Sharpness::default();
     if s.is_empty() {
         return out;
+    }
+    if let Carry::Mirror(o, n) = how {
+        let side = |v: u32| dot(sub(old.verts[v as usize], *o), *n) >= -1e-6;
+        let kept = Sharpness {
+            edges: s.edges.iter().filter(|(e, _)| side(e.0) && side(e.1)).map(|(e, k)| (*e, *k)).collect(),
+            verts: s.verts.iter().filter(|(v, _)| side(**v)).map(|(v, k)| (*v, *k)).collect(),
+        };
+        let mut mirrored = old.clone();
+        for v in &mut mirrored.verts {
+            *v = sub(*v, scale(*n, 2.0 * dot(sub(*v, *o), *n)));
+        }
+        let mut a = carry(old, &kept, new, &Carry::Position);
+        let b = carry(&mirrored, &kept, new, &Carry::Position);
+        a.edges.extend(b.edges);
+        a.verts.extend(b.verts);
+        return a;
     }
     let ef = new.edge_faces();
     let has = |e: &Edge| ef.contains_key(e);
@@ -96,7 +115,7 @@ pub fn carry(old: &Poly, s: &Sharpness, new: &Poly, how: &Carry) -> Sharpness {
                 }
             }
         }
-        Carry::Position => {
+        Carry::Position | Carry::Mirror(..) => {
             let mut by_pos: HashMap<[i64; 3], Vec<u32>> = HashMap::new();
             for (i, v) in new.verts.iter().enumerate() {
                 by_pos.entry(pos_key(*v)).or_default().push(i as u32);
@@ -148,7 +167,7 @@ pub fn thicken(p: &Poly, s: &Sharpness, t: f64, dir: Direction, crease_edges: bo
             verts: n0.clone(),
             faces: p.faces.clone(),
         },
-        3,
+        2,
         s,
     );
     let n: Vec<Vec3> = n0
@@ -230,6 +249,30 @@ pub fn thicken(p: &Poly, s: &Sharpness, t: f64, dir: Direction, crease_edges: bo
         }
     }
     (out, sh)
+}
+
+/// Whether a cage thickened from `p` by [`thicken`] has a layer face turned inside out (the
+/// thickness is more than the surface's radius of curvature on that side).
+pub fn thicken_folds(p: &Poly, q: &Poly) -> bool {
+    let k = p.verts.len() as u32;
+    let normal = |verts: &[Vec3], f: &[u32], off: u32| -> Vec3 {
+        let c = f.iter().fold([0.0; 3], |a, &i| add(a, verts[(i + off) as usize]));
+        let c = scale(c, 1.0 / f.len() as f64);
+        let mut n = [0.0; 3];
+        for j in 0..f.len() {
+            let a = sub(verts[(f[j] + off) as usize], c);
+            let b = sub(verts[(f[(j + 1) % f.len()] + off) as usize], c);
+            n = add(n, cross(a, b));
+        }
+        n
+    };
+    p.faces.iter().any(|f| {
+        let n0 = normal(&p.verts, f, 0);
+        if norm(n0) < 1e-15 {
+            return false;
+        }
+        [0, k].iter().any(|&off| dot(normal(&q.verts, f, off), n0) <= 0.0)
+    })
 }
 
 /// The open border edges of a cage.

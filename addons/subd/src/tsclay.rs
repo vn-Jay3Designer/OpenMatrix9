@@ -84,7 +84,14 @@ pub fn thicken(e: &Event) -> Reply {
             "Both" => ts::Direction::Both,
             _ => ts::Direction::Normal,
         };
-        Ok(ts::thicken(&p, &sh, t, dir, c.yes(&flow, "CreaseEdges")))
+        let (q, t2) = ts::thicken(&p, &sh, t, dir, c.yes(&flow, "CreaseEdges"));
+        if ts::thicken_folds(&p, &q) {
+            return Err(format!(
+                "{} mm is too thick for how tightly this surface curves (a layer turns inside out); use a smaller thickness or the other Direction",
+                fmt(t)
+            ));
+        }
+        Ok((q, t2))
     };
     flow.step(
         e,
@@ -206,21 +213,23 @@ pub fn remove_creases(e: &Event) -> Reply {
     if matches!(e.input, Input::Enter) {
         let c: Collected = load(e);
         if c.p(0).is_none() {
-            if current.is_empty() {
+            if current.edges.is_empty() && current.verts.values().all(|k| k.is_finite()) {
                 return ask_target(label).refuse(format!("{label}: the object has no creases"));
             }
+            // Creased points are the hard ones; Weight (finite) is left alone.
             let mut sh = current.clone();
-            let n = if faces.is_empty() {
-                let n = sh.edges.len() + sh.verts.len();
-                sh = Sharpness::default();
-                n
+            let before = sh.edges.len() + sh.verts.len();
+            let vs = if faces.is_empty() {
+                (0..p.verts.len() as u32).collect()
             } else {
-                let vs = p.face_verts(&faces);
-                let before = sh.edges.len() + sh.verts.len();
-                sh.edges.retain(|ed, _| !(vs.contains(&ed.0) && vs.contains(&ed.1)));
-                sh.verts.retain(|v, _| !vs.contains(v));
-                before - sh.edges.len() - sh.verts.len()
+                p.face_verts(&faces)
             };
+            sh.edges.retain(|ed, _| !(vs.contains(&ed.0) && vs.contains(&ed.1)));
+            sh.verts.retain(|v, k| !(vs.contains(v) && k.is_infinite()));
+            let n = before - sh.edges.len() - sh.verts.len();
+            if n == 0 {
+                return ask_target(label).refuse(format!("{label}: no creases there"));
+            }
             set_sharpness(&s.id, &p, &sh);
             return Reply::finish(Vec::new()).say(format!("{label}: {n} creases removed"));
         }
@@ -248,7 +257,9 @@ pub fn remove_creases(e: &Event) -> Reply {
                 sh.edges.remove(ed);
             }
             for v in &vs {
-                sh.verts.remove(v);
+                if sh.verts.get(v).is_some_and(|k| k.is_infinite()) {
+                    sh.verts.remove(v);
+                }
             }
             let n = before - sh.edges.len() - sh.verts.len();
             if n == 0 {
@@ -286,6 +297,11 @@ pub fn unweld(e: &Event) -> Reply {
         }
         let (q, copies) = ts::unweld(&p, &cut);
         let n = copies.len();
+        if n == 0 {
+            return Err(format!(
+                "{label}: nothing opens; the cut must run to an open edge or go all the way round"
+            ));
+        }
         Ok(commit(&s.id, &p, &q, Carry::Index(copies), None, label, format!("{} edges cut open ({n} points split)", cut.len())))
     };
     if matches!(e.input, Input::Enter) && !faces.is_empty() {
@@ -315,8 +331,12 @@ pub fn insert_point(e: &Event) -> Reply {
         return need_target(e, label);
     };
     let make = |c: &Collected, h: Option<Vec3>| -> Option<(Poly, u32)> {
+        let t = c.n(0).unwrap_or(0.5);
+        if !(t > 0.0 && t < 1.0) {
+            return None;
+        }
         let ed = p.pick_edge(c.p(0).or(h)?, e.plane.normal())?;
-        Some(ts::insert_point(&p, ed, c.n(0).unwrap_or(0.5)))
+        Some(ts::insert_point(&p, ed, t))
     };
     flow.step(
         e,
@@ -331,6 +351,10 @@ pub fn insert_point(e: &Event) -> Reply {
             ..Default::default()
         },
         &|c| {
+            let t = c.n(0).unwrap_or(0.5);
+            if !(t > 0.0 && t < 1.0) {
+                return Err(format!("{label}: the position must be between 0 and 1 (not at an end)"));
+            }
             let (q, _) = make(c, None).ok_or("pick an edge")?;
             Ok(commit(&s.id, &p, &q, Carry::Index(vec![]), None, label, "one point added".into()))
         },
@@ -365,6 +389,9 @@ pub fn slide(e: &Event) -> Reply {
             ..Default::default()
         },
         &|c| {
+            if c.n(0).unwrap_or(0.5).abs() < 1e-9 {
+                return Err(format!("{label}: the slide distance is 0"));
+            }
             let q = make(c, None).ok_or("pick an edge")?;
             Ok(commit(&s.id, &p, &q, Carry::Index(vec![]), None, label, format!("{} mm", fmt(c.n(0).unwrap_or(0.5)))))
         },
@@ -430,6 +457,18 @@ pub fn merge(e: &Event) -> Reply {
             "{label}: pick the two open edges to join (the openings have {} points)",
             loops.iter().map(|l| l.len().to_string()).collect::<Vec<_>>().join(", ")
         ))?;
+        // Two whole openings join only when they face each other closely (two tube ends, a
+        // ring's gap), never two outlines side by side (two plates would fold onto each other).
+        let radius = |l: &Vec<u32>| {
+            let c = center(l);
+            l.iter().map(|&v| dist(all.verts[v as usize], c)).sum::<f64>() / l.len() as f64
+        };
+        let gap = dist(center(&loops[i]), center(&loops[j]));
+        if gap > 0.5 * radius(&loops[i]).min(radius(&loops[j])) {
+            return Err(format!(
+                "{label}: the openings are not facing each other; pick the two open edges to join"
+            ));
+        }
         ts::merge_loops(&all, &loops[i], &loops[j], true)
     };
     let naked = ts::naked(&all);
@@ -535,6 +574,9 @@ pub fn make_uniform(e: &Event) -> Reply {
         },
         &|c| {
             let n = c.n(0).unwrap_or(10.0);
+            if !(n >= 1.0) {
+                return Err(format!("{label}: type at least 1 round"));
+            }
             Ok(commit(&s.id, &p, &make(n), Carry::Index(vec![]), Some(faces.clone()), label, format!("{} rounds", fmt(n.round()))))
         },
     )
@@ -602,7 +644,12 @@ pub fn weight(e: &Event) -> Reply {
             return Err(format!("{label}: pick a control point"));
         }
         let mut sh = current.clone();
-        for v in &vs {
+        // A creased point stays a corner (it is already pulled all the way to its place).
+        let free: Vec<u32> = vs.iter().copied().filter(|v| !sh.verts.get(v).is_some_and(|k| k.is_infinite())).collect();
+        if free.is_empty() {
+            return Err(format!("{label}: the point is creased (a corner); remove the crease first"));
+        }
+        for v in &free {
             if w <= 1.0 {
                 sh.verts.remove(v);
             } else {
@@ -610,7 +657,7 @@ pub fn weight(e: &Event) -> Reply {
             }
         }
         set_sharpness(&s.id, &p, &sh);
-        Ok(Reply::finish(Vec::new()).say(format!("{label}: {} points at weight {}", vs.len(), fmt(w))))
+        Ok(Reply::finish(Vec::new()).say(format!("{label}: {} points at weight {}", free.len(), fmt(w))))
     };
     if matches!(e.input, Input::Enter) && !faces.is_empty() {
         let c: Collected = load(e);
@@ -638,17 +685,91 @@ pub fn weight(e: &Event) -> Reply {
 
 // ---- Smooth Toggle ---------------------------------------------------------------------------
 
+/// The affine map (3 × 4, row-major) taking `from` to `to` by least squares, and the largest
+/// miss; `None` when the points do not fix one (fewer than four, or all in a plane).
+fn affine_fit(from: &[Vec3], to: &[Vec3]) -> Option<([[f64; 4]; 3], f64)> {
+    if from.len() < 4 || from.len() != to.len() {
+        return None;
+    }
+    // Normal equations (XᵀX) a = Xᵀy for each output coordinate, X rows [x y z 1].
+    let mut m = [[0.0f64; 4]; 4];
+    let mut r = [[0.0f64; 3]; 4];
+    for (p, q) in from.iter().zip(to) {
+        let x = [p[0], p[1], p[2], 1.0];
+        for i in 0..4 {
+            for j in 0..4 {
+                m[i][j] += x[i] * x[j];
+            }
+            for k in 0..3 {
+                r[i][k] += x[i] * q[k];
+            }
+        }
+    }
+    // Gauss–Jordan with partial pivoting.
+    let scale_ref = m.iter().map(|row| row.iter().map(|v| v.abs()).fold(0.0, f64::max)).fold(0.0, f64::max).max(1e-300);
+    for c in 0..4 {
+        let piv = (c..4).max_by(|&a, &b| m[a][c].abs().total_cmp(&m[b][c].abs()))?;
+        if m[piv][c].abs() < 1e-12 * scale_ref {
+            return None;
+        }
+        m.swap(c, piv);
+        r.swap(c, piv);
+        for i in 0..4 {
+            if i != c {
+                let f = m[i][c] / m[c][c];
+                for j in 0..4 {
+                    m[i][j] -= f * m[c][j];
+                }
+                for k in 0..3 {
+                    r[i][k] -= f * r[c][k];
+                }
+            }
+        }
+    }
+    let mut a = [[0.0; 4]; 3];
+    for k in 0..3 {
+        for i in 0..4 {
+            a[k][i] = r[i][k] / m[i][i];
+        }
+    }
+    let apply = |p: &Vec3| -> Vec3 {
+        [0, 1, 2].map(|k| a[k][0] * p[0] + a[k][1] * p[1] + a[k][2] * p[2] + a[k][3])
+    };
+    let miss = from.iter().zip(to).map(|(p, q)| dist(apply(p), *q)).fold(0.0, f64::max);
+    Some((a, miss))
+}
+
 pub fn smooth_toggle(e: &Event) -> Reply {
     let label = "Smooth Toggle";
     let Some((s, p)) = target(e) else {
         return need_target(e, label);
     };
     let back = with_state(|st| st.smooth.get(&s.id).cloned());
-    if let Some((sig, cage, stored)) = back
-        && sig == signature(&p)
+    if let Some((shown, cage, stored)) = back
+        && shown.len() == p.verts.len()
     {
-        let sh = sharp_of(&cage, &stored);
-        return commit_sharp(&s.id, &cage, &sh, None, label, "back to the cage".into());
+        let size = shown.iter().fold(0.0f64, |m, v| m.max(norm(*v))).max(1.0);
+        let same = shown.iter().zip(&p.verts).all(|(a, b)| dist(*a, *b) < 1e-9 * size);
+        let cage = if same {
+            Some(cage)
+        } else {
+            // OM9 moved, turned or scaled the smooth object: the cage follows the same way.
+            affine_fit(&shown, &p.verts).filter(|(_, miss)| *miss < 1e-6 * size).map(|(a, _)| {
+                let mut c = cage.clone();
+                for v in &mut c.verts {
+                    let q = *v;
+                    *v = [0, 1, 2].map(|k| a[k][0] * q[0] + a[k][1] * q[1] + a[k][2] * q[2] + a[k][3]);
+                }
+                c
+            })
+        };
+        if let Some(cage) = cage {
+            // The cage keeps its creases by index (its points may have moved with the object).
+            let old = with_state(|st| st.smooth.get(&s.id).map(|x| x.1.clone())).unwrap_or_else(|| cage.clone());
+            let sh = sharp_of(&old, &stored);
+            return commit_sharp(&s.id, &cage, &sh, None, label, "back to the cage".into());
+        }
+        // The smooth object was reshaped point by point: it is smoothed again as it is.
     }
     let levels = e.number("sd_levels", 2.0).round().clamp(1.0, 4.0) as usize;
     let sh = sharpness(&s.id, &p);
@@ -663,6 +784,6 @@ pub fn smooth_toggle(e: &Event) -> Reply {
     );
     let shown = Poly::from_mesh(&finalize(&smooth).to_mesh());
     let stored = stored_of(&p, &sh);
-    with_state(|st| st.smooth.insert(s.id.clone(), (signature(&shown), p.clone(), stored)));
+    with_state(|st| st.smooth.insert(s.id.clone(), (shown.verts, p.clone(), stored)));
     r
 }
