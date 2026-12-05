@@ -1,4 +1,4 @@
-# Signet
+# Signet Builder
 
 Nhẫn signet: bản rộng và dày dần lên đỉnh, mặt trên phẳng.
 
@@ -19,10 +19,17 @@ Nhẫn signet: bản rộng và dày dần lên đỉnh, mặt trên phẳng.
 
 | Dòng lệnh | Ý nghĩa | Mặc định | Khoảng |
 |---|---|---|---|
-| `SizeSystem=` | Hệ cỡ nhẫn | us | us, iso, diameter |
-| `RingSize=` | Cỡ nhẫn | 7 | 0 … 80 |
-| `BottomWidth=` | Rộng đáy | 3 | 1 … 20 |
-| `TopWidth=` | Rộng đỉnh | 12 | 1 … 30 |
-| `BottomThickness=` | Dày đáy | 1.6 | 0.5 … 10 |
-| `TopThickness=` | Dày đỉnh | 6 | 0.5 … 20 |
-| `TopHeight=` | Cao mặt phẳng trên ngón | 4 | 0.5 … 20 |
+| `SizeSystem=` | Region | us | us, iso, diameter |
+| `RingSize=` | Ring Size | 7 | 0 … 80 |
+| `BottomWidth=` | Bottom Width | 3 | 0 … 20 |
+| `TopWidth=` | Top Width | 12 | 0 … 40 |
+| `BottomThickness=` | Bottom Thickness | 1.6 | 0.5 … 10 |
+| `TopThickness=` | Top Thickness | 4 | 0 … 10 |
+| `TopLength=` | Top Length | 12 | 0 … 40 |
+| `MiddleWidth=` | Middle Width | 7.5 | 0 … 40 |
+| `ShankThickness=` | Shank Thickness | 1.6 | 0 … 5 |
+| `BottomWidthScale=` | Bottom Width Scale | 100 | 10 … 130 |
+| `BottomLengthScale=` | Bottom Length Scale | 100 | 10 … 130 |
+| `BottomCutAngle=` | Bottom Cut Angle | 0 | 0 … 90 |
+| `SignetType=` | Signet Type | cross_section | cross_section, two_shape |
+| `BottomCut=` | Cut Bottom | Yes |  |

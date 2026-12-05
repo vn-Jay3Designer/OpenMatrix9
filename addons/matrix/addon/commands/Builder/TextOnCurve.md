@@ -1,17 +1,17 @@
 # Text on Curve
 
-Chữ chạy theo đường cong: nằm trên CPlane hoặc đứng hướng ra ngoài; dạng nét hoặc khối.
+Chữ chạy theo đường cong (hỗ trợ tiếng Việt, nạp mặt, xoay Roll, căn lề, tự co).
 
 - **Mã lệnh:** `TextOnCurve`
 - **Vị trí:** menu Builder, ô số 5
 - **Icon:** `Resources/icons/builder-minimal/TextOnCurve.svg`
-- **Gọi bằng dòng lệnh:** `TextOnCurve`, `TextOnCurve`
+- **Gọi bằng dòng lệnh:** `TextOnCurve`, `TextOnCurve`, `ClayEmbossTextOnCurve`
 - **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
 
 ## Cách dùng
 
-1. Chọn đường cong.
-2. Gõ chữ, cao, khoảng cách.
+1. Chọn đường cong (và bề mặt nếu muốn bám mặt).
+2. Gõ chữ, chỉnh kích thước, độ sâu, hướng, căn lề.
 3. Enter.
 
 ## Tuỳ chọn (lệnh phụ)
@@ -19,11 +19,21 @@ Chữ chạy theo đường cong: nằm trên CPlane hoặc đứng hướng ra 
 
 | Dòng lệnh | Ý nghĩa | Mặc định | Khoảng |
 |---|---|---|---|
-| `Text=` | Chữ | OM9 |  |
-| `Height=` | Cao chữ | 2 | 0.2 … 50 |
-| `Spacing=` | Khoảng cách chữ | 20 | 0 … 200 |
-| `Start=` | Bắt đầu cách đầu đường | 0 | 0 … 500 |
-| `Solid=` | Chữ khối | Yes |  |
-| `Stroke=` | Nét (0 = tự động) | 0 | 0 … 5 |
-| `Flip=` | Lật | No |  |
-| `Facing=` | Hướng chữ | cplane | cplane, outward |
+| `Text=` | Text | OM9 |  |
+| `Height=` | Text Height | 2 | 0.2 … 50 |
+| `Spacing=` | Spacing | 20 | 0 … 200 |
+| `Start=` | Start Position | 0 | 0 … 500 |
+| `Solid=` | Solid | Yes |  |
+| `Stroke=` | Stroke Width | 0 | 0 … 5 |
+| `Flip=` | Flip | No |  |
+| `Facing=` | Facing | cplane | cplane, outward |
+| `FontDepth=` | Font Depth | 0.5 | 0.05 … 10 |
+| `LetterSpacing=` | Letter Spacing | 0 | -2 … 10 |
+| `EndPosition=` | End Position | 0 | 0 … 500 |
+| `Roll=` | Roll | 0 | -180 … 180 |
+| `TextAlign=` | Text Align | left | left, middle, right, justified |
+| `VerticalAlign=` | Vertical Align | bottom | bottom, middle, top |
+| `AutoFit=` | Auto Fit | No |  |
+| `MirrorLR=` | Mirror L/R | No |  |
+| `MirrorTB=` | Mirror T/B | No |  |
+| `BothSides=` | Both Sides | No |  |

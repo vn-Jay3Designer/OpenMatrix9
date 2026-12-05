@@ -18,10 +18,16 @@ Nút Celtic (Lissajous) theo số cột / hàng.
 
 | Dòng lệnh | Ý nghĩa | Mặc định | Khoảng |
 |---|---|---|---|
-| `Columns=` | Số cột | 3 | 1 … 12 |
-| `Rows=` | Số hàng | 2 | 1 … 12 |
-| `SizeX=` | Rộng X | 15 | 2 … 100 |
-| `SizeY=` | Cao Y | 10 | 2 … 100 |
-| `Width=` | Rộng dây | 1 | 0.1 … 10 |
-| `Height=` | Dày dây | 0.8 | 0.1 … 10 |
-| `PassHeight=` | Cao vượt | 1 | 0 … 10 |
+| `Columns=` | Columns | 3 | 1 … 12 |
+| `Rows=` | Rows | 2 | 1 … 12 |
+| `SizeX=` | Size X | 15 | 2 … 100 |
+| `SizeY=` | Size Y | 10 | 2 … 100 |
+| `Width=` | Knot Width | 0.8 | 0 … 1.5 |
+| `Height=` | Knot Height | 0.8 | 0 … 3 |
+| `PassHeight=` | Cross Over Pass Height | 1 | 0 … 3 |
+| `CrossOverKnotHeight=` | Cross Over Knot Height | 0.8 | 0 … 2 |
+| `CapHeight=` | Cap Height | 0.2 | 0 … 1 |
+| `CrossOverCapHeight=` | Cross Over Cap Height | 0.2 | 0 … 1 |
+| `CornerAngle=` | Corner Angle | 0 | -45 … 135 |
+| `CornerScale=` | Corner Scale | 1 | 0 … 2 |
+| `CenterKnot=` | Center Knot | Yes |  |

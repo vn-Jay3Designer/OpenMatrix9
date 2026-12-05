@@ -1,11 +1,11 @@
-# SubD Signet
+# Clayoo Signet Ring
 
 Signet mềm (tiết diện bo tròn).
 
 - **Mã lệnh:** `ClayooCreationSignetRing`
 - **Vị trí:** menu Clayoo, ô số 13
 - **Icon:** `Resources/icons/builder-minimal/ClayooCreationSignetRing.svg`
-- **Gọi bằng dòng lệnh:** `ClayooCreationSignetRing`, `ClayooSignet`, `SubDSignet`
+- **Gọi bằng dòng lệnh:** `ClayooCreationSignetRing`, `ClayooSignet`, `SubDSignet`, `ClaySignetRing`
 - **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
 
 ## Cách dùng
@@ -19,10 +19,10 @@ Signet mềm (tiết diện bo tròn).
 
 | Dòng lệnh | Ý nghĩa | Mặc định | Khoảng |
 |---|---|---|---|
-| `SizeSystem=` | Hệ cỡ nhẫn | us | us, iso, diameter |
-| `RingSize=` | Cỡ nhẫn | 7 | 0 … 80 |
-| `BottomWidth=` | Rộng đáy | 3 | 1 … 20 |
-| `TopWidth=` | Rộng đỉnh | 12 | 1 … 30 |
-| `BottomThickness=` | Dày đáy | 1.6 | 0.5 … 10 |
-| `TopThickness=` | Dày đỉnh | 6 | 0.5 … 20 |
-| `TopHeight=` | Cao mặt trên ngón | 4 | 0.5 … 20 |
+| `SizeSystem=` | Region | us | us, iso, diameter |
+| `RingSize=` | Ring Size | 7 | 0 … 80 |
+| `BottomWidth=` | Bottom Width | 3 | 1 … 20 |
+| `SealWidth=` | Seal Width | 14 | 1 … 30 |
+| `BottomThickness=` | Bottom Thickness | 1.6 | 0.5 … 10 |
+| `TopThickness=` | Top Thickness | 6 | 0.5 … 20 |
+| `SealDepth=` | Seal Depth | 12 | 1 … 30 |
