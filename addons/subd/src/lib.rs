@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-//! The Matrix-style **SubD** (Clayoo) menu for OM9. A SubD object is a polygon cage (a mesh
+//! The **TSClay** menu for OM9 (Matrix-style SubD, with T-Splines-style edits). A SubD object is a polygon cage (a mesh
 //! of quads, written as triangle pairs); `Subdivision Level` smooths it by Catmull–Clark.
 //! Creation commands can output the smooth result directly (`Levels` in the builder).
 //!
@@ -17,6 +17,8 @@ use om9_addon_geom::cmd::{Collected, Flow, Show, load, save};
 use om9_addon_geom::mesh::{Frame, Mesh};
 use om9_addon_geom::nurbs::Srf;
 use om9_addon_geom::path::Path;
+use om9_addon_geom::subd::sharp::{self as sharpen, Sharpness};
+use om9_addon_geom::subd::ts::{self, Carry};
 use om9_addon_geom::subd::{self, Edge, Poly, edge};
 use om9_addon_geom::{fit, interpolate};
 use serde::{Deserialize, Serialize};
@@ -80,6 +82,18 @@ pub const LIBRARY: &str = "ClayooCreationClayooLibrary";
 pub const SET_PLANE: &str = "ClayooSelectionSetPlane";
 pub const RESET_PLANE: &str = "ClayooSelectionResetPlane";
 pub const ISOCURVES: &str = "ClayooCreateIsocurves";
+// T-Splines-style commands added to TSClay (new codes, typeable; T-Splines names as aliases).
+pub const THICKEN: &str = "TSClayThicken";
+pub const REMOVE_CREASES: &str = "TSClayRemoveCreases";
+pub const UNWELD: &str = "TSClayUnweld";
+pub const INSERT_POINT: &str = "TSClayInsertPoint";
+pub const SLIDE: &str = "TSClaySlide";
+pub const MERGE: &str = "TSClayMerge";
+pub const FLATTEN: &str = "TSClayFlattenPoints";
+pub const MAKE_UNIFORM: &str = "TSClayMakeUniform";
+pub const EXTRUDE_CURVE: &str = "TSClayExtrudeAlongCurve";
+pub const WEIGHT: &str = "TSClayWeight";
+pub const SMOOTH_TOGGLE: &str = "TSClaySmoothToggle";
 
 pub struct SubD;
 
@@ -140,6 +154,17 @@ impl Interactive for SubD {
         SET_PLANE,
         RESET_PLANE,
         ISOCURVES,
+        THICKEN,
+        REMOVE_CREASES,
+        UNWELD,
+        INSERT_POINT,
+        SLIDE,
+        MERGE,
+        FLATTEN,
+        MAKE_UNIFORM,
+        EXTRUDE_CURVE,
+        WEIGHT,
+        SMOOTH_TOGGLE,
     ];
     fn step(e: &Event) -> Result<Reply, String> {
         Ok(match e.command.as_str() {
@@ -162,13 +187,13 @@ impl Interactive for SubD {
             BRIDGE => bridge(e),
             APPEND_FACE => append_face(e),
             CREASE => crease(e),
-            FLIP => whole(e, "Flip Normals", |p, _| Ok(p.flipped())),
+            FLIP => whole(e, "Flip Normals", Carry::Index(vec![]), |p, _| Ok(p.flipped())),
             PROJECT => project(e),
             MATCH => match_curve(e),
             WELD => weld(e),
             SYMMETRY => symmetry(e),
             WRAP => wrap(e),
-            FILL => whole(e, "Fill", |p, _| Ok(subd::fill_holes(p))),
+            FILL => whole(e, "Fill", Carry::Index(vec![]), |p, _| Ok(subd::fill_holes(p))),
             SHELL => shell(e),
             LEVEL => level(e),
             SELECTION_SETS => selection_sets(e),
@@ -179,6 +204,17 @@ impl Interactive for SubD {
             SET_PLANE => set_plane(e),
             RESET_PLANE => reset_plane(e),
             ISOCURVES => isocurves(e),
+            THICKEN => thicken(e),
+            REMOVE_CREASES => remove_creases(e),
+            UNWELD => unweld(e),
+            INSERT_POINT => insert_point(e),
+            SLIDE => slide(e),
+            MERGE => merge(e),
+            FLATTEN => flatten(e),
+            MAKE_UNIFORM => make_uniform(e),
+            EXTRUDE_CURVE => extrude_curve(e),
+            WEIGHT => weight(e),
+            SMOOTH_TOGGLE => smooth_toggle(e),
             other => return Err(format!("unknown command {other}")),
         })
     }
@@ -186,12 +222,22 @@ impl Interactive for SubD {
 
 // ---- the add-on's sub-object state -----------------------------------------------------------
 
-/// Face selections, saved sets, creases (by position) and the SubD working plane.
+/// Edge and vertex sharpness of one object, by position.
+#[derive(Clone, Default)]
+struct StoredSharp {
+    edges: BTreeMap<[[i64; 3]; 2], f64>,
+    verts: BTreeMap<[i64; 3], f64>,
+}
+
+/// Face selections, saved sets, creases (by position), the SubD working plane, and the cages
+/// behind objects shown smooth by Smooth Toggle.
 struct State {
     faces: BTreeMap<String, (usize, usize, BTreeSet<usize>)>,
     sets: BTreeMap<String, Vec<usize>>,
-    creases: BTreeMap<String, BTreeSet<[[i64; 3]; 2]>>,
+    creases: BTreeMap<String, StoredSharp>,
     plane: Option<(Vec3, Vec3)>,
+    /// Object → (signature of the smooth mesh shown, the cage, its sharpness).
+    smooth: BTreeMap<String, ((usize, usize), Poly, StoredSharp)>,
 }
 
 static STATE: Mutex<State> = Mutex::new(State {
@@ -199,6 +245,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     sets: BTreeMap::new(),
     creases: BTreeMap::new(),
     plane: None,
+    smooth: BTreeMap::new(),
 });
 
 fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> T {
@@ -235,33 +282,60 @@ fn key(v: Vec3) -> [i64; 3] {
     ]
 }
 
-/// Creased edges of this object (found again by their end positions).
-pub fn creases(id: &str, p: &Poly) -> BTreeSet<Edge> {
-    let stored = with_state(|s| s.creases.get(id).cloned().unwrap_or_default());
-    if stored.is_empty() {
-        return BTreeSet::new();
-    }
-    p.edge_faces()
-        .keys()
-        .copied()
-        .filter(|e| {
-            let (a, b) = (key(p.verts[e.0 as usize]), key(p.verts[e.1 as usize]));
-            stored.contains(&[a.min(b), a.max(b)])
-        })
-        .collect()
+fn edge_key(p: &Poly, e: &Edge) -> [[i64; 3]; 2] {
+    let (a, b) = (key(p.verts[e.0 as usize]), key(p.verts[e.1 as usize]));
+    [a.min(b), a.max(b)]
 }
 
-fn store_creases(id: &str, p: &Poly, edges: &BTreeSet<Edge>, add_them: bool) {
-    with_state(|s| {
-        let set = s.creases.entry(id.to_owned()).or_default();
-        for e in edges {
-            let (a, b) = (key(p.verts[e.0 as usize]), key(p.verts[e.1 as usize]));
-            let k = [a.min(b), a.max(b)];
-            if add_them {
-                set.insert(k);
-            } else {
-                set.remove(&k);
-            }
+fn stored_of(p: &Poly, s: &Sharpness) -> StoredSharp {
+    StoredSharp {
+        edges: s.edges.iter().map(|(e, k)| (edge_key(p, e), *k)).collect(),
+        verts: s
+            .verts
+            .iter()
+            .filter(|(v, _)| (**v as usize) < p.verts.len())
+            .map(|(v, k)| (key(p.verts[*v as usize]), *k))
+            .collect(),
+    }
+}
+
+fn sharp_of(p: &Poly, st: &StoredSharp) -> Sharpness {
+    let mut s = Sharpness::default();
+    if st.edges.is_empty() && st.verts.is_empty() {
+        return s;
+    }
+    for e in p.edge_faces().keys() {
+        if let Some(k) = st.edges.get(&edge_key(p, e)) {
+            s.edges.insert(*e, *k);
+        }
+    }
+    for (i, v) in p.verts.iter().enumerate() {
+        if let Some(k) = st.verts.get(&key(*v)) {
+            s.verts.insert(i as u32, *k);
+        }
+    }
+    s
+}
+
+/// Edge and vertex sharpness of this object (found again by position).
+pub fn sharpness(id: &str, p: &Poly) -> Sharpness {
+    let st = with_state(|s| s.creases.get(id).cloned().unwrap_or_default());
+    sharp_of(p, &st)
+}
+
+/// Creased edges of this object (any sharpness).
+pub fn creases(id: &str, p: &Poly) -> BTreeSet<Edge> {
+    sharpness(id, p).edges.into_keys().collect()
+}
+
+/// Replace the sharpness stored for this object.
+pub fn set_sharpness(id: &str, p: &Poly, s: &Sharpness) {
+    let st = stored_of(p, s);
+    with_state(|state| {
+        if st.edges.is_empty() && st.verts.is_empty() {
+            state.creases.remove(id);
+        } else {
+            state.creases.insert(id.to_owned(), st);
         }
     });
 }
@@ -285,11 +359,16 @@ pub fn finalize(p: &Poly) -> Poly {
 
 /// A cage as the result: smoothed `levels` times (0: the cage itself).
 fn out_geo(p: &Poly, levels: usize, name: &str, creased: &BTreeSet<Edge>) -> Geo {
+    out_geo_sharp(p, levels, name, &Sharpness::hard(creased.iter().copied()))
+}
+
+/// [`out_geo`] with semi-sharp creases and corners.
+fn out_geo_sharp(p: &Poly, levels: usize, name: &str, s: &Sharpness) -> Geo {
     let p = finalize(p);
     let m = if levels == 0 {
         p.to_mesh()
     } else {
-        finalize(&subd::subdivide(&p, levels, creased)).to_mesh()
+        finalize(&sharpen::subdivide(&p, levels, s)).to_mesh()
     };
     m.geo(name, None, None)
 }
@@ -354,8 +433,32 @@ fn ask_target(label: &str) -> Reply {
     Reply::ask(format!("{label}: select the SubD object, Enter"), json!({})).want(Want::Objects)
 }
 
-/// Replace the SubD object by `p` (and keep `faces` selected on the result).
-fn commit(id: &str, p: &Poly, faces: Option<BTreeSet<usize>>, label: &str, what: String) -> Reply {
+/// Replace the SubD object `old` by `p` (and keep `faces` selected on the result); its
+/// creases follow the edit as `how` says.
+fn commit(
+    id: &str,
+    old: &Poly,
+    p: &Poly,
+    how: Carry,
+    faces: Option<BTreeSet<usize>>,
+    label: &str,
+    what: String,
+) -> Reply {
+    let sh = ts::carry(old, &sharpness(id, old), p, &how);
+    commit_sharp(id, p, &sh, faces, label, what)
+}
+
+/// Replace the SubD object by `p` with exactly the sharpness `sh`.
+fn commit_sharp(
+    id: &str,
+    p: &Poly,
+    sh: &Sharpness,
+    faces: Option<BTreeSet<usize>>,
+    label: &str,
+    what: String,
+) -> Reply {
+    set_sharpness(id, p, sh);
+    with_state(|s| s.smooth.remove(id));
     let mut r = Reply::finish(Vec::new()).say(format!("{label}: {what}"));
     r.replace.push(Replacement {
         id: id.to_owned(),
@@ -378,6 +481,7 @@ fn commit(id: &str, p: &Poly, faces: Option<BTreeSet<usize>>, label: &str, what:
 fn whole(
     e: &Event,
     label: &str,
+    how: Carry,
     f: impl Fn(&Poly, &BTreeSet<usize>) -> Result<Poly, String>,
 ) -> Reply {
     let Some((s, p)) = target(e) else {
@@ -391,7 +495,7 @@ fn whole(
     let faces = selected_faces(&s.id, &p);
     match f(&p, &faces) {
         Ok(q) if matches!(e.input, Input::Enter) => {
-            commit(&s.id, &q, None, label, format!("{} faces", q.faces.len()))
+            commit(&s.id, &p, &q, how.clone(), None, label, format!("{} faces", q.faces.len()))
         }
         Ok(q) => Reply::ask(
             format!("{label}: {} faces. Enter to apply", q.faces.len()),
@@ -1133,7 +1237,9 @@ fn face_edit(e: &Event) -> Reply {
             .compacted();
             let mut r = commit(
                 &s.id,
+                &p,
                 &q,
+                Carry::Position,
                 None,
                 label,
                 format!("{} faces extracted", faces.len()),
@@ -1143,7 +1249,17 @@ fn face_edit(e: &Event) -> Reply {
             return Ok(r);
         }
         let n = q.faces.len();
-        Ok(commit(&s.id, &q, Some(faces), label, format!("{n} faces")))
+        let how = match cmd {
+            // The extruded faces move onto copies of their points (in point order).
+            EXTRUDE => {
+                let moved = p.face_verts(&work_faces(&s.id, &p, c.p(0), e));
+                let base = p.verts.len() as u32;
+                Carry::Index(moved.into_iter().enumerate().map(|(i, v)| (v, base + i as u32)).collect())
+            }
+            INSET => Carry::Index(vec![]),
+            _ => Carry::Position,
+        };
+        Ok(commit(&s.id, &p, &q, how, Some(faces), label, format!("{n} faces")))
     })
 }
 
@@ -1207,7 +1323,9 @@ fn item(e: &Event) -> Reply {
         &|c| {
             Ok(commit(
                 &s.id,
+                &p,
                 &make(c, None).ok_or("pick two points")?,
+                Carry::Index(vec![]),
                 Some(faces.clone()),
                 label,
                 format!("{} vertices", verts.len()),
@@ -1265,7 +1383,7 @@ pub fn divide_faces(p: &Poly, sel: &BTreeSet<usize>) -> (Poly, BTreeSet<usize>) 
 }
 
 fn divide(e: &Event) -> Reply {
-    whole(e, "Divide", |p, sel| {
+    whole(e, "Divide", Carry::Index(vec![]), |p, sel| {
         let all: BTreeSet<usize> = if sel.is_empty() {
             (0..p.faces.len()).collect()
         } else {
@@ -1303,7 +1421,9 @@ fn split_sides(e: &Event) -> Reply {
             let added = q.faces.len() - p.faces.len();
             Ok(commit(
                 &s.id,
+                &p,
                 &q,
+                Carry::Index(vec![]),
                 None,
                 label,
                 format!("a new edge loop through {added} faces"),
@@ -1385,7 +1505,7 @@ fn knife(e: &Event) -> Reply {
         &|c| {
             let q = knife_cut(&p, c.p(0).unwrap(), c.p(1).unwrap(), e.plane.normal());
             let added = q.faces.len() - p.faces.len();
-            Ok(commit(&s.id, &q, None, label, format!("{added} faces cut")))
+            Ok(commit(&s.id, &p, &q, Carry::Index(vec![]), None, label, format!("{added} faces cut")))
         },
     )
 }
@@ -1424,7 +1544,9 @@ fn offset(e: &Event) -> Reply {
         &|c| {
             Ok(commit(
                 &s.id,
+                &p,
                 &make(c.n(0).unwrap()),
+                Carry::Index(vec![]),
                 Some(faces.clone()),
                 label,
                 format!("{} mm", fmt(c.n(0).unwrap())),
@@ -1514,7 +1636,9 @@ fn bridge(e: &Event) -> Reply {
             let q = make(c.n(0).unwrap().round() as usize)?;
             Ok(commit(
                 &s.id,
+                &p,
                 &q,
+                Carry::Position,
                 None,
                 label,
                 format!("{} faces", q.faces.len()),
@@ -1573,7 +1697,9 @@ fn append_face(e: &Event) -> Reply {
         &|c| {
             Ok(commit(
                 &s.id,
+                &p,
                 &make(c, None).ok_or("pick an open edge")?,
+                Carry::Index(vec![]),
                 None,
                 label,
                 "one face added".into(),
@@ -1582,92 +1708,8 @@ fn append_face(e: &Event) -> Reply {
     )
 }
 
-fn crease(e: &Event) -> Reply {
-    let label = "Crease";
-    let flow = Flow::new(label)
-        .choice("Action", &["Add", "Remove"], "Add")
-        .choice("Pick", &["Loop", "Edge"], "Loop")
-        .point("Pick an edge (or press Enter for the selected faces' border)");
-    let Some((s, p)) = target(e) else {
-        let r = ask_target(label);
-        return if matches!(e.input, Input::Enter) {
-            r.refuse(format!("{label}: select a SubD object"))
-        } else {
-            r
-        };
-    };
-    let current = creases(&s.id, &p);
-    let faces = selected_faces(&s.id, &p);
-    let pick = |c: &Collected, at: Option<Vec3>| -> BTreeSet<Edge> {
-        if let Some(q) = at
-            && let Some(ed) = p.pick_edge(q, e.plane.normal())
-        {
-            return if c.opt(&flow, "Pick") == "Loop" {
-                p.edge_loop(ed).into_iter().collect()
-            } else {
-                BTreeSet::from([ed])
-            };
-        }
-        // The selected faces' border.
-        let mut count: BTreeMap<Edge, usize> = BTreeMap::new();
-        for &f in &faces {
-            let face = &p.faces[f];
-            for k in 0..face.len() {
-                *count
-                    .entry(edge(face[k], face[(k + 1) % face.len()]))
-                    .or_default() += 1;
-            }
-        }
-        count
-            .into_iter()
-            .filter(|(_, n)| *n == 1)
-            .map(|(e, _)| e)
-            .collect()
-    };
-    let lines = |es: &BTreeSet<Edge>| -> Vec<Geo> {
-        es.iter()
-            .map(|ed| Geo::Line {
-                start: p.verts[ed.0 as usize],
-                end: p.verts[ed.1 as usize],
-            })
-            .collect()
-    };
-    if matches!(e.input, Input::Enter) && !faces.is_empty() {
-        let c: Collected = load(e);
-        let es = pick(&c, None);
-        let add_them = c.opt(&flow, "Action") != "Remove";
-        store_creases(&s.id, &p, &es, add_them);
-        return Reply::finish(Vec::new()).say(format!(
-            "{label}: {} edges {}",
-            es.len(),
-            if add_them { "creased" } else { "smooth again" }
-        ));
-    }
-    flow.step(
-        e,
-        &|c, h| {
-            let mut g = lines(&current);
-            g.extend(lines(&pick(c, c.p(0).or(h))));
-            Show {
-                geo: g,
-                ..Default::default()
-            }
-        },
-        &|c| {
-            let es = pick(c, c.p(0));
-            let add_them = c.opt(&flow, "Action") != "Remove";
-            store_creases(&s.id, &p, &es, add_them);
-            Ok(Reply::finish(Vec::new()).say(format!(
-                "{label}: {} edges {} (they stay sharp in Subdivision Level)",
-                es.len(),
-                if add_them { "creased" } else { "smooth again" }
-            )))
-        },
-    )
-}
-
 fn project(e: &Event) -> Reply {
-    whole(e, "Project to Plane", |p, sel| {
+    whole(e, "Project to Plane", Carry::Index(vec![]), |p, sel| {
         let verts: BTreeSet<u32> = if sel.is_empty() {
             (0..p.verts.len() as u32).collect()
         } else {
@@ -1690,7 +1732,7 @@ fn project(e: &Event) -> Reply {
 }
 
 fn match_curve(e: &Event) -> Reply {
-    whole(e, "Match", |p, _| {
+    whole(e, "Match", Carry::Index(vec![]), |p, _| {
         let cv = curves(e)
             .into_iter()
             .next()
@@ -1772,7 +1814,9 @@ fn weld(e: &Event) -> Reply {
     }
     let mut r = commit(
         &s.id,
+        &p,
         &q,
+        Carry::Position,
         None,
         label,
         format!("{} vertices welded", all.verts.len() - q.verts.len()),
@@ -1783,7 +1827,7 @@ fn weld(e: &Event) -> Reply {
 
 fn symmetry(e: &Event) -> Reply {
     let axis = e.text("sd_symmetry", "x").to_owned();
-    whole(e, "Symmetry", |p, _| {
+    whole(e, "Symmetry", Carry::Position, |p, _| {
         let (o, n) = with_state(|s| s.plane)
             .map(|(o, _)| (o, if axis == "y" { e.plane.y } else { e.plane.x }))
             .unwrap_or((
@@ -1819,7 +1863,7 @@ fn symmetry(e: &Event) -> Reply {
 }
 
 fn wrap(e: &Event) -> Reply {
-    whole(e, "Wrap", |p, sel| {
+    whole(e, "Wrap", Carry::Index(vec![]), |p, sel| {
         let me = target(e).map(|t| t.0.id.clone()).unwrap_or_default();
         let other = e
             .selection
@@ -1865,7 +1909,9 @@ fn shell(e: &Event) -> Reply {
         &|c| {
             Ok(commit(
                 &s.id,
+                &p,
                 &subd::shell(&p, c.n(0).unwrap()),
+                Carry::Index((0..p.verts.len() as u32).map(|v| (v, v + p.verts.len() as u32)).collect()),
                 None,
                 label,
                 format!("{} mm", fmt(c.n(0).unwrap())),
@@ -1885,26 +1931,20 @@ fn level(e: &Event) -> Reply {
             r
         };
     };
-    let cr = creases(&s.id, &p);
+    let sh = sharpness(&s.id, &p);
     let keep_cage = e.flag("sd_keep_cage", false);
     flow.step(
         e,
         &|c, _| Show {
             geo: c
                 .n(0)
-                .map(|n| {
-                    wire(&subd::subdivide(
-                        &p,
-                        n.round().clamp(0.0, 4.0) as usize,
-                        &cr,
-                    ))
-                })
+                .map(|n| wire(&sharpen::subdivide(&p, n.round().clamp(0.0, 4.0) as usize, &sh)))
                 .unwrap_or_default(),
             ..Default::default()
         },
         &|c| {
             let n = c.n(0).unwrap().round().clamp(0.0, 4.0) as usize;
-            let smooth = subd::subdivide(&p, n, &cr);
+            let (smooth, left) = sharpen::refine(&p, n, &sh);
             if keep_cage {
                 return Ok(Reply::finish(vec![out_geo(
                     &smooth,
@@ -1917,15 +1957,16 @@ fn level(e: &Event) -> Reply {
                     smooth.faces.len()
                 )));
             }
-            Ok(commit(
+            Ok(commit_sharp(
                 &s.id,
                 &smooth,
+                &left,
                 None,
                 label,
                 format!(
                     "{} faces ({} creased edges kept sharp)",
                     smooth.faces.len(),
-                    cr.len()
+                    sh.edges.len()
                 ),
             ))
         },
@@ -2227,6 +2268,12 @@ pub fn cage_of(g: &Geo) -> Poly {
         _ => Poly::default(),
     }
 }
+
+mod tsclay;
+use tsclay::{
+    crease, extrude_curve, flatten, insert_point, make_uniform, merge, remove_creases, slide,
+    smooth_toggle, thicken, unweld, weight,
+};
 
 #[cfg(test)]
 mod tests;

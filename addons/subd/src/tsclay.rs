@@ -1,0 +1,668 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//! The T-Splines-style commands of the TSClay menu (own code on the add-on's polygon cages):
+//! Thicken (with CreaseEdges), Remove Creases, Unweld, Insert Point, Slide, Merge, Flatten
+//! Points, Make Uniform, Extrude Along Curve, Weight and Smooth Toggle.
+use super::*;
+
+/// The cage vertex nearest to the line through `q` along `dir` (of those as near, the highest).
+pub fn pick_vertex(p: &Poly, q: Vec3, dir: Vec3) -> Option<u32> {
+    let d = unit(dir);
+    let off = |v: usize| {
+        let c = sub(p.verts[v], q);
+        norm(sub(c, scale(d, dot(c, d))))
+    };
+    let used = p.face_verts(&(0..p.faces.len()).collect());
+    let best = used.iter().map(|&v| off(v as usize)).fold(f64::MAX, f64::min);
+    used.into_iter()
+        .filter(|&v| off(v as usize) <= best + 1e-6 * (1.0 + best))
+        .max_by(|&a, &b| dot(p.verts[a as usize], d).total_cmp(&dot(p.verts[b as usize], d)))
+}
+
+/// The border edges of a face set (edges used once by those faces).
+pub fn faces_border(p: &Poly, faces: &BTreeSet<usize>) -> BTreeSet<Edge> {
+    let mut count: BTreeMap<Edge, usize> = BTreeMap::new();
+    for &f in faces {
+        let face = &p.faces[f];
+        for k in 0..face.len() {
+            *count.entry(edge(face[k], face[(k + 1) % face.len()])).or_default() += 1;
+        }
+    }
+    count.into_iter().filter(|(_, n)| *n == 1).map(|(e, _)| e).collect()
+}
+
+fn lines(p: &Poly, es: &BTreeSet<Edge>) -> Vec<Geo> {
+    es.iter()
+        .map(|ed| Geo::Line {
+            start: p.verts[ed.0 as usize],
+            end: p.verts[ed.1 as usize],
+        })
+        .collect()
+}
+
+fn dots(p: &Poly, vs: &BTreeSet<u32>) -> Vec<Geo> {
+    vs.iter().map(|&v| Geo::Point { point: p.verts[v as usize] }).collect()
+}
+
+/// The smooth wire of a cage (2 levels; the cage itself when it is big).
+fn smooth_wire(p: &Poly, s: &Sharpness) -> Vec<Geo> {
+    if p.faces.len() > 1500 {
+        wire(p)
+    } else {
+        wire(&sharpen::subdivide(p, 2, s))
+    }
+}
+
+/// No SubD object selected: ask for one (Enter without one refuses).
+fn need_target(e: &Event, label: &str) -> Reply {
+    let r = ask_target(label);
+    if matches!(e.input, Input::Enter) {
+        r.refuse(format!("{label}: select a SubD object"))
+    } else {
+        r
+    }
+}
+
+// ---- Thicken ---------------------------------------------------------------------------------
+
+pub fn thicken(e: &Event) -> Reply {
+    let label = "Thicken";
+    let flow = Flow::new(label)
+        .choice("Direction", &["Normal", "Reverse", "Both"], "Normal")
+        .toggle("CreaseEdges", false)
+        .number("Thickness", 1.0);
+    let Some((s, p)) = target(e) else {
+        return need_target(e, label);
+    };
+    let sh = sharpness(&s.id, &p);
+    let make = |c: &Collected| -> Result<(Poly, Sharpness), String> {
+        let t = c.n(0).unwrap_or(1.0);
+        if !(t.is_finite() && t > 0.0) {
+            return Err("the thickness must be more than 0".into());
+        }
+        let dir = match c.opt(&flow, "Direction") {
+            "Reverse" => ts::Direction::Reverse,
+            "Both" => ts::Direction::Both,
+            _ => ts::Direction::Normal,
+        };
+        Ok(ts::thicken(&p, &sh, t, dir, c.yes(&flow, "CreaseEdges")))
+    };
+    flow.step(
+        e,
+        &|c, _| Show {
+            geo: make(c).map(|(q, t)| smooth_wire(&q, &t)).unwrap_or_default(),
+            ..Default::default()
+        },
+        &|c| {
+            let (q, t) = make(c)?;
+            let rim = if c.yes(&flow, "CreaseEdges") {
+                "square creased rims"
+            } else {
+                "smooth rounded rims"
+            };
+            Ok(commit_sharp(
+                &s.id,
+                &q,
+                &t,
+                None,
+                label,
+                format!("{} mm, {rim} ({} faces)", fmt(c.n(0).unwrap_or(1.0)), q.faces.len()),
+            ))
+        },
+    )
+}
+
+// ---- edge / vertex picks shared by Crease, Remove Creases, Unweld, Slide --------------------
+
+/// What a pick means: `Loop`, `Edge` or `Vertex`.
+fn picked(p: &Poly, how: &str, q: Vec3, dir: Vec3) -> (BTreeSet<Edge>, BTreeSet<u32>) {
+    if how == "Vertex" {
+        return (BTreeSet::new(), pick_vertex(p, q, dir).into_iter().collect());
+    }
+    match p.pick_edge(q, dir) {
+        Some(ed) if how == "Loop" => (p.edge_loop(ed).into_iter().collect(), BTreeSet::new()),
+        Some(ed) => (BTreeSet::from([ed]), BTreeSet::new()),
+        None => (BTreeSet::new(), BTreeSet::new()),
+    }
+}
+
+pub fn crease(e: &Event) -> Reply {
+    let label = "Crease";
+    let flow = Flow::new(label)
+        .choice("Action", &["Add", "Remove"], "Add")
+        .choice("Pick", &["Loop", "Edge", "Vertex"], "Loop")
+        .point("Pick an edge or point (or press Enter for the selected faces' border)");
+    let Some((s, p)) = target(e) else {
+        return need_target(e, label);
+    };
+    let current = sharpness(&s.id, &p);
+    let faces = selected_faces(&s.id, &p);
+    let apply = |c: &Collected, at: Option<Vec3>| -> Reply {
+        let (es, vs) = match at {
+            Some(q) => picked(&p, c.opt(&flow, "Pick"), q, e.plane.normal()),
+            None => (faces_border(&p, &faces), BTreeSet::new()),
+        };
+        let add_them = c.opt(&flow, "Action") != "Remove";
+        let mut sh = current.clone();
+        for ed in &es {
+            if add_them {
+                sh.edges.insert(*ed, f64::INFINITY);
+            } else {
+                sh.edges.remove(ed);
+            }
+        }
+        for v in &vs {
+            if add_them {
+                sh.verts.insert(*v, f64::INFINITY);
+            } else {
+                sh.verts.remove(v);
+            }
+        }
+        set_sharpness(&s.id, &p, &sh);
+        let what = if vs.is_empty() {
+            format!("{} edges", es.len())
+        } else {
+            format!("{} points", vs.len())
+        };
+        Reply::finish(Vec::new()).say(format!(
+            "{label}: {what} {} (they stay sharp in Subdivision Level and Thicken)",
+            if add_them { "creased" } else { "smooth again" }
+        ))
+    };
+    if matches!(e.input, Input::Enter) && !faces.is_empty() {
+        let c: Collected = load(e);
+        if c.p(0).is_none() {
+            return apply(&c, None);
+        }
+    }
+    flow.step(
+        e,
+        &|c, h| {
+            let mut g = lines(&p, &current.edges.keys().copied().collect());
+            g.extend(dots(&p, &current.verts.keys().copied().collect()));
+            if let Some(q) = c.p(0).or(h) {
+                let (es, vs) = picked(&p, c.opt(&flow, "Pick"), q, e.plane.normal());
+                g.extend(lines(&p, &es));
+                g.extend(dots(&p, &vs));
+            }
+            Show {
+                geo: g,
+                ..Default::default()
+            }
+        },
+        &|c| Ok(apply(c, c.p(0))),
+    )
+}
+
+pub fn remove_creases(e: &Event) -> Reply {
+    let label = "Remove Creases";
+    let flow = Flow::new(label)
+        .choice("Pick", &["Loop", "Edge", "Vertex"], "Loop")
+        .point("Pick a creased edge or point (Enter: all creases of the selected faces, or of the object)");
+    let Some((s, p)) = target(e) else {
+        return need_target(e, label);
+    };
+    let current = sharpness(&s.id, &p);
+    let faces = selected_faces(&s.id, &p);
+    if matches!(e.input, Input::Enter) {
+        let c: Collected = load(e);
+        if c.p(0).is_none() {
+            if current.is_empty() {
+                return ask_target(label).refuse(format!("{label}: the object has no creases"));
+            }
+            let mut sh = current.clone();
+            let n = if faces.is_empty() {
+                let n = sh.edges.len() + sh.verts.len();
+                sh = Sharpness::default();
+                n
+            } else {
+                let vs = p.face_verts(&faces);
+                let before = sh.edges.len() + sh.verts.len();
+                sh.edges.retain(|ed, _| !(vs.contains(&ed.0) && vs.contains(&ed.1)));
+                sh.verts.retain(|v, _| !vs.contains(v));
+                before - sh.edges.len() - sh.verts.len()
+            };
+            set_sharpness(&s.id, &p, &sh);
+            return Reply::finish(Vec::new()).say(format!("{label}: {n} creases removed"));
+        }
+    }
+    flow.step(
+        e,
+        &|c, h| {
+            let mut g = lines(&p, &current.edges.keys().copied().collect());
+            g.extend(dots(&p, &current.verts.keys().copied().collect()));
+            if let Some(q) = c.p(0).or(h) {
+                let (es, vs) = picked(&p, c.opt(&flow, "Pick"), q, e.plane.normal());
+                g.extend(lines(&p, &es));
+                g.extend(dots(&p, &vs));
+            }
+            Show {
+                geo: g,
+                ..Default::default()
+            }
+        },
+        &|c| {
+            let (es, vs) = picked(&p, c.opt(&flow, "Pick"), c.p(0).unwrap(), e.plane.normal());
+            let mut sh = current.clone();
+            let before = sh.edges.len() + sh.verts.len();
+            for ed in &es {
+                sh.edges.remove(ed);
+            }
+            for v in &vs {
+                sh.verts.remove(v);
+            }
+            let n = before - sh.edges.len() - sh.verts.len();
+            if n == 0 {
+                return Err(format!("{label}: nothing creased there"));
+            }
+            set_sharpness(&s.id, &p, &sh);
+            Ok(Reply::finish(Vec::new()).say(format!("{label}: {n} creases removed")))
+        },
+    )
+}
+
+// ---- Unweld ----------------------------------------------------------------------------------
+
+pub fn unweld(e: &Event) -> Reply {
+    let label = "Unweld";
+    let flow = Flow::new(label)
+        .choice("Pick", &["Loop", "Edge"], "Loop")
+        .point("Pick the edges to cut open (or press Enter for the selected faces' border)");
+    let Some((s, p)) = target(e) else {
+        return need_target(e, label);
+    };
+    let faces = selected_faces(&s.id, &p);
+    let cut_of = |c: &Collected, at: Option<Vec3>| -> BTreeSet<Edge> {
+        let ef = p.edge_faces();
+        let es = match at {
+            Some(q) => picked(&p, c.opt(&flow, "Pick"), q, e.plane.normal()).0,
+            None => faces_border(&p, &faces),
+        };
+        // Only edges between two faces can be cut open.
+        es.into_iter().filter(|ed| ef.get(ed).is_some_and(|l| l.len() == 2)).collect()
+    };
+    let run = |cut: BTreeSet<Edge>| -> Result<Reply, String> {
+        if cut.is_empty() {
+            return Err(format!("{label}: pick an edge between two faces"));
+        }
+        let (q, copies) = ts::unweld(&p, &cut);
+        let n = copies.len();
+        Ok(commit(&s.id, &p, &q, Carry::Index(copies), None, label, format!("{} edges cut open ({n} points split)", cut.len())))
+    };
+    if matches!(e.input, Input::Enter) && !faces.is_empty() {
+        let c: Collected = load(e);
+        if c.p(0).is_none() {
+            return run(cut_of(&c, None)).unwrap_or_else(|w| ask_target(label).refuse(w));
+        }
+    }
+    flow.step(
+        e,
+        &|c, h| Show {
+            geo: lines(&p, &cut_of(c, c.p(0).or(h))),
+            ..Default::default()
+        },
+        &|c| run(cut_of(c, c.p(0))),
+    )
+}
+
+// ---- Insert Point ----------------------------------------------------------------------------
+
+pub fn insert_point(e: &Event) -> Reply {
+    let label = "Insert Point";
+    let flow = Flow::new(label)
+        .number("Position along the edge (0–1)", 0.5)
+        .point("Pick the edge to put the point on");
+    let Some((s, p)) = target(e) else {
+        return need_target(e, label);
+    };
+    let make = |c: &Collected, h: Option<Vec3>| -> Option<(Poly, u32)> {
+        let ed = p.pick_edge(c.p(0).or(h)?, e.plane.normal())?;
+        Some(ts::insert_point(&p, ed, c.n(0).unwrap_or(0.5)))
+    };
+    flow.step(
+        e,
+        &|c, h| Show {
+            geo: make(c, h)
+                .map(|(q, m)| {
+                    let mut g = wire(&q);
+                    g.extend(dots(&q, &BTreeSet::from([m])));
+                    g
+                })
+                .unwrap_or_default(),
+            ..Default::default()
+        },
+        &|c| {
+            let (q, _) = make(c, None).ok_or("pick an edge")?;
+            Ok(commit(&s.id, &p, &q, Carry::Index(vec![]), None, label, "one point added".into()))
+        },
+    )
+}
+
+// ---- Slide -----------------------------------------------------------------------------------
+
+pub fn slide(e: &Event) -> Reply {
+    let label = "Slide";
+    let flow = Flow::new(label)
+        .choice("Pick", &["Loop", "Edge"], "Loop")
+        .number("Slide distance (negative: the other side)", 0.5)
+        .point("Pick the edges to slide");
+    let Some((s, p)) = target(e) else {
+        return need_target(e, label);
+    };
+    let make = |c: &Collected, h: Option<Vec3>| -> Option<Poly> {
+        let q = c.p(0).or(h)?;
+        let ed = p.pick_edge(q, e.plane.normal())?;
+        let chain: Vec<Edge> = if c.opt(&flow, "Pick") == "Loop" {
+            p.edge_loop(ed)
+        } else {
+            vec![ed]
+        };
+        Some(ts::slide(&p, &chain, c.n(0).unwrap_or(0.5)))
+    };
+    flow.step(
+        e,
+        &|c, h| Show {
+            geo: make(c, h).map(|q| wire(&q)).unwrap_or_default(),
+            ..Default::default()
+        },
+        &|c| {
+            let q = make(c, None).ok_or("pick an edge")?;
+            Ok(commit(&s.id, &p, &q, Carry::Index(vec![]), None, label, format!("{} mm", fmt(c.n(0).unwrap_or(0.5)))))
+        },
+    )
+}
+
+// ---- Merge -----------------------------------------------------------------------------------
+
+pub fn merge(e: &Event) -> Reply {
+    let label = "Merge";
+    let Some((s, p)) = target(e) else {
+        return need_target(e, label);
+    };
+    // The other selected SubD objects join this one.
+    let mut all = p.clone();
+    let mut sh = sharpness(&s.id, &p);
+    let mut owner: Vec<usize> = vec![0; p.verts.len()];
+    let mut others = Vec::new();
+    for o in e.selection.iter().filter(|o| o.id != s.id && o.gem.is_none() && o.kind != "curve") {
+        let Some(m) = &o.mesh else { continue };
+        let q = Poly::from_mesh(&Mesh {
+            vertices: m.vertices.clone(),
+            triangles: m.triangles.clone(),
+        });
+        let base = all.verts.len() as u32;
+        let qs = sharpness(&o.id, &q);
+        for (ed, k) in qs.edges {
+            sh.edges.insert(edge(ed.0 + base, ed.1 + base), k);
+        }
+        for (v, k) in qs.verts {
+            sh.verts.insert(v + base, k);
+        }
+        owner.extend(std::iter::repeat_n(others.len() + 1, q.verts.len()));
+        all.verts.extend(q.verts);
+        all.faces.extend(q.faces.into_iter().map(|f| f.into_iter().map(|i| i + base).collect()));
+        others.push(o.id.clone());
+    }
+    // Enter at once: the two nearest whole openings with the same number of points.
+    let whole_openings = || -> Result<Poly, String> {
+        let loops = border_loops(&all);
+        if loops.len() < 2 {
+            return Err(format!("{label}: select SubD objects with two open edges to join"));
+        }
+        let center = |l: &Vec<u32>| {
+            scale(l.iter().fold([0.0; 3], |a, &v| add(a, all.verts[v as usize])), 1.0 / l.len() as f64)
+        };
+        let mut best: Option<(f64, usize, usize)> = None;
+        for i in 0..loops.len() {
+            for j in i + 1..loops.len() {
+                if loops[i].len() != loops[j].len() {
+                    continue;
+                }
+                if !others.is_empty() && owner[loops[i][0] as usize] == owner[loops[j][0] as usize] {
+                    continue;
+                }
+                let d = dist(center(&loops[i]), center(&loops[j]));
+                if best.is_none_or(|b| d < b.0) {
+                    best = Some((d, i, j));
+                }
+            }
+        }
+        let (_, i, j) = best.ok_or(format!(
+            "{label}: pick the two open edges to join (the openings have {} points)",
+            loops.iter().map(|l| l.len().to_string()).collect::<Vec<_>>().join(", ")
+        ))?;
+        ts::merge_loops(&all, &loops[i], &loops[j], true)
+    };
+    let naked = ts::naked(&all);
+    let pick_side = |q: Vec3| -> Option<(Vec<u32>, bool)> {
+        let d = unit(e.plane.normal());
+        let mid = |ed: &Edge| scale(add(all.verts[ed.0 as usize], all.verts[ed.1 as usize]), 0.5);
+        let off = |ed: &Edge| {
+            let c = sub(mid(ed), q);
+            norm(sub(c, scale(d, dot(c, d))))
+        };
+        let ed = naked.iter().min_by(|x, y| off(x).total_cmp(&off(y)))?;
+        let (chain, round) = ts::border_chain(&all, *ed);
+        (!chain.is_empty()).then_some((chain, round))
+    };
+    let picked_pair = |c: &Collected, h: Option<Vec3>| -> Result<Poly, String> {
+        let a = c.p(0).and_then(pick_side).ok_or(format!("{label}: pick an open edge"))?;
+        let b = c.p(1).or(h).and_then(pick_side).ok_or(format!("{label}: pick the second open edge"))?;
+        ts::merge_loops(&all, &a.0, &b.0, a.1 && b.1).map_err(|w| format!("{label}: {w}"))
+    };
+    let finish = |q: Poly| -> Reply {
+        let sh = ts::carry(&all, &sh, &q, &Carry::Position);
+        let mut r = commit_sharp(&s.id, &q, &sh, None, label, format!("joined, {} faces", q.faces.len()));
+        // Objects whose faces all went into the result are replaced by it.
+        r.delete = others.clone();
+        r
+    };
+    if matches!(e.input, Input::Enter) {
+        let c: Collected = load(e);
+        if c.p(0).is_none() {
+            return match whole_openings() {
+                Ok(q) => finish(q),
+                Err(w) => ask_target(label).refuse(w),
+            };
+        }
+    }
+    let flow = Flow::new(label)
+        .point("Pick an open edge on the first side (Enter: join the two nearest whole openings)")
+        .point("Pick the open edge to join it to");
+    flow.step(
+        e,
+        &|c, h| {
+            let mut g: Vec<Geo> = Vec::new();
+            for q in [c.p(0), c.p(1).or(h)].into_iter().flatten() {
+                if let Some((chain, round)) = pick_side(q) {
+                    let pts: Vec<Vec3> = chain.iter().map(|&v| all.verts[v as usize]).collect();
+                    g.push(Geo::Polyline { points: pts, closed: round });
+                }
+            }
+            if c.p(0).is_some()
+                && let Ok(q) = picked_pair(c, h)
+            {
+                g.extend(wire(&q));
+            }
+            Show {
+                geo: g,
+                ..Default::default()
+            }
+        },
+        &|c| Ok(finish(picked_pair(c, None)?)),
+    )
+}
+
+// ---- Flatten Points, Make Uniform ------------------------------------------------------------
+
+fn work_verts(id: &str, p: &Poly) -> BTreeSet<u32> {
+    let faces = selected_faces(id, p);
+    if faces.is_empty() {
+        p.face_verts(&(0..p.faces.len()).collect())
+    } else {
+        p.face_verts(&faces)
+    }
+}
+
+pub fn flatten(e: &Event) -> Reply {
+    let label = "Flatten Points";
+    let Some((s, _)) = target(e) else {
+        return need_target(e, label);
+    };
+    let id = s.id.clone();
+    whole(e, label, Carry::Index(vec![]), move |p, _| ts::flatten(p, &work_verts(&id, p)))
+}
+
+pub fn make_uniform(e: &Event) -> Reply {
+    let label = "Make Uniform";
+    let flow = Flow::new(label).number("Rounds", 10.0);
+    let Some((s, p)) = target(e) else {
+        return need_target(e, label);
+    };
+    let sh = sharpness(&s.id, &p);
+    let faces = selected_faces(&s.id, &p);
+    let fixed: BTreeSet<u32> = if faces.is_empty() {
+        BTreeSet::new()
+    } else {
+        let free = p.face_verts(&faces);
+        (0..p.verts.len() as u32).filter(|v| !free.contains(v)).collect()
+    };
+    let make = |n: f64| ts::make_uniform(&p, &sh, &fixed, n.round().clamp(1.0, 200.0) as usize);
+    flow.step(
+        e,
+        &|c, _| Show {
+            geo: c.n(0).map(|n| wire(&make(n))).unwrap_or_default(),
+            ..Default::default()
+        },
+        &|c| {
+            let n = c.n(0).unwrap_or(10.0);
+            Ok(commit(&s.id, &p, &make(n), Carry::Index(vec![]), Some(faces.clone()), label, format!("{} rounds", fmt(n.round()))))
+        },
+    )
+}
+
+// ---- Extrude Along Curve ---------------------------------------------------------------------
+
+pub fn extrude_curve(e: &Event) -> Reply {
+    let label = "Extrude Along Curve";
+    let Some((s, p)) = target(e) else {
+        return need_target(e, label);
+    };
+    let Some(cv) = curves(e).into_iter().next() else {
+        let r = Reply::ask(format!("{label}: select the SubD object and the curve, Enter"), json!({}))
+            .want(Want::Objects);
+        return if matches!(e.input, Input::Enter) {
+            r.refuse(format!("{label}: select a curve too"))
+        } else {
+            r
+        };
+    };
+    let Some(path) = Path::new(&cv.points, cv.closed) else {
+        return ask_target(label).refuse(format!("{label}: the curve is too short"));
+    };
+    let sel = selected_faces(&s.id, &p);
+    let mut flow = Flow::new(label);
+    if sel.is_empty() {
+        flow = flow.point("Pick the face to extrude (or select faces with the Selection commands first)");
+    }
+    flow = flow.number("Segments", 4.0);
+    let make = |c: &Collected| {
+        let faces = work_faces(&s.id, &p, c.p(0), e);
+        ts::extrude_along(&p, &faces, &path, c.n(0).unwrap_or(4.0).round().clamp(1.0, 200.0) as usize)
+    };
+    flow.step(
+        e,
+        &|c, _| Show {
+            geo: make(c).map(|(q, _, _)| wire(&q)).unwrap_or_default(),
+            ..Default::default()
+        },
+        &|c| {
+            let (q, faces, copies) = make(c)?;
+            Ok(commit(&s.id, &p, &q, Carry::Index(copies), Some(faces), label, format!("{} faces", q.faces.len())))
+        },
+    )
+}
+
+// ---- Weight ----------------------------------------------------------------------------------
+
+pub fn weight(e: &Event) -> Reply {
+    let label = "Weight";
+    let flow = Flow::new(label)
+        .number("New control point weight (1 = normal, up to 5: the surface is pulled to the point)", 2.0)
+        .point("Pick the control point (or press Enter for the points of the selected faces)");
+    let Some((s, p)) = target(e) else {
+        return need_target(e, label);
+    };
+    let faces = selected_faces(&s.id, &p);
+    let current = sharpness(&s.id, &p);
+    let apply = |w: f64, vs: BTreeSet<u32>| -> Result<Reply, String> {
+        if !(1.0..=5.0).contains(&w) {
+            return Err(format!("{label}: the weight must be from 1 to 5"));
+        }
+        if vs.is_empty() {
+            return Err(format!("{label}: pick a control point"));
+        }
+        let mut sh = current.clone();
+        for v in &vs {
+            if w <= 1.0 {
+                sh.verts.remove(v);
+            } else {
+                sh.verts.insert(*v, w - 1.0);
+            }
+        }
+        set_sharpness(&s.id, &p, &sh);
+        Ok(Reply::finish(Vec::new()).say(format!("{label}: {} points at weight {}", vs.len(), fmt(w))))
+    };
+    if matches!(e.input, Input::Enter) && !faces.is_empty() {
+        let c: Collected = load(e);
+        if c.n(0).is_some() && c.p(0).is_none() {
+            return apply(c.n(0).unwrap(), p.face_verts(&faces)).unwrap_or_else(|w| ask_target(label).refuse(w));
+        }
+    }
+    flow.step(
+        e,
+        &|c, h| Show {
+            geo: c
+                .p(0)
+                .or(h)
+                .and_then(|q| pick_vertex(&p, q, e.plane.normal()))
+                .map(|v| dots(&p, &BTreeSet::from([v])))
+                .unwrap_or_default(),
+            ..Default::default()
+        },
+        &|c| {
+            let v = pick_vertex(&p, c.p(0).unwrap(), e.plane.normal());
+            apply(c.n(0).unwrap_or(2.0), v.into_iter().collect())
+        },
+    )
+}
+
+// ---- Smooth Toggle ---------------------------------------------------------------------------
+
+pub fn smooth_toggle(e: &Event) -> Reply {
+    let label = "Smooth Toggle";
+    let Some((s, p)) = target(e) else {
+        return need_target(e, label);
+    };
+    let back = with_state(|st| st.smooth.get(&s.id).cloned());
+    if let Some((sig, cage, stored)) = back
+        && sig == signature(&p)
+    {
+        let sh = sharp_of(&cage, &stored);
+        return commit_sharp(&s.id, &cage, &sh, None, label, "back to the cage".into());
+    }
+    let levels = e.number("sd_levels", 2.0).round().clamp(1.0, 4.0) as usize;
+    let sh = sharpness(&s.id, &p);
+    let (smooth, left) = sharpen::refine(&p, levels, &sh);
+    let r = commit_sharp(
+        &s.id,
+        &smooth,
+        &left,
+        None,
+        label,
+        format!("smooth ({} faces); run it again to get the cage back", smooth.faces.len()),
+    );
+    let shown = Poly::from_mesh(&finalize(&smooth).to_mesh());
+    let stored = stored_of(&p, &sh);
+    with_state(|st| st.smooth.insert(s.id.clone(), (signature(&shown), p.clone(), stored)));
+    r
+}

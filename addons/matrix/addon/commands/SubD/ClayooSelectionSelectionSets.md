@@ -5,7 +5,7 @@ Lưu / nạp nhóm mặt đang chọn theo tên.
 - **Mã lệnh:** `ClayooSelectionSelectionSets`
 - **Vị trí:** menu Clayoo, ô số 41
 - **Icon:** `Resources/icons/subd-minimal/ClayooSelectionSelectionSets.svg`
-- **Gọi bằng dòng lệnh:** `ClayooSelectionSelectionSets`, `ClayooSelectionSets`
+- **Gọi bằng dòng lệnh:** `ClayooSelectionSelectionSets`, `ClayooSelectionSets`, `tsSelSet`
 - **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
 
 ## Cách dùng

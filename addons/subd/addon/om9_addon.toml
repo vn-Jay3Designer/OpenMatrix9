@@ -2,8 +2,8 @@
 schema_version = "1.0.0"
 id = "om9_subd"
 version = "0.1.0"
-name = "SubD"
-tagline = "Menu SubD (Clayoo) kiểu Matrix: lồng, làm mịn, chọn mặt, đùn, thụt, cầu nối …"
+name = "TSClay"
+tagline = "Menu TSClay: lồng SubD kiểu Matrix kết hợp lệnh kiểu T-Splines (Thicken, crease, Unweld, Slide …)"
 maintainer = "OpenMatrix9 contributors"
 type = "add-on"
 license = ["SPDX:LGPL-2.1-or-later"]
@@ -11,7 +11,7 @@ om9_version_min = "0.1.0"
 platforms = ["@PLATFORM@"]
 runtime = "native"
 entry = "@ENTRY@"
-tags = ["SubD"]
+tags = ["SubD", "TSClay"]
 
 [[commands]]
 id = "ClayooEditItem"
@@ -30,7 +30,7 @@ label = "Divide"
 handler = "om9_addon_session"
 interactive = true
 mesh_data = true
-aliases = ["ClayooDivide", "ClayDivide"]
+aliases = ["ClayooDivide", "ClayDivide", "tsSubdivideFace", "tsSubdivideFaceSimple"]
 summary = "Chia mặt đang chọn (hoặc tất cả) thành 4."
 steps = ["Chọn vật SubD (lồng).", "Enter."]
 
@@ -40,7 +40,7 @@ label = "Split Sides"
 handler = "om9_addon_session"
 interactive = true
 mesh_data = true
-aliases = ["ClayooSplitSides", "InsertEdge", "ClaySplitSides"]
+aliases = ["ClayooSplitSides", "InsertEdge", "ClaySplitSides", "tsInsertEdge", "tsInsertEdgeSimple"]
 summary = "Chèn vòng cạnh mới qua vòng mặt tại cạnh bấm."
 steps = ["Chọn vật SubD (lồng).", "Gõ vị trí (0–1).", "Bấm cạnh."]
 
@@ -60,7 +60,7 @@ label = "Knife"
 handler = "om9_addon_session"
 interactive = true
 mesh_data = true
-aliases = ["ClayooKnife"]
+aliases = ["ClayooKnife", "tsKnife"]
 summary = "Cắt lồng theo đường bấm (mặt phẳng đứng)."
 steps = ["Chọn vật SubD (lồng).", "Bấm đầu và cuối đường cắt."]
 
@@ -90,7 +90,7 @@ label = "Bridge"
 handler = "om9_addon_session"
 interactive = true
 mesh_data = true
-aliases = ["ClayooBridge", "ClayBridge"]
+aliases = ["ClayooBridge", "ClayBridge", "tsBridge"]
 summary = "Nối hai lỗ hở (hoặc hai nhóm mặt đang chọn) bằng dải mặt."
 steps = ["Chọn vật SubD (lồng).", "Gõ số đoạn."]
 
@@ -100,7 +100,7 @@ label = "Append Face"
 handler = "om9_addon_session"
 interactive = true
 mesh_data = true
-aliases = ["ClayooAppend", "ClayAppendFace"]
+aliases = ["ClayooAppend", "ClayAppendFace", "tsAppend"]
 summary = "Thêm một mặt từ cạnh hở."
 steps = ["Chọn vật SubD (lồng).", "Bấm gần cạnh hở.", "Bấm điểm mặt mới vươn tới."]
 
@@ -110,7 +110,7 @@ label = "SubD Pipe"
 handler = "om9_addon_session"
 interactive = true
 builder = true
-aliases = ["ClayooPipe", "ClayPipe"]
+aliases = ["ClayooPipe", "ClayPipe", "tsPipe"]
 summary = "Ống SubD theo đường cong."
 steps = ["Chọn đường cong.", "Gõ bán kính."]
 
@@ -121,8 +121,8 @@ handler = "om9_addon_session"
 interactive = true
 mesh_data = true
 aliases = ["ClayooCrease", "tsCrease", "ClayCrease"]
-summary = "Làm sắc cạnh (giữ sắc khi Subdivision Level)."
-steps = ["Chọn vật SubD (lồng).", "Action=Add/Remove, Pick=Loop/Edge.", "Bấm cạnh (hoặc Enter: viền các mặt đang chọn)."]
+summary = "Làm sắc cạnh hoặc điểm (giữ sắc khi Subdivision Level, Thicken, Smooth Toggle)."
+steps = ["Chọn vật SubD (lồng).", "Action=Add/Remove, Pick=Loop/Edge/Vertex.", "Bấm cạnh hoặc điểm (hoặc Enter: viền các mặt đang chọn)."]
 options = ["Action", "Pick"]
 
 [[commands]]
@@ -131,7 +131,7 @@ label = "Flip Normals"
 handler = "om9_addon_session"
 interactive = true
 mesh_data = true
-aliases = ["ClayooFlip"]
+aliases = ["ClayooFlip", "tsFlip"]
 summary = "Lật pháp tuyến lồng."
 steps = ["Chọn vật SubD (lồng).", "Enter."]
 
@@ -161,7 +161,7 @@ label = "Match"
 handler = "om9_addon_session"
 interactive = true
 mesh_data = true
-aliases = ["ClayooMatch", "ClayMatch"]
+aliases = ["ClayooMatch", "ClayMatch", "tsMatch"]
 summary = "Khớp viền hở của lồng vào một đường cong."
 steps = ["Chọn vật SubD và đường cong.", "Enter."]
 
@@ -183,7 +183,7 @@ handler = "om9_addon_session"
 interactive = true
 builder = true
 mesh_data = true
-aliases = ["ClayooSymmetry"]
+aliases = ["ClayooSymmetry", "tsSymmetry"]
 summary = "Đối xứng: giữ nửa dương, lấy đối xứng và hàn mép."
 steps = ["Chọn vật SubD (lồng).", "Axis trong bảng BUILDERS.", "Enter."]
 
@@ -273,7 +273,7 @@ label = "SubD Loft"
 handler = "om9_addon_session"
 interactive = true
 builder = true
-aliases = ["ClayooLoft", "ClayLoft"]
+aliases = ["ClayooLoft", "ClayLoft", "tsLoft"]
 summary = "Loft SubD qua các tiết diện."
 steps = ["Chọn tiết diện theo thứ tự.", "Enter."]
 
@@ -333,7 +333,7 @@ label = "Shell"
 handler = "om9_addon_session"
 interactive = true
 mesh_data = true
-aliases = ["ClayooShell", "tsThicken", "ClayShell"]
+aliases = ["ClayooShell", "ClayShell"]
 summary = "Làm dày lồng thành khối có thành."
 steps = ["Chọn vật SubD (lồng).", "Gõ độ dày."]
 
@@ -353,7 +353,7 @@ label = "SubD from Surface"
 handler = "om9_addon_session"
 interactive = true
 builder = true
-aliases = ["ClayooFromSurface", "ClayConvertSurface"]
+aliases = ["ClayooFromSurface", "ClayConvertSurface", "tsConvert"]
 summary = "Lồng SubD trên mặt NURBS."
 steps = ["Chọn mặt NURBS.", "Enter."]
 
@@ -386,7 +386,7 @@ handler = "om9_addon_session"
 interactive = true
 builder = true
 mesh_data = true
-aliases = ["ClayooToNurbs", "tsConvert", "ClayToNurbs"]
+aliases = ["ClayooToNurbs", "ClayToNurbs", "tsConvertToRhinosurf"]
 summary = "Đổi lồng dạng lưới đều thành mặt NURBS."
 steps = ["Chọn vật SubD (lồng).", "Enter."]
 
@@ -397,7 +397,7 @@ handler = "om9_addon_session"
 interactive = true
 builder = true
 mesh_data = true
-aliases = ["ClayooSelectionSets"]
+aliases = ["ClayooSelectionSets", "tsSelSet"]
 summary = "Lưu / nạp nhóm mặt đang chọn theo tên."
 steps = ["Chọn vật SubD (lồng).", "Action=Save/Load, tên trong bảng BUILDERS.", "Enter."]
 options = ["Action"]
@@ -576,6 +576,142 @@ aliases = ["ClayooIsocurves"]
 summary = "Tạo đường cong theo vòng cạnh của lồng."
 steps = ["Chọn vật SubD (lồng).", "Bấm cạnh."]
 options = ["Smooth trong bảng BUILDERS."]
+
+[[commands]]
+id = "TSClayThicken"
+label = "Thicken"
+handler = "om9_addon_session"
+interactive = true
+new = true
+group = "Clayoo"
+mesh_data = true
+aliases = ["tsThicken", "TSClayThick"]
+summary = "Làm dày lồng thành hai lớp nối mép. CreaseEdges=No: mép bo tròn mịn; CreaseEdges=Yes: mép vuông sắc."
+steps = ["Chọn vật SubD (lồng).", "Direction=Normal/Reverse/Both, CreaseEdges=Yes/No.", "Gõ độ dày."]
+options = ["Direction", "CreaseEdges"]
+
+[[commands]]
+id = "TSClayRemoveCreases"
+label = "Remove Creases"
+handler = "om9_addon_session"
+interactive = true
+new = true
+group = "Clayoo"
+mesh_data = true
+aliases = ["tsRemoveCreases", "Uncrease"]
+summary = "Bỏ crease ở cạnh / điểm bấm (Enter: bỏ hết của các mặt đang chọn hoặc cả vật)."
+steps = ["Chọn vật SubD (lồng).", "Pick=Loop/Edge/Vertex.", "Bấm cạnh hoặc điểm, hoặc Enter."]
+options = ["Pick"]
+
+[[commands]]
+id = "TSClayUnweld"
+label = "Unweld"
+handler = "om9_addon_session"
+interactive = true
+new = true
+group = "Clayoo"
+mesh_data = true
+aliases = ["tsUnweld"]
+summary = "Tách lồng hở ra dọc các cạnh bấm (hoặc viền các mặt đang chọn)."
+steps = ["Chọn vật SubD (lồng).", "Pick=Loop/Edge.", "Bấm cạnh, hoặc Enter."]
+options = ["Pick"]
+
+[[commands]]
+id = "TSClayInsertPoint"
+label = "Insert Point"
+handler = "om9_addon_session"
+interactive = true
+new = true
+group = "Clayoo"
+mesh_data = true
+aliases = ["tsInsertPoint", "tsInsertPointSimple"]
+summary = "Thêm một điểm trên cạnh bấm."
+steps = ["Chọn vật SubD (lồng).", "Gõ vị trí (0–1).", "Bấm cạnh."]
+
+[[commands]]
+id = "TSClaySlide"
+label = "Slide"
+handler = "om9_addon_session"
+interactive = true
+new = true
+group = "Clayoo"
+mesh_data = true
+aliases = ["tsSlide"]
+summary = "Trượt vòng cạnh (hoặc một cạnh) sang mặt bên cạnh."
+steps = ["Chọn vật SubD (lồng).", "Pick=Loop/Edge.", "Gõ khoảng trượt (âm: sang phía kia).", "Bấm cạnh."]
+options = ["Pick"]
+
+[[commands]]
+id = "TSClayMerge"
+label = "Merge"
+handler = "om9_addon_session"
+interactive = true
+new = true
+group = "Clayoo"
+mesh_data = true
+aliases = ["tsMerge"]
+summary = "Nối hai mép hở gần nhau (cùng số điểm) thành một lồng."
+steps = ["Chọn một hoặc hai vật SubD.", "Enter."]
+
+[[commands]]
+id = "TSClayFlattenPoints"
+label = "Flatten Points"
+handler = "om9_addon_session"
+interactive = true
+new = true
+group = "Clayoo"
+mesh_data = true
+aliases = ["tsFlattenPoints", "tsFlatten"]
+summary = "Ép các điểm của mặt đang chọn (hoặc cả vật) về mặt phẳng khớp nhất."
+steps = ["Chọn vật SubD (lồng).", "Enter."]
+
+[[commands]]
+id = "TSClayMakeUniform"
+label = "Make Uniform"
+handler = "om9_addon_session"
+interactive = true
+new = true
+group = "Clayoo"
+mesh_data = true
+aliases = ["tsMakeUniform"]
+summary = "Dàn đều điểm lồng theo bề mặt; giữ mép hở, crease và điểm ngoài vùng chọn."
+steps = ["Chọn vật SubD (lồng).", "Gõ số vòng."]
+
+[[commands]]
+id = "TSClayExtrudeAlongCurve"
+label = "Extrude Along Curve"
+handler = "om9_addon_session"
+interactive = true
+new = true
+group = "Clayoo"
+mesh_data = true
+aliases = ["tsExtrudeAlongCurve"]
+summary = "Đùn mặt dọc theo đường cong."
+steps = ["Chọn vật SubD và đường cong.", "Bấm mặt (nếu chưa chọn mặt).", "Gõ số đoạn."]
+
+[[commands]]
+id = "TSClayWeight"
+label = "Weight"
+handler = "om9_addon_session"
+interactive = true
+new = true
+group = "Clayoo"
+mesh_data = true
+aliases = ["tsWeight"]
+summary = "Trọng số điểm lồng (1 = thường, tới 5): kéo bề mặt mịn về gần điểm."
+steps = ["Chọn vật SubD (lồng).", "Gõ trọng số.", "Bấm điểm (hoặc Enter: điểm của các mặt đang chọn)."]
+
+[[commands]]
+id = "TSClaySmoothToggle"
+label = "Smooth Toggle"
+handler = "om9_addon_session"
+interactive = true
+new = true
+group = "Clayoo"
+mesh_data = true
+aliases = ["tsSmoothToggle"]
+summary = "Đổi qua lại giữa lồng và bản mịn (trong cùng phiên làm việc)."
+steps = ["Chọn vật SubD.", "Gọi lệnh."]
 
 [[settings]]
 key = "sd_levels"

@@ -5,7 +5,7 @@
 - **Mã lệnh:** `ClayooEditSymmetry`
 - **Vị trí:** menu Clayoo, ô số 20
 - **Icon:** `Resources/icons/subd-minimal/ClayooEditSymmetry.svg`
-- **Gọi bằng dòng lệnh:** `ClayooEditSymmetry`, `ClayooSymmetry`
+- **Gọi bằng dòng lệnh:** `ClayooEditSymmetry`, `ClayooSymmetry`, `tsSymmetry`
 - **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
 
 ## Cách dùng

@@ -444,3 +444,235 @@ fn every_command_starts() {
         assert!(!r.done && !r.prompt.is_empty(), "{c}");
     }
 }
+
+// ---- TSClay: T-Splines-style commands ------------------------------------------------------
+
+/// A 4 × 4 mm plate of 4 × 4 faces in the XY plane, normals up.
+fn plate(id: &str) -> (Selected, Poly) {
+    let rows: Vec<Vec<Vec3>> = (0..5)
+        .map(|i| (0..5).map(|j| [i as f64, j as f64, 0.0]).collect())
+        .collect();
+    let p = subd::grid(&rows, false, false).oriented();
+    let p = if p.face_normal(0)[2] < 0.0 { p.flipped() } else { p };
+    (obj(id, &p), p)
+}
+
+fn opt(name: &str, value: &str) -> Input {
+    Input::Option {
+        name: name.into(),
+        value: Some(value.into()),
+    }
+}
+
+/// The object as OM9 hands it back after a replacement.
+fn back(id: &str, r: &Reply) -> (Selected, Poly) {
+    let g = &r.replace.iter().find(|x| x.id == id).expect("replaced").geo;
+    let p = cage_of(g);
+    (obj(id, &p), p)
+}
+
+/// Thicken a plate 1 mm and smooth it 3 levels; how far the flat top and the side reach in x.
+fn thick_plate(id: &str, crease_edges: bool) -> (f64, f64, Poly) {
+    let (s, _) = plate(id);
+    let r = run(
+        THICKEN,
+        vec![s],
+        json!({}),
+        vec![opt("CreaseEdges", if crease_edges { "Yes" } else { "No" }), num(1.0)],
+    );
+    assert!(r.messages.join(" ").contains("1 mm"), "{:?}", r.messages);
+    let (s, cage) = back(id, &r);
+    assert_eq!(cage.verts.len(), 50, "two layers of 25 points");
+    assert!(cage.to_mesh().is_closed(), "the thickened plate is closed");
+    let r = run(LEVEL, vec![s], json!({}), vec![num(3.0)]);
+    let m = mesh_of(&r.replace[0].geo);
+    assert!(m.is_closed());
+    let band = |v: &&Vec3| (v[1] - 2.0).abs() < 0.3;
+    let top = m.vertices.iter().filter(band).filter(|v| (v[2] - 1.0).abs() < 1e-6).map(|v| v[0]).fold(f64::MIN, f64::max);
+    let side = m.vertices.iter().filter(band).map(|v| v[0]).fold(f64::MIN, f64::max);
+    (top, side, cage)
+}
+
+#[test]
+fn thicken_rim_round_without_crease_edges_and_square_with_them() {
+    // The user's T-Splines habit: Thicken without CreaseEdges gives soft rounded rims, with
+    // CreaseEdges the rims stay square. The creases have to survive OM9 storing the cage and
+    // giving it back to Subdivision Level.
+    let (top, side, _) = thick_plate("thick-round", false);
+    assert!(top < 3.6, "round: the flat top stops inside the border ({top})");
+    assert!(side > 3.4 && side < 3.99, "round: the side bulges between the layers ({side})");
+    let (top, side, _) = thick_plate("thick-square", true);
+    assert!((top - 4.0).abs() < 1e-6, "square: the top runs to the border ({top})");
+    assert!((side - 4.0).abs() < 1e-6, "square: the side wall is flat ({side})");
+}
+
+#[test]
+fn thicken_direction_and_refusals() {
+    let (s, _) = plate("thick-dir");
+    for (dir, lo, hi) in [("Normal", 0.0, 1.0), ("Reverse", -1.0, 0.0), ("Both", -0.5, 0.5)] {
+        let r = run(THICKEN, vec![s.clone()], json!({}), vec![opt("Direction", dir), num(1.0)]);
+        let m = mesh_of(&r.replace[0].geo);
+        let zmin = m.vertices.iter().map(|v| v[2]).fold(f64::MAX, f64::min);
+        let zmax = m.vertices.iter().map(|v| v[2]).fold(f64::MIN, f64::max);
+        assert!((zmin - lo).abs() < 1e-9 && (zmax - hi).abs() < 1e-9, "{dir}: {zmin}..{zmax}");
+        assert!(m.volume() > 0.0, "{dir}: outward ({})", m.volume());
+    }
+    // Never silent: no object, or a zero thickness, says why.
+    let r = SubD::step(&event(THICKEN, Input::Enter, vec![], json!({}))).unwrap();
+    assert!(r.error.is_some() && !r.done);
+    let mut e = event(THICKEN, Input::Start, vec![s.clone()], json!({}));
+    let r0 = SubD::step(&e).unwrap();
+    e.state = r0.state;
+    e.input = num(0.0);
+    let r = SubD::step(&e).unwrap();
+    assert!(!r.done && r.error.as_deref().unwrap_or("").contains("thickness"), "{:?}", r.error);
+}
+
+#[test]
+fn creases_follow_edits_and_crease_vertices_and_remove() {
+    let (s, p) = cube("cr-follow");
+    // Crease the top border loop.
+    run(CREASE, vec![s.clone()], json!({}), vec![pt([0.5, -1.0, 1.0])]);
+    let n0 = creases("cr-follow", &p).len();
+    assert!(n0 >= 2, "{n0}");
+    // Edit Item moves the whole cage: the creases move with it (they were lost before).
+    let r = run(ITEM, vec![s.clone()], json!({}), vec![pt([0.0; 3]), pt([5.0, 0.0, 0.0])]);
+    let (s, q) = back("cr-follow", &r);
+    assert_eq!(creases("cr-follow", &q).len(), n0, "creases moved with the cage");
+    // Divide splits each creased edge in two: both halves stay creased.
+    let r = run(DIVIDE, vec![s.clone()], json!({}), vec![Input::Enter]);
+    let (s, q) = back("cr-follow", &r);
+    assert_eq!(creases("cr-follow", &q).len(), 2 * n0);
+    // A creased point (Pick=Vertex) is a corner.
+    let (sv, pv) = cube("cr-vertex");
+    run(CREASE, vec![sv.clone()], json!({}), vec![opt("Pick", "Vertex"), pt([1.0, 1.0, 1.0])]);
+    assert_eq!(sharpness("cr-vertex", &pv).verts.len(), 1);
+    let r = run(LEVEL, vec![sv.clone()], json!({}), vec![num(3.0)]);
+    let m = mesh_of(&r.replace[0].geo);
+    assert!(m.vertices.iter().any(|v| (v[0] - 1.0).abs() < 1e-9 && (v[1] - 1.0).abs() < 1e-9 && (v[2] - 1.0).abs() < 1e-9), "the corner stays at its point");
+    // Remove Creases, Enter: all of them go.
+    let r = run(REMOVE_CREASES, vec![s.clone()], json!({}), vec![Input::Enter]);
+    assert!(r.messages.join(" ").contains("removed"), "{:?}", r.messages);
+    assert!(creases("cr-follow", &q).is_empty());
+    let r = SubD::step(&event(REMOVE_CREASES, Input::Enter, vec![s], json!({}))).unwrap();
+    assert!(r.error.as_deref().unwrap_or("").contains("no creases"), "{:?}", r.error);
+}
+
+#[test]
+fn extrude_keeps_creases_on_the_moved_faces() {
+    let (s, p) = plate("ex-cr");
+    // Crease an inner edge of face 5 area, then extrude that face: the crease moves up.
+    let f = 5usize;
+    let face = p.faces[f].clone();
+    let mid = scale(add(p.verts[face[0] as usize], p.verts[face[1] as usize]), 0.5);
+    run(CREASE, vec![s.clone()], json!({}), vec![opt("Pick", "Edge"), pt(mid)]);
+    assert_eq!(creases("ex-cr", &p).len(), 1);
+    let r = run(EXTRUDE, vec![s], json!({}), vec![pt(p.face_center(f)), num(2.0)]);
+    let (_, q) = back("ex-cr", &r);
+    let cr = creases("ex-cr", &q);
+    assert!(!cr.is_empty(), "the crease is kept");
+    assert!(cr.iter().any(|e| q.verts[e.0 as usize][2] > 1.9 && q.verts[e.1 as usize][2] > 1.9), "a creased edge on the moved face");
+}
+
+#[test]
+fn unweld_insert_point_slide() {
+    let (s, p) = plate("uw");
+    let before = p.naked_edges().len();
+    // A cut across the plate along x = 2.
+    let r = run(UNWELD, vec![s], json!({}), vec![pt([2.0, 2.5, 0.0])]);
+    let (_, q) = back("uw", &r);
+    assert_eq!(q.naked_edges().len(), before + 8, "the plate is open along the loop");
+    assert_eq!(q.verts.len(), 30);
+
+    let (s, p) = plate("ip");
+    let r = run(INSERT_POINT, vec![s], json!({}), vec![num(0.25), pt([4.0, 2.5, 0.0])]);
+    let (_, q) = back("ip", &r);
+    assert_eq!(q.verts.len(), p.verts.len() + 1);
+    assert!(q.verts.iter().any(|v| (v[0] - 4.0).abs() < 1e-9 && ((v[1] - 2.25).abs() < 1e-9 || (v[1] - 2.75).abs() < 1e-9)));
+
+    let (s, _) = plate("sl");
+    let r = run(SLIDE, vec![s], json!({}), vec![num(0.25), pt([2.0, 2.5, 0.0])]);
+    let (_, q) = back("sl", &r);
+    let xs: BTreeSet<i64> = q.verts.iter().filter(|v| (v[0] - 2.0).abs() < 0.3).map(|v| (v[0] * 100.0).round() as i64).collect();
+    assert_eq!(xs.len(), 1, "the loop moved as one: {xs:?}");
+    assert!(xs.iter().all(|x| (x - 200).abs() == 25));
+}
+
+#[test]
+fn merge_flatten_uniform_extrude_along_weight_smooth_toggle() {
+    // Merge two plates whose borders face each other.
+    let (a, pa) = plate("mg-a");
+    let mut pb = pa.clone();
+    for v in &mut pb.verts {
+        v[0] += 4.2;
+    }
+    let b = obj("mg-b", &pb);
+    let r = run(MERGE, vec![a, b], json!({}), vec![pt([4.0, 2.5, 0.0]), pt([4.2, 2.5, 0.0])]);
+    assert_eq!(r.delete, vec!["mg-b".to_string()]);
+    let (_, q) = back("mg-a", &r);
+    assert_eq!(q.verts.len(), 45);
+    assert_eq!(q.faces.len(), 32);
+
+    // Flatten a bumpy plate.
+    let (_, mut bumpy) = plate("fl");
+    bumpy.verts[12][2] = 0.6;
+    let r = run(FLATTEN, vec![obj("fl", &bumpy)], json!({}), vec![Input::Enter]);
+    let (_, q) = back("fl", &r);
+    let zs: Vec<f64> = q.verts.iter().map(|v| v[2]).collect();
+    let spread = zs.iter().cloned().fold(f64::MIN, f64::max) - zs.iter().cloned().fold(f64::MAX, f64::min);
+    assert!(spread < 0.2, "flattened ({spread})");
+    let (c, n) = om9_addon_geom::subd::ts::best_plane(&q.verts).unwrap();
+    assert!(q.verts.iter().all(|v| dot(sub(*v, c), n).abs() < 1e-9));
+
+    // Make Uniform pulls a displaced inner point back between its neighbours.
+    let (_, mut uneven) = plate("mu");
+    uneven.verts[12] = [2.6, 2.6, 0.0];
+    let r = run(MAKE_UNIFORM, vec![obj("mu", &uneven)], json!({}), vec![num(30.0)]);
+    let (_, q) = back("mu", &r);
+    assert!(dist(q.verts[12], [2.0, 2.0, 0.0]) < 0.05, "{:?}", q.verts[12]);
+
+    // Extrude a face along a curve.
+    let (s, p) = plate("eac");
+    let cv = Selected {
+        id: "path".into(),
+        kind: "curve".into(),
+        name: "path".into(),
+        points: vec![[1.5, 1.5, 0.0], [1.5, 1.5, 3.0], [1.5, 4.0, 5.0]],
+        ..Default::default()
+    };
+    let r = run(EXTRUDE_CURVE, vec![s, cv], json!({}), vec![pt([1.5, 1.5, 0.0]), num(4.0)]);
+    let (_, q) = back("eac", &r);
+    assert_eq!(q.faces.len(), p.faces.len() + 16);
+    assert!(q.verts.iter().any(|v| v[2] > 4.0), "it follows the curve up");
+
+    // Weight pulls the smooth surface toward a cage point.
+    let (s, p) = cube("wt");
+    let reach = |id: &str, s: &Selected| {
+        let r = run(LEVEL, vec![s.clone()], json!({}), vec![num(3.0)]);
+        let _ = id;
+        mesh_of(&r.replace[0].geo).vertices.iter().map(|v| v[0] + v[1] + v[2]).fold(f64::MIN, f64::max)
+    };
+    let plain = reach("wt", &obj("wt-plain", &p));
+    run(WEIGHT, vec![s.clone()], json!({}), vec![num(1.5), pt([1.0, 1.0, 1.0])]);
+    let weighted = reach("wt", &s);
+    assert!(weighted > plain + 0.05 && weighted < 3.0, "{plain} → {weighted}");
+    let mut e = event(WEIGHT, Input::Start, vec![s.clone()], json!({}));
+    e.state = SubD::step(&e).unwrap().state;
+    e.input = num(9.0);
+    e.state = SubD::step(&e).unwrap().state;
+    e.input = pt([1.0, 1.0, 1.0]);
+    let r = SubD::step(&e).unwrap();
+    assert!(r.error.as_deref().unwrap_or("").contains("1 to 5"), "{:?}", r.error);
+
+    // Smooth Toggle: to the smooth mesh and back to the same cage, creases intact.
+    let (s, p) = cube("st");
+    run(CREASE, vec![s.clone()], json!({}), vec![pt([0.5, -1.0, 1.0])]);
+    let n0 = creases("st", &p).len();
+    let r = run(SMOOTH_TOGGLE, vec![s], json!({}), vec![]);
+    let (s2, smooth) = back("st", &r);
+    assert!(smooth.faces.len() > p.faces.len());
+    let r = run(SMOOTH_TOGGLE, vec![s2], json!({}), vec![]);
+    let (_, cage) = back("st", &r);
+    assert_eq!(cage.faces.len(), p.faces.len());
+    assert_eq!(creases("st", &cage).len(), n0);
+}

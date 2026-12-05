@@ -7,7 +7,7 @@ gọi được từ icon trên menu, từ dòng lệnh (tên lệnh hoặc tên 
 
 Mỗi lệnh có một trang trong `commands/<Menu>/`.
 
-Tổng cộng: 338 lệnh.
+Tổng cộng: 349 lệnh.
 
 ## Builder (16 lệnh)
 
@@ -201,7 +201,7 @@ Tổng cộng: 338 lệnh.
 | `SolidShell` | [Shell](commands/Solid/SolidShell.md) | Solid #29 |
 | `SolidPtOn` | [Solid Points On](commands/Solid/SolidPtOn.md) | Solid #30 |
 
-## SubD (55 lệnh)
+## SubD (66 lệnh)
 
 | Mã lệnh | Lệnh | Vị trí menu |
 |---|---|---|
@@ -260,6 +260,17 @@ Tổng cộng: 338 lệnh.
 | `ClayooSelectionSetPlane` | [Set SubD Plane](commands/SubD/ClayooSelectionSetPlane.md) | Clayoo #56 |
 | `ClayooSelectionResetPlane` | [Reset SubD Plane](commands/SubD/ClayooSelectionResetPlane.md) | Clayoo #57 |
 | `ClayooCreateIsocurves` | [Create Isocurves](commands/SubD/ClayooCreateIsocurves.md) | Clayoo #58 |
+| `TSClayThicken` | [Thicken](commands/SubD/TSClayThicken.md) | — |
+| `TSClayRemoveCreases` | [Remove Creases](commands/SubD/TSClayRemoveCreases.md) | — |
+| `TSClayUnweld` | [Unweld](commands/SubD/TSClayUnweld.md) | — |
+| `TSClayInsertPoint` | [Insert Point](commands/SubD/TSClayInsertPoint.md) | — |
+| `TSClaySlide` | [Slide](commands/SubD/TSClaySlide.md) | — |
+| `TSClayMerge` | [Merge](commands/SubD/TSClayMerge.md) | — |
+| `TSClayFlattenPoints` | [Flatten Points](commands/SubD/TSClayFlattenPoints.md) | — |
+| `TSClayMakeUniform` | [Make Uniform](commands/SubD/TSClayMakeUniform.md) | — |
+| `TSClayExtrudeAlongCurve` | [Extrude Along Curve](commands/SubD/TSClayExtrudeAlongCurve.md) | — |
+| `TSClayWeight` | [Weight](commands/SubD/TSClayWeight.md) | — |
+| `TSClaySmoothToggle` | [Smooth Toggle](commands/SubD/TSClaySmoothToggle.md) | — |
 
 ## Surface (40 lệnh)
 
