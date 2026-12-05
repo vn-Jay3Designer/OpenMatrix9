@@ -5665,6 +5665,9 @@ pub struct Controller {
     addon_messages: Vec<String>,
     /// catalog code → typed Matrix command name.
     addon_typed: std::collections::BTreeMap<String, String>,
+    /// Names an enabled add-on's commands are typed by (code and aliases, catalog menu codes
+    /// left out), for the command-line suggestions.
+    addon_typeable: Vec<String>,
     /// The open builder of an add-on command, if any.
     addon_builder: Option<addon_builder::AddonBuilder>,
     /// The running interactive add-on command (Polyline, Move, Gem Cutter …), if any.
@@ -6164,6 +6167,7 @@ impl Controller {
             addon_names: std::collections::BTreeMap::new(),
             addon_messages: Vec::new(),
             addon_typed: Default::default(),
+            addon_typeable: Vec::new(),
             addon_builder: None,
             addon_session: None,
             addon_last: None,
