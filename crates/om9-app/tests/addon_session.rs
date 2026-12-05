@@ -2275,24 +2275,36 @@ fn every_addon_command_has_an_icon_that_calls_it() {
     let mut c = Controller::new(Document::new("icons"), Limits::default()).unwrap();
     c.attach_addons(host(&tmp), &names);
     let text = fs::read_to_string(repo().join("addons/matrix/addon/om9_addon.toml")).unwrap();
-    let codes: Vec<&str> = text
-        .split("[[commands]]")
-        .skip(1)
-        .filter_map(|block| block.lines().find_map(|l| l.trim().strip_prefix("id = ")))
-        .map(|v| v.trim_matches('"'))
-        .collect();
-    assert_eq!(codes.len(), om9_matrix::ALL.len());
+    let blocks: Vec<&str> = text.split("[[commands]]").skip(1).collect();
+    assert_eq!(blocks.len(), om9_matrix::ALL.len());
+    // A renamed command (new = true) is reached through its old menu code, kept as an alias;
+    // a new command without one is typed only (OM9's menus are fixed) and has no icon.
+    let catalog = om9_app::addons::catalog().unwrap();
+    let icon_of = |block: &str| -> Option<(&'static str, String)> {
+        let code = block.lines().find_map(|l| l.trim().strip_prefix("id = "))?.trim_matches('"').to_owned();
+        if let Some(icon) = om9_app::icons::icon_for_command(&code) {
+            return Some((icon, code));
+        }
+        if !block.lines().any(|l| l.trim() == "new = true") {
+            panic!("no OM9 icon for {code}");
+        }
+        let aliases = block.lines().find_map(|l| l.trim().strip_prefix("aliases = "))?;
+        aliases
+            .trim_matches(|c| c == '[' || c == ']')
+            .split(',')
+            .map(|a| a.trim().trim_matches('"'))
+            .filter(|a| catalog.codes.contains(*a))
+            .find_map(|a| om9_app::icons::icon_for_command(a))
+            .map(|icon| (icon, code))
+    };
+    let iconed: Vec<(&'static str, String)> = blocks.iter().filter_map(|b| icon_of(b)).collect();
     // OM9 draws a few commands with the same icon name (Ring Rail on the Top 11 bar and in
     // Tools): that icon runs one of them; both are the same Matrix command.
     let mut by_icon: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
-    for code in &codes {
-        if let Some(icon) = om9_app::icons::icon_for_command(code) {
-            by_icon.entry(icon).or_default().push(code);
-        }
+    for (icon, code) in &iconed {
+        by_icon.entry(icon).or_default().push(code);
     }
-    for code in codes {
-        let icon = om9_app::icons::icon_for_command(code)
-            .unwrap_or_else(|| panic!("no OM9 icon for {code}"));
+    for (icon, code) in iconed.iter().map(|(i, c)| (*i, c.as_str())) {
         let target = c
             .icon_target(icon, None)
             .unwrap_or_else(|| panic!("{icon}: no command"));
@@ -2748,7 +2760,7 @@ fn f6_factory_clay_box_and_cmd_macro_build_the_same_mesh() {
     let script = "noecho !_ClayBox";
     let action = app.resolve_f6_action(script, "Clay Box");
     assert!(action.cancel_first && action.availability.enabled());
-    assert_eq!(action.id, "ClayooPrimitivesBox");
+    assert_eq!(action.id, "TSClayBox");
     let mut results = Vec::new();
     for from_f6 in [true, false] {
         if from_f6 {
@@ -2818,7 +2830,7 @@ fn subd_face_selection_survives_the_document() {
         .collect();
     let mut c = Controller::new(Document::new("subd"), Limits::default()).unwrap();
     c.attach_addons(host(&tmp), &names);
-    c.run_addon_command("ClayooPrimitivesBox").unwrap();
+    c.run_addon_command("TSClayBox").unwrap();
     c.session_point([0.0, 0.0, 0.0]).unwrap();
     c.session_point([4.0, 4.0, 0.0]).unwrap();
     c.submit("4").unwrap();
@@ -2831,12 +2843,12 @@ fn subd_face_selection_survives_the_document() {
     assert_eq!(tris(&c), 6 * 4 * 2, "a 2 × 2 cage on every side");
     // Paint one top face, extrude it.
     c.select_objects(&[cube]).unwrap();
-    c.run_addon_command("ClayooSelectionPaintSelection").unwrap();
+    c.run_addon_command("TSClayPaintSelection").unwrap();
     c.session_point([1.0, 1.0, 0.0]).unwrap();
     assert!(c.prompt_text().contains("1 faces selected"), "{}", c.prompt_text());
     c.submit("").unwrap();
     c.select_objects(&[cube]).unwrap();
-    c.run_addon_command("ClayooEditExtrude").unwrap();
+    c.run_addon_command("TSClayExtrude").unwrap();
     c.refresh_addon_session();
     assert!(c.prompt_text().contains("Distance"), "the selection is used: {}", c.prompt_text());
     c.submit("2").unwrap();
@@ -2844,7 +2856,7 @@ fn subd_face_selection_survives_the_document() {
     assert_eq!(tris(&c), (24 + 4) * 2, "four side walls");
     // Smooth it.
     c.select_objects(&[cube]).unwrap();
-    c.run_addon_command("ClayooEditSubdivisionLevel").unwrap();
+    c.run_addon_command("TSClaySubdivisionLevel").unwrap();
     c.submit("2").unwrap();
     assert!(c.addon_session().is_none(), "{}", c.prompt_text());
     assert_eq!(tris(&c), 28 * 16 * 2);
@@ -4120,4 +4132,33 @@ fn rebuild_window_picture() {
     let out = Path::new(&dir).join(format!("rebuild-window-{lang}.png"));
     om9_app::ui_replay::screenshot(&mut app, size, 1.0, 40, &out).unwrap();
     eprintln!("screenshot: {} ({})", out.display(), app.controller.prompt_text());
+}
+
+#[test]
+fn tsclay_menu_icons_reach_the_renamed_commands() {
+    let tmp = std::env::temp_dir().join(format!("om9-tsclay-icons-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<_> = feats.iter().map(|(id, command)| FeatureName { id, command: command.as_deref() }).collect();
+    let mut c = Controller::new(Document::with_template_tolerance("tsclay icons"), Limits::default()).unwrap();
+    c.attach_addons(host(&tmp), &names);
+    let catalog = om9_app::addons::catalog().unwrap();
+    let mut ok = 0;
+    let mut missing = Vec::new();
+    for code in catalog.codes.iter().filter(|c| c.starts_with("Clayoo")) {
+        match c.icon_target(code, None) {
+            Some(t) if t.addon && t.command.starts_with("TSClay") => {
+                assert!(t.enabled, "{code}");
+                ok += 1;
+            }
+            other => missing.push(format!("{code}: {:?}", other.map(|t| t.command))),
+        }
+    }
+    println!("resolved {ok}; not add-on: {missing:?}");
+    assert!(ok >= 58, "{ok} {missing:?}");
+    assert_eq!(c.addon_code("TSClayEditPoints").as_deref(), Some("TSClayEditPoints"));
+    assert_eq!(c.addon_code("ClayooEditItem").as_deref(), Some("TSClayEditItem"));
+    c.dispatch("ClayooPrimitivesBox", InvocationOrigin::Menu).unwrap();
+    let s = c.addon_session().expect("TSClay Box session");
+    assert_eq!(s.code, "TSClayBox");
 }
