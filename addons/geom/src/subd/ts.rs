@@ -139,7 +139,27 @@ pub enum Direction {
 /// creased (and the open corners kept), so the subdivided border is square; without, the wall
 /// is smooth and the subdivided border comes out rounded.
 pub fn thicken(p: &Poly, s: &Sharpness, t: f64, dir: Direction, crease_edges: bool) -> (Poly, Sharpness) {
-    let n = vertex_normals(p);
+    // Offsets along the vertex normals, lengthened where smoothing pulls a curved cage in, so
+    // the smooth result (not only the cage) is about `t` thick: subdivision is linear, so the
+    // normals taken through a few smoothing steps say how much of each offset survives.
+    let n0 = vertex_normals(p);
+    let field = super::sharp::subdivide(
+        &Poly {
+            verts: n0.clone(),
+            faces: p.faces.clone(),
+        },
+        3,
+        s,
+    );
+    let n: Vec<Vec3> = n0
+        .iter()
+        .enumerate()
+        .map(|(v, nn)| {
+            let kept = dot(field.verts[v], *nn);
+            let k = if kept > 1e-6 { (1.0 / kept).clamp(1.0, 1.5) } else { 1.0 };
+            scale(*nn, k)
+        })
+        .collect();
     let k = p.verts.len() as u32;
     let (a_off, b_off) = match dir {
         Direction::Normal => (0.0, t),
@@ -718,6 +738,36 @@ mod tests {
                 assert!(top_x < 3.6, "top reaches {top_x}");
                 assert!(side_x < 4.0 && side_x > 3.4, "{side_x}");
             }
+        }
+    }
+
+    #[test]
+    fn thicken_smooth_result_is_close_to_the_thickness_on_a_ring() {
+        // An open tube Ø17 × 6 mm of 12 × 3 faces (a coarse ring band), thickened 1.6 mm.
+        let rows: Vec<Vec<Vec3>> = (0..12)
+            .map(|i| {
+                let a = std::f64::consts::TAU * i as f64 / 12.0;
+                (0..4).map(|j| [8.5 * a.cos(), 8.5 * a.sin(), -3.0 + 2.0 * j as f64]).collect()
+            })
+            .collect();
+        let band = grid(&rows, true, false).oriented();
+        let band = if band.face_normal(0)[0] * band.face_center(0)[0] + band.face_normal(0)[1] * band.face_center(0)[1] < 0.0 {
+            band.flipped()
+        } else {
+            band
+        };
+        for crease in [false, true] {
+            let (q, sh) = thicken(&band, &Sharpness::default(), 1.6, Direction::Normal, crease);
+            let fine = sharp::subdivide(&q, 3, &sh);
+            let mid: Vec<f64> = fine
+                .verts
+                .iter()
+                .filter(|v| v[2].abs() < 0.05)
+                .map(|v| v[0].hypot(v[1]))
+                .collect();
+            let (lo, hi) = mid.iter().fold((f64::MAX, f64::MIN), |(a, b), &r| (a.min(r), b.max(r)));
+            let wall = hi - lo;
+            assert!((wall - 1.6).abs() < 0.04, "crease {crease}: wall {wall} ({lo}..{hi})");
         }
     }
 
