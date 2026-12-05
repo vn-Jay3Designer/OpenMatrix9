@@ -49,6 +49,7 @@ impl Controller {
             self.addons = previous.addons.take();
             self.addon_names = std::mem::take(&mut previous.addon_names);
             self.addon_typed = std::mem::take(&mut previous.addon_typed);
+            self.addon_typeable = std::mem::take(&mut previous.addon_typeable);
             self.tr = std::mem::take(&mut previous.tr);
         }
         self.addon_messages
@@ -91,12 +92,36 @@ impl Controller {
                     .map(|cmd| (code.clone(), cmd.trim().to_owned()))
             })
             .collect();
+        // Names to suggest while typing: each command's code and aliases. OM9's menu codes
+        // (MainMenu.ini keys such as `CurvePolylinePolyline`) name icons, not typed commands, and
+        // a renamed command keeps its old code only so the icon still reaches it.
+        self.addon_typeable = match self.addons.as_ref().map(|h| h.lock()) {
+            Some(Ok(host)) => {
+                let menu_codes = crate::addons::catalog().map(|c| c.codes).unwrap_or_default();
+                let codes: std::collections::BTreeSet<&String> = self.addon_names.values().collect();
+                let mut names = std::collections::BTreeSet::new();
+                for code in codes {
+                    let aliases = host.command_info(code).map(|i| i.command.aliases).unwrap_or_default();
+                    for name in std::iter::once(code.clone()).chain(aliases) {
+                        if !menu_codes.contains(&name) {
+                            names.insert(name);
+                        }
+                    }
+                }
+                names.into_iter().collect()
+            }
+            _ => Vec::new(),
+        };
         // A builder whose command is no longer provided (add-on disabled) closes.
         if let Some(b) = &self.addon_builder
             && !self.addon_names.contains_key(&b.code.to_ascii_lowercase())
         {
             self.addon_builder = None;
         }
+    }
+    /// The names enabled add-on commands are typed by, for the command-line suggestions.
+    pub fn addon_typeable_names(&self) -> &[String] {
+        &self.addon_typeable
     }
     /// The Matrix command name an add-on command is typed as (`gvGemOnCrv`).
     pub fn addon_typed_name(&self, code: &str) -> Option<&str> {

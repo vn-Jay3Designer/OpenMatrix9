@@ -4161,6 +4161,26 @@ fn tsclay_menu_icons_reach_the_renamed_commands() {
     c.dispatch("ClayooPrimitivesBox", InvocationOrigin::Menu).unwrap();
     let s = c.addon_session().expect("TSClay Box session");
     assert_eq!(s.code, "TSClayBox");
+
+fn addon_commands_are_offered_by_their_typed_names() {
+    let tmp = std::env::temp_dir().join(format!("om9-typeable-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<_> = feats.iter().map(|(id, command)| FeatureName { id, command: command.as_deref() }).collect();
+    let mut c = Controller::new(Document::new("typeable"), Limits::default()).unwrap();
+    assert!(c.addon_typeable_names().is_empty());
+    c.attach_addons(host(&tmp), &names);
+    let typeable = c.addon_typeable_names();
+    // Aliases and new command codes are offered; OM9's menu codes (icon keys) are not.
+    assert!(typeable.iter().any(|n| n == "Polyline"), "{typeable:?}");
+    assert!(!typeable.iter().any(|n| n == "CurvePolylinePolyline"), "{typeable:?}");
+    let catalog = om9_app::addons::catalog().unwrap();
+    assert!(typeable.iter().all(|n| !catalog.codes.contains(n)));
+    // Every offered name runs its command.
+    for n in typeable {
+        assert!(c.addon_code(n).is_some(), "{n}");
+    }
+    fs::remove_dir_all(&tmp).ok();
 }
 
 /// TSClay Hub through OM9's controller: typing it opens its BUILDERS panel, the Tool picked in
