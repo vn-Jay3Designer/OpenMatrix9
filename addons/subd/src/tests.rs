@@ -784,3 +784,37 @@ fn qa_round_one_fixes() {
     let r = SubD::step(&e).unwrap();
     assert!(!r.done && r.error.as_deref().unwrap_or("").contains("too thick"), "{:?}", r.error);
 }
+
+#[test]
+fn edit_points_moves_one_cage_point_and_keeps_the_smooth_view() {
+    let (s, p) = plate("ep");
+    // The plate's middle point (2, 2, 0) is pulled 1.5 up (the click is on the plane, the
+    // target is above it: the point moves by the same step).
+    let r = run(EDIT_POINTS, vec![s.clone()], json!({}), vec![pt([2.05, 1.95, 0.0]), pt([2.05, 1.95, 1.5])]);
+    assert!(r.messages.join(" ").contains("1 point moved"), "{:?}", r.messages);
+    let (s2, q) = back("ep", &r);
+    assert_eq!(q.verts.len(), p.verts.len());
+    let lifted: Vec<_> = q.verts.iter().filter(|v| v[2].abs() > 1e-9).collect();
+    assert_eq!(lifted.len(), 1, "{lifted:?}");
+    assert!(dist(*lifted[0], [2.0, 2.0, 1.5]) < 1e-9, "{lifted:?}");
+    // Nothing picked yet: Enter refuses with a message, never a silent end.
+    let mut e = event(EDIT_POINTS, Input::Start, vec![s2.clone()], json!({}));
+    let r0 = SubD::step(&e).unwrap();
+    e.state = r0.state.clone();
+    e.input = Input::Enter;
+    let r1 = SubD::step(&e).unwrap();
+    assert!(!r1.done || r1.error.is_some() || !r1.replace.is_empty(), "silent end: {:?}", r1.messages);
+    // Smooth view: the cage behind it is edited and the object stays smooth.
+    let r = run(SMOOTH_TOGGLE, vec![s2], json!({}), vec![]);
+    let (sm, smooth) = back("ep", &r);
+    assert!(smooth.verts.len() > q.verts.len());
+    let r = run(EDIT_POINTS, vec![sm], json!({}), vec![pt([0.0, 0.0, 0.0]), pt([0.0, 0.0, -1.0])]);
+    assert!(r.messages.join(" ").contains("smooth view"), "{:?}", r.messages);
+    let (sm2, smooth2) = back("ep", &r);
+    assert_eq!(smooth2.verts.len(), smooth.verts.len(), "still smooth");
+    let r = run(SMOOTH_TOGGLE, vec![sm2], json!({}), vec![]);
+    let (_, cage) = back("ep", &r);
+    assert_eq!(cage.verts.len(), p.verts.len(), "back to the 25-point cage");
+    assert!(cage.verts.iter().any(|v| dist(*v, [0.0, 0.0, -1.0]) < 1e-9), "corner moved down");
+    assert!(cage.verts.iter().any(|v| dist(*v, [2.0, 2.0, 1.5]) < 1e-9), "first move kept");
+}

@@ -739,51 +739,111 @@ fn affine_fit(from: &[Vec3], to: &[Vec3]) -> Option<([[f64; 4]; 3], f64)> {
     Some((a, miss))
 }
 
+/// The cage behind an object Smooth Toggle turned smooth (following any move, turn or scale
+/// OM9 gave the smooth object since), with its creases; `None` when the object is a cage or the
+/// smooth object was reshaped point by point.
+fn smooth_cage(id: &str, p: &Poly) -> Option<(Poly, Sharpness)> {
+    let (shown, cage, stored) = with_state(|st| st.smooth.get(id).cloned())?;
+    if shown.len() != p.verts.len() {
+        return None;
+    }
+    let size = shown.iter().fold(0.0f64, |m, v| m.max(norm(*v))).max(1.0);
+    let same = shown.iter().zip(&p.verts).all(|(a, b)| dist(*a, *b) < 1e-9 * size);
+    let moved = if same {
+        cage.clone()
+    } else {
+        // OM9 moved, turned or scaled the smooth object: the cage follows the same way.
+        let (a, _) = affine_fit(&shown, &p.verts).filter(|(_, miss)| *miss < 1e-6 * size)?;
+        let mut c = cage.clone();
+        for v in &mut c.verts {
+            let q = *v;
+            *v = [0, 1, 2].map(|k| a[k][0] * q[0] + a[k][1] * q[1] + a[k][2] * q[2] + a[k][3]);
+        }
+        c
+    };
+    // The cage keeps its creases by index (its points may have moved with the object).
+    let sh = sharp_of(&cage, &stored);
+    Some((moved, sh))
+}
+
+/// Show `cage` smooth (`levels` subdivisions) in place of the object, remembering the cage so
+/// Smooth Toggle and Edit Points can get back to it.
+fn commit_smooth(id: &str, cage: &Poly, sh: &Sharpness, levels: usize, label: &str, what: String) -> Reply {
+    let (smooth, left) = sharpen::refine(cage, levels, sh);
+    let r = commit_sharp(id, &smooth, &left, None, label, what);
+    let shown = Poly::from_mesh(&finalize(&smooth).to_mesh());
+    let stored = stored_of(cage, sh);
+    with_state(|st| st.smooth.insert(id.to_owned(), (shown.verts, cage.clone(), stored)));
+    r
+}
+
 pub fn smooth_toggle(e: &Event) -> Reply {
     let label = "Smooth Toggle";
     let Some((s, p)) = target(e) else {
         return need_target(e, label);
     };
-    let back = with_state(|st| st.smooth.get(&s.id).cloned());
-    if let Some((shown, cage, stored)) = back
-        && shown.len() == p.verts.len()
-    {
-        let size = shown.iter().fold(0.0f64, |m, v| m.max(norm(*v))).max(1.0);
-        let same = shown.iter().zip(&p.verts).all(|(a, b)| dist(*a, *b) < 1e-9 * size);
-        let cage = if same {
-            Some(cage)
-        } else {
-            // OM9 moved, turned or scaled the smooth object: the cage follows the same way.
-            affine_fit(&shown, &p.verts).filter(|(_, miss)| *miss < 1e-6 * size).map(|(a, _)| {
-                let mut c = cage.clone();
-                for v in &mut c.verts {
-                    let q = *v;
-                    *v = [0, 1, 2].map(|k| a[k][0] * q[0] + a[k][1] * q[1] + a[k][2] * q[2] + a[k][3]);
-                }
-                c
-            })
-        };
-        if let Some(cage) = cage {
-            // The cage keeps its creases by index (its points may have moved with the object).
-            let old = with_state(|st| st.smooth.get(&s.id).map(|x| x.1.clone())).unwrap_or_else(|| cage.clone());
-            let sh = sharp_of(&old, &stored);
-            return commit_sharp(&s.id, &cage, &sh, None, label, "back to the cage".into());
-        }
-        // The smooth object was reshaped point by point: it is smoothed again as it is.
+    if let Some((cage, sh)) = smooth_cage(&s.id, &p) {
+        return commit_sharp(&s.id, &cage, &sh, None, label, "back to the cage".into());
     }
+    // A cage, or a smooth object reshaped point by point: it is smoothed as it is.
     let levels = e.number("sd_levels", 2.0).round().clamp(1.0, 4.0) as usize;
     let sh = sharpness(&s.id, &p);
-    let (smooth, left) = sharpen::refine(&p, levels, &sh);
-    let r = commit_sharp(
-        &s.id,
-        &smooth,
-        &left,
-        None,
-        label,
-        format!("smooth ({} faces); run it again to get the cage back", smooth.faces.len()),
-    );
-    let shown = Poly::from_mesh(&finalize(&smooth).to_mesh());
-    let stored = stored_of(&p, &sh);
-    with_state(|st| st.smooth.insert(s.id.clone(), (shown.verts, p.clone(), stored)));
-    r
+    let faces = sharpen::refine(&p, levels, &sh).0.faces.len();
+    commit_smooth(&s.id, &p, &sh, levels, label, format!("smooth ({faces} faces); run it again to get the cage back"))
+}
+
+// ---- Edit Points -----------------------------------------------------------------------------
+
+/// Move one cage point, T-Splines style: pick the point, then its new place, with the smooth
+/// result shown while the cursor moves. On an object Smooth Toggle made smooth, the cage behind
+/// it is edited and the object stays smooth.
+pub fn edit_points(e: &Event) -> Reply {
+    let label = "Edit Points";
+    let flow = Flow::new(label)
+        .point("Pick the control point to move")
+        .point("New place (the point moves as far as the cursor from where you picked)");
+    let Some((s, shown)) = target(e) else {
+        return need_target(e, label);
+    };
+    let smooth = smooth_cage(&s.id, &shown);
+    let (p, sh) = match &smooth {
+        Some((cage, sh)) => (cage.clone(), sh.clone()),
+        None => (shown.clone(), sharpness(&s.id, &shown)),
+    };
+    let levels = e.number("sd_levels", 2.0).round().clamp(1.0, 4.0) as usize;
+    let n = e.plane.normal();
+    let moved = |c: &Collected, to: Option<Vec3>| -> Option<(Poly, u32)> {
+        let a = c.p(0)?;
+        let b = c.p(1).or(to)?;
+        let v = pick_vertex(&p, a, n)?;
+        let mut q = p.clone();
+        q.verts[v as usize] = add(p.verts[v as usize], sub(b, a));
+        Some((q, v))
+    };
+    flow.step(
+        e,
+        &|c, h| {
+            if c.p(0).is_none() {
+                let g = h.and_then(|q| pick_vertex(&p, q, n)).map(|v| dots(&p, &BTreeSet::from([v]))).unwrap_or_default();
+                let mut geo = wire(&p);
+                geo.extend(g);
+                return Show { geo, ..Default::default() };
+            }
+            let Some((q, v)) = moved(c, h) else {
+                return Show::default();
+            };
+            let mut geo = wire(&q);
+            geo.extend(wire(&sharpen::subdivide(&q, levels.min(2), &sh)));
+            geo.extend(dots(&q, &BTreeSet::from([v])));
+            Show { geo, ..Default::default() }
+        },
+        &|c| {
+            let (q, _) = moved(c, None).ok_or(format!("{label}: pick a control point"))?;
+            if smooth.is_some() {
+                return Ok(commit_smooth(&s.id, &q, &sh, levels, label, "1 point moved (smooth view)".into()));
+            }
+            let faces = selected_faces(&s.id, &p);
+            Ok(commit_sharp(&s.id, &q, &sh, Some(faces), label, "1 point moved".into()))
+        },
+    )
 }

@@ -21,8 +21,8 @@ use std::f64::consts::{PI, TAU};
 
 pub const ETERNITY: &str = "BuilderEternity";
 pub const SIGNET: &str = "BuilderSignet";
-pub const SUBD_SIGNET: &str = "ClayooCreationSignetRing";
-pub const SUBD_RING: &str = "ClayooCreationRing";
+pub const SUBD_SIGNET: &str = "TSClaySignetRing";
+pub const SUBD_RING: &str = "TSClayRing";
 pub const TEXT_ON_CURVE: &str = "TextOnCurve";
 pub const RAISED: &str = "BuilderRaised";
 pub const AWARD: &str = "BuilderAwardRingBuilder";

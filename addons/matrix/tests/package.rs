@@ -161,15 +161,29 @@ fn generate() -> Generated {
                 page.push_str(&format!("{sum}\n\n"));
             }
             page.push_str(&format!("- **Mã lệnh:** `{code}`\n"));
-            match positions.get(code) {
-                Some((m, i)) => page.push_str(&format!("- **Vị trí:** menu {m}, ô số {i}\n")),
+            // A renamed command (new = true) keeps its old menu code as an alias so OM9's menu
+            // icon still calls it; that code is internal: it gives the place and icon but is not
+            // listed as a name to type.
+            let is_new = matches!(c.get("new"), Some(Value::Bool(true)));
+            let legacy: Vec<String> = if is_new {
+                strs(c, "aliases").into_iter().filter(|a| positions.contains_key(a.as_str())).collect()
+            } else {
+                Vec::new()
+            };
+            let place = positions.get(code).or_else(|| legacy.iter().find_map(|a| positions.get(a.as_str())));
+            match place {
+                // The SubD menu is shown as TSClay (its catalog section keeps the old name).
+                Some((m, i)) => {
+                    let m = if m == "Clayoo" { "TSClay" } else { m.as_str() };
+                    page.push_str(&format!("- **Vị trí:** menu {m}, ô số {i}\n"))
+                }
                 None => page.push_str("- **Vị trí:** gõ tên lệnh trên dòng lệnh hoặc tìm bằng F6\n"),
             }
             if let Some(icon) = icon_file(code) {
                 page.push_str(&format!("- **Icon:** `Resources/icons/{icon}`\n"));
             }
             let mut names = vec![code.to_owned()];
-            names.extend(strs(c, "aliases"));
+            names.extend(strs(c, "aliases").into_iter().filter(|a| !legacy.contains(a)));
             page.push_str(&format!(
                 "- **Gọi bằng dòng lệnh:** {}\n",
                 names.iter().map(|n| format!("`{n}`")).collect::<Vec<_>>().join(", ")

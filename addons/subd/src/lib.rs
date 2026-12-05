@@ -27,61 +27,61 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 use std::sync::Mutex;
 
-pub const ITEM: &str = "ClayooEditItem";
-pub const DIVIDE: &str = "ClayooEditDivide";
-pub const SPLIT_SIDES: &str = "ClayooEditSplitSides";
-pub const INSET: &str = "ClayooEditInset";
-pub const KNIFE: &str = "ClayooEditKnife";
-pub const OFFSET: &str = "ClayooEditOffset";
-pub const EXTRUDE: &str = "ClayooEditExtrude";
-pub const BRIDGE: &str = "ClayooEditBridge";
-pub const APPEND_FACE: &str = "ClayooCreationAppendFace";
-pub const PIPE: &str = "ClayooCreationPipe";
-pub const CREASE: &str = "ClayooEditCrease";
-pub const FLIP: &str = "ClayooEditFlipNormals";
-pub const PROJECT: &str = "ClayooEditProjectToPlane";
-pub const COLLAPSE: &str = "ClayooEditCollapse";
-pub const MATCH: &str = "ClayooEditMatch";
-pub const WELD: &str = "ClayooEditWeld";
-pub const SYMMETRY: &str = "ClayooEditSymmetry";
-pub const BOX: &str = "ClayooPrimitivesBox";
-pub const SPHERE: &str = "ClayooPrimitivesSphere";
-pub const CYLINDER: &str = "ClayooPrimitivesCylinder";
-pub const CONE: &str = "ClayooPrimitivesCone";
-pub const TORUS: &str = "ClayooPrimitivesTorus";
-pub const PLANE: &str = "ClayooPrimitivesPlane";
-pub const SWEEP1: &str = "ClayooCreationSweep1Rail";
-pub const SWEEP2: &str = "ClayooCreationSweep2Rails";
-pub const LOFT: &str = "ClayooCreationLoft";
-pub const WRAP: &str = "ClayooEditWrap";
-pub const REVOLVE: &str = "ClayooCreationRevolve";
-pub const FROM_CURVE: &str = "ClayooCreationFromCurve";
-pub const FROM_2_CURVES: &str = "ClayooCreationFrom2Curves";
-pub const FILL: &str = "ClayooEditFill";
-pub const SHELL: &str = "ClayooEditShell";
-pub const EXTRACT: &str = "ClayooEditExtract";
-pub const FROM_SURFACE: &str = "ClayooCreationFromSurface";
-pub const FROM_TSPLINES: &str = "ClayooCreationFromTSplines";
-pub const FROM_MESH: &str = "ClayooCreationFromMesh";
-pub const TO_NURBS: &str = "ClayooCreationToNurbs";
-pub const SELECTION_SETS: &str = "ClayooSelectionSelectionSets";
-pub const SELECT_RING: &str = "ClayooSelectionSelectRing";
-pub const SELECT_LOOP: &str = "ClayooSelectionSelectLoop";
-pub const SELECT_UV: &str = "ClayooSelectUV";
-pub const SELECT_ALL: &str = "ClayooSelectionSelectAll";
-pub const SELECT_NONE: &str = "ClayooSelectionSelectNone";
-pub const PAINT: &str = "ClayooSelectionPaintSelection";
-pub const GROW: &str = "ClayooSelectionGrowSelection";
-pub const SHRINK: &str = "ClayooSelectionShrink";
-pub const INVERT: &str = "ClayooSelectionInvertSelection";
-pub const SELECT_CREASED: &str = "ClayooSelectionSelectCreased";
-pub const SELECT_NAKED: &str = "ClayooSelectionSelectNaked";
-pub const SELECT_COPLANAR: &str = "ClayooSelectionSelectCoplanar";
-pub const LEVEL: &str = "ClayooEditSubdivisionLevel";
-pub const LIBRARY: &str = "ClayooCreationClayooLibrary";
-pub const SET_PLANE: &str = "ClayooSelectionSetPlane";
-pub const RESET_PLANE: &str = "ClayooSelectionResetPlane";
-pub const ISOCURVES: &str = "ClayooCreateIsocurves";
+pub const ITEM: &str = "TSClayEditItem";
+pub const DIVIDE: &str = "TSClayDivide";
+pub const SPLIT_SIDES: &str = "TSClaySplitSides";
+pub const INSET: &str = "TSClayInset";
+pub const KNIFE: &str = "TSClayKnife";
+pub const OFFSET: &str = "TSClayOffset";
+pub const EXTRUDE: &str = "TSClayExtrude";
+pub const BRIDGE: &str = "TSClayBridge";
+pub const APPEND_FACE: &str = "TSClayAppendFace";
+pub const PIPE: &str = "TSClayPipe";
+pub const CREASE: &str = "TSClayCrease";
+pub const FLIP: &str = "TSClayFlipNormals";
+pub const PROJECT: &str = "TSClayProjectToPlane";
+pub const COLLAPSE: &str = "TSClayCollapse";
+pub const MATCH: &str = "TSClayMatch";
+pub const WELD: &str = "TSClayWeld";
+pub const SYMMETRY: &str = "TSClaySymmetry";
+pub const BOX: &str = "TSClayBox";
+pub const SPHERE: &str = "TSClaySphere";
+pub const CYLINDER: &str = "TSClayCylinder";
+pub const CONE: &str = "TSClayCone";
+pub const TORUS: &str = "TSClayTorus";
+pub const PLANE: &str = "TSClayPlane";
+pub const SWEEP1: &str = "TSClaySweep1Rail";
+pub const SWEEP2: &str = "TSClaySweep2Rails";
+pub const LOFT: &str = "TSClayLoft";
+pub const WRAP: &str = "TSClayWrap";
+pub const REVOLVE: &str = "TSClayRevolve";
+pub const FROM_CURVE: &str = "TSClayFromCurve";
+pub const FROM_2_CURVES: &str = "TSClayFrom2Curves";
+pub const FILL: &str = "TSClayFill";
+pub const SHELL: &str = "TSClayShell";
+pub const EXTRACT: &str = "TSClayExtract";
+pub const FROM_SURFACE: &str = "TSClayFromSurface";
+pub const FROM_TSPLINES: &str = "TSClayFromTSplines";
+pub const FROM_MESH: &str = "TSClayFromMesh";
+pub const TO_NURBS: &str = "TSClayToNurbs";
+pub const SELECTION_SETS: &str = "TSClaySelectionSets";
+pub const SELECT_RING: &str = "TSClaySelectRing";
+pub const SELECT_LOOP: &str = "TSClaySelectLoop";
+pub const SELECT_UV: &str = "TSClaySelectUV";
+pub const SELECT_ALL: &str = "TSClaySelectAll";
+pub const SELECT_NONE: &str = "TSClaySelectNone";
+pub const PAINT: &str = "TSClayPaintSelection";
+pub const GROW: &str = "TSClayGrowSelection";
+pub const SHRINK: &str = "TSClayShrink";
+pub const INVERT: &str = "TSClayInvertSelection";
+pub const SELECT_CREASED: &str = "TSClaySelectCreased";
+pub const SELECT_NAKED: &str = "TSClaySelectNaked";
+pub const SELECT_COPLANAR: &str = "TSClaySelectCoplanar";
+pub const LEVEL: &str = "TSClaySubdivisionLevel";
+pub const LIBRARY: &str = "TSClayLibrary";
+pub const SET_PLANE: &str = "TSClaySetPlane";
+pub const RESET_PLANE: &str = "TSClayResetPlane";
+pub const ISOCURVES: &str = "TSClayCreateIsocurves";
 // T-Splines-style commands added to TSClay (new codes, typeable; T-Splines names as aliases).
 pub const THICKEN: &str = "TSClayThicken";
 pub const REMOVE_CREASES: &str = "TSClayRemoveCreases";
@@ -94,6 +94,7 @@ pub const MAKE_UNIFORM: &str = "TSClayMakeUniform";
 pub const EXTRUDE_CURVE: &str = "TSClayExtrudeAlongCurve";
 pub const WEIGHT: &str = "TSClayWeight";
 pub const SMOOTH_TOGGLE: &str = "TSClaySmoothToggle";
+pub const EDIT_POINTS: &str = "TSClayEditPoints";
 
 pub struct SubD;
 
@@ -165,6 +166,7 @@ impl Interactive for SubD {
         EXTRUDE_CURVE,
         WEIGHT,
         SMOOTH_TOGGLE,
+        EDIT_POINTS,
     ];
     fn step(e: &Event) -> Result<Reply, String> {
         Ok(match e.command.as_str() {
@@ -215,6 +217,7 @@ impl Interactive for SubD {
             EXTRUDE_CURVE => extrude_curve(e),
             WEIGHT => weight(e),
             SMOOTH_TOGGLE => smooth_toggle(e),
+            EDIT_POINTS => edit_points(e),
             other => return Err(format!("unknown command {other}")),
         })
     }
@@ -2306,7 +2309,7 @@ pub fn cage_of(g: &Geo) -> Poly {
 
 mod tsclay;
 use tsclay::{
-    crease, extrude_curve, flatten, insert_point, make_uniform, merge, remove_creases, slide,
+    crease, edit_points, extrude_curve, flatten, insert_point, make_uniform, merge, remove_creases, slide,
     smooth_toggle, thicken, unweld, weight,
 };
 
