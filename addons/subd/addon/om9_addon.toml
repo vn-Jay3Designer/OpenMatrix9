@@ -690,6 +690,7 @@ options = ["Smooth trong bảng BUILDERS."]
 [[commands]]
 id = "TSClayThicken"
 label = "Thicken"
+icon = "icons/TSClayThicken.svg"
 handler = "om9_addon_session"
 interactive = true
 new = true
@@ -703,6 +704,7 @@ options = ["Direction", "CreaseEdges"]
 [[commands]]
 id = "TSClayRemoveCreases"
 label = "Remove Creases"
+icon = "icons/TSClayRemoveCreases.svg"
 handler = "om9_addon_session"
 interactive = true
 new = true
@@ -716,6 +718,7 @@ options = ["Pick"]
 [[commands]]
 id = "TSClayUnweld"
 label = "Unweld"
+icon = "icons/TSClayUnweld.svg"
 handler = "om9_addon_session"
 interactive = true
 new = true
@@ -729,6 +732,7 @@ options = ["Pick"]
 [[commands]]
 id = "TSClayInsertPoint"
 label = "Insert Point"
+icon = "icons/TSClayInsertPoint.svg"
 handler = "om9_addon_session"
 interactive = true
 new = true
@@ -741,6 +745,7 @@ steps = ["Chọn vật SubD (lồng).", "Gõ vị trí (0–1).", "Bấm cạnh.
 [[commands]]
 id = "TSClaySlide"
 label = "Slide"
+icon = "icons/TSClaySlide.svg"
 handler = "om9_addon_session"
 interactive = true
 new = true
@@ -754,6 +759,7 @@ options = ["Pick"]
 [[commands]]
 id = "TSClayMerge"
 label = "Merge"
+icon = "icons/TSClayMerge.svg"
 handler = "om9_addon_session"
 interactive = true
 new = true
@@ -766,6 +772,7 @@ steps = ["Chọn một hoặc hai vật SubD.", "Enter."]
 [[commands]]
 id = "TSClayFlattenPoints"
 label = "Flatten Points"
+icon = "icons/TSClayFlattenPoints.svg"
 handler = "om9_addon_session"
 interactive = true
 new = true
@@ -778,6 +785,7 @@ steps = ["Chọn vật SubD (lồng).", "Enter."]
 [[commands]]
 id = "TSClayMakeUniform"
 label = "Make Uniform"
+icon = "icons/TSClayMakeUniform.svg"
 handler = "om9_addon_session"
 interactive = true
 new = true
@@ -790,6 +798,7 @@ steps = ["Chọn vật SubD (lồng).", "Gõ số vòng."]
 [[commands]]
 id = "TSClayExtrudeAlongCurve"
 label = "Extrude Along Curve"
+icon = "icons/TSClayExtrudeAlongCurve.svg"
 handler = "om9_addon_session"
 interactive = true
 new = true
@@ -802,6 +811,7 @@ steps = ["Chọn vật SubD và đường cong.", "Bấm mặt (nếu chưa ch�
 [[commands]]
 id = "TSClayWeight"
 label = "Weight"
+icon = "icons/TSClayWeight.svg"
 handler = "om9_addon_session"
 interactive = true
 new = true
@@ -814,6 +824,7 @@ steps = ["Chọn vật SubD (lồng).", "Gõ trọng số.", "Bấm điểm (ho�
 [[commands]]
 id = "TSClaySmoothToggle"
 label = "Smooth Toggle"
+icon = "icons/TSClaySmoothToggle.svg"
 handler = "om9_addon_session"
 interactive = true
 new = true
@@ -826,6 +837,7 @@ steps = ["Chọn vật SubD.", "Gọi lệnh."]
 [[commands]]
 id = "TSClayEditPoints"
 label = "Edit Points"
+icon = "icons/TSClayEditPoints.svg"
 handler = "om9_addon_session"
 interactive = true
 new = true

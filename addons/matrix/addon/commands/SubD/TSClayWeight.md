@@ -3,7 +3,8 @@
 Trọng số điểm lồng (1 = thường, tới 5): kéo bề mặt mịn về gần điểm.
 
 - **Mã lệnh:** `TSClayWeight`
-- **Vị trí:** gõ tên lệnh trên dòng lệnh hoặc tìm bằng F6
+- **Vị trí:** menu SubD, sau các icon có sẵn (icon đi kèm add-on, chỉ hiện khi add-on bật)
+- **Icon:** `icons/TSClayWeight.svg` (trong gói add-on)
 - **Gọi bằng dòng lệnh:** `TSClayWeight`, `tsWeight`
 - **Cách chạy:** từng bước trên dòng lệnh; Enter để tạo, Esc để huỷ
 
