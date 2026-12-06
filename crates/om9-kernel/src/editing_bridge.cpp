@@ -372,6 +372,24 @@ extern "C" int om9_occt_trim_surface_plane(const char* source, size_t length,
  }
 }
 
+// One OCCT check of a Boolean result (the same tests as the user Boolean commands), run in
+// parallel.
+static void check_boolean_result(const TopoDS_Shape& result) {
+ BRepAlgoAPI_Check check;
+ check.SetData(result, true, true);
+ check.SetRunParallel(true);
+ check.Perform();
+ if (check.IsValid()) return;
+ bool aborted = false, small_edge = false;
+ for (NCollection_List<BOPAlgo_CheckResult>::Iterator it(check.Result()); it.More(); it.Next()) {
+  aborted |= it.Value().GetCheckStatus() == BOPAlgo_OperationAborted;
+  small_edge |= it.Value().GetCheckStatus() == BOPAlgo_TooSmallEdge;
+ }
+ if (aborted) throw std::runtime_error("boolean result failed OCCT validity checks: self-interference check aborted");
+ if (small_edge) throw std::runtime_error("boolean result failed OCCT validity checks: small edge detected");
+ throw std::runtime_error("boolean result failed OCCT validity checks");
+}
+
 static int boolean_dispatch(int op, int require_solids, const char* source_a, size_t length_a,
                                 const char* source_b, size_t length_b, double deflection,
                                 size_t max_points, size_t max_nodes, size_t max_bytes,
@@ -452,18 +470,7 @@ static int boolean_dispatch(int op, int require_solids, const char* source_a, si
   // Value 2 requests the conservative publication check for user Boolean commands;
   // value 1 retains the existing behavior for construction operations such as Pipe.
   if (require_solids > 1) {
-   BRepAlgoAPI_Check check(result, true, true);
-   if (!check.IsValid()) {
-    bool aborted = false;
-    bool small_edge = false;
-    for (NCollection_List<BOPAlgo_CheckResult>::Iterator it(check.Result()); it.More(); it.Next()) {
-     aborted |= it.Value().GetCheckStatus() == BOPAlgo_OperationAborted;
-     small_edge |= it.Value().GetCheckStatus() == BOPAlgo_TooSmallEdge;
-    }
-    if (aborted) throw std::runtime_error("boolean result failed OCCT validity checks: self-interference check aborted");
-    if (small_edge) throw std::runtime_error("boolean result failed OCCT validity checks: small edge detected");
-    throw std::runtime_error("boolean result failed OCCT validity checks");
-   }
+   check_boolean_result(result);
    if (op == 2) {
     // OCCT Boolean may alter its in-memory operands: witnesses must classify the
     // canonical inputs, re-read from the still-live immutable source buffers.
@@ -503,8 +510,11 @@ extern "C" int om9_occt_boolean_source(int certified, const char* a, size_t alen
                          nullptr, context, message, capacity, sink);
 }
 
-// Status 4 means boxes overlap or cannot be bounded: use the general tool-union path.
-extern "C" int om9_occt_cut_disjoint_tools(
+// Subtracts all tools in one OCCT cut. `allow_overlap` false: status 4 when tool boxes
+// overlap or cannot be bounded (the caller's general path). `allow_overlap` true: tools may
+// overlap each other (OCCT's general fuse splits them together), and the result then gets the
+// user Boolean check once, instead of one checked union per tool.
+static int cut_tools(bool allow_overlap,
     const char* source, size_t source_len, const char* const* tool_sources,
     const size_t* lengths, size_t count, double deflection, size_t max_points,
     size_t max_nodes, size_t max_bytes, Om9BrepSink sink, void* context,
@@ -520,6 +530,7 @@ extern "C" int om9_occt_cut_disjoint_tools(
   arguments.Append(target);
   std::vector<Bnd_Box> bounds;
   bounds.reserve(count);
+  bool overlapping = false;
   for (size_t i = 0; i < count; ++i) {
    const TopoDS_Shape tool = read_shape(tool_sources[i], lengths[i], "boolean tool");
    TopTools_IndexedMapOfShape tool_solids;
@@ -527,8 +538,10 @@ extern "C" int om9_occt_cut_disjoint_tools(
    if (tool_solids.IsEmpty()) throw std::invalid_argument("boolean requires solid tool");
    Bnd_Box box;
    BRepBndLib::AddOptimal(tool, box, false, true);
-   if (box.IsVoid() || box.IsOpen()) return 4;
-   for (const Bnd_Box& existing : bounds) if (!box.IsOut(existing)) return 4;
+   bool overlap = box.IsVoid() || box.IsOpen();
+   for (const Bnd_Box& existing : bounds) overlap |= !box.IsOut(existing);
+   if (overlap && !allow_overlap) return 4;
+   overlapping |= overlap;
    bounds.push_back(box);
    tools.Append(tool);
   }
@@ -553,6 +566,7 @@ extern "C" int om9_occt_cut_disjoint_tools(
    }
    return 3;
   }
+  if (overlapping) check_boolean_result(result);
   return emit(result, deflection, max_points, max_nodes, max_bytes, sink, context, message, capacity);
  } catch (const Standard_Failure& e) {
   if (message && capacity > 0) std::snprintf(message, capacity, "%s", e.what()); return 2;
@@ -561,6 +575,26 @@ extern "C" int om9_occt_cut_disjoint_tools(
  } catch (...) {
   if (message && capacity > 0) std::snprintf(message, capacity, "Unknown multi-tool boolean failure"); return 2;
  }
+}
+
+// Status 4 means boxes overlap or cannot be bounded: use the general tool-union path.
+extern "C" int om9_occt_cut_disjoint_tools(
+    const char* source, size_t source_len, const char* const* tool_sources,
+    const size_t* lengths, size_t count, double deflection, size_t max_points,
+    size_t max_nodes, size_t max_bytes, Om9BrepSink sink, void* context,
+    char* message, int capacity) {
+ return cut_tools(false, source, source_len, tool_sources, lengths, count, deflection,
+                  max_points, max_nodes, max_bytes, sink, context, message, capacity);
+}
+
+// All tools in one cut, overlapping or not; an overlapping set gets one result check.
+extern "C" int om9_occt_cut_tools(
+    const char* source, size_t source_len, const char* const* tool_sources,
+    const size_t* lengths, size_t count, double deflection, size_t max_points,
+    size_t max_nodes, size_t max_bytes, Om9BrepSink sink, void* context,
+    char* message, int capacity) {
+ return cut_tools(true, source, source_len, tool_sources, lengths, count, deflection,
+                  max_points, max_nodes, max_bytes, sink, context, message, capacity);
 }
 
 extern "C" int om9_occt_split_face(const char* source, size_t length, const double* line,
@@ -1253,6 +1287,17 @@ extern "C" int om9_occt_default_face_isocurves(const char* source, size_t length
    const Handle(Geom_Surface) surface=BRep_Tool::Surface(face);
    if (surface.IsNull()) throw std::invalid_argument("default isocurves: missing surface");
    const Handle(Geom_BSplineSurface) spline=Handle(Geom_BSplineSurface)::DownCast(surface);
+   // A face bounded by its whole surface (one wire, UV bounds equal to the surface's) keeps
+   // every isocurve whole: clipping it against the face is the same curve, so skip the
+   // (costly) Boolean there. Trimmed faces are clipped as before.
+   bool natural=false;
+   {
+    double su0,su1,sv0,sv1; surface->Bounds(su0,su1,sv0,sv1);
+    int wires=0; for (TopExp_Explorer w(face,TopAbs_WIRE);w.More();w.Next()) ++wires;
+    const double eps=1e-9*(1.+std::abs(su1-su0)+std::abs(sv1-sv0));
+    natural=wires==1 && std::isfinite(su0) && std::isfinite(su1) && std::isfinite(sv0) && std::isfinite(sv1) &&
+     std::abs(u0-su0)<=eps && std::abs(u1-su1)<=eps && std::abs(v0-sv0)<=eps && std::abs(v1-sv1)<=eps;
+   }
    for (int axis=0;axis<2;++axis) {
     const double lo=axis==0?u0:v0, hi=axis==0?u1:v1;
     std::vector<double> parameters;
@@ -1277,6 +1322,11 @@ extern "C" int om9_occt_default_face_isocurves(const char* source, size_t length
      if (curve.IsNull()) throw std::invalid_argument("default isocurves: missing curve");
      BRepBuilderAPI_MakeEdge edge(curve,axis==0?v0:u0,axis==0?v1:u1);
      if (!edge.IsDone()) throw std::runtime_error("default isocurves: edge creation failed");
+     if (natural) {
+      curves.Add(edge.Edge());
+      if (size_t(curves.Extent())>max_nodes) throw std::length_error("default isocurves: output budget");
+      continue;
+     }
      BRepAlgoAPI_Common common(edge.Edge(),face);
      if (!common.IsDone() || common.HasErrors()) throw std::runtime_error("default isocurves: face clipping failed");
      if (checkpoint(context)) throw std::runtime_error("default isocurves: canceled or refused");

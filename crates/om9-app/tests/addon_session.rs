@@ -4121,3 +4121,179 @@ fn rebuild_window_picture() {
     om9_app::ui_replay::screenshot(&mut app, size, 1.0, 40, &out).unwrap();
     eprintln!("screenshot: {} ({})", out.display(), app.controller.prompt_text());
 }
+
+/// Builder stones are OM9 gems: the Eternity builder's stones land as the Gem Loader's gems
+/// (OM9's record, placed in the stone frame, OM9's procedural stone in local coordinates), the
+/// host's own Gem Cutter accepts them, and add-ons read them back with their frame.
+#[test]
+fn builder_stones_are_om9_gems_the_gem_cutter_reads() {
+    let tmp = std::env::temp_dir().join(format!("om9-builder-gems-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let mut c = Controller::new(Document::new("eternity"), Limits::default()).unwrap();
+    c.attach_addons(host_with(&tmp, &["builders"]), &names);
+    c.run_addon_command("BuilderEternity").unwrap();
+    let before = c.document().entities.len();
+    c.submit("").unwrap();
+    assert!(c.addon_session().is_none(), "{} / {:?}", c.prompt_text(), c.take_addon_messages());
+    let doc = c.document();
+    let gems: Vec<_> = doc.entities.values().filter(|e| om9_core::gem::gem_record(e).is_some()).collect();
+    assert!(doc.entities.len() > before + 20, "band, stones and cutters");
+    assert!(gems.len() > 20, "{} stones", gems.len());
+    for g in &gems {
+        let record = om9_core::gem::gem_record(g).unwrap();
+        assert_eq!(record.gem_id.0, g.id, "the record is bound to its object");
+        assert_eq!(record.spec.shape, om9_core::gem::GemShape::Round);
+        // The stone sits on the ring: its placement moves the girdle centre off the origin.
+        let m = g.placement.0;
+        let r = (m[0][3] * m[0][3] + m[2][3] * m[2][3]).sqrt();
+        assert!(r > 8.0 && r < 11.0, "girdle radius {r}");
+        // Local geometry is OM9's own stone (girdle centre at the origin, table +Z).
+        if let Geometry::Mesh(mesh) = &g.geometry {
+            let zmax = mesh.vertices.iter().map(|v| v[2]).fold(f64::MIN, f64::max);
+            let half = record.spec.girdle_mm * 0.5;
+            assert!((zmax - (half + record.spec.crown_height_mm)).abs() < 1e-6, "table {zmax}");
+        }
+    }
+    // The band is an OM9 solid (the kernel sewed its NURBS faces and checked it closes into
+    // one solid), and with the kernel the stones are the Gem Loader's B-Rep stones.
+    #[cfg(feature = "occt-brep")]
+    {
+        let bands = doc
+            .entities
+            .values()
+            .filter(|e| om9_core::gem::gem_record(e).is_none() && matches!(e.geometry, Geometry::Brep(_)))
+            .count();
+        assert_eq!(bands, 1, "one solid band");
+        let brep_gems = gems.iter().filter(|g| matches!(g.geometry, Geometry::Brep(_))).count();
+        assert_eq!(brep_gems, gems.len(), "B-Rep stones");
+    }
+    // OM9's own Gem Cutter takes the Builder stones.
+    let ids: Vec<_> = gems.iter().take(3).map(|g| g.id).collect();
+    c.select_objects(&ids).unwrap();
+    let opened = om9_app::session::gem_cutters::GemCutterSession::open(&c, om9_app::session::gem_cutters::CutterTool::GemCutter);
+    assert!(opened.is_ok() || matches!(opened, Err(om9_core::Error::Invalid("cutter pavilion clearance"))), "{:?}", opened.err());
+    fs::remove_dir_all(&tmp).unwrap();
+}
+
+/// OM9's Gem Cutter cuts a Builder ring that is a B-Rep solid: the kernel subtracts the
+/// cutter bodies, and the ring stays one solid with seats in it.
+#[cfg(feature = "occt-brep")]
+#[test]
+fn gem_cutter_boolean_cuts_a_solid_builder_ring() {
+    let tmp = std::env::temp_dir().join(format!("om9-builder-cut-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let mut c = Controller::new(Document::new("eternity cut"), Limits::default()).unwrap();
+    c.attach_addons(host_with(&tmp, &["builders"]), &names);
+    c.run_addon_command("BuilderEternity").unwrap();
+    // 3 mm stones: the Gem Cutter's default clearance builds for them.
+    c.set_builder_text("et_width", "4").unwrap();
+    c.set_builder_text("et_sizes", "3").unwrap();
+    c.submit("").unwrap();
+    assert!(c.addon_session().is_none(), "{}", c.prompt_text());
+    let doc = c.document();
+    let band = doc
+        .entities
+        .values()
+        .find(|e| om9_core::gem::gem_record(e).is_none() && matches!(e.geometry, Geometry::Brep(_)))
+        .map(|e| e.id)
+        .expect("solid band");
+    let gems: Vec<_> = doc.entities.values().filter(|e| om9_core::gem::gem_record(e).is_some()).map(|e| e.id).take(2).collect();
+    let mut pick = vec![band];
+    pick.extend(&gems);
+    c.select_objects(&pick).unwrap();
+    c.dispatch_gem_cutter("BuilderGemCutter").unwrap();
+    let s = c.gem_cutter_session().unwrap();
+    assert_eq!(s.target, Some(band));
+    assert!(s.target_brep);
+    c.gem_cutter_text("boolean=on").unwrap().unwrap();
+    let rev = c.document().revision;
+    c.gem_cutter_text("enter").unwrap().unwrap();
+    assert_ne!(c.document().revision, rev);
+    let cut = c.document().entities.get(&band).expect("the ring keeps its id");
+    assert!(matches!(cut.geometry, Geometry::Brep(_)), "still a solid");
+    assert!(cut.extension(om9_core::model::CUTTER_CUT_EXTENSION_SLOT).is_some());
+    fs::remove_dir_all(&tmp).unwrap();
+}
+
+/// Raised Band with recessed text: the band and the engraved text are OM9 solids, so OM9's
+/// own Boolean Difference cuts the text into the band (one solid, smaller volume). The letters'
+/// stroke solids overlap, so this also covers the one-cut path for overlapping cutters.
+#[cfg(feature = "occt-brep")]
+#[test]
+fn raised_band_engraved_text_cuts_in_with_boolean_difference() {
+    let tmp = std::env::temp_dir().join(format!("om9-builder-text-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let mut c = Controller::new(Document::new("engraved"), Limits::default()).unwrap();
+    c.attach_addons(host_with(&tmp, &["builders"]), &names);
+    c.run_addon_command("BuilderRaised").unwrap();
+    c.set_builder_text("rb_text", "OM").unwrap();
+    c.set_builder_text("rb_text_height", "-0.5").unwrap();
+    c.submit("").unwrap();
+    assert!(c.addon_session().is_none(), "{}", c.prompt_text());
+    let volume = |c: &Controller, id| {
+        let Geometry::Brep(b) = &c.document().entities[&id].geometry else { panic!("not a solid") };
+        om9_kernel::creation::measure(b, c.coordinator().limits()).unwrap()
+    };
+    // Every object is an OM9 solid; the band is the biggest, the rest are the text cutters.
+    let mut ids: Vec<_> = c.document().entities.keys().copied().collect();
+    ids.sort_by(|a, b| volume(&c, *b).volume_mm3.total_cmp(&volume(&c, *a).volume_mm3));
+    let (band, cutters) = (ids[0], ids[1..].to_vec());
+    assert!(!cutters.is_empty());
+    let before = volume(&c, band);
+    c.select_objects(&[band]).unwrap();
+    c.submit("BooleanDifference").unwrap();
+    c.submit("").unwrap();
+    c.select_objects(&cutters).unwrap();
+    let started = std::time::Instant::now();
+    c.submit("").unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(900);
+    // Without the background worker the Boolean runs inside the submit.
+    while c.boolean_union_worker_pending() {
+        if let Some(r) = c.poll_boolean_union_worker() {
+            r.unwrap();
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "Boolean worker timeout");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    eprintln!("Boolean Difference took {:.1} s", started.elapsed().as_secs_f64());
+    // Boolean Difference deletes the band (first set) and inserts the cut band; the cutters stay.
+    let new: Vec<_> = c.document().entities.keys().copied().filter(|id| !ids.contains(id)).collect();
+    assert_eq!(new.len(), 1, "one cut band");
+    let after = volume(&c, new[0]);
+    assert!(after.closed && after.solids == 1, "{after:?}");
+    assert!(after.volume_mm3 < before.volume_mm3 - 0.5, "{} → {}", before.volume_mm3, after.volume_mm3);
+    fs::remove_dir_all(&tmp).unwrap();
+}
+
+/// Probe (run with --ignored): what each Builder command commits, by object kind.
+#[test]
+#[ignore]
+fn probe_builder_object_kinds() {
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let only = std::env::var("PROBE_ONLY").ok();
+    for cmd in ["BuilderEternity", "BuilderSignet", "TSClaySignetRing", "TSClayRing", "BuilderRaised", "BuilderAwardRingBuilder", "BuilderJump", "BuilderKnot", "BuilderBailCreator", "BuilderMeshPattern"] {
+        if only.as_deref().is_some_and(|o| o != cmd) { continue; }
+        let tmp = std::env::temp_dir().join(format!("om9-probe-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let mut c = Controller::new(Document::new("probe"), Limits::default()).unwrap();
+        c.attach_addons(host_with(&tmp, &["builders"]), &names);
+        let t = std::time::Instant::now();
+        let started = c.run_addon_command(cmd);
+        let res = started.and_then(|_| c.submit(""));
+        let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
+        for e in c.document().entities.values() {
+            let k = match &e.geometry { Geometry::Brep(_) => "Brep", Geometry::Mesh(_) => "Mesh", Geometry::Curve(_) => "Curve", _ => "Other" };
+            *kinds.entry(format!("{}:{k}", e.label)).or_default() += 1;
+        }
+        eprintln!("PROBE {cmd}: {:?} in {:.1}s → {:?} | {} | {:?}", res.err(), t.elapsed().as_secs_f64(), kinds, c.prompt_text(), c.take_addon_messages());
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

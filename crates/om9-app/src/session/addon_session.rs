@@ -364,6 +364,7 @@ fn to_geometry(g: &Geo, k: f64) -> Result<(Geometry, Option<Value>, String)> {
             solid,
             display,
         } => return brep_geometry(faces, *solid, display.as_deref(), k),
+        Geo::Mesh { meta: Some(m), .. } if m.get("om9_gem").is_some() => return addon_gem_geometry(m),
         Geo::Mesh {
             name: n,
             vertices,
@@ -395,6 +396,57 @@ fn to_geometry(g: &Geo, k: f64) -> Result<(Geometry, Option<Value>, String)> {
             )
         }
     })
+}
+
+/// An add-on stone carrying an OM9 gem record (`om9_gem`): the gem the Gem Loader makes for
+/// that record — OM9's own procedural stone (a B-Rep solid when the kernel is there), in the
+/// gem's local frame, with the plain `om9.gem` record — so the gem cutters, F6 Gem Properties
+/// and the reports read it like any other gem. [`addon_gem_placement`] places it.
+fn addon_gem_geometry(meta: &Value) -> Result<(Geometry, Option<Value>, String)> {
+    let record: om9_core::gem::GemRecord = serde_json::from_value(meta["om9_gem"].clone())
+        .map_err(|_| Error::Invalid("add-on gem record"))?;
+    record.spec.validate()?;
+    let mesh = om9_core::gem::build_mesh(&record.spec)?;
+    if !mesh.closed {
+        return Err(Error::Invalid("gem mesh open"));
+    }
+    let name = format!("{} {}", record.spec.shape.label(), record.spec.cut.label());
+    #[cfg(feature = "occt-brep")]
+    let geometry = {
+        let limits = om9_core::budget::Limits::default();
+        match om9_kernel::gem::gem_brep(&mesh, &limits) {
+            Ok(brep) => Geometry::Brep(new_brep(brep)),
+            Err(_) => Geometry::Mesh(mesh.mesh),
+        }
+    };
+    #[cfg(not(feature = "occt-brep"))]
+    let geometry = Geometry::Mesh(mesh.mesh);
+    Ok((geometry, Some(serde_json::to_value(&record).map_err(|_| Error::Invalid("gem record"))?), name))
+}
+
+/// The placement of an add-on stone with an OM9 gem record: girdle centre `center`, table
+/// axis `axis` and girdle `x`, in world millimetres (the Gem Loader's local frame).
+fn addon_gem_placement(g: &Geo, k: f64) -> Option<Transform> {
+    let Geo::Mesh { meta: Some(m), .. } = g else { return None };
+    m.get("om9_gem")?;
+    let v3 = |key: &str| -> Option<[f64; 3]> {
+        let a = m.get(key)?.as_array()?;
+        Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?])
+    };
+    let c = doc(v3("center")?, k);
+    let z = s::unit(v3("axis")?);
+    let x0 = v3("x").unwrap_or([1.0, 0.0, 0.0]);
+    let y = s::unit(s::cross(z, x0));
+    if s::norm(y) < 0.5 || s::norm(z) < 0.5 {
+        return None;
+    }
+    let x = s::cross(y, z);
+    Some(Transform([
+        [x[0], y[0], z[0], c[0]],
+        [x[1], y[1], z[1], c[1]],
+        [x[2], y[2], z[2], c[2]],
+        [0.0, 0.0, 0.0, 1.0],
+    ]))
 }
 
 /// One add-on face for the kernel: a surface and its trim loops (lines or NURBS lying on
@@ -612,7 +664,37 @@ fn preview_lines(g: &Geo, k: f64, limits: &om9_core::budget::Limits) -> Vec<[Poi
 
 /// A gem record's frame (`center`, `axis`, `x`, mm at creation) moved by the object's
 /// placement, so a moved or rotated gem still reports where it really is.
-fn gem_in_world(mut g: Value, placement: &Transform, k: f64) -> Value {
+/// The add-on keys (`cut`, `diameter_mm`, `center`, `axis`, `x` …) of an OM9 gem record, so
+/// add-ons read the Gem Loader's stones the way they read their own (girdle centre at the
+/// local origin, table toward local +Z, before [`gem_in_world`] places them).
+fn addon_keys_of_record(mut g: Value) -> Value {
+    let Ok(record) = serde_json::from_value::<om9_core::gem::GemRecord>(g.clone()) else { return g };
+    use om9_core::gem::{GemCut, GemShape};
+    let spec = &record.spec;
+    let cut = match (spec.shape, spec.cut) {
+        (GemShape::Round, GemCut::Cabochon) => "cabochon_round",
+        (GemShape::Oval, GemCut::Cabochon) => "cabochon_oval",
+        (GemShape::EmeraldSquare, _) => "asscher",
+        (shape, _) => shape.tag(),
+    };
+    let half = spec.girdle_mm * 0.5;
+    g["cut"] = serde_json::json!(cut);
+    g["diameter_mm"] = serde_json::json!(spec.length_mm.min(spec.width_mm));
+    g["length_mm"] = serde_json::json!(spec.length_mm);
+    g["width_mm"] = serde_json::json!(spec.width_mm);
+    g["depth_mm"] = serde_json::json!(spec.crown_height_mm + spec.pavilion_depth_mm + 2.0 * half);
+    g["center"] = serde_json::json!([0.0, 0.0, 0.0]);
+    g["axis"] = serde_json::json!([0.0, 0.0, 1.0]);
+    g["x"] = serde_json::json!([1.0, 0.0, 0.0]);
+    g["material"] = serde_json::json!(record.material);
+    if let Some(p) = &spec.profile {
+        g["outline"] = serde_json::json!(p);
+    }
+    g
+}
+
+fn gem_in_world(g: Value, placement: &Transform, k: f64) -> Value {
+    let mut g = if g.get("spec").is_some() && g.get("center").is_none() { addon_keys_of_record(g) } else { g };
     let read = |v: &Value| -> Option<[f64; 3]> {
         let a = v.as_array()?;
         Some([
@@ -2137,6 +2219,14 @@ impl Controller {
             if entity.attributes.layer.is_some() {
                 entity.attributes.color = None;
             }
+            let mut meta = meta;
+            if let Some(placement) = addon_gem_placement(g, k) {
+                // A real OM9 gem: placed in its frame, its record bound to this object.
+                entity.placement = placement;
+                if let Some(m) = meta.as_mut() {
+                    m["gem_id"] = serde_json::to_value(om9_core::gem::GemId(entity.id)).unwrap_or_default();
+                }
+            }
             if let Some(meta) = meta
                 && let Ok(x) = Extension::new(1, meta.to_string())
             {
@@ -2228,12 +2318,21 @@ impl Controller {
                 .entities
                 .get(&id)
                 .ok_or(Error::Missing("object"))?;
-            let local = record_in_local(u.record.clone(), &entity.placement, k)?;
             let mut extensions = entity.extensions.clone();
-            extensions.insert(
-                GEM_EXTENSION_SLOT.to_owned(),
-                Extension::new(1, local.to_string())?,
-            );
+            let payload = match om9_core::gem::gem_record(entity) {
+                // An OM9 gem keeps its typed record: only the material (and its colour) an
+                // add-on sets is taken over, never the add-on's own keys.
+                Some(mut record) => {
+                    if let Some(material) = u.record.get("material").and_then(Value::as_str) {
+                        let color = crate::session::gem::material_color(material).unwrap_or(record.color);
+                        let asset = record.asset.clone();
+                        record = record.with_material(&asset, material, color);
+                    }
+                    serde_json::to_string(&record).map_err(|_| Error::Invalid("gem record"))?
+                }
+                None => record_in_local(u.record.clone(), &entity.placement, k)?.to_string(),
+            };
+            extensions.insert(GEM_EXTENSION_SLOT.to_owned(), Extension::new(1, payload)?);
             mutations.push(Mutation::Extensions {
                 source: self.document().stamp(id)?,
                 extensions,

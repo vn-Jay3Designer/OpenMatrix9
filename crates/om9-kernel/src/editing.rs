@@ -124,6 +124,12 @@ unsafe extern "C" {
         deflection: f64, max_points: usize, max_nodes: usize, max_bytes: usize,
         sink: NativeSink, context: *mut c_void, message: *mut c_char, capacity: c_int,
     ) -> c_int;
+    fn om9_occt_cut_tools(
+        source: *const u8, source_len: usize,
+        tools: *const *const u8, lengths: *const usize, count: usize,
+        deflection: f64, max_points: usize, max_nodes: usize, max_bytes: usize,
+        sink: NativeSink, context: *mut c_void, message: *mut c_char, capacity: c_int,
+    ) -> c_int;
     fn om9_occt_split_face(
         source: *const u8,
         length: usize,
@@ -1518,6 +1524,45 @@ pub fn boolean_binary_captured_groups_cancellable(
     })?;
     let target_usage = target.storage_usage(&limits.remaining_after(held)?)?;
     held.add(target_usage, limits)?;
+    if op == BooleanOp::Difference && (2..=128).contains(&cutters.len()) {
+        // Several cutters (letters of a text, stone seats side by side) may overlap one another:
+        // one OCCT cut with all of them and one result check, instead of a checked union per
+        // cutter that grows with every cutter.
+        let mut placed: Vec<Option<String>> = Vec::new();
+        placed.try_reserve_exact(cutters.len()).map_err(|_| Error::Budget("Boolean cutters"))?;
+        for (source, placement) in cutters {
+            if cancel.is_canceled() { return Err(Error::Canceled); }
+            placement.validate()?;
+            placed.push(if *placement != om9_core::geometry::Transform::identity() {
+                let remaining = limits.remaining_after(held)?;
+                let budget = snapshot_budget(&remaining);
+                let base = held.bytes;
+                let owned = crate::brep::intermediate::source_via(&remaining, &mut |live, pending| {
+                    if cancel.is_canceled() { return Err(Error::Canceled); }
+                    admit(base.checked_add(live).ok_or(Error::Overflow("Boolean cutter placement"))?, pending)
+                }, |sink, context, message, capacity| {
+                    // SAFETY: the immutable source, matrix and synchronous sink live through the call.
+                    unsafe { om9_occt_transform_source(source.source().as_ptr(), source.source().len(),
+                        placement.0.as_ptr().cast(), budget.nodes, budget.bytes, sink, context, message, capacity) }
+                })?;
+                held.add(Usage { bytes: owned.capacity() as u64, ..Default::default() }, limits)?;
+                Some(owned)
+            } else { None });
+        }
+        let sources: Vec<&str> = cutters.iter().zip(&placed)
+            .map(|((source, _), owned)| owned.as_deref().unwrap_or_else(|| source.source())).collect();
+        let remaining = limits.remaining_after(held)?;
+        let outcome = cut_tool_sources(target.source(), &sources, deflection, &remaining)
+            .map_err(|error| match error {
+                EditingError::Budget(_) => Error::Budget("bytes"),
+                other => Error::Io(format!("Boolean: {other}")),
+            })?;
+        if cancel.is_canceled() { return Err(Error::Canceled); }
+        if let BooleanOutcome::Body(body) = &outcome { held.add(body.storage_usage(&remaining)?, limits)?; }
+        admit(held.bytes, 0)?;
+        if cancel.is_canceled() { return Err(Error::Canceled); }
+        return Ok(outcome);
+    }
     let mut offset = target_sources;
     offset.add(target_usage, limits)?;
     let cutter_limits = limits.remaining_after(offset)?;
@@ -1576,6 +1621,46 @@ pub fn cut_disjoint_tools(
     }).map_err(EditingError::from)?;
     if fallback { return Ok(None); }
     Ok(Some(match result { Some(body) => BooleanOutcome::Body(body), None => BooleanOutcome::Empty }))
+}
+
+/// Subtract up to 128 solid tools in one OCCT cut. Tools may overlap one another: OCCT splits
+/// them together, and an overlapping set gets the user Boolean result check once (instead of
+/// the general path's checked union per tool, which grows with every tool).
+pub fn cut_tools(
+    target: &dyn BrepSourceAccess, tools: &[Brep], deflection_mm: f64, limits: &Limits,
+) -> Result<BooleanOutcome, EditingError> {
+    target.validate(limits).map_err(|e| EditingError::Invalid(e.to_string()))?;
+    for tool in tools {
+        tool.validate(limits).map_err(|e| EditingError::Invalid(e.to_string()))?;
+    }
+    let sources: Vec<&str> = tools.iter().map(|t| t.source()).collect();
+    cut_tool_sources(target.source(), &sources, deflection_mm, limits)
+}
+
+/// [`cut_tools`] on canonical sources the caller has already validated.
+fn cut_tool_sources(
+    target: &str, tools: &[&str], deflection_mm: f64, limits: &Limits,
+) -> Result<BooleanOutcome, EditingError> {
+    let deflection = checked_deflection(deflection_mm)?;
+    if tools.is_empty() || tools.len() > 128 {
+        return Err(EditingError::Invalid("boolean requires 1 to 128 tools".into()));
+    }
+    let mut pointers = Vec::new();
+    let mut lengths = Vec::new();
+    pointers.try_reserve_exact(tools.len()).map_err(|_| EditingError::Budget("boolean tools".into()))?;
+    lengths.try_reserve_exact(tools.len()).map_err(|_| EditingError::Budget("boolean tools".into()))?;
+    for tool in tools {
+        pointers.push(tool.as_ptr());
+        lengths.push(tool.len());
+    }
+    let budget = snapshot_budget(limits);
+    let result = snapshot_via_optional(deflection, limits, |sink, context, message, capacity| {
+        // SAFETY: all sources, pointer arrays and callback context live through this synchronous call.
+        unsafe { om9_occt_cut_tools(target.as_ptr(), target.len(),
+            pointers.as_ptr(), lengths.as_ptr(), pointers.len(), deflection, budget.points,
+            budget.nodes, budget.bytes, sink, context, message, capacity) }
+    }).map_err(EditingError::from)?;
+    Ok(match result { Some(body) => BooleanOutcome::Body(body), None => BooleanOutcome::Empty })
 }
 
 /// Cut a surface-only B-Rep by a solid tool, preserving exact face geometry.
