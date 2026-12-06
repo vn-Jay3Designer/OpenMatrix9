@@ -1,11 +1,10 @@
-# Clayoo Ring
+# TSClay Ring
 
 Nhẫn trơn với tiết diện comfort / D / phẳng / knife / tròn.
 
-- **Mã lệnh:** `ClayooCreationRing`
-- **Vị trí:** menu Clayoo, ô số 12
-- **Icon:** `Resources/icons/builder-minimal/ClayooCreationRing.svg`
-- **Gọi bằng dòng lệnh:** `ClayooCreationRing`, `ClayooRing`, `SubDRing`, `ClayRing`
+- **Mã lệnh:** `TSClayRing`
+- **Vị trí:** gõ tên lệnh trên dòng lệnh hoặc tìm bằng F6
+- **Gọi bằng dòng lệnh:** `TSClayRing`, `ClayooCreationRing`, `SubDRing`, `ClayRing`
 - **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
 
 ## Cách dùng

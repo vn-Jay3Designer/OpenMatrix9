@@ -1812,8 +1812,8 @@ name = "om9-addon-builders"
 version = "0.1.0"
 dependencies = [
  "om9-addon-abi",
- "om9-addon-gem-cutter",
  "om9-addon-geom",
+ "om9-core",
  "serde",
  "serde_json",
 ]

@@ -1,11 +1,10 @@
-# Clayoo Signet Ring
+# TSClay Signet Ring
 
 Signet mềm (tiết diện bo tròn).
 
-- **Mã lệnh:** `ClayooCreationSignetRing`
-- **Vị trí:** menu Clayoo, ô số 13
-- **Icon:** `Resources/icons/builder-minimal/ClayooCreationSignetRing.svg`
-- **Gọi bằng dòng lệnh:** `ClayooCreationSignetRing`, `ClayooSignet`, `SubDSignet`, `ClaySignetRing`
+- **Mã lệnh:** `TSClaySignetRing`
+- **Vị trí:** gõ tên lệnh trên dòng lệnh hoặc tìm bằng F6
+- **Gọi bằng dòng lệnh:** `TSClaySignetRing`, `ClayooCreationSignetRing`, `TSClaySignet`, `SubDSignet`, `ClaySignetRing`
 - **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
 
 ## Cách dùng

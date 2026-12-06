@@ -899,17 +899,22 @@ pub(crate) fn bail_creator(e: &Event) -> om9_addon_abi::session::Reply {
         add(c, scale(n, top - dot(sub(c, e.plane.origin), n) - st.thickness / 2.0))
     };
     built(e, "Bail Creator", "select the pendant (optional)", || {
-        let body = if st.style == "RabbitEar" {
+        let loops: Vec<Vec<Vec<Vec3>>> = if st.style == "RabbitEar" {
             // Two loops side by side, 0.1 mm apart: two closed shells (overlapping loops would
             // leave internal faces), both standing on the pendant.
             let ux = unit(e.plane.x);
             let shift = st.width.max(st.top_width) / 2.0 + 0.05;
-            let mut m = loft_closed_rings(&build_bail_rings(&st, &e.plane, add(anchor, scale(ux, -shift)), 48), true);
-            m.append(&loft_closed_rings(&build_bail_rings(&st, &e.plane, add(anchor, scale(ux, shift)), 48), true));
-            m
+            vec![
+                build_bail_rings(&st, &e.plane, add(anchor, scale(ux, -shift)), 48),
+                build_bail_rings(&st, &e.plane, add(anchor, scale(ux, shift)), 48),
+            ]
         } else {
-            loft_closed_rings(&build_bail_rings(&st, &e.plane, anchor, 64), true)
+            vec![build_bail_rings(&st, &e.plane, anchor, 64)]
         };
+        let mut body = Mesh::default();
+        for rings in &loops {
+            body.append(&loft_closed_rings(rings, true));
+        }
         if bail_too_tight {
             return Err("bail loop is too tight for the wire thickness — increase Opening Depth or reduce Height/Thickness".into());
         }
@@ -919,8 +924,18 @@ pub(crate) fn bail_creator(e: &Event) -> om9_addon_abi::session::Reply {
         if matches!(e.input, om9_addon_abi::session::Input::Enter) && super::has_self_intersection(&body) {
             return Err("bail wire self-intersects for these dimensions — increase Opening Depth or reduce Height/Thickness".into());
         }
+        // Each loop is an OM9 solid through its rings (the mesh stays as display).
+        let name = format!("Bail {}", st.style);
+        let solids = loops
+            .iter()
+            .map(|rings| {
+                let shown = loft_closed_rings(rings, true).geo(&name, None, None);
+                super::body::pipe_with(rings, true, true, super::body::KINK_DEG, false, shown)
+            })
+            .collect::<Option<Vec<Geo>>>()
+            .ok_or("bail surfaces")?;
         Ok((
-            vec![body.geo(&format!("Bail {}", st.style), None, None)],
+            solids,
             format!(
                 "{style_label} / {profile_label}, height {} mm, opening {} mm, wire {} mm{wire_note}",
                 fmt(st.height),

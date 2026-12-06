@@ -15,8 +15,8 @@ Tổng cộng: 343 lệnh.
 |---|---|---|
 | `BuilderEternity` | [Eternity](commands/Builder/BuilderEternity.md) | Builder #1 |
 | `BuilderSignet` | [Signet Builder](commands/Builder/BuilderSignet.md) | Builder #2 |
-| `ClayooCreationSignetRing` | [Clayoo Signet Ring](commands/Builder/ClayooCreationSignetRing.md) | Clayoo #13 |
-| `ClayooCreationRing` | [Clayoo Ring](commands/Builder/ClayooCreationRing.md) | Clayoo #12 |
+| `TSClaySignetRing` | [TSClay Signet Ring](commands/Builder/TSClaySignetRing.md) | — |
+| `TSClayRing` | [TSClay Ring](commands/Builder/TSClayRing.md) | — |
 | `TextOnCurve` | [Text on Curve](commands/Builder/TextOnCurve.md) | Builder #5 |
 | `BuilderRaised` | [Raised Band Builder](commands/Builder/BuilderRaised.md) | Builder #6 |
 | `BuilderAwardRingBuilder` | [Award Ring Builder](commands/Builder/BuilderAwardRingBuilder.md) | Builder #7 |

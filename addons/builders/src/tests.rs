@@ -41,6 +41,18 @@ fn curve(points: Vec<Vec3>, closed: bool) -> Selected {
     }
 }
 
+/// A body's mesh: a TSClay cage ("SubD") as its smooth limit (4 subdivisions), else the mesh
+/// or a solid's display mesh.
+fn limit_or_mesh(g: &Geo) -> Mesh {
+    match g {
+        Geo::Mesh { name, vertices, triangles, .. } if name == "SubD" => {
+            let p = om9_addon_geom::subd::Poly::from_mesh(&Mesh { vertices: vertices.clone(), triangles: triangles.clone() });
+            om9_addon_geom::subd::subdivide(&p, 4, &Default::default()).to_mesh()
+        }
+        _ => mesh_of(g),
+    }
+}
+
 fn inner_radius(m: &Mesh) -> f64 {
     // The smallest distance from the ring axis (world Y) of any vertex.
     m.vertices
@@ -51,7 +63,7 @@ fn inner_radius(m: &Mesh) -> f64 {
 
 #[test]
 fn ring_sizes() {
-    assert!((inner_diameter("us", 7.0) - 17.3196).abs() < 1e-9);
+    assert!((inner_diameter("us", 7.0) - 17.32).abs() < 1e-9);
     assert!((inner_diameter("iso", 54.0) - 54.0 / PI).abs() < 1e-12);
     assert_eq!(inner_diameter("diameter", 18.0), 18.0);
 }
@@ -73,11 +85,11 @@ fn rings_are_closed_and_fit_the_finger() {
         (RAISED, json!({"rb_ring_size": 7})),
     ] {
         let r = run(cmd, vec![], set, vec![Input::Enter]);
-        let m = mesh_of(&r.create[0]);
+        let m = limit_or_mesh(&r.create[0]);
         assert!(m.is_closed(), "{cmd}");
         assert!(m.volume() > 0.0, "{cmd} {}", m.volume());
         let ir = inner_radius(&m);
-        assert!((ir - 17.3196 / 2.0).abs() < 0.2, "{cmd}: inner radius {ir}");
+        assert!((ir - 17.32 / 2.0).abs() < 0.2, "{cmd}: inner radius {ir}");
     }
     // The signet's top is flat at the top height.
     let r = run(
@@ -87,7 +99,7 @@ fn rings_are_closed_and_fit_the_finger() {
         vec![Input::Enter],
     );
     let b = mesh_of(&r.create[0]).bbox();
-    assert!((b[1][2] - (17.3196 / 2.0 + 4.0)).abs() < 1e-6, "{b:?}");
+    assert!((b[1][2] - (17.32 / 2.0 + 4.0)).abs() < 1e-6, "{b:?}");
 }
 
 #[test]
@@ -528,14 +540,17 @@ fn round_three_lattice_knot_gap_and_bail() {
 fn raised_band_matrix_sliders_text_and_engraving() {
     // Default raised band: ring is closed, outward, single piece, US 7 inner radius, plus raised text.
     let r = run(RAISED, vec![], json!({"rb_ring_size": 7, "rb_text": "OM9"}), vec![Input::Enter]);
-    assert!(r.create.len() == 1 || r.create.len() == 2, "merged or ring + text");
+    assert!(r.create.len() >= 2, "ring + text solids");
     let ring = mesh_of(&r.create[0]);
     closed_outward(&ring, "raised ring");
     assert_eq!(pieces(&ring), 1);
-    assert!((inner_radius(&ring) - 17.3196 / 2.0).abs() < 0.05);
-    if r.create.len() == 2 {
-        let txt = mesh_of(&r.create[1]);
-        closed_outward(&txt, "raised text");
+    assert!((inner_radius(&ring) - 17.32 / 2.0).abs() < 0.05);
+    if r.create.len() >= 2 {
+        // The text is OM9 solids (round-ended stroke bands), one per smooth stroke run.
+        for g in &r.create[1..] {
+            assert!(matches!(g, Geo::Brep { solid: true, .. }), "raised text is a solid");
+            closed_outward(&mesh_of(g), "raised text");
+        }
         assert!(r.messages.iter().any(|m| m.contains("separate")), "{:?}", r.messages);
     }
 
@@ -546,10 +561,14 @@ fn raised_band_matrix_sliders_text_and_engraving() {
         json!({"rb_ring_size": 7, "rb_text": "AB", "rb_text_height": -0.8}),
         vec![Input::Enter],
     );
-    assert_eq!(r_neg.create.len(), 2);
+    assert!(r_neg.create.len() >= 2);
     closed_outward(&mesh_of(&r_neg.create[0]), "ring with recessed text");
-    assert!(matches!(&r_neg.create[1], Geo::Mesh { layer: Some(l), .. } if l == "Cutting"));
-    closed_outward(&mesh_of(&r_neg.create[1]), "engraved text cutter");
+    // The engraved text is solid cutters OM9's Boolean Difference takes with the solid band.
+    for g in &r_neg.create[1..] {
+        assert!(matches!(g, Geo::Brep { solid: true, .. }), "engraved text cutter is a solid");
+        closed_outward(&mesh_of(g), "engraved text cutter");
+    }
+    assert!(r_neg.messages.iter().any(|m| m.contains("Boolean Difference")), "{:?}", r_neg.messages);
 
     // Sweep min / max sliders: changing band height and width changes geometry.
     let r_min = run(
@@ -1067,7 +1086,7 @@ fn v3_a4_b13_signet_exact_top_length_bottom_scale_and_cut_angle() {
         vec![Input::Enter],
     );
     let m_thin = mesh_of(&r_thin.create[0]);
-    let bot_t = -bbox(&m_thin)[0][2] - 17.3196 / 2.0;
+    let bot_t = -bbox(&m_thin)[0][2] - 17.32 / 2.0;
     assert!(bot_t >= 1.0 - 0.05, "10% bottom length scale must stay castable >= 1.0 mm, got {bot_t}");
 }
 
@@ -1131,10 +1150,11 @@ fn v3_a5_a6_a7_a8_b11_award_starburst_bezel_text_cplane_and_union() {
         ..Default::default()
     };
     let r_u = run(AWARD, vec![sig_sel], json!({"aw_union": true, "aw_mode": "bezel"}), vec![Input::Enter]);
-    assert_eq!(r_u.replace.len(), 1, "Award+Signet union must succeed cleanly: {:?}", r_u.messages);
-    let um = mesh_of(&r_u.replace[0].geo);
-    closed_outward(&um, "award+signet union");
-    assert_eq!(pieces(&um), 1);
+    // The top is an OM9 solid: OM9's own Boolean Union joins it (exactly), the add-on does
+    // not replace the ring with a mesh.
+    assert!(r_u.replace.is_empty(), "{:?}", r_u.messages);
+    assert!(matches!(r_u.create[0], Geo::Brep { solid: true, .. }));
+    assert!(r_u.messages.iter().any(|m| m.contains("Boolean Union")), "{:?}", r_u.messages);
 }
 
 #[test]
@@ -1287,7 +1307,7 @@ fn v4_a5_b15_eternity_extra_height_keeps_stones_and_raises_metal() {
         let stone_inner = stones[0].vertices.iter().map(|v| v[0].hypot(v[2])).fold(f64::MAX, f64::min);
         let cutter_m = mesh_of(r.create.iter().find(|g| matches!(g, Geo::Mesh { layer: Some(l), .. } if l == "Cutting")).unwrap());
         let cutter_outer = cutter_m.vertices.iter().map(|v| v[0].hypot(v[2])).fold(0.0f64, f64::max);
-        (stones.len(), stone_inner - 17.3196 / 2.0, band_outer - stone_outer, cutter_outer - band_outer)
+        (stones.len(), stone_inner - 17.32 / 2.0, band_outer - stone_outer, cutter_outer - band_outer)
     };
     let (n0, c0, d0, k0) = measure(0.0);
     let (n1, c1, d1, k1) = measure(1.0);
@@ -1317,14 +1337,14 @@ fn v4_a6_a7_b14_signet_short_top_length_bevel_angles_and_bottom_thickness() {
 
     // A7: Bottom Thickness 8 mm (manifest allows 0..10) actually builds 8 mm bottom!
     let r_bt8 = run(SIGNET, vec![], json!({"sg_ring_size": 7, "sg_bottom_thickness": 8.0}), vec![Input::Enter]);
-    let bot_t = -bbox(&mesh_of(&r_bt8.create[0]))[0][2] - 17.3196 / 2.0;
+    let bot_t = -bbox(&mesh_of(&r_bt8.create[0]))[0][2] - 17.32 / 2.0;
     assert!((bot_t - 8.0).abs() < 0.08, "bottom_thickness 8 gave {bot_t}");
 
     // A7: Valid bevel angle (30°) keeps >= 1.0 mm bottom & >= 0.5 mm outer face; steep 50°/75° refused.
     let r_ang = run(SIGNET, vec![], json!({"sg_ring_size": 7, "sg_bottom_width": 3.0, "sg_bottom_thickness": 1.6, "sg_bottom_cut_angle": 30.0}), vec![Input::Enter]);
     let m = mesh_of(&r_ang.create[0]);
     closed_outward(&m, "signet cut 30");
-    let actual_h = -bbox(&m)[0][2] - 17.3196 / 2.0;
+    let actual_h = -bbox(&m)[0][2] - 17.32 / 2.0;
     assert!(actual_h >= 1.0 - 0.05, "cut 30° bottom height {actual_h} must stay >= 1.0 mm");
     for steep in [50.0_f64, 75.0] {
         let mut e_steep = event(SIGNET, Input::Enter, vec![], json!({"sg_ring_size": 7, "sg_bottom_width": 3.0, "sg_bottom_thickness": 1.6, "sg_bottom_cut_angle": steep}));
@@ -1554,12 +1574,7 @@ fn v6_a1_a2_a3_a4_a5_a6_a7_a8_a9_a10_b12_b13_round7_verification() {
         ..Default::default()
     };
     let r_u = run(AWARD, vec![sig_sel], json!({"aw_union": true, "aw_mode": "bezel"}), vec![Input::Enter]);
-    assert_eq!(r_u.replace.len(), 1);
-    let um = mesh_of(&r_u.replace[0].geo);
-    closed_outward(&um, "v6 award local union");
-    assert_eq!(pieces(&um), 1);
-    assert!(is_watertight_manifold(&um), "local union must be watertight manifold");
-    assert!(um.triangles.len() <= 120_000, "local union must stay <= 120k tris, got {}", um.triangles.len());
+    assert!(r_u.replace.is_empty() && matches!(r_u.create[0], Geo::Brep { solid: true, .. }));
 
     // A6: Flutes Width slider genuinely changes geometry (no longer dead).
     let fw1 = mesh_of(&run(AWARD, vec![], json!({"aw_mode": "flutes", "aw_flutes_width": 0.3}), vec![Input::Enter]).create[0]);
@@ -1670,7 +1685,7 @@ fn v11_mt9_parity_ring_rail_subd_knot_rope_nautilus_mill_verification() {
     // 1. R1: Eternity, Signet, SubD Signet, SubD Ring, Raised Band read Ø20 from Ring Rail & NEVER treat rail as profile!
     for cmd in [ETERNITY, SIGNET, SUBD_SIGNET, SUBD_RING, RAISED] {
         let r = run(cmd, vec![rail20.clone()], json!({}), vec![Input::Enter]);
-        let m = mesh_of(&r.create[0]);
+        let m = limit_or_mesh(&r.create[0]);
         closed_outward(&m, &format!("{cmd} with rail20"));
         let ir = inner_radius(&m);
         assert!(
@@ -2022,5 +2037,49 @@ fn v16_rope_sharp_folds_keep_spacing_and_closed_seam_is_clean() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn tsclay_ring_is_a_light_subd_cage_whose_limit_keeps_the_size() {
+    let r = run(SUBD_RING, vec![], json!({"sdr_ring_size": 7, "sdr_width": 4.0, "sdr_thickness": 1.8}), vec![Input::Enter]);
+    let Geo::Mesh { name, vertices, triangles, .. } = &r.create[0] else { panic!("cage") };
+    assert_eq!(name, "SubD");
+    assert_eq!(vertices.len(), 16 * 8, "a light cage, not a dense band");
+    assert_eq!(triangles.len(), 16 * 8 * 2, "quads as triangle pairs");
+    let p = om9_addon_geom::subd::Poly::from_mesh(&Mesh { vertices: vertices.clone(), triangles: triangles.clone() });
+    assert_eq!(p.faces.len(), 16 * 8);
+    let lim = om9_addon_geom::subd::subdivide(&p, 4, &Default::default());
+    let rho = |v: &Vec3| (v[0] * v[0] + v[2] * v[2]).sqrt();
+    let inner = lim.verts.iter().map(rho).fold(f64::MAX, f64::min);
+    let outer = lim.verts.iter().map(rho).fold(0.0, f64::max);
+    let width = lim.verts.iter().map(|v| v[1]).fold(f64::MIN, f64::max) - lim.verts.iter().map(|v| v[1]).fold(f64::MAX, f64::min);
+    let want_r = inner_diameter("us", 7.0) / 2.0;
+    assert!((inner - want_r).abs() < 0.05, "inner {inner} vs {want_r}");
+    assert!((outer - want_r - 1.8).abs() < 0.08, "thickness {}", outer - want_r);
+    assert!((width - 4.0).abs() < 0.05, "width {width}");
+}
+
+#[test]
+#[ignore]
+fn probe_knot_face_count() {
+    let r = run(KNOT, vec![], json!({}), vec![Input::Enter]);
+    for g in &r.create {
+        if let Geo::Brep { faces, .. } = g {
+            let poles: usize = faces.iter().map(|f| match f { Geo::Surface { points, .. } => points.len(), _ => 4 }).sum();
+            eprintln!("KNOT faces {} poles {} display tris {}", faces.len(), poles, mesh_of(g).triangles.len());
+        }
+    }
+}
+
+
+#[test]
+#[ignore]
+fn probe_step_times() {
+    for (cmd, set) in [(SIGNET, json!({})), (AWARD, json!({"aw_mode":"flutes"})), (JUMP, json!({})), (KNOT, json!({})), (RAISED, json!({"rb_text_height": -0.5})), (ETERNITY, json!({}))] {
+        let t = std::time::Instant::now();
+        let r = run(cmd, vec![], set, vec![Input::Enter]);
+        let faces: usize = r.create.iter().map(|g| if let Geo::Brep { faces, .. } = g { faces.len() } else { 0 }).sum();
+        eprintln!("STEP {cmd}: {:.2}s faces {faces} err {:?}", t.elapsed().as_secs_f64(), r.error);
     }
 }

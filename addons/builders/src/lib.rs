@@ -11,19 +11,19 @@ use om9_addon_abi::session::{
     compose, cross, dist, dot, fmt, mirror, norm, scale, scale_about, sub, translation, unit,
 };
 use om9_addon_geom::cmd::{Flow, Show};
-use om9_addon_geom::gems::{Cut, Gem, PlacedGem};
+use om9_addon_geom::gems::Cut;
 use om9_addon_geom::mesh::{self, Frame, Mesh};
 use om9_addon_geom::nurbs::Srf;
 use om9_addon_geom::path::{Path, Target};
 use om9_addon_geom::sdf::{self, Grid, closest_on_triangle};
 use om9_addon_geom::shapes;
 use serde_json::json;
-use std::f64::consts::{PI, TAU};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 pub const ETERNITY: &str = "BuilderEternity";
 pub const SIGNET: &str = "BuilderSignet";
-pub const SUBD_SIGNET: &str = "ClayooCreationSignetRing";
-pub const SUBD_RING: &str = "ClayooCreationRing";
+pub const SUBD_SIGNET: &str = "TSClaySignetRing";
+pub const SUBD_RING: &str = "TSClayRing";
 pub const TEXT_ON_CURVE: &str = "TextOnCurve";
 pub const RAISED: &str = "BuilderRaised";
 pub const AWARD: &str = "BuilderAwardRingBuilder";
@@ -47,6 +47,8 @@ pub const KNURL_CUTTER: &str = "BuilderKnurlCutter";
 /// Decorative Florentine cross-hatch area cutter (split from MT9 Revo Mill Area).
 pub const FLORENTINE_AREA: &str = "BuilderFlorentineArea";
 
+mod admin_gem;
+pub(crate) mod body;
 mod extra;
 
 pub struct Builders;
@@ -103,6 +105,11 @@ impl Interactive for Builders {
 
 /// Inner diameter (mm) of a ring size: US/Canada sizes, or a diameter typed directly.
 pub fn inner_diameter(system: &str, size: f64) -> f64 {
+    // OM9's ring-size standards (the Ring Rail builder's table) first: US sizes follow
+    // Stuller's published inside diameters, the same numbers the Ring Rail command uses.
+    if let Ok(d) = om9_core::ring_size::rail_diameter_mm(system, size) {
+        return d;
+    }
     match system {
         "diameter" => size,
         // ISO 8653: the size is the inner circumference in mm.
@@ -334,6 +341,25 @@ fn profile_curves(e: &Event) -> Vec<&Selected> {
         .collect()
 }
 
+/// An OM9 body through the section rings of a ring-major builder mesh (a sweep, a pipe, a
+/// loft of rings): `count` rings of `sides` vertices from vertex `first`. A closed run closes
+/// on itself; an open one is capped with planar faces when `capped`. The mesh stays as the
+/// display a build without the B-Rep kernel shows.
+fn ring_body(m: Mesh, first: usize, sides: usize, count: usize, closed: bool, capped: bool, name: &str) -> Option<Geo> {
+    ring_body_kink(m, first, sides, count, closed, capped, body::KINK_DEG, false, name)
+}
+
+/// [`ring_body`] with its own kink angle (180: a smooth run, no edges along it).
+#[allow(clippy::too_many_arguments)]
+fn ring_body_kink(m: Mesh, first: usize, sides: usize, count: usize, closed: bool, capped: bool, kink_deg: f64, polygon: bool, name: &str) -> Option<Geo> {
+    if sides < 3 || count < 2 || first + count * sides > m.vertices.len() {
+        return None;
+    }
+    let rings: Vec<Vec<Vec3>> =
+        (0..count).map(|k| m.vertices[first + k * sides..first + (k + 1) * sides].to_vec()).collect();
+    body::pipe_with(&rings, closed, capped, kink_deg, polygon, m.geo(name, None, None))
+}
+
 fn translate_geo(g: Geo, shift: Vec3) -> Geo {
     if norm(shift) <= 1e-9 {
         return g;
@@ -368,6 +394,32 @@ fn translate_geo(g: Geo, shift: Vec3) -> Geo {
             start: add(start, shift),
             end: add(end, shift),
         },
+        Geo::Nurbs { degree, points, weights, knots } => Geo::Nurbs {
+            degree,
+            points: points.into_iter().map(|p| add(p, shift)).collect(),
+            weights,
+            knots,
+        },
+        Geo::Surface { degree, size, points, weights, knots } => Geo::Surface {
+            degree,
+            size,
+            points: points.into_iter().map(|p| add(p, shift)).collect(),
+            weights,
+            knots,
+        },
+        Geo::Trimmed { surface, loops, display } => Geo::Trimmed {
+            surface: Box::new(translate_geo(*surface, shift)),
+            loops: loops
+                .into_iter()
+                .map(|l| l.into_iter().map(|c| translate_geo(c, shift)).collect())
+                .collect(),
+            display: display.map(|d| Box::new(translate_geo(*d, shift))),
+        },
+        Geo::Brep { faces, solid, display } => Geo::Brep {
+            faces: faces.into_iter().map(|f| translate_geo(f, shift)).collect(),
+            solid,
+            display: display.map(|d| Box::new(translate_geo(*d, shift))),
+        },
         other => other,
     }
 }
@@ -390,11 +442,6 @@ fn curves(e: &Event) -> Vec<&Selected> {
         .collect()
 }
 
-fn stone(g: &Gem, f: &Frame, source: &str, material: &str) -> Geo {
-    g.mesh()
-        .placed(f)
-        .geo(&g.name(), Some(g.record(f, source, material)), None)
-}
 
 /// Ensure a closed mesh has positive volume (normals pointing outward for casting/3D printing).
 fn outward(mut m: Mesh) -> Mesh {
@@ -1675,14 +1722,14 @@ fn eternity(e: &Event) -> Reply {
             let r = diam / 2.0;
             let sizes = parse_sizes_strict(&sizes_text)?;
             let big = sizes.iter().cloned().fold(0.0, f64::max);
-            let probe = Gem::new(cut, big, big * cut.default_ratio());
-            let (top_z, culet_z) = probe.top_bottom();
+            // Stones are OM9 gems (the Gem Loader's library sizes and proportions).
+            let gem_spec = |d: f64| admin_gem::spec(cut, d, d * cut.default_ratio());
+            let probe = gem_spec(big)?;
+            let (top_z, culet_z) = admin_gem::top_bottom(&probe);
             let mut w_across_max = 0.0f64;
             let mut w_across_min = f64::MAX;
             for &sz in &sizes {
-                let p_sz = Gem::new(cut, sz, sz * cut.default_ratio());
-                let bb_sz = p_sz.mesh().bbox();
-                let aw = (bb_sz[1][1] - bb_sz[0][1]).max(sz * 0.35);
+                let aw = gem_spec(sz)?.width_mm.max(sz * 0.35);
                 w_across_max = w_across_max.max(aw);
                 w_across_min = w_across_min.min(aw);
             }
@@ -1717,20 +1764,11 @@ fn eternity(e: &Event) -> Reply {
             let mut out = Vec::new();
             let mut cutters = Vec::new();
             for (a, d) in placements {
-                let g = Gem::new(cut, d, d * cut.default_ratio());
+                let gs = gem_spec(d)?;
                 let (c, n) = on_rail(rg, a);
-                let f = Frame::new(c, n, AXIS);
-                let f = Frame::new(f.origin, f.z, cross(f.z, AXIS));
-                out.push(stone(&g, &f, "eternity_band", &mat));
-                let mut cutter = gem_cutter::cutter_for(
-                    &PlacedGem {
-                        id: String::new(),
-                        gem: g,
-                        frame: f,
-                        material: mat.clone(),
-                    },
-                    &gem_cutter::Params::default(),
-                );
+                let f = admin_gem::frame(c, n, cross(n, AXIS));
+                out.push(admin_gem::gem_geo(cut, &gs, &f, &mat, "eternity_band")?);
+                let mut cutter = admin_gem::cutter(&gs, &f)?;
                 if let Geo::Mesh { ref mut vertices, .. } = cutter {
                     let min_clear_r = band_outer_r + 0.15;
                     let max_r = vertices
@@ -1799,10 +1837,17 @@ fn eternity(e: &Event) -> Reply {
                     ]
                 };
                 if let Some(b) = band(r, 128, &|_| sec.clone()) {
-                    out.insert(0, outward(b).geo("Eternity band", None, None));
+                    let shown = outward(b).geo("Eternity band", None, None);
+                    // An OM9 solid (exact revolution), like the Solid menu makes.
+                    out.insert(0, body::revolve_band(r, &sec, AXIS, shown).ok_or("band section")?);
                 }
             }
             let n = cutters.len();
+            let seat_note = if matches!(out.first(), Some(Geo::Brep { .. })) && n > 0 {
+                " (seat the stones with Gem Cutter and Boolean on to cut the solid band)"
+            } else {
+                ""
+            };
             out.extend(cutters);
             let out: Vec<Geo> = out.into_iter().map(|g| translate_geo(g, rail_shift)).collect();
             let small_note = if diam < 10.0 { " (warning — ring diameter < 10 mm)" } else { "" };
@@ -1810,7 +1855,7 @@ fn eternity(e: &Event) -> Reply {
             Ok((
                 out,
                 format!(
-                    "{n} stones {} on a {} mm ring{ch_note}{r_note}{small_note}",
+                    "{n} stones {} on a {} mm ring{ch_note}{r_note}{small_note}{seat_note}",
                     sizes.iter().map(|d| fmt(*d)).collect::<Vec<_>>().join("/"),
                     fmt(2.0 * r)
                 ),
@@ -1993,7 +2038,7 @@ fn signet_band_full(
     bottom_cut_deg: f64,
     round: bool,
     custom_profiles: &[Vec<[f64; 2]>],
-) -> Option<Mesh> {
+) -> Option<(Mesh, Vec<Vec<Vec3>>)> {
     let bw = (bottom_w * bw_scale).max(0.4);
     let mw = middle_w.max(0.4);
     let tw = top_w.max(0.4);
@@ -2119,7 +2164,7 @@ fn signet_band_full(
                 .collect()
         })
         .collect();
-    mesh::loft_rings(&rings, true).map(outward)
+    mesh::loft_rings(&rings, true).map(|m| (outward(m), rings))
 }
 
 fn signet(e: &Event) -> Reply {
@@ -2182,7 +2227,7 @@ fn signet(e: &Event) -> Reply {
         (tw, top_h, 1.0, 1.0, 0.0)
     };
     let cut_deg = cut_deg_raw.clamp(0.0, 90.0);
-    let label = if subd { "Clayoo Signet Ring" } else { "Signet Builder" };
+    let label = if subd { "TSClay Signet Ring" } else { "Signet Builder" };
     built(
         e,
         label,
@@ -2222,13 +2267,28 @@ fn signet(e: &Event) -> Reply {
                 }
             }
             let top_raised = top_h < st - 1e-4;
+            if subd {
+                // TSClay Signet: a light SubD control cage like the TSClay menu makes (its
+                // limit surface is the soft signet), not a dense mesh or a NURBS body.
+                let cage = tsclay_signet_cage(r, eff_bw, eff_mw, tw.max(0.4), top_len, eff_st, eff_bt, top_h.max(eff_st));
+                let r_note = rail_note(&rail);
+                let top_note = if top_h < eff_st - 1e-4 {
+                    format!(" (Top Thickness raised to {} mm to match Shank Thickness)", fmt(eff_st))
+                } else {
+                    String::new()
+                };
+                return Ok((
+                    vec![translate_geo(cage.to_mesh().geo("SubD", None, None), rail_shift)],
+                    format!("{} mm ring, top {} × {} mm{top_note}{r_note}", fmt(2.0 * r), fmt(top_len), fmt(tw)),
+                ));
+            }
             let custom_profiles: Vec<Vec<[f64; 2]>> = profile_curves(e)
                 .into_iter()
                 .filter(|c| c.closed)
                 .take(3)
                 .filter_map(|c| curve_to_profile_2d(c, e, 1.0, 1.0, 24))
                 .collect();
-            let m = signet_band_full(
+            let (m, rings) = signet_band_full(
                 r,
                 bw_eff_in,
                 mw,
@@ -2265,8 +2325,10 @@ fn signet(e: &Event) -> Reply {
                 let real_wid = if ty1 >= ty0 { ty1 - ty0 } else { 0.0 };
                 format!("top {} × {} mm", fmt(real_len), fmt(real_wid))
             };
+            // An OM9 solid (NURBS faces through the section rings), like the Solid menu makes.
+            let solid = body::pipe(&rings, true, true, m.geo(label, None, None)).ok_or("signet surfaces")?;
             Ok((
-                vec![translate_geo(m.geo(label, None, None), rail_shift)],
+                vec![translate_geo(solid, rail_shift)],
                 format!("{} mm ring, {top_desc}{top_note}{r_note}{small_note}", fmt(2.0 * r)),
             ))
         },
@@ -2305,24 +2367,132 @@ fn raised_band_section(
     ]
 }
 
-fn build_band_text_mesh(
-    strokes_2d: &[Vec<[f64; 2]>],
-    r_surf: f64,
-    text_h: f64,
-    stroke_w: f64,
-) -> Option<Mesh> {
-    let sw = stroke_w.clamp(0.12, 1.2);
-    // Raised text embeds 0.10 mm into the band; recessed cutter protrudes 0.10 mm outside (B12).
-    let (z0, z1) = if text_h > 0.0 {
-        (-0.10, text_h)
-    } else {
-        (text_h, 0.10)
+
+/// Band text as OM9 solids, like the SDF text mesh: every stroke of the stroke font is a
+/// band of width `stroke_w` with round ends and round joins (a capsule along each smooth run
+/// of the stroke, split where the stroke turns sharply), from `z0` to `z1` above the band
+/// surface of radius `r_surf`. Overlapping capsules stay separate solids: OM9's Boolean
+/// joins or subtracts them all at once.
+fn band_text_solids(strokes_2d: &[Vec<[f64; 2]>], r_surf: f64, z0: f64, z1: f64, stroke_w: f64, name: &str) -> Option<Vec<Geo>> {
+    let h = (stroke_w.clamp(0.12, 1.2) * 0.5).max(0.06);
+    let wrap = |p: [f64; 2], z: f64| -> Vec3 {
+        let (t, rad) = (p[0] / r_surf, r_surf + z);
+        [rad * t.sin(), p[1], rad * t.cos()]
     };
-    strokes_2d_to_sdf_mesh(strokes_2d, sw, z0, z1, &|x, y, z| {
-        let theta = x / r_surf;
-        let rad = r_surf + z;
-        [rad * theta.sin(), y, rad * theta.cos()]
-    })
+    // A section is flat (so a stroke's end caps are planar faces): the centre is wrapped onto
+    // the band and the width runs straight along the band's surface direction there.
+    let ring = |c: [f64; 2], nrm: [f64; 2], half: f64| -> Vec<Vec3> {
+        let t = c[0] / r_surf;
+        let at = |o: f64, z: f64| add(wrap(c, z), [t.cos() * nrm[0] * o, nrm[1] * o, -t.sin() * nrm[0] * o]);
+        vec![at(half, z0), at(half, z1), at(-half, z1), at(-half, z0)]
+    };
+    let unit = |v: [f64; 2]| {
+        let l = v[0].hypot(v[1]);
+        if l > 1e-12 { [v[0] / l, v[1] / l] } else { [1.0, 0.0] }
+    };
+    let mut out = Vec::new();
+    for st in strokes_2d {
+        let mut pts: Vec<[f64; 2]> = Vec::new();
+        for p in st {
+            if pts.last().is_none_or(|q: &[f64; 2]| (q[0] - p[0]).hypot(q[1] - p[1]) > 1e-6) {
+                pts.push(*p);
+            }
+        }
+        if pts.len() < 2 {
+            continue;
+        }
+        let closed = pts.len() > 3 && (pts[0][0] - pts[pts.len() - 1][0]).hypot(pts[0][1] - pts[pts.len() - 1][1]) < 1e-6;
+        if closed {
+            pts.pop();
+        }
+        let n = pts.len();
+        let dir = |i: usize, j: usize| unit([pts[j][0] - pts[i][0], pts[j][1] - pts[i][1]]);
+        let turn = |i: usize| {
+            let (a, b) = (dir((i + n - 1) % n, i), dir(i, (i + 1) % n));
+            (a[0] * b[0] + a[1] * b[1]).clamp(-1.0, 1.0).acos().to_degrees()
+        };
+        // One solid per stroke: mitred at its corners (the faces end there, an edge), round at
+        // its ends; only a corner sharper than 120° splits it (two overlapping solids).
+        const SPLIT_DEG: f64 = 120.0;
+        let mut cuts: Vec<usize> = (0..n).filter(|&i| (closed || (i > 0 && i + 1 < n)) && turn(i) > SPLIT_DEG).collect();
+        let runs: Vec<(Vec<usize>, bool)> = if closed && cuts.is_empty() {
+            vec![((0..n).collect(), true)]
+        } else if closed {
+            cuts.push(cuts[0] + n);
+            cuts.windows(2).map(|w| ((w[0]..=w[1]).map(|i| i % n).collect(), false)).collect()
+        } else {
+            let mut c = vec![0];
+            c.extend(cuts);
+            c.push(n - 1);
+            c.windows(2).map(|w| ((w[0]..=w[1]).collect(), false)).collect()
+        };
+        for (idx, periodic) in runs {
+            let k = idx.len();
+            // Direction into and out of each point of the run; the section at a corner lies on
+            // the bisector, widened so both sides keep the stroke width (a mitre).
+            let dir_in = |a: usize| -> Option<[f64; 2]> {
+                if periodic || a > 0 {
+                    let p = idx[(a + k - 1) % k];
+                    Some(unit([pts[idx[a]][0] - pts[p][0], pts[idx[a]][1] - pts[p][1]]))
+                } else {
+                    None
+                }
+            };
+            let dir_out = |a: usize| -> Option<[f64; 2]> {
+                if periodic || a + 1 < k {
+                    let q = idx[(a + 1) % k];
+                    Some(unit([pts[q][0] - pts[idx[a]][0], pts[q][1] - pts[idx[a]][1]]))
+                } else {
+                    None
+                }
+            };
+            let section = |a: usize| -> ([f64; 2], f64) {
+                match (dir_in(a), dir_out(a)) {
+                    (Some(u), Some(v)) => {
+                        let t = unit([u[0] + v[0], u[1] + v[1]]);
+                        let cos_half = (t[0] * v[0] + t[1] * v[1]).max(0.5);
+                        (t, h / cos_half)
+                    }
+                    (Some(u), None) => (u, h),
+                    (None, Some(v)) => (v, h),
+                    (None, None) => ([1.0, 0.0], h),
+                }
+            };
+            let normal = |t: [f64; 2]| [-t[1], t[0]];
+            let mut rings: Vec<Vec<Vec3>> = Vec::new();
+            let dome = |c: [f64; 2], t: [f64; 2], out_sign: f64, rings: &mut Vec<Vec<Vec3>>, rev: bool| {
+                let mut v: Vec<Vec<Vec3>> = [84.0f64, 67.5, 45.0, 22.5]
+                    .iter()
+                    .map(|deg| {
+                        let a = deg.to_radians();
+                        let cc = [c[0] + t[0] * out_sign * h * a.sin(), c[1] + t[1] * out_sign * h * a.sin()];
+                        ring(cc, normal(t), h * a.cos())
+                    })
+                    .collect();
+                if rev {
+                    v.reverse();
+                }
+                rings.extend(v);
+            };
+            if !periodic {
+                dome(pts[idx[0]], section(0).0, -1.0, &mut rings, false);
+            }
+            for a in 0..k {
+                let (t, half) = section(a);
+                rings.push(ring(pts[idx[a]], normal(t), half));
+            }
+            if !periodic {
+                dome(pts[idx[k - 1]], section(k - 1).0, 1.0, &mut rings, true);
+            }
+            let shown = if periodic {
+                mesh::loft_rings(&rings, true).map(outward)?
+            } else {
+                outward(mesh::ring_stack(&rings, None, None))
+            };
+            out.push(body::pipe_with(&rings, periodic, !periodic, body::KINK_DEG, true, shown.geo(name, None, None))?);
+        }
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 fn raised(e: &Event) -> Reply {
@@ -2515,19 +2685,23 @@ fn raised(e: &Event) -> Reply {
                 ));
             }
 
-            let mut out = vec![ring_mesh.geo("Raised band", None, None)];
+            // The band is an OM9 solid (exact revolution of its section).
+            let band_solid = body::revolve_band(r, &sec, AXIS, ring_mesh.geo("Raised band", None, None))
+                .ok_or("raised band surfaces")?;
+            let mut out = vec![band_solid];
             let mut note_sep = String::new();
             if text_h.abs() > 1e-4 && !strokes_2d.is_empty() {
-                if let Some(tm) = build_band_text_mesh(&strokes_2d, r_surf, text_h, stroke_w) {
-                    if text_h > 0.0 {
-                        out.push(tm.geo("Raised text", None, None));
-                        note_sep =
-                            " (text kept as separate closed solid — use Boolean Union to merge)"
-                                .into();
-                    } else {
-                        out.push(tm.geo("Engraved text cutter", None, Some("Cutting")));
-                    }
-                }
+                // The text as OM9 solids (round-ended stroke bands), so OM9's own Boolean
+                // joins it to the solid band or cuts it in.
+                let (z0, z1) = if text_h > 0.0 { (-0.10, text_h) } else { (text_h, 0.10) };
+                let name = if text_h > 0.0 { "Raised text" } else { "Engraved text cutter" };
+                let solids = band_text_solids(&strokes_2d, r_surf, z0, z1, stroke_w, name).ok_or("text surfaces")?;
+                out.extend(solids);
+                note_sep = if text_h > 0.0 {
+                    " (text kept as separate closed solids — use Solid > Boolean Union to merge)".into()
+                } else {
+                    " (cut the engraved text in with Solid > Boolean Difference)".into()
+                };
             }
             let out: Vec<Geo> = out.into_iter().map(|g| translate_geo(g, rail_shift)).collect();
             let small_note = if diam < 10.0 { " (warning — ring diameter < 10 mm)" } else { "" };
@@ -2562,7 +2736,7 @@ fn subd_ring(e: &Event) -> Reply {
     let kind = e.text("sdr_profile", "comfort").to_owned();
     built(
         e,
-        "Clayoo Ring",
+        "TSClay Ring",
         "adjust the ring in the builder, Enter to create",
         || {
             let rail = ring_rail_of(e)?;
@@ -2577,21 +2751,23 @@ fn subd_ring(e: &Event) -> Reply {
                 ));
             }
             let r = diam / 2.0;
-            let m = band(r, 128, &|ang| {
+            // A TSClay object: a light SubD control cage (16 stations round the ring, 8 cage
+            // points round the section), the same kind of object the TSClay menu makes, so
+            // its commands (smooth, crease, thicken …) work on it. The smooth surface is its
+            // Catmull–Clark limit, so the cage sits a little outside the wanted band.
+            let size_at = |ang: f64| {
                 let c = ang.cos();
-                let (w_a, h_a) = if c >= 0.0 {
-                    let f = c * c;
+                let f = c * c;
+                if c >= 0.0 {
                     (mid_w + (top_w - mid_w) * f, mid_h + (top_h - mid_h) * f)
                 } else {
-                    let f = c * c;
                     (mid_w + (bot_w - mid_w) * f, mid_h + (bot_h - mid_h) * f)
-                };
-                profile(&kind, w_a, h_a)
-            })
-            .ok_or("ring")?;
+                }
+            };
+            let cage = tsclay_ring_cage(r, 16, &kind, &size_at);
             let r_note = rail_note(&rail);
             Ok((
-                vec![translate_geo(outward(m).geo("Ring", None, None), rail_shift)],
+                vec![translate_geo(cage.to_mesh().geo("SubD", None, None), rail_shift)],
                 format!(
                     "{} mm ring, {} × {} mm {kind}{r_note}",
                     fmt(2.0 * r),
@@ -2601,6 +2777,156 @@ fn subd_ring(e: &Event) -> Reply {
             ))
         },
     )
+}
+
+/// The control cage of a TSClay signet: 24 stations round the finger circle (radius `r`);
+/// the section is `top_w` wide and reaches a flat top `top_h` above the finger's top over
+/// `top_len`, eases to `mid_w` × `shank_t` at the sides and to `bottom_w` × `bottom_t` at the
+/// bottom.
+#[allow(clippy::too_many_arguments)]
+pub fn tsclay_signet_cage(
+    r: f64,
+    bottom_w: f64,
+    mid_w: f64,
+    top_w: f64,
+    top_len: f64,
+    shank_t: f64,
+    bottom_t: f64,
+    top_h: f64,
+) -> om9_addon_geom::subd::Poly {
+    let z_flat = r + top_h;
+    let a_edge = (top_len * 0.5).atan2(z_flat).min(70f64.to_radians());
+    let size_at = move |t: f64| -> (f64, f64) {
+        let a = t.rem_euclid(TAU);
+        let a = a.min(TAU - a);
+        if a <= a_edge {
+            (top_w, (z_flat / a.cos() - r).max(shank_t))
+        } else if a <= PI * 0.5 {
+            let u = smoothstep((a - a_edge) / (PI * 0.5 - a_edge).max(1e-6));
+            let h_edge = (z_flat / a_edge.cos() - r).max(shank_t);
+            (top_w + (mid_w - top_w) * u, h_edge + (shank_t - h_edge) * u)
+        } else {
+            let u = smoothstep((a - PI * 0.5) / (PI * 0.5));
+            (mid_w + (bottom_w - mid_w) * u, shank_t + (bottom_t - shank_t) * u)
+        }
+    };
+    // Stations: even round the shank, plus a tight pair either side of each seal edge so the
+    // limit surface keeps the seal flat right up to its edge (Catmull–Clark is flat wherever
+    // the cage round a point is flat).
+    let gap = (0.35 / z_flat).min(a_edge * 0.25);
+    let mut ts: Vec<f64> = vec![0.0, a_edge * 0.5, a_edge - gap, a_edge, a_edge + gap];
+    let rest = PI - (a_edge + gap);
+    let k_rest = ((rest / (TAU / 24.0)).round() as usize).max(3);
+    for i in 1..=k_rest {
+        ts.push(a_edge + gap + rest * i as f64 / k_rest as f64);
+    }
+    let mut all: Vec<f64> = ts.iter().copied().chain(ts.iter().filter(|t| **t > 1e-9 && **t < PI - 1e-9).map(|t| TAU - t)).collect();
+    all.sort_by(f64::total_cmp);
+    let seal = a_edge + 1e-9;
+    let mut p = tsclay_cage_at(r, &all, "signet", &size_at, &|t: f64| {
+        let a = t.rem_euclid(TAU);
+        a.min(TAU - a) > seal
+    });
+    // The seal is a plane: no cage point rises above the table.
+    for v in &mut p.verts {
+        if v[2] > z_flat {
+            v[2] = z_flat;
+        }
+    }
+    p
+}
+
+/// The control cage of a TSClay ring: `stations` sections round the finger circle of radius
+/// `r` (inside face on the circle), each an 8-point loop `(across, out)` around a `w` × `h`
+/// section; quads between neighbouring sections, outward.
+pub fn tsclay_ring_cage(r: f64, stations: usize, kind: &str, size_at: &dyn Fn(f64) -> (f64, f64)) -> om9_addon_geom::subd::Poly {
+    let ts: Vec<f64> = (0..stations).map(|k| TAU * k as f64 / stations as f64).collect();
+    tsclay_cage_at(r, &ts, kind, size_at, &|_| true)
+}
+
+/// [`tsclay_ring_cage`] at the station angles `ts` (increasing, in [0, 2π)); `push(t)`: push
+/// that station's top row out by the limit's shrink round the ring (false where the cage
+/// is flat and already on the surface, like a signet's seal; the rest is pushed anyway).
+pub fn tsclay_cage_at(
+    r: f64,
+    ts: &[f64],
+    kind: &str,
+    size_at: &dyn Fn(f64) -> (f64, f64),
+    push: &dyn Fn(f64) -> bool,
+) -> om9_addon_geom::subd::Poly {
+    let stations = ts.len();
+    // On the Catmull–Clark limit, a cage point between two collinear neighbours stays where it
+    // is, so mid-side points keep the exact width and height; a corner rounds off unless
+    // points sit close to it on both sides (a tight corner). Each profile is its own cage:
+    // * comfort: rounded all round (inside too);
+    // * d: flat inside with tight inner corners, domed outside;
+    // * flat: tight corners all round (a rectangle);
+    // * knife: sides rising to a ridge on top;
+    // * round: an oval wire (an even 8-point loop, pushed out by the limit's shrink).
+    let section = |w: f64, h: f64| -> Vec<[f64; 2]> {
+        let (hw, c) = (w * 0.5, h * 0.5);
+        let e = 0.1 * w.min(h);
+        match kind {
+            "flat" => vec![
+                [hw, 0.0], [hw, e], [hw, c], [hw, h - e], [hw, h], [hw - e, h], [0.0, h], [-hw + e, h], [-hw, h],
+                [-hw, h - e], [-hw, c], [-hw, e], [-hw, 0.0], [-hw + e, 0.0], [0.0, 0.0], [hw - e, 0.0],
+            ],
+            "d" => vec![
+                [hw, 0.0], [hw, e], [hw, 0.45 * h], [0.55 * hw, h], [0.0, h], [-0.55 * hw, h], [-hw, 0.45 * h],
+                [-hw, e], [-hw, 0.0], [-hw + e, 0.0], [0.0, 0.0], [hw - e, 0.0],
+            ],
+            "signet" => vec![
+                [hw, 0.0], [hw, c], [hw, h - e], [hw, h], [hw - e, h], [0.0, h], [-hw + e, h], [-hw, h], [-hw, h - e],
+                [-hw, c], [-hw, 0.0], [0.0, 0.0],
+            ],
+            "knife" => vec![
+                [hw, 0.0], [hw, 0.3 * h], [0.12 * hw, 0.97 * h], [0.0, h], [-0.12 * hw, 0.97 * h], [-hw, 0.3 * h],
+                [-hw, 0.0], [0.0, 0.0],
+            ],
+            "round" => {
+                let k8 = (4.0 + 2.0 * FRAC_PI_4.cos()) / 6.0;
+                (0..8)
+                    .map(|i| {
+                        let a = -FRAC_PI_2 + TAU * i as f64 / 8.0;
+                        [hw / k8 * a.cos(), c + c / k8 * a.sin()]
+                    })
+                    .collect()
+            }
+            _ => vec![[hw, 0.0], [hw, c], [hw, h], [0.0, h], [-hw, h], [-hw, c], [-hw, 0.0], [0.0, 0.0]],
+        }
+    };
+    let n = section(1.0, 1.0).len();
+    let mut verts = Vec::with_capacity(stations * n);
+    for k in 0..stations {
+        let t = ts[k];
+        let (w, h) = size_at(t);
+        let (c, nrm) = on_rail(r, t);
+        // Round the ring the limit sits at (4 + cos d₁ + cos d₂)/6 of a cage point's radius
+        // (d: the angles to the neighbouring stations): push the cage out so the limit keeps
+        // the finger size.
+        let d1 = (t - ts[(k + stations - 1) % stations]).rem_euclid(TAU);
+        let d2 = (ts[(k + 1) % stations] - t).rem_euclid(TAU);
+        let k_round = if push(t) { (4.0 + d1.cos() + d2.cos()) / 6.0 } else { 1.0 };
+        let k_push = (4.0 + d1.cos() + d2.cos()) / 6.0;
+        for q in section(w, h) {
+            let p = add(c, scale(nrm, q[1]));
+            // A flat seal's table points stay on the table (not pushed).
+            let k = if k_round == 1.0 && q[1] >= h - 1e-9 { 1.0 } else { k_push };
+            verts.push(add(scale(AXIS, q[0]), scale(p, 1.0 / k)));
+        }
+    }
+    let at = |k: usize, j: usize| ((k % stations) * n + j % n) as u32;
+    let faces = (0..stations)
+        .flat_map(|k| (0..n).map(move |j| vec![at(k, j), at(k, j + 1), at(k + 1, j + 1), at(k + 1, j)]))
+        .collect();
+    let mut p = om9_addon_geom::subd::Poly { verts, faces };
+    // Outward: flip every face when the cage's volume comes out negative.
+    if p.to_mesh().volume() < 0.0 {
+        for f in &mut p.faces {
+            f.reverse();
+        }
+    }
+    p
 }
 
 // ---- Award ring top --------------------------------------------------------------------------
@@ -2954,12 +3280,13 @@ fn award(e: &Event) -> Reply {
                 ));
             }
             if gem_d > 0.0 {
-                let g = Gem::new(Cut::Round, gem_d, gem_d);
-                let (_, culet_z) = g.top_bottom();
+                let gs = admin_gem::spec(Cut::Round, gem_d, gem_d)?;
+                let (_, culet_z) = admin_gem::top_bottom(&gs);
+                let girdle_half = gs.girdle_mm * 0.5;
                 let bezel_lift = if mode == "bezel" { bh_eff * 0.5 } else { 0.0 };
                 let top_z_seat = h_total + bezel_lift;
-                let girdle_z = top_z_seat - g.girdle().0 - 0.2;
-                let min_block_h = ((-culet_z) + g.girdle().0 + 0.4 - bezel_lift).max(0.2);
+                let girdle_z = top_z_seat - girdle_half - 0.2;
+                let min_block_h = ((-culet_z) + girdle_half + 0.4 - bezel_lift).max(0.2);
                 if girdle_z + culet_z < 0.2 - 1e-6 {
                     return Err(format!(
                         "stone ({} mm) is too deep for block height {} mm (need Outer Z + Inner Z at least {} mm)",
@@ -2968,18 +3295,9 @@ fn award(e: &Event) -> Reply {
                         fmt(min_block_h)
                     ));
                 }
-                let f = Frame::new(frame.point([0.0, 0.0, girdle_z]), frame.z, frame.x);
-                let cutter = gem_cutter::cutter_for(
-                    &PlacedGem {
-                        id: String::new(),
-                        gem: g.clone(),
-                        frame: f,
-                        material: "diamond".into(),
-                    },
-                    &gem_cutter::Params::default(),
-                );
-                out.push(cutter);
-                out.push(stone(&g, &f, "award_ring", "diamond"));
+                let f = admin_gem::frame(frame.point([0.0, 0.0, girdle_z]), frame.z, frame.x);
+                out.push(admin_gem::cutter(&gs, &f)?);
+                out.push(admin_gem::gem_geo(Cut::Round, &gs, &f, "diamond", "award_ring")?);
             }
 
             if mode == "text" && aw_text_h.abs() > 1e-4 && !aw_text.trim().is_empty() {
@@ -3269,12 +3587,48 @@ fn award(e: &Event) -> Reply {
                 }
             }
 
-            let mut geo = vec![top.geo("Award top", None, None)];
+            // The top is an OM9 solid through its stacked rings (the mesh stays as display).
+            let top_solid = award_body(&top_draped, n_ring, &frame, top.geo("Award top", None, None))
+                .ok_or("award top surfaces")?;
+            let mut geo = vec![top_solid];
             geo.extend(out);
             Ok((geo, format!("{} × {} mm top ({mode}){extra_note}", fmt(x), fmt(y))))
         },
     )
     .with_union(e, solids_union(e))
+}
+
+/// The award top as an OM9 solid: the local ring stack (`top` from [`mesh::ring_stack`]:
+/// an end point, the rings top to bottom, an end point) carried by `frame`. An end ring that
+/// is not flat (the starburst's rays, a bottom draped onto the signet) is closed by one more
+/// flat ring, so both ends cap with planar faces.
+fn award_body(top: &Mesh, sides: usize, frame: &Frame, display: Geo) -> Option<Geo> {
+    let count = top.vertices.len().checked_sub(2)? / sides.max(1);
+    if sides < 3 || count < 2 {
+        return None;
+    }
+    let mut rings: Vec<Vec<Vec3>> =
+        (0..count).map(|k| top.vertices[1 + k * sides..1 + (k + 1) * sides].to_vec()).collect();
+    let flat = |r: &Vec<Vec3>| {
+        let (lo, hi) = r.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[2]), b.max(p[2])));
+        hi - lo < 1e-6
+    };
+    if !flat(&rings[0]) {
+        // Close round the top point (the starburst apex) with a small flat ring.
+        let apex = top.vertices[0];
+        let small: Vec<Vec3> =
+            rings[0].iter().map(|p| { let q = add(apex, scale(sub(*p, apex), 0.04)); [q[0], q[1], apex[2]] }).collect();
+        rings.insert(0, small);
+    }
+    if !flat(&rings[count - 1 + usize::from(rings.len() > count)]) {
+        // A draped bottom (on a ring) closes like the display: in towards its centre point,
+        // ending on a small flat ring there.
+        let last = rings.last()?.clone();
+        let bottom = *top.vertices.last()?;
+        rings.push(last.iter().map(|p| { let q = add(bottom, scale(sub(*p, bottom), 0.04)); [q[0], q[1], bottom[2]] }).collect());
+    }
+    let placed: Vec<Vec<Vec3>> = rings.iter().map(|r| r.iter().map(|p| frame.point(*p)).collect()).collect();
+    body::pipe(&placed, false, true, display)
 }
 
 /// Award top: union with the selected signet when asked.
@@ -3298,6 +3652,16 @@ impl WithUnion for Reply {
         else {
             return self;
         };
+        if matches!(self.create.first(), Some(Geo::Brep { .. })) {
+            // OM9 solids are joined by OM9's own Boolean, exactly.
+            self.messages.push(
+                "Award top: the top is a solid — join it to the ring with Solid > Boolean Union".into(),
+            );
+            if e.text("aw_mode", "") == "text" {
+                self.messages.push("Award top: raised text kept as separate closed solid for clean casting".into());
+            }
+            return self;
+        }
         let Some(Geo::Mesh {
             vertices,
             triangles,
@@ -3880,6 +4244,27 @@ fn closed_pipe_mesh(path: &[Vec3], r: f64, sides: usize) -> Option<Mesh> {
     Some(m)
 }
 
+/// Strand rings with hemispherical ends: rings shrinking round each end of `path` (radius
+/// `r`), stopping short of the pole so the last ring is capped flat (a tiny planar face).
+fn domed_ends(rings: &[Vec<Vec3>], path: &[Vec3], r: f64) -> Vec<Vec<Vec3>> {
+    let n = path.len();
+    let lat = [22.5_f64, 45.0, 67.5, 84.0];
+    let dome = |ring: &Vec<Vec3>, centre: Vec3, out: Vec3| -> Vec<Vec<Vec3>> {
+        lat.iter()
+            .map(|deg| {
+                let (s, c) = deg.to_radians().sin_cos();
+                ring.iter().map(|p| add(add(centre, scale(sub(*p, centre), c)), scale(out, r * s))).collect()
+            })
+            .collect()
+    };
+    let t0 = unit(sub(path[0], path[1.min(n - 1)]));
+    let t1 = unit(sub(path[n - 1], path[n.saturating_sub(2)]));
+    let mut out: Vec<Vec<Vec3>> = dome(&rings[0], path[0], t0).into_iter().rev().collect();
+    out.extend(rings.iter().cloned());
+    out.extend(dome(&rings[rings.len() - 1], path[n - 1], t1));
+    out
+}
+
 /// Open-ended pipe without end caps (for Rope `Cap = none`), or with hemispherical end caps (`round_caps = true`).
 fn open_pipe_mesh(pts: &[Vec3], radius: f64, sides: usize, round_caps: bool) -> Option<Mesh> {
     let n = pts.len();
@@ -4033,16 +4418,24 @@ fn rope(e: &Event) -> Reply {
             let out: Vec<Geo> = strands
                 .iter()
                 .filter_map(|s| {
-                    let m = if !closed && cap_mode == "none" {
+                    // OM9 bodies through the strand's rings (12 per station, ring-major).
+                    let k = s.len();
+                    if !closed && cap_mode == "none" {
                         open_pipe_mesh(s, wire / 2.0, 12, false)
+                            .and_then(|m| ring_body(m, 0, 12, k, false, false, "Rope strand"))
                     } else if !closed && cap_mode == "round" {
-                        open_pipe_mesh(s, wire / 2.0, 12, true)
+                        let rings = open_pipe_mesh(s, wire / 2.0, 12, false)
+                            .map(|m| (0..k).map(|i| m.vertices[i * 12..(i + 1) * 12].to_vec()).collect::<Vec<_>>());
+                        let shown = open_pipe_mesh(s, wire / 2.0, 12, true);
+                        match (rings, shown) {
+                            (Some(r), Some(m)) => body::pipe_with(&domed_ends(&r, s, wire / 2.0), false, true, body::KINK_DEG, false, m.geo("Rope strand", None, None)),
+                            _ => None,
+                        }
                     } else if closed {
-                        closed_pipe_mesh(s, wire / 2.0, 12)
+                        closed_pipe_mesh(s, wire / 2.0, 12).and_then(|m| ring_body(m, 0, 12, k, true, true, "Rope strand"))
                     } else {
-                        mesh::pipe(s, closed, wire / 2.0, 12)
-                    };
-                    m.map(|m| m.geo("Rope strand", None, None))
+                        mesh::pipe(s, closed, wire / 2.0, 12).and_then(|m| ring_body(m, 0, 12, k, false, true, "Rope strand"))
+                    }
                 })
                 .collect();
             let n = out.len();
@@ -4250,8 +4643,12 @@ fn jump_ring(e: &Event) -> Reply {
                 }
             };
             let m = outward(mesh::sweep(&rail, !open, e.plane.normal(), &sec).ok_or("jump ring")?);
+            // An OM9 solid through the swept rings (a closed loop, or an open one with a cap
+            // point at each end).
+            let solid = ring_body(m, usize::from(open), sec.len(), rail.len(), !open, true, "Jump ring")
+                .ok_or("jump ring surfaces")?;
             Ok((
-                vec![m.geo("Jump ring", None, None)],
+                vec![solid],
                 format!(
                     "{} × {} mm {}, wire {} × {}",
                     fmt(d_x),
@@ -4930,8 +5327,10 @@ fn freeform_knot(e: &Event) -> Reply {
                     fmt(eff_w)
                 ));
             }
+            let k = strands[0].len();
+            let solid = ring_body_kink(base_mesh, usize::from(!c.closed), 7, k, c.closed, true, 180.0, false, "Knot").ok_or("knot surfaces")?;
             Ok((
-                vec![base_mesh.geo("Knot", None, None)],
+                vec![solid],
                 format!(
                     "knot {} × {} mm ({crossings} crossings){ffk_notes}",
                     fmt(eff_w),
@@ -5274,7 +5673,9 @@ fn grid_knot(e: &Event) -> Reply {
         if let Some(p_min) = pass_raised {
             note.push_str(&format!(" (Pass raised to {} mm to clear wire height)", fmt(p_min)));
         }
-        Ok(Reply::finish(vec![m.geo("Knot", None, None)]).say(format!(
+        let stations = m.vertices.len() / 7;
+        let solid = ring_body_kink(m, 0, 7, stations, true, true, 180.0, false, "Knot").ok_or("knot surfaces")?;
+        Ok(Reply::finish(vec![solid]).say(format!(
             "Knot Builder: {} × {} mm, width {} mm{note}",
             fmt(sx),
             fmt(sy),
@@ -5823,6 +6224,8 @@ pub fn mesh_of(g: &Geo) -> Mesh {
             vertices: vertices.clone(),
             triangles: triangles.clone(),
         },
+        // A solid's display mesh (what a build without the B-Rep kernel shows).
+        Geo::Brep { display: Some(d), .. } => mesh_of(d),
         _ => Mesh::default(),
     }
 }
