@@ -179,6 +179,7 @@ steps = ["Reports Revo toolpath unsupported; press Esc."]
 [[commands]]
 id = "BuilderMeshPattern"
 label = "Mesh Pattern"
+icon = "icons/BuilderMeshPattern.svg"
 handler = "om9_addon_session"
 interactive = true
 builder = true
@@ -192,6 +193,7 @@ steps = ["Chọn ring rail hoặc mặt (không chọn gì thì làm tấm phẳ
 [[commands]]
 id = "BuilderBailCreator"
 label = "Bail Creator"
+icon = "icons/BuilderBailCreator.svg"
 handler = "om9_addon_session"
 interactive = true
 builder = true
@@ -204,6 +206,7 @@ steps = ["Chọn mặt dây (không bắt buộc).", "Chỉnh kiểu, tiết di�
 [[commands]]
 id = "BuilderMilgrainCutter"
 label = "Milgrain Cutter"
+icon = "icons/BuilderMilgrainCutter.svg"
 handler = "om9_addon_session"
 interactive = true
 builder = true
@@ -216,6 +219,7 @@ steps = ["Select curves.", "Adjust shape, size, spacing, depth.", "Enter."]
 [[commands]]
 id = "BuilderKnurlCutter"
 label = "Knurl Cutter"
+icon = "icons/BuilderKnurlCutter.svg"
 handler = "om9_addon_session"
 interactive = true
 builder = true
@@ -228,6 +232,7 @@ steps = ["Select curves.", "Adjust size, spacing, depth.", "Enter."]
 [[commands]]
 id = "BuilderFlorentineArea"
 label = "Florentine Area"
+icon = "icons/BuilderFlorentineArea.svg"
 handler = "om9_addon_session"
 interactive = true
 builder = true

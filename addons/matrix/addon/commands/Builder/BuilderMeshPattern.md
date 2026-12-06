@@ -3,7 +3,8 @@
 Lưới hoa văn hở (tổ ong, quả trám, ô vuông, tròn, hữu cơ, filigree) trên CPlane, quấn theo ring rail hoặc phủ lên mặt đang chọn.
 
 - **Mã lệnh:** `BuilderMeshPattern`
-- **Vị trí:** gõ tên lệnh trên dòng lệnh hoặc tìm bằng F6
+- **Vị trí:** menu Builder, sau các icon có sẵn (icon đi kèm add-on, chỉ hiện khi add-on bật)
+- **Icon:** `icons/BuilderMeshPattern.svg` (trong gói add-on)
 - **Gọi bằng dòng lệnh:** `BuilderMeshPattern`, `MeshPattern`, `Lattice`
 - **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
 

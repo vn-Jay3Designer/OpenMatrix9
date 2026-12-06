@@ -3,7 +3,8 @@
 Decorative bead (milgrain) or V-groove cutters along edge curves.
 
 - **Mã lệnh:** `BuilderMilgrainCutter`
-- **Vị trí:** gõ tên lệnh trên dòng lệnh hoặc tìm bằng F6
+- **Vị trí:** menu Builder, sau các icon có sẵn (icon đi kèm add-on, chỉ hiện khi add-on bật)
+- **Icon:** `icons/BuilderMilgrainCutter.svg` (trong gói add-on)
 - **Gọi bằng dòng lệnh:** `BuilderMilgrainCutter`, `MilgrainCutter`
 - **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
 

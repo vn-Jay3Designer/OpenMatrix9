@@ -81,6 +81,17 @@ fn icon_file(code: &str) -> Option<String> {
     })
 }
 
+/// The icon files of every add-on folder the package is made from.
+fn source_icons() -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    for (_, dir) in om9_matrix::SOURCES {
+        let Ok(rd) = fs::read_dir(root().join(format!("addons/{dir}/addon/icons"))) else { continue };
+        out.extend(rd.map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "svg")));
+    }
+    out.sort();
+    out
+}
+
 struct Generated {
     manifest: String,
     pages: BTreeMap<PathBuf, String>,
@@ -161,12 +172,17 @@ fn generate() -> Generated {
                 page.push_str(&format!("{sum}\n\n"));
             }
             page.push_str(&format!("- **Mã lệnh:** `{code}`\n"));
-            match positions.get(code) {
-                Some((m, i)) => page.push_str(&format!("- **Vị trí:** menu {m}, ô số {i}\n")),
-                None => page.push_str("- **Vị trí:** gõ tên lệnh trên dòng lệnh hoặc tìm bằng F6\n"),
+            match (positions.get(code), s(c, "icon")) {
+                (Some((m, i)), _) => page.push_str(&format!("- **Vị trí:** menu {m}, ô số {i}\n")),
+                (None, Some(_)) => page.push_str(&format!(
+                    "- **Vị trí:** menu {menu}, sau các icon có sẵn (icon đi kèm add-on, chỉ hiện khi add-on bật)\n"
+                )),
+                (None, None) => page.push_str("- **Vị trí:** gõ tên lệnh trên dòng lệnh hoặc tìm bằng F6\n"),
             }
             if let Some(icon) = icon_file(code) {
                 page.push_str(&format!("- **Icon:** `Resources/icons/{icon}`\n"));
+            } else if let Some(icon) = s(c, "icon") {
+                page.push_str(&format!("- **Icon:** `{icon}` (trong gói add-on)\n"));
             }
             let mut names = vec![code.to_owned()];
             names.extend(strs(c, "aliases"));
@@ -291,11 +307,14 @@ fn package_files_match_the_menu_crates() {
         }
         // The command icons a manifest references travel with the package.
         fs::create_dir_all(addon.join("icons")).unwrap();
-        for e in fs::read_dir(root().join("addons/gem_on_curve/addon/icons")).unwrap() {
-            let e = e.unwrap().path();
+        for e in source_icons() {
             fs::copy(&e, addon.join("icons").join(e.file_name().unwrap())).unwrap();
         }
         return;
+    }
+    for e in source_icons() {
+        let packaged = addon.join("icons").join(e.file_name().unwrap());
+        assert_eq!(fs::read(&packaged).ok(), fs::read(&e).ok(), "{}: OM9_UPDATE_PACKAGE=1 to regenerate", packaged.display());
     }
     let read = |p: &Path| fs::read_to_string(p).unwrap_or_default();
     assert_eq!(read(&addon.join("om9_addon.toml")), g.manifest, "OM9_UPDATE_PACKAGE=1 to regenerate");

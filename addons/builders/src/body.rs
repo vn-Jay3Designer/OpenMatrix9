@@ -93,6 +93,8 @@ pub(crate) const FIT_TOL: f64 = 0.01;
 
 /// The same along a run: how far the faces may pass from a station the run left out.
 const RUN_TOL: f64 = 0.02;
+/// [`RUN_TOL`] for a smooth path sampled by its display rings (knots, rope, bail).
+const SMOOTH_TOL: f64 = 0.05;
 
 fn seg_dist(p: Vec3, a: Vec3, b: Vec3) -> f64 {
     let ab = sub(b, a);
@@ -412,7 +414,7 @@ pub fn pipe_with(rings: &[Vec<Vec3>], closed: bool, capped: bool, kink_deg: f64,
         runs_u.clear();
         let mut split = None;
         for (st, periodic) in cut {
-            let picked = decimate(rings, &cs, &st, periodic);
+            let picked = decimate(rings, &cs, &st, periodic, polygon);
             match fit_run(rings, &cs, &st, periodic, picked, polygon) {
                 Ok(p) => runs_u.push((p, periodic)),
                 Err(k) => {
@@ -453,7 +455,7 @@ pub fn pipe_with(rings: &[Vec<Vec3>], closed: bool, capped: bool, kink_deg: f64,
 /// display mesh — at most `MAX_STATIONS` (evenly, with both ends), more for a run that winds
 /// a lot (a knot: one every ~10° it turns), but no closer than about half the section's
 /// size along the run (finer stations add poles, and weight, without changing the shape).
-fn decimate(rings: &[Vec<Vec3>], cs: &[Vec3], st: &[usize], periodic: bool) -> Vec<usize> {
+fn decimate(rings: &[Vec<Vec3>], cs: &[Vec3], st: &[usize], periodic: bool, polygon: bool) -> Vec<usize> {
     let len = st.len();
     let mut turn = 0.0;
     for w in st.windows(3) {
@@ -465,8 +467,13 @@ fn decimate(rings: &[Vec<Vec3>], cs: &[Vec3], st: &[usize], periodic: bool) -> V
     }
     let size = rings[st[0]].iter().map(|p| dist(*p, cs[st[0]])).fold(0.0, f64::max) * 2.0;
     let length: f64 = st.windows(2).map(|w| dist(cs[w[0]], cs[w[1]])).sum();
-    let by_size = (length / (0.5 * size).max(1e-6)).ceil() as usize;
-    let target = MAX_STATIONS.max(((turn / 10.0).ceil() as usize).min(by_size));
+    // A smooth path (a knot's or rope's strand, sampled finely for the display) needs a
+    // station only every ~30° it turns and about one section size apart: a cubic through
+    // them stays within a few µm of the arc, and a long strand stays light (a 6 × 8 knot
+    // otherwise has thousands of stations and goes over the document's point budget).
+    let (step_deg, spacing) = if polygon { (10.0, 0.5) } else { (30.0, 1.0) };
+    let by_size = (length / (spacing * size).max(1e-6)).ceil() as usize;
+    let target = MAX_STATIONS.max(((turn / step_deg).ceil() as usize).min(by_size));
     let keep = if periodic { target } else { target + 1 };
     if len <= keep {
         return st.to_vec();
@@ -527,6 +534,10 @@ fn fit_run(
             .collect();
         // Worst gap: (distance, position in `st`, at a station (true) or a segment middle).
         let mut worst = (0.0, usize::MAX, true);
+        // The worst dropped station of each span, when it misses: all of them go back at
+        // once (one interpolation per round, not one per station: a long knot strand).
+        let mut misses: Vec<usize> = Vec::new();
+        let station_tol = if !polygon { SMOOTH_TOL } else { RUN_TOL };
         for seg in 0..(if periodic { m } else { m - 1 }) {
             let (a, b) = (pos(picked[seg]), if seg + 1 < m { pos(picked[seg + 1]) } else { st.len() });
             let (ua, ub) = (params[seg], params[seg + 1]);
@@ -556,12 +567,19 @@ fn fit_run(
                 best.0
             };
             let ring_at = |i: usize| &rings[st[i % st.len()]];
+            let mut span_worst = (0.0, usize::MAX);
             for i in a + 1..b {
                 let ring = ring_at(i);
                 let d = (0..n).map(|j| near(&cols[j], ring[j])).fold(0.0, f64::max);
                 if d > worst.0 {
                     worst = (d, i, true);
                 }
+                if d > span_worst.0 {
+                    span_worst = (d, i);
+                }
+            }
+            if span_worst.0 > station_tol {
+                misses.push(span_worst.1);
             }
             // (Only a short run is a polygon along it, like an award top's walls; a long run
             // samples a smooth path, where chord middles are not the shape.)
@@ -575,9 +593,22 @@ fn fit_run(
                 }
             }
         }
-        let tol = if worst.2 { RUN_TOL } else { FIT_TOL.max(RUN_TOL) };
+        // A smooth path's display rings are its coarse samples (knots, rope: 0.06–0.2 mm from
+        // the true strand), so the faces follow them more loosely.
+        let tol = if !polygon { SMOOTH_TOL } else if worst.2 { RUN_TOL } else { FIT_TOL.max(RUN_TOL) };
         if worst.0 <= tol || worst.1 == usize::MAX {
             return Ok(picked);
+        }
+        if misses.len() > 1 && picked.len() < cap {
+            let room = cap - picked.len();
+            if misses.len() > room {
+                // Keep the spans' worst first when the cap is near.
+                misses.truncate(room);
+            }
+            picked.extend(misses.iter().map(|&i| st[i % st.len()]));
+            picked.sort_by_key(|&k| pos(k));
+            picked.dedup();
+            continue;
         }
         let len = st.len();
         let (i, at_station) = (worst.1, worst.2);

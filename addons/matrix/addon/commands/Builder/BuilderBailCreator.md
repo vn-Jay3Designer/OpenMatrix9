@@ -3,7 +3,8 @@
 Khoen móc mặt dây (bail) theo kiểu và tiết diện dây, đặt trên đỉnh mặt dây đang chọn.
 
 - **Mã lệnh:** `BuilderBailCreator`
-- **Vị trí:** gõ tên lệnh trên dòng lệnh hoặc tìm bằng F6
+- **Vị trí:** menu Builder, sau các icon có sẵn (icon đi kèm add-on, chỉ hiện khi add-on bật)
+- **Icon:** `icons/BuilderBailCreator.svg` (trong gói add-on)
 - **Gọi bằng dòng lệnh:** `BuilderBailCreator`, `BailCreator`, `Bail`
 - **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
 

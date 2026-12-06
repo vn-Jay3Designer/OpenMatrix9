@@ -542,6 +542,10 @@ const SEW_TOLERANCE_MM: f64 = 0.01;
 /// A polysurface or solid from an add-on: its faces made by the B-Rep kernel and sewn into one
 /// body; `solid` refuses anything but one closed solid. A build without the kernel keeps the
 /// add-on's display mesh.
+/// Display points one add-on body may use (a fifth of the document's point budget).
+#[cfg(feature = "occt-brep")]
+const ADDON_DISPLAY_POINTS: usize = 400_000;
+
 fn brep_geometry(
     faces: &[Geo],
     solid: bool,
@@ -561,6 +565,21 @@ fn brep_geometry(
             &limits,
         )
         .map_err(|e| Error::Io(format!("{}: {e}", if solid { "solid" } else { "polysurface" })))?;
+        // A long body (a 6 × 8 knot's strand, metres of wire) shown at 0.01 mm would take most
+        // of the document's point budget: its display is redrawn coarser (the exact B-Rep stays
+        // the same) until it fits in a share of the budget.
+        let mut brep = brep;
+        let mut deflection = om9_kernel::creation::DEFAULT_DEFLECTION_MM;
+        while brep.display().points.len() > ADDON_DISPLAY_POINTS && deflection < 0.16 {
+            deflection *= 2.0;
+            brep = om9_kernel::transform_ops::transform_brep(
+                &brep,
+                &om9_core::geometry::Transform::identity(),
+                deflection,
+                &limits,
+            )
+            .map_err(|e| Error::Io(format!("{}: {e}", if solid { "solid" } else { "polysurface" })))?;
+        }
         Ok((Geometry::Brep(new_brep(brep)), None, if solid { "Solid" } else { "Polysurface" }.into()))
     }
     #[cfg(not(feature = "occt-brep"))]

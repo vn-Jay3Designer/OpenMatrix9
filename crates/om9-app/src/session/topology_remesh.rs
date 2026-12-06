@@ -434,6 +434,9 @@ fn apply_history_wire(coordinator: &om9_core::transaction::TransactionCoordinato
 // Build the same source-derived wires for each B-rep representation. The
 // admission callback covers curves and sampled lines until the final buffers
 // have been copied, including their overlapping allocations.
+/// Isocurve points one body may draw (a fifth of the document's point budget).
+const WIRE_POINTS: usize = 400_000;
+
 pub(super) fn prepare_source_buffers(source: &str, candidate: &om9_core::brep::Brep,
     limits: &om9_core::budget::Limits, mut admit: impl FnMut(u64, u64) -> Result<()>)
     -> Result<(om9_scene::scene::PreparedBrepBuffers, om9_core::budget::Usage)> {
@@ -447,6 +450,16 @@ pub(super) fn prepare_source_buffers(source: &str, candidate: &om9_core::brep::B
         if let Err(error) = &result { *refusal.borrow_mut() = Some(error.clone()); }
         result
     }).map_err(|error| refusal.into_inner().unwrap_or_else(|| Error::Io(format!("source face wires: {error}"))))?;
+    // A body with thousands of faces and knots (a long woven knot strand) would draw an
+    // isocurve at every knot and fill the document's point budget with wires: past a share of
+    // the budget every k-th isocurve is drawn (the faces and edges are unchanged).
+    let mut curves = curves;
+    let samples: usize = curves.iter().map(om9_scene::scene::PreparedBrepBuffers::interior_curve_samples).sum();
+    if samples > WIRE_POINTS {
+        let keep_every = samples.div_ceil(WIRE_POINTS);
+        let mut index = 0usize;
+        curves.retain(|_| { index += 1; (index - 1) % keep_every == 0 });
+    }
     let curve_bytes = curves.iter().try_fold(Usage::array::<om9_core::geometry::Curve>(curves.capacity())?.bytes,
         |sum, curve| sum.checked_add(curve.validate(limits)?.bytes).ok_or(Error::Overflow("source wire curves")))?;
     let (lines, line_bytes) = om9_scene::scene::PreparedBrepBuffers::sample_interior_curves(&curves, limits,

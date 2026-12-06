@@ -2063,7 +2063,9 @@ fn tsclay_ring_is_a_light_subd_cage_whose_limit_keeps_the_size() {
 #[test]
 #[ignore]
 fn probe_knot_face_count() {
-    let r = run(KNOT, vec![], json!({}), vec![Input::Enter]);
+    let set = match std::env::var("KNOT_BIG") { Ok(_) => json!({"knot_rows": 6, "knot_columns": 8, "knot_size_x": 55, "knot_size_y": 40}), Err(_) => json!({}) };
+    let r = run(KNOT, vec![], set, vec![Input::Enter]);
+    eprintln!("err {:?} creates {}", r.error, r.create.len());
     for g in &r.create {
         if let Geo::Brep { faces, .. } = g {
             let poles: usize = faces.iter().map(|f| match f { Geo::Surface { points, .. } => points.len(), _ => 4 }).sum();

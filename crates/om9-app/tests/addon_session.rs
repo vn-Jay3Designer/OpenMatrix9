@@ -2275,13 +2275,47 @@ fn every_addon_command_has_an_icon_that_calls_it() {
     let mut c = Controller::new(Document::new("icons"), Limits::default()).unwrap();
     c.attach_addons(host(&tmp), &names);
     let text = fs::read_to_string(repo().join("addons/matrix/addon/om9_addon.toml")).unwrap();
-    let codes: Vec<&str> = text
-        .split("[[commands]]")
-        .skip(1)
-        .filter_map(|block| block.lines().find_map(|l| l.trim().strip_prefix("id = ")))
-        .map(|v| v.trim_matches('"'))
+    let blocks: Vec<&str> = text.split("[[commands]]").skip(1).collect();
+    let id_of = |block: &str| -> String {
+        block.lines().find_map(|l| l.trim().strip_prefix("id = ")).unwrap().trim_matches('"').to_owned()
+    };
+    assert_eq!(blocks.len(), om9_matrix::ALL.len());
+    // A new command OM9 has no icon for: reached through an old menu code kept as an alias
+    // (renamed commands), or shown on its menu page with the icon its add-on ships.
+    let mut addon_iconed = 0;
+    for block in &blocks {
+        let code = id_of(block);
+        if om9_app::icons::icon_for_command(&code).is_some() {
+            continue;
+        }
+        assert!(block.lines().any(|l| l.trim() == "new = true"), "{code}: no OM9 icon and not a new command");
+        let by_alias = block
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("aliases = "))
+            .into_iter()
+            .flat_map(|a| a.trim_matches(['[', ']']).split(',').map(|x| x.trim().trim_matches('"').to_owned()).collect::<Vec<_>>())
+            .filter_map(|a| om9_app::icons::icon_for_command(&a))
+            .any(|icon| c.icon_target(icon, None).is_some_and(|t| t.addon && t.command == code));
+        if by_alias {
+            continue;
+        }
+        let group = block.lines().find_map(|l| l.trim().strip_prefix("group = ")).unwrap().trim_matches('"').to_owned();
+        let page = if group == "Clayoo" { "SubD".to_owned() } else { group };
+        let entry = c
+            .addon_menu_commands(&page)
+            .find(|e| e.code == code)
+            .unwrap_or_else(|| panic!("{code}: not on the {page} menu"));
+        assert!(om9_app::icons::addon_svg_renders(&entry.svg), "{code}: icon does not render");
+        assert!(c.is_available(&code), "{code}");
+        addon_iconed += 1;
+    }
+    assert!(addon_iconed >= 5, "{addon_iconed}");
+    let codes: Vec<String> = blocks
+        .iter()
+        .map(|b| id_of(b))
+        .filter(|code| om9_app::icons::icon_for_command(code).is_some())
         .collect();
-    assert_eq!(codes.len(), om9_matrix::ALL.len());
+    let codes: Vec<&str> = codes.iter().map(String::as_str).collect();
     // OM9 draws a few commands with the same icon name (Ring Rail on the Top 11 bar and in
     // Tools): that icon runs one of them; both are the same Matrix command.
     let mut by_icon: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
@@ -4296,4 +4330,59 @@ fn probe_builder_object_kinds() {
         eprintln!("PROBE {cmd}: {:?} in {:.1}s → {:?} | {} | {:?}", res.err(), t.elapsed().as_secs_f64(), kinds, c.prompt_text(), c.take_addon_messages());
         let _ = fs::remove_dir_all(&tmp);
     }
+}
+
+/// New Builder commands appear on the Builder menu with the icon the add-on ships, only while
+/// the add-on is enabled.
+#[test]
+fn new_addon_commands_show_on_their_menu_only_while_enabled() {
+    let tmp = std::env::temp_dir().join(format!("om9-addon-menu-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let mut c = Controller::new(Document::new("menu"), Limits::default()).unwrap();
+    let host = host_with(&tmp, &["builders"]);
+    c.attach_addons(host.clone(), &names);
+    let codes: Vec<String> = c.addon_menu_commands("Builder").map(|e| e.code.clone()).collect();
+    for code in ["BuilderMeshPattern", "BuilderBailCreator", "BuilderMilgrainCutter", "BuilderKnurlCutter", "BuilderFlorentineArea"] {
+        assert!(codes.iter().any(|c| c == code), "{code} not on the Builder menu: {codes:?}");
+    }
+    assert_eq!(c.addon_menu_commands("Curve").count(), 0);
+    let entry = c.addon_menu_commands("Builder").next().unwrap().clone();
+    assert!(om9_app::icons::addon_svg_renders(&entry.svg));
+    c.run_addon_command(&entry.code).unwrap();
+    c.cancel();
+    host.lock().unwrap().disable("om9_matrix").unwrap();
+    c.refresh_addon_names(&names);
+    assert_eq!(c.addon_menu_commands("Builder").count(), 0, "gone with the add-on");
+    fs::remove_dir_all(&tmp).unwrap();
+}
+
+/// A large woven knot (6 × 8, 55 × 40 mm) commits as one OM9 solid within the document's
+/// point budget.
+#[cfg(feature = "occt-brep")]
+#[test]
+fn large_knot_commits_as_one_solid() {
+    let tmp = std::env::temp_dir().join(format!("om9-builder-knot-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let mut c = Controller::new(Document::new("knot"), Limits::default()).unwrap();
+    c.attach_addons(host_with(&tmp, &["builders"]), &names);
+    c.run_addon_command("BuilderKnot").unwrap();
+    for (k, v) in [("knot_rows", "6"), ("knot_columns", "8"), ("knot_size_x", "55"), ("knot_size_y", "40")] {
+        c.set_builder_text(k, v).unwrap();
+    }
+    // No curve selected: the knot is placed by a click on the CPlane.
+    c.session_point([0.0; 3]).unwrap();
+    if c.addon_session().is_some() {
+        c.submit("").unwrap();
+    }
+    assert!(c.addon_session().is_none(), "{} {:?}", c.prompt_text(), c.take_addon_messages());
+    let solids: Vec<_> = c.document().entities.values().filter(|e| matches!(e.geometry, Geometry::Brep(_))).collect();
+    assert_eq!(solids.len(), 1);
+    let Geometry::Brep(b) = &solids[0].geometry else { unreachable!() };
+    let m = om9_kernel::creation::measure(b, c.coordinator().limits()).unwrap();
+    assert!(m.closed && m.solids == 1, "{m:?}");
+    fs::remove_dir_all(&tmp).unwrap();
 }

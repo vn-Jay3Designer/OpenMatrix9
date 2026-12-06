@@ -3,7 +3,8 @@
 Decorative knurl cutters across edge curves.
 
 - **Mã lệnh:** `BuilderKnurlCutter`
-- **Vị trí:** gõ tên lệnh trên dòng lệnh hoặc tìm bằng F6
+- **Vị trí:** menu Builder, sau các icon có sẵn (icon đi kèm add-on, chỉ hiện khi add-on bật)
+- **Icon:** `icons/BuilderKnurlCutter.svg` (trong gói add-on)
 - **Gọi bằng dòng lệnh:** `BuilderKnurlCutter`, `KnurlCutter`
 - **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
 
