@@ -3,8 +3,7 @@
 Kéo một điểm lồng tới chỗ mới, xem trước bản mịn khi rê chuột (như kéo điểm trong T-Splines). Vật đang ở bản mịn (Smooth Toggle) thì sửa lồng phía sau và vẫn giữ bản mịn.
 
 - **Mã lệnh:** `TSClayEditPoints`
-- **Vị trí:** menu SubD, sau các icon có sẵn (icon đi kèm add-on, chỉ hiện khi add-on bật)
-- **Icon:** `icons/TSClayEditPoints.svg` (trong gói add-on)
+- **Vị trí:** gõ tên lệnh trên dòng lệnh hoặc tìm bằng F6
 - **Gọi bằng dòng lệnh:** `TSClayEditPoints`, `tsEditPoints`, `TSClayMovePoint`
 - **Cách chạy:** từng bước trên dòng lệnh; Enter để tạo, Esc để huỷ
 
