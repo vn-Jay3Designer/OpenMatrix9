@@ -185,9 +185,45 @@ fn to_transform(m: &[f64; 16], k: f64) -> Result<Transform> {
 /// The layer a geometry asks for, by name.
 fn layer_of(g: &Geo) -> Option<&str> {
     match g {
-        Geo::Mesh { layer, .. } => layer.as_deref(),
+        Geo::Mesh { layer, .. } | Geo::Cage { layer, .. } => layer.as_deref(),
         _ => None,
     }
+}
+
+/// The `om9.tspline.box_cage` record an add-on cage is stored with: OM9's own T-Spline cage
+/// marker, plus the add-on's crease data and whether the cage is shown smooth.
+pub(crate) fn cage_extension(g: &Geo) -> Option<Extension> {
+    let Geo::Cage { sharpness, smooth, .. } = g else { return None };
+    let mut payload = serde_json::json!({ "representation": "polygon_cage", "smooth": smooth });
+    if let Some(s) = sharpness {
+        payload["sharpness"] = s.clone();
+    }
+    Extension::new(1, payload.to_string()).ok()
+}
+
+/// A T-Spline cage object as the add-on sees it (world mm), with the add-on's crease data.
+fn cage_in_world(entity: &Entity, k: f64) -> Option<Geo> {
+    if !om9_core::model::is_tspline_box_cage(entity) {
+        return None;
+    }
+    let Geometry::Mesh(mesh) = &entity.geometry else { return None };
+    let payload = entity
+        .extension(om9_core::model::TSPLINE_BOX_CAGE_SLOT)
+        .and_then(|x| serde_json::from_str::<Value>(&x.payload).ok())
+        .unwrap_or_default();
+    Some(Geo::Cage {
+        name: entity.label.clone(),
+        vertices: mesh
+            .vertices
+            .iter()
+            .map(|q| entity.placement.point(*q).map(|w| mm(w, k)))
+            .collect::<Result<_>>()
+            .ok()?,
+        faces: mesh.faces.clone(),
+        sharpness: payload.get("sharpness").cloned(),
+        smooth: payload.get("smooth").and_then(Value::as_bool).unwrap_or(false),
+        layer: None,
+    })
 }
 
 /// One add-on geometry in document units.
@@ -364,6 +400,30 @@ fn to_geometry(g: &Geo, k: f64) -> Result<(Geometry, Option<Value>, String)> {
             solid,
             display,
         } => return brep_geometry(faces, *solid, display.as_deref(), k),
+        Geo::Cage {
+            name: n,
+            vertices,
+            faces,
+            ..
+        } => {
+            if faces.is_empty()
+                || faces.iter().any(|f| f.len() < 3 || f.iter().any(|&i| i as usize >= vertices.len()))
+                || !vertices.iter().all(finite)
+            {
+                return Err(Error::Invalid("add-on cage face"));
+            }
+            (
+                Geometry::Mesh(Mesh {
+                    vertices: vertices.iter().map(|p| doc(*p, k)).collect(),
+                    faces: faces.clone(),
+                    normals: Vec::new(),
+                    colors: Vec::new(),
+                    corner_uvs: Vec::new(),
+                }),
+                None,
+                if n.is_empty() { "SubD".into() } else { n.clone() },
+            )
+        }
         Geo::Mesh {
             name: n,
             vertices,
@@ -537,6 +597,17 @@ fn preview_lines(g: &Geo, k: f64, limits: &om9_core::budget::Limits) -> Vec<[Poi
                 [[p[0] - d, p[1], p[2]], [p[0] + d, p[1], p[2]]],
                 [[p[0], p[1] - d, p[2]], [p[0], p[1] + d, p[2]]],
             ]
+        }
+        // A cage previews as its own edges (no triangle diagonals).
+        Geo::Cage { vertices, faces, .. } => {
+            let mut seen = std::collections::BTreeSet::new();
+            faces
+                .iter()
+                .flat_map(|f| (0..f.len()).map(move |i| (f[i], f[(i + 1) % f.len()])))
+                .filter(|&(a, b)| (a as usize) < vertices.len() && (b as usize) < vertices.len())
+                .filter(|&(a, b)| seen.insert((a.min(b), a.max(b))))
+                .map(|(a, b)| [doc(vertices[a as usize], k), doc(vertices[b as usize], k)])
+                .collect()
         }
         Geo::Mesh {
             vertices,
@@ -742,6 +813,14 @@ fn geo_in_local(g: &Geo, placement: &Transform, k: f64) -> Result<Geo> {
             vertices: vertices.iter().map(|q| p(*q)).collect(),
             triangles: triangles.clone(),
             meta: meta.clone(),
+            layer: layer.clone(),
+        },
+        Geo::Cage { name, vertices, faces, sharpness, smooth, layer } => Geo::Cage {
+            name: name.clone(),
+            vertices: vertices.iter().map(|q| p(*q)).collect(),
+            faces: faces.clone(),
+            sharpness: sharpness.clone(),
+            smooth: *smooth,
             layer: layer.clone(),
         },
         Geo::Surface {
@@ -1211,7 +1290,9 @@ impl Controller {
                     closed: false,
                     gem,
                     mesh: None,
-                    exact: if brep_data {
+                    exact: if let Some(cage) = cage_in_world(entity, k) {
+                        Some(cage)
+                    } else if brep_data {
                         trimmed_in_world(entity, k).or_else(|| exact_in_world(&entity.geometry, &entity.placement, k))
                     } else {
                         exact_in_world(&entity.geometry, &entity.placement, k)
@@ -2142,6 +2223,9 @@ impl Controller {
             {
                 entity.extensions.insert(GEM_EXTENSION_SLOT.to_owned(), x);
             }
+            if let Some(x) = cage_extension(g) {
+                entity.extensions.insert(om9_core::model::TSPLINE_BOX_CAGE_SLOT.to_owned(), x);
+            }
             created_ids.push(entity.id);
             if layer_of(g).is_some() { explicit_layers.insert(entity.id); }
             mutations.push(Mutation::Insert {
@@ -2208,12 +2292,24 @@ impl Controller {
                 om9_core::model::TRIM_SURFACE_EXTENSION_SLOT,
                 om9_core::model::EXTRUSION_EXTENSION_SLOT,
             ];
-            let extensions = stale
-                .iter()
-                .any(|slot| entity.extensions.contains_key(*slot))
+            // A cage stays a T-Spline cage (with the add-on's new crease data); anything else
+            // that replaces a cage (its smooth mesh, a NURBS conversion) is no longer one.
+            let cage = cage_extension(&r.geo);
+            let cage_slot = om9_core::model::TSPLINE_BOX_CAGE_SLOT;
+            let cage_changes = cage.is_some() || entity.extensions.contains_key(cage_slot);
+            let extensions = (cage_changes
+                || stale.iter().any(|slot| entity.extensions.contains_key(*slot)))
                 .then(|| {
                     let mut x = entity.extensions.clone();
                     x.retain(|slot, _| !stale.contains(&slot.as_str()));
+                    match cage {
+                        Some(c) => {
+                            x.insert(cage_slot.to_owned(), c);
+                        }
+                        None => {
+                            x.remove(cage_slot);
+                        }
+                    }
                     x
                 });
             mutations.push(Mutation::Geometry { source, geometry });
@@ -2351,6 +2447,46 @@ impl Controller {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An add-on cage becomes OM9's own T-Spline cage: real quad faces (no diagonals), the
+    /// box-cage marker with the add-on's creases, and it comes back to the add-on the same.
+    #[test]
+    fn add_on_cage_is_stored_as_a_tspline_cage_with_its_quads() {
+        let cage = Geo::Cage {
+            name: String::new(),
+            vertices: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [2.0, 0.0, 0.0], [2.0, 1.0, 0.0]],
+            faces: vec![vec![0, 1, 2, 3], vec![1, 4, 5, 2]],
+            sharpness: Some(serde_json::json!({"edges": [[1, 2, "inf"]]})),
+            smooth: true,
+            layer: None,
+        };
+        let (geometry, meta, name) = to_geometry(&cage, 1.0).unwrap();
+        assert!(meta.is_none());
+        assert_eq!(name, "SubD");
+        let Geometry::Mesh(mesh) = &geometry else { panic!("{geometry:?}") };
+        assert_eq!(mesh.faces, vec![vec![0, 1, 2, 3], vec![1, 4, 5, 2]], "quads kept");
+        let mut entity = Entity::new(&name, geometry, None);
+        entity.extensions.insert(om9_core::model::TSPLINE_BOX_CAGE_SLOT.into(), cage_extension(&cage).unwrap());
+        assert!(om9_core::model::is_tspline_box_cage(&entity));
+        let back = cage_in_world(&entity, 1.0).unwrap();
+        let Geo::Cage { faces, sharpness, smooth, vertices, .. } = &back else { panic!() };
+        assert_eq!(faces, &vec![vec![0, 1, 2, 3], vec![1, 4, 5, 2]]);
+        assert_eq!(vertices.len(), 6);
+        assert!(*smooth);
+        assert_eq!(sharpness, &Some(serde_json::json!({"edges": [[1, 2, "inf"]]})));
+        // The preview is the cage's 7 edges, not 2 × 5 triangle edges.
+        assert_eq!(preview_lines(&cage, 1.0, &om9_core::budget::Limits::default()).len(), 7);
+        // Bad faces are refused.
+        let bad = Geo::Cage { name: String::new(), vertices: vec![[0.0; 3]; 3], faces: vec![vec![0, 1, 7]], sharpness: None, smooth: false, layer: None };
+        assert!(to_geometry(&bad, 1.0).is_err());
+        // A placed (moved) cage comes back in world coordinates and goes into its frame again.
+        entity.placement = om9_core::geometry::Transform::translation([5.0, 0.0, 0.0]);
+        let Some(Geo::Cage { vertices, .. }) = cage_in_world(&entity, 1.0) else { panic!() };
+        assert_eq!(vertices[1], [6.0, 0.0, 0.0]);
+        let local = geo_in_local(&cage_in_world(&entity, 1.0).unwrap(), &entity.placement, 1.0).unwrap();
+        let Geo::Cage { vertices, .. } = local else { panic!() };
+        assert!(s::dist(vertices[1], [1.0, 0.0, 0.0]) < 1e-12);
+    }
 
     #[test]
     fn add_on_geometry_converts_to_document_curves() {

@@ -307,6 +307,26 @@ pub enum Geo {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
     },
+    /// A SubD control cage (T-Splines box mode): polygon faces (quads, and triangles or
+    /// n-gons only where the cage has them), stored as OM9's own T-Spline cage
+    /// (`om9.tspline.box_cage`), so OM9 draws its real edges, picks its points, edges and
+    /// faces, and moves them with the T-Splines manipulator. `sharpness` is the add-on's crease
+    /// data, kept with the object and handed back. Commands with `mesh_data = true` receive a
+    /// selected cage as [`Selected::exact`] in this form (and its triangles as
+    /// [`Selected::mesh`]).
+    Cage {
+        #[serde(default)]
+        name: String,
+        vertices: Vec<Vec3>,
+        faces: Vec<Vec<u32>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sharpness: Option<Value>,
+        /// Shown smooth (Catmull–Clark, with the creases) with the cage drawn over it.
+        #[serde(default)]
+        smooth: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        layer: Option<String>,
+    },
 }
 
 /// How a command-line option behaves when clicked.
