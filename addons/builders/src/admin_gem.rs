@@ -165,76 +165,17 @@ pub fn frame(c: Vec3, z: Vec3, x: Vec3) -> Frame {
     Frame { origin: c, x, y, z }
 }
 
-/// OM9's placement transform of a frame (rows: x, y, z columns and the origin).
-pub fn placement(f: &Frame) -> om9_core::geometry::Transform {
-    let (o, x, y, z) = (f.origin, f.x, f.y, f.z);
-    om9_core::geometry::Transform([
-        [x[0], y[0], z[0], o[0]],
-        [x[1], y[1], z[1], o[1]],
-        [x[2], y[2], z[2], o[2]],
-        [0.0, 0.0, 0.0, 1.0],
-    ])
-}
-
-/// The Gem Cutter OM9 builds for this stone (`gvAzureCutter`, Gem mode, parameters derived
-/// from the stone): the same body the host's Gem Cutter command makes.
-pub fn cutter(s: &GemSpec, f: &Frame) -> Result<Geo, String> {
-    use om9_core::cutters::gem::{GemCutterParams, build};
-    let plan = GemCutterParams::for_gem(s).and_then(|mut params| {
-        // OM9's default 0.05 mm pavilion clearance refuses small library stones (round ≤ 2.4
-        // mm); step it down as a user would in the Gem Cutter panel, never below touching.
-        let mut plan = build(s, &placement(f), "builder", &params);
-        for c in [0.04, 0.03, 0.02, 0.01, 0.0] {
-            if plan.is_ok() {
-                break;
-            }
-            params.clearance_mm = c;
-            plan = build(s, &placement(f), "builder", &params);
-        }
-        plan
-    });
-    let mesh = match plan {
-        Ok(plan) => plan.bodies.into_iter().next().ok_or("no cutter body")?.mesh,
-        // The Gem Cutter has no reference for domed stones (cabochons): a straight seat of
-        // OM9's cutter rings, girdle +4 %, from under the base to above the dome.
-        Err(_) => {
-            use om9_core::cutters::{Ring, loft, place};
-            let (top, bottom) = top_bottom(s);
-            let (rx, ry) = (s.length_mm * 0.52, s.width_mm * 0.52);
-            let rings = [
-                Ring::elliptical(bottom - 0.2, rx * 0.8, ry * 0.8),
-                Ring::elliptical(bottom, rx, ry),
-                Ring::elliptical(top + 0.6, rx, ry),
-            ];
-            let m = loft(&rings, 48).map_err(|e| format!("gem cutter: {e}"))?;
-            place(&m, &placement(f)).map_err(|e| format!("gem cutter: {e}"))?
-        }
-    };
-    let mut triangles = Vec::new();
-    for face in &mesh.faces {
-        for i in 1..face.len().saturating_sub(1) {
-            triangles.push([face[0], face[i], face[i + 1]]);
-        }
-    }
-    Ok(Geo::Mesh {
-        name: "Gem Cutter".into(),
-        vertices: mesh.vertices.clone(),
-        triangles,
-        meta: None,
-        layer: Some("Cutting".into()),
-    })
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn every_builder_cut_gets_an_om9_spec_and_cutter() {
+    fn every_builder_cut_gets_an_om9_spec() {
         let mut bad = Vec::new();
         for cut in Cut::ALL {
             if cut == Cut::Custom { continue; }
             for d in [0.8, 1.0, 1.5, 2.0, 3.0, 5.0, 8.0] {
-                let r = spec(cut, d, d * cut.default_ratio()).and_then(|s| cutter(&s, &Frame::WORLD).map(|_| s));
+                let r = spec(cut, d, d * cut.default_ratio()).and_then(|s| local_mesh(&s).map(|_| s));
                 // OM9's Gem Loader has no baguette as narrow as 0.32 mm (Eternity refuses it too).
                 if let Err(e) = r && !(cut == Cut::Baguette && d < 1.0) { bad.push(format!("{} {d}: {e}", cut.key())); }
             }

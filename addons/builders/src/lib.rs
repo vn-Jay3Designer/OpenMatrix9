@@ -13,8 +13,7 @@ use om9_addon_abi::session::{
 use om9_addon_geom::cmd::{Flow, Show};
 use om9_addon_geom::gems::Cut;
 use om9_addon_geom::mesh::{self, Frame, Mesh};
-use om9_addon_geom::nurbs::Srf;
-use om9_addon_geom::path::{Path, Target};
+use om9_addon_geom::path::Path;
 use om9_addon_geom::sdf::{self, Grid, closest_on_triangle};
 use om9_addon_geom::shapes;
 use serde_json::json;
@@ -1341,10 +1340,6 @@ fn mesh_top_z_at(m: &Mesh, x: f64, y: f64) -> Option<f64> {
     best_z.is_finite().then_some(best_z)
 }
 
-fn stroke_is_closed_2d(st: &[[f64; 2]]) -> bool {
-    st.len() >= 4
-        && (st[0][0] - st[st.len() - 1][0]).hypot(st[0][1] - st[st.len() - 1][1]) < 1e-4
-}
 
 /// Resample a closed 2D polygon to `n` evenly spaced points and guarantee counter-clockwise order.
 fn resample_2d_closed(pts: &[[f64; 2]], n: usize) -> Vec<[f64; 2]> {
@@ -1583,55 +1578,6 @@ fn append_vi_marks(
     }
 }
 
-/// A10: Vietnamese glyph with consistent detached-mark clearance (`min_gap_norm` in glyph units)
-/// so every detached accent/tone mark keeps a real >= 0.30 mm physical gap at ALL font sizes.
-fn glyph_vi_with_gap(ch: char, min_gap_norm: f64) -> Option<Vec<Vec<[f64; 2]>>> {
-    let gs = glyph_vi(ch)?;
-    if ch.is_ascii() || ch.is_whitespace() || min_gap_norm <= 0.08 {
-        return Some(gs);
-    }
-    let mut base_max_y = f64::MIN;
-    let mut base_min_y = f64::MAX;
-    let mut top_indices = Vec::new();
-    let mut bot_indices = Vec::new();
-    for (i, st) in gs.iter().enumerate() {
-        let s_min = st.iter().map(|p| p[1]).fold(f64::MAX, f64::min);
-        let s_max = st.iter().map(|p| p[1]).fold(f64::MIN, f64::max);
-        if s_min >= 0.82 {
-            top_indices.push((i, s_min));
-        } else if s_max <= -0.02 {
-            bot_indices.push((i, s_max));
-        } else {
-            base_max_y = base_max_y.max(s_max);
-            base_min_y = base_min_y.min(s_min);
-        }
-    }
-    if top_indices.is_empty() && bot_indices.is_empty() {
-        return Some(gs);
-    }
-    let mut out = gs;
-    top_indices.sort_by(|a, b| a.1.total_cmp(&b.1));
-    let mut prev_top = if base_max_y.is_finite() { base_max_y } else { 0.80 };
-    for (idx, s_min) in top_indices {
-        let need_min = prev_top + min_gap_norm;
-        let dy = (need_min - s_min).max(0.0);
-        let mut new_max = f64::MIN;
-        for p in &mut out[idx] {
-            p[1] += dy;
-            new_max = new_max.max(p[1]);
-        }
-        prev_top = new_max;
-    }
-    let base_lo = if base_min_y.is_finite() { base_min_y } else { 0.0 };
-    for (idx, s_max) in bot_indices {
-        let need_max = base_lo - min_gap_norm;
-        let dy = (need_max - s_max).min(0.0);
-        for p in &mut out[idx] {
-            p[1] += dy;
-        }
-    }
-    Some(out)
-}
 
 // ---- Eternity band ---------------------------------------------------------------------------
 
@@ -2576,6 +2522,10 @@ fn raised(e: &Event) -> Reply {
     let text_h = e.number("rb_text_height", 0.6).clamp(-3.0, 3.0);
     let edge_off = e.number("rb_text_edge_offset", 0.5).clamp(0.0, 4.0);
     let text = e.text("rb_text", "OM9").to_owned();
+    let rb_font = e.text("rb_font", "Arial").to_owned();
+    let rb_font_other = e.text("rb_font_other", "").trim().to_owned();
+    let rb_bold = e.flag("rb_bold", false);
+    let rb_italic = e.flag("rb_italic", false);
     let shank_w = e.number("rb_shank_width", 6.0).clamp(2.0, 20.0);
     let shank_t = e.number("rb_shank_thickness", 1.8).clamp(0.5, 6.0);
     let kind = e.text("rb_profile", "d").to_owned();
@@ -2649,6 +2599,59 @@ fn raised(e: &Event) -> Reply {
             let ring_mesh = outward(band(r, 160, &|_| sec.clone()).ok_or("raised band")?);
             let r_surf = r + shank_t + band_h;
             let max_arc = TAU * r_surf * 0.92;
+
+            // Typed text: the letters of an installed font (Book 2 p122: the font drop-down
+            // lists the fonts on the computer), each an exact outline solid standing on the
+            // band where it falls, raised (Text Raised Height > 0) or as a cutter (< 0).
+            if open_text_curves.is_empty() {
+                let spec = om9_solid::text::Spec {
+                    text: text.clone(),
+                    font: if rb_font_other.is_empty() { installed_font(&rb_font) } else { rb_font_other.clone() },
+                    bold: rb_bold,
+                    italic: rb_italic,
+                    height: 1.0,
+                    spacing: 0.0,
+                    small_caps: None,
+                };
+                let band_shown = ring_mesh.clone().geo("Raised band", None, None);
+                let (z0, z1) = if text_h >= 0.0 { (-0.10, text_h.max(0.0)) } else { (text_h, 0.10) };
+                let enter = matches!(e.input, Input::Enter);
+                let (letters, outlines) = band_font_text(&spec, avail_w, r_surf, max_arc, z0, z1, enter && text_h.abs() > 1e-4)?;
+                let mut out = if enter {
+                    vec![body::revolve_band(r, &sec, AXIS, band_shown).ok_or("raised band surfaces")?]
+                } else {
+                    vec![band_shown]
+                };
+                let note = if !enter {
+                    String::new()
+                } else if text_h > 0.0 {
+                    " (letters are separate solids: Solid > Boolean Union joins them to the band)".to_owned()
+                } else if text_h < 0.0 {
+                    " (cut the letters in with Solid > Boolean Difference)".to_owned()
+                } else {
+                    String::new()
+                };
+                if enter && text_h.abs() > 1e-4 {
+                    out.extend(letters);
+                } else {
+                    out.extend(outlines);
+                }
+                let out: Vec<Geo> = out.into_iter().map(|g| translate_geo(g, rail_shift)).collect();
+                let mode_str = if text_h < 0.0 { "recessed" } else { "raised" };
+                return Ok((
+                    out,
+                    format!(
+                        "{} mm ring, band {} × {} mm, {} text {} mm in {}{note}{}",
+                        fmt(2.0 * r),
+                        fmt(band_w),
+                        fmt(band_h),
+                        mode_str,
+                        fmt(text_h),
+                        spec.font,
+                        rail_note(&rail)
+                    ),
+                ));
+            }
 
             // A2: Reserve full stroke width + SDF cell margin inside `avail_w = band_w - 2*edge_off`
             // so even Vietnamese diacritics (e.g. "Đẹp") NEVER cross `±(band_w/2 - edge_off)`.
@@ -2793,6 +2796,74 @@ fn raised(e: &Event) -> Reply {
             ))
         },
     )
+}
+
+/// The font picked from the panel's list, or, when this computer lacks it (the list holds
+/// the usual Windows fonts), the nearest common sans font it has. A name typed in "Other
+/// installed font" is used as typed (a missing one is refused by the text layout).
+fn installed_font(name: &str) -> String {
+    use om9_solid::text::{find, installed};
+    if find(name, false, false).is_some() {
+        return name.to_owned();
+    }
+    ["Arial", "Segoe UI", "Liberation Sans", "DejaVu Sans", "FreeSans"]
+        .into_iter()
+        .find(|f| find(f, false, false).is_some())
+        .map(str::to_owned)
+        .or_else(|| installed().first().map(|f| f.family.clone()))
+        .unwrap_or_else(|| name.to_owned())
+}
+
+/// Letters of an installed font round a band: the text is scaled so its full height fills
+/// `avail` across the band (Text Edge Offset kept at both edges) and centred on the top of
+/// the ring; each letter is placed flat on the band's tangent plane at its own angle
+/// (`r_surf`: the band's outer radius), its outline exact. Returns the letter solids (from
+/// `z0` to `z1` along the band's normal; only when `solids`) and the outline curves.
+fn band_font_text(
+    spec: &om9_solid::text::Spec,
+    avail: f64,
+    r_surf: f64,
+    max_arc: f64,
+    z0: f64,
+    z1: f64,
+    solids: bool,
+) -> Result<(Vec<Geo>, Vec<Geo>), String> {
+    if spec.text.trim().is_empty() {
+        return Err("enter text or select text curves".into());
+    }
+    let glyphs = om9_solid::text::layout(spec)?;
+    let pts = || glyphs.iter().flatten().flatten();
+    let (x0, x1) = (pts().map(|p| p[0]).fold(f64::MAX, f64::min), pts().map(|p| p[0]).fold(f64::MIN, f64::max));
+    let (y0, y1) = (pts().map(|p| p[1]).fold(f64::MAX, f64::min), pts().map(|p| p[1]).fold(f64::MIN, f64::max));
+    let sc = avail / (y1 - y0).max(1e-9);
+    let total = (x1 - x0) * sc;
+    if total > max_arc {
+        return Err(format!("text ({} mm) is too long for the ring ({} mm round)", fmt(total), fmt(max_arc)));
+    }
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let mut letters = Vec::new();
+    let mut outlines = Vec::new();
+    for g in &glyphs {
+        let gx0 = g.iter().flatten().map(|p| p[0]).fold(f64::MAX, f64::min);
+        let gx1 = g.iter().flatten().map(|p| p[0]).fold(f64::MIN, f64::max);
+        let mid = ((gx0 + gx1) / 2.0 - cx) * sc;
+        let theta = mid / r_surf;
+        let n = [theta.sin(), 0.0, theta.cos()];
+        let t = [theta.cos(), 0.0, -theta.sin()];
+        let origin = scale(n, r_surf);
+        let gm = (gx0 + gx1) / 2.0;
+        let place = |p: [f64; 2]| add(origin, add(scale(t, (p[0] - gm) * sc), scale(AXIS, (p[1] - cy) * sc)));
+        let curves: Vec<om9_addon_geom::exact::Nc> = g.iter().map(|c| bezier_chain(c, &place)).collect();
+        if solids {
+            let made = om9_surfaces::extruded(&curves, scale(n, z0), scale(n, z1), true);
+            if made.is_empty() {
+                return Err("this font gives no closed letter outlines".into());
+            }
+            letters.extend(made);
+        }
+        outlines.extend(curves.iter().map(|c| c.to_geo()));
+    }
+    Ok((letters, outlines))
 }
 
 fn subd_ring(e: &Event) -> Reply {
@@ -3369,7 +3440,7 @@ fn award(e: &Event) -> Reply {
                     ));
                 }
                 let f = admin_gem::frame(frame.point([0.0, 0.0, girdle_z]), frame.z, frame.x);
-                out.push(admin_gem::cutter(&gs, &f)?);
+                // The stone only: its seat is cut with Gem Cutter (no automatic cutter).
                 out.push(admin_gem::gem_geo(Cut::Round, &gs, &f, "diamond", "award_ring")?);
             }
 
@@ -3842,314 +3913,171 @@ fn path_closed(p: &Path) -> bool {
     p.length() > 1e-6 && dist(p.at(0.0), p.at(p.length())) < 1e-4
 }
 
+/// Matrix 9 Text on Curve ('ClayEmbossTextOnCurve', addendum p88-91): the letters of an
+/// installed font (Windows TrueType / OpenType, read like Solid > Text) laid along the curve.
+/// Each letter keeps its exact outline (cubic curves) and is turned to the curve where it
+/// stands. Extrusion 0 makes the outline curves; above 0 each letter is a solid extruded that
+/// far (Both Sides: centred on the curve). Alignment Left / Center / Right / Justify, Orientation
+/// Top / Center / Bottom of the letters on the curve, Angle about the curve, Mirror per letter,
+/// Text Height (capitals), Text Spacing, Start and End along the curve.
 fn text_on_curve(e: &Event) -> Reply {
-    let text = e.text("toc_text", "OM9").to_owned();
-    let h = e.number("toc_height", 2.0).clamp(0.2, 50.0);
-    let spacing_pct = e.number("toc_spacing", 20.0).clamp(0.0, 200.0) / 100.0;
-    let spacing_mm = e.number("toc_letter_spacing", 0.0).clamp(-2.0, 10.0);
-    let start = e.number("toc_start", 0.0).clamp(0.0, 500.0);
-    let end_pos = e.number("toc_end", 0.0).clamp(0.0, 500.0);
-    let solid = e.flag("toc_solid", true);
-    let stroke = e.number("toc_stroke", 0.0).clamp(0.0, 5.0);
-    let depth = e.number("toc_depth", 0.5).clamp(0.05, 10.0);
-    let flip = e.flag("toc_flip", false);
-    let facing = e.text("toc_facing", "cplane").to_owned();
-    let roll = e.number("toc_roll", 0.0).clamp(-180.0, 180.0).to_radians();
+    let font_other = e.text("toc_font_other", "").trim().to_owned();
+    let spec = om9_solid::text::Spec {
+        text: e.text("toc_text", "OM9").replace("\\n", " "),
+        font: if font_other.is_empty() { installed_font(e.text("toc_font", "Arial")) } else { font_other },
+        bold: e.flag("toc_bold", false),
+        italic: e.flag("toc_italic", false),
+        height: e.number("toc_height", 2.0).clamp(0.1, 100.0),
+        spacing: e.number("toc_spacing", 0.2).clamp(-5.0, 50.0),
+        small_caps: None,
+    };
+    let depth = e.number("toc_depth", 0.5).clamp(0.0, 50.0);
+    let both = e.flag("toc_both_sides", false);
+    let angle = e.number("toc_roll", 0.0).clamp(-180.0, 180.0).to_radians();
     let align = e.text("toc_align", "left").to_owned();
-    let valign = e.text("toc_valign", "bottom").to_owned();
-    let auto_fit = e.flag("toc_fit", false);
+    let orient = e.text("toc_valign", "bottom").to_owned();
     let mirror_lr = e.flag("toc_mirror_lr", false);
     let mirror_tb = e.flag("toc_mirror_tb", false);
-    let both_sides = e.flag("toc_both_sides", false);
-
-    built(
-        e,
-        "Text on Curve",
-        "select a curve (and optional surface), Enter",
-        || {
-            let c = curves(e).into_iter().next().ok_or("select a curve")?;
-            let path = Path::new(&c.points, c.closed).ok_or("curve")?;
-            let len = path.length();
-            if len < 1e-4 {
-                return Err("the selected curve is too short".into());
+    let start = e.number("toc_start", 0.0).clamp(0.0, 1.0e4);
+    let end_pos = e.number("toc_end", 0.0).clamp(0.0, 1.0e4);
+    let flip = e.flag("toc_flip", false);
+    built(e, "Text on Curve", "select a curve, Enter", || {
+        let c = curves(e).into_iter().next().ok_or("select a curve")?;
+        let path = Path::new(&c.points, c.closed).ok_or("curve")?;
+        let len = path.length();
+        if len < 1e-3 {
+            return Err("the selected curve is too short".into());
+        }
+        if end_pos > 1e-6 && end_pos <= start {
+            return Err(format!("End ({} mm) must be past Start ({} mm)", fmt(end_pos), fmt(start)));
+        }
+        let stop = if end_pos > 1e-6 { end_pos.min(len) } else { len };
+        let avail = stop - start;
+        if avail <= 1e-6 {
+            return Err("Start is past the end of the curve".into());
+        }
+        let glyphs = om9_solid::text::layout(&spec)?;
+        // Each letter's span along the line (its outline's x extent).
+        let spans: Vec<[f64; 2]> = glyphs
+            .iter()
+            .map(|g| {
+                let xs = g.iter().flatten().map(|p| p[0]);
+                [xs.clone().fold(f64::MAX, f64::min), xs.fold(f64::MIN, f64::max)]
+            })
+            .collect();
+        let first = spans.iter().map(|s| s[0]).fold(f64::MAX, f64::min);
+        let total = spans.iter().map(|s| s[1]).fold(f64::MIN, f64::max) - first;
+        // Where each letter's centre goes along the curve.
+        let centres: Vec<f64> = if align == "justify" && glyphs.len() > 1 {
+            let widths: f64 = spans.iter().map(|s| s[1] - s[0]).sum();
+            let gap = (avail - widths) / (glyphs.len() - 1) as f64;
+            if gap < 0.0 {
+                return Err(format!("the text ({} mm) is longer than the curve ({} mm)", fmt(total), fmt(avail)));
             }
-            if end_pos > 1e-4 && end_pos < start - 1e-6 {
+            let mut s = start;
+            spans
+                .iter()
+                .map(|sp| {
+                    let w = sp[1] - sp[0];
+                    let c = s + w / 2.0;
+                    s += w + gap;
+                    c
+                })
+                .collect()
+        } else {
+            if total > avail + 1e-6 {
                 return Err(format!(
-                    "End position ({} mm) must be greater than Start position ({} mm)",
-                    fmt(end_pos),
-                    fmt(start)
+                    "the text ({} mm) is longer than the curve ({} mm): shorten it or lower Text Height",
+                    fmt(total),
+                    fmt(avail)
                 ));
             }
-            let surface_sel = e.selection.iter().find(|s| {
-                matches!(s.exact, Some(Geo::Surface { .. }))
-                    || (s.kind != "curve"
-                        && s.mesh.as_ref().is_some_and(|m| !m.triangles.is_empty()))
-            });
-            let srf_nurbs = surface_sel.and_then(|s| s.exact.as_ref().and_then(Srf::of));
-            let srf_mesh = surface_sel
-                .filter(|_| srf_nurbs.is_none())
-                .and_then(|s| s.mesh.as_ref().and_then(|m| Target::new(m, e.plane.normal())));
-
-            let chars: Vec<char> = text.chars().collect();
-            let mut unsupported = Vec::new();
-            let mut glyphs: Vec<(char, Vec<Vec<[f64; 2]>>)> = Vec::with_capacity(chars.len());
-            for ch in chars {
-                match glyph_vi(ch) {
-                    Some(gs) => glyphs.push((ch, gs)),
-                    None => unsupported.push(ch),
-                }
-            }
-            if !unsupported.is_empty() {
-                let bad: String = unsupported.into_iter().collect();
-                return Err(format!("unsupported characters: \"{bad}\""));
-            }
-            let non_ws_count = glyphs.iter().filter(|(ch, _)| !ch.is_whitespace()).count();
-            if non_ws_count == 0 {
-                return Err("no letters to draw (A–Z, Vietnamese, 0–9, - . & ♥)".into());
-            }
-
-            let avail = if end_pos > start + 1e-4 {
-                (end_pos.min(len) - start).max(0.0)
-            } else if c.closed {
-                len
-            } else {
-                (len - start).max(0.0)
-            };
-            if avail < 1e-4 {
-                return Err("Start position is past the end of the curve".into());
-            }
-
-            let mut char_w = h * 0.65;
-            let mut gap = (h * spacing_pct + spacing_mm).max(-char_w * 0.5);
-            let n_ch = glyphs.len();
-            let gap_slots = if c.closed { n_ch } else { n_ch.saturating_sub(1) };
-            let mut total_w = n_ch as f64 * char_w + gap_slots as f64 * gap;
-            let mut h_eff = h;
-
-            // B17: Exact `max_fit` matching the real scaled pitch (including spacing_mm * H/h, no .max(0.75))
-            const MIN_FIT_H: f64 = 0.4;
-            if total_w > avail + 1e-6 {
-                if auto_fit || align == "justified" {
-                    let k = avail / total_w;
-                    if h * k < MIN_FIT_H {
-                        let k_min = MIN_FIT_H / h.max(1e-6);
-                        let gap_min = (MIN_FIT_H * spacing_pct + spacing_mm * k_min)
-                            .max(-0.65 * MIN_FIT_H * 0.5);
-                        let pitch_min = (0.65 * MIN_FIT_H + gap_min).max(0.1 * MIN_FIT_H);
-                        let max_fit = if c.closed {
-                            (avail / pitch_min).floor()
-                        } else {
-                            ((avail + gap_min) / pitch_min).floor()
-                        }
-                        .max(1.0) as usize;
-                        return Err(format!(
-                            "too many letters ({n_ch}) for {} mm curve (at most {max_fit} letters fit at {} mm minimum height)",
-                            fmt(avail),
-                            fmt(MIN_FIT_H)
-                        ));
-                    }
-                    char_w *= k;
-                    gap *= k;
-                    h_eff *= k;
-                    total_w = avail;
-                } else {
-                    return Err(format!(
-                        "text ({} mm) is longer than available curve ({} mm) — shorten text, reduce Height, or enable Fit",
-                        fmt(total_w),
-                        fmt(avail)
-                    ));
-                }
-            } else if align == "justified" && n_ch > 1 {
-                let denom = if c.closed { n_ch } else { n_ch - 1 } as f64;
-                gap = (avail - n_ch as f64 * char_w) / denom;
-                total_w = avail;
-            }
-
-            // A10: Refuse stroke widths too fat for the letter size (prevents self-overlapping blobs)
-            let stroke_w = if stroke > 0.0 {
-                stroke
-            } else {
-                (h_eff * 0.14).clamp(0.06, 1.5)
-            };
-            if solid && (stroke_w >= char_w * 0.60 || stroke_w >= h_eff * 0.50 || stroke_w >= (char_w + gap) * 0.95) {
-                return Err(format!(
-                    "stroke width ({} mm) is too thick for letter height {} mm — reduce Stroke or increase Height",
-                    fmt(stroke_w),
-                    fmt(h_eff)
-                ));
-            }
-            let solid_depth = if e.settings.contains_key("toc_depth") && depth >= 0.05 {
-                depth
-            } else {
-                stroke_w
-            };
-
-            let align_offset = match align.as_str() {
-                "middle" => (avail - total_w) * 0.5,
-                "right" => avail - total_w,
+            let lead = match align.as_str() {
+                "center" | "middle" => (avail - total) / 2.0,
+                "right" => avail - total,
                 _ => 0.0,
             };
-            let v_shift = match valign.as_str() {
-                "middle" => -0.5,
-                "top" => -1.0,
-                _ => 0.0,
+            spans.iter().map(|sp| start + lead + (sp[0] + sp[1]) / 2.0 - first).collect()
+        };
+        let h = spec.height;
+        let lift = match orient.as_str() {
+            "top" => -h,
+            "center" | "middle" => -h / 2.0,
+            _ => 0.0,
+        };
+        let n = unit(e.plane.normal());
+        let (sa, ca) = angle.sin_cos();
+        let mut curves_out: Vec<Vec<om9_addon_geom::exact::Nc>> = Vec::new();
+        for (g, (sp, &s_mid)) in glyphs.iter().zip(spans.iter().zip(&centres)) {
+            let s = if flip { start + stop - s_mid } else { s_mid };
+            let s = if c.closed { s.rem_euclid(len) } else { s.clamp(0.0, len) };
+            let f = path.frame(s, Some(n));
+            let tx = if flip { scale(f.x, -1.0) } else { f.x };
+            let up0 = unit(cross(n, tx));
+            // Angle turns the letter about the curve (0: in the CPlane, 90: standing up).
+            let up = add(scale(up0, ca), scale(n, sa));
+            let cx = (sp[0] + sp[1]) / 2.0;
+            let place = |p: [f64; 2]| -> Vec3 {
+                let x = if mirror_lr { cx - p[0] } else { p[0] - cx };
+                let y = if mirror_tb { h - p[1] } else { p[1] } + lift;
+                add(f.origin, add(scale(tx, x), scale(up, y)))
             };
-
-            let plane_n = unit(e.plane.normal());
-            let mut out = Vec::new();
-            let mut rendered = 0usize;
-            let build_solid_now = solid && matches!(e.input, Input::Enter);
-
-            for (idx, (ch, gs)) in glyphs.into_iter().enumerate() {
-                if ch.is_whitespace() || gs.is_empty() {
-                    continue;
-                }
-                rendered += 1;
-                let offset = idx as f64 * (char_w + gap) + char_w * 0.5;
-                let s_raw = if flip {
-                    start + align_offset + total_w - offset
-                } else {
-                    start + align_offset + offset
-                };
-                let s = if c.closed {
-                    s_raw.rem_euclid(len)
-                } else {
-                    s_raw.clamp(0.0, len)
-                };
-                let f0 = path.frame(s, Some(plane_n));
-                let (origin, surf_n) = if let Some(srf) = &srf_nurbs {
-                    let (su, sv) = srf.closest_st(f0.origin);
-                    let mut sn = srf.normal_st(su, sv);
-                    if dot(sn, plane_n) < 0.0 {
-                        sn = scale(sn, -1.0);
-                    }
-                    (srf.at_st(su, sv), unit(sn))
-                } else if let Some(t) = &srf_mesh {
-                    t.drop(add(f0.origin, scale(plane_n, 1e6)))
-                        .map_or((f0.origin, plane_n), |(hit, nn)| (hit, unit(nn)))
-                } else {
-                    (f0.origin, plane_n)
-                };
-
-                let tan_proj = sub(f0.x, scale(surf_n, dot(f0.x, surf_n)));
-                let tan = if norm(tan_proj) > 1e-6 {
-                    unit(tan_proj)
-                } else {
-                    unit(f0.x)
-                };
-                let (ux, uy_base, ext_base) = if facing == "outward" {
-                    let ux = if flip { scale(tan, -1.0) } else { tan };
-                    let uy = surf_n;
-                    let face = unit(cross(ux, uy));
-                    (ux, uy, face)
-                } else {
-                    let ux = if flip { scale(tan, -1.0) } else { tan };
-                    let uy = unit(cross(surf_n, ux));
-                    (ux, uy, surf_n)
-                };
-                let (rs, rc) = roll.sin_cos();
-                let uy = add(scale(uy_base, rc), scale(ext_base, rs));
-                let ext_dir = add(scale(ext_base, rc), scale(uy_base, -rs));
-
-                // A10: Compute detached mark spacing using the REAL SDF stroke diameter
-                // `2 * max(stroke_w/2, 0.06)` plus one SDF grid cell `(stroke_w/3).clamp(0.06, 0.14)`
-                // so physical gap stays >= 0.30 mm even at h = 0.6 mm, and apply to BOTH Preview & Enter!
-                let real_sw = stroke_w.max(0.12);
-                let sdf_cell_est = (stroke_w / 3.0).clamp(0.06, 0.14);
-                let min_gap_norm = (real_sw + 0.33 + sdf_cell_est) / h_eff.max(0.2);
-                let gs_spaced = if solid {
-                    glyph_vi_with_gap(ch, min_gap_norm).unwrap_or(gs)
-                } else {
-                    gs
-                };
-                if build_solid_now {
-                    let scaled_2d: Vec<Vec<[f64; 2]>> = gs_spaced
-                        .iter()
-                        .map(|st| {
-                            st.iter()
-                                .map(|&[gx, gy]| {
-                                    let mx = if mirror_lr { 1.0 - gx } else { gx };
-                                    let my = if mirror_tb { 1.0 - gy } else { gy };
-                                    [(mx - 0.5) * char_w, (my + v_shift) * h_eff]
-                                })
-                                .collect()
-                        })
-                        .collect();
-                    // Embed 0.05 mm into curved surfaces so concave cylinders never show a micron gap
-                    let (z_lo_t, z_hi_t) = if both_sides {
-                        (-solid_depth * 0.5, solid_depth * 0.5)
-                    } else if srf_nurbs.is_some() || srf_mesh.is_some() {
-                        (-0.05, solid_depth)
-                    } else {
-                        (0.0, solid_depth)
-                    };
-                    if let Some(m) = strokes_2d_to_sdf_mesh(
-                        &scaled_2d,
-                        stroke_w,
-                        z_lo_t,
-                        z_hi_t,
-                        &|lx, ly, lz| {
-                            let base_p = add(origin, add(scale(ux, lx), scale(uy, ly)));
-                            if let Some(srf) = &srf_nurbs {
-                                let (su, sv) = srf.closest_st(base_p);
-                                let mut sn = srf.normal_st(su, sv);
-                                if dot(sn, ext_dir) < 0.0 {
-                                    sn = scale(sn, -1.0);
-                                }
-                                add(srf.at_st(su, sv), scale(unit(sn), lz))
-                            } else if let Some(t) = &srf_mesh {
-                                if let Some((hit, nn)) = t.drop(add(base_p, scale(plane_n, 1e6))) {
-                                    let mut sn = unit(nn);
-                                    if dot(sn, ext_dir) < 0.0 {
-                                        sn = scale(sn, -1.0);
-                                    }
-                                    add(hit, scale(sn, lz))
-                                } else {
-                                    add(base_p, scale(ext_dir, lz))
-                                }
-                            } else {
-                                add(base_p, scale(ext_dir, lz))
-                            }
-                        },
-                    ) {
-                        out.push(m.geo("Text", None, None));
-                    }
-                } else {
-                    for st in gs_spaced {
-                        let is_closed = stroke_is_closed_2d(&st);
-                        let slice = if is_closed { &st[..st.len() - 1] } else { &st[..] };
-                        let pts: Vec<Vec3> = slice
-                            .iter()
-                            .map(|&[gx, gy]| {
-                                let mx = if mirror_lr { 1.0 - gx } else { gx };
-                                let my = if mirror_tb { 1.0 - gy } else { gy };
-                                add(
-                                    origin,
-                                    add(
-                                        scale(ux, (mx - 0.5) * char_w),
-                                        scale(uy, (my + v_shift) * h_eff),
-                                    ),
-                                )
-                            })
-                            .collect();
-                        out.push(Geo::Polyline {
-                            points: pts,
-                            closed: is_closed,
-                        });
-                    }
-                }
+            curves_out.push(g.iter().map(|contour| bezier_chain(contour, &place)).collect());
+        }
+        let mut out = Vec::new();
+        for (i, letter) in curves_out.iter().enumerate() {
+            if depth <= 1e-9 {
+                out.extend(letter.iter().map(|c| c.to_geo()));
+                continue;
             }
-            let end_note = if !c.closed && end_pos > len + 1e-4 {
-                format!(" (End Position beyond curve end — using {} mm)", fmt(len))
-            } else {
-                String::new()
-            };
-            Ok((
-                out,
-                format!("\"{text}\": {rendered} letters {} mm{end_note}", fmt(h_eff)),
-            ))
-        },
-    )
+            // The letter's own normal (its plane turned by Angle).
+            let s_mid = centres[i];
+            let s = if flip { start + stop - s_mid } else { s_mid };
+            let s = if c.closed { s.rem_euclid(len) } else { s.clamp(0.0, len) };
+            let f = path.frame(s, Some(n));
+            let tx = if flip { scale(f.x, -1.0) } else { f.x };
+            let up0 = unit(cross(n, tx));
+            let ln = sub(scale(n, ca), scale(up0, sa));
+            let (lo, hi) = if both { (scale(ln, -depth / 2.0), scale(ln, depth / 2.0)) } else { ([0.0; 3], scale(ln, depth)) };
+            let solids = om9_surfaces::extruded(letter, lo, hi, true);
+            if solids.is_empty() {
+                return Err(format!("this font gives no closed outline for letter {} (try Extrusion 0)", i + 1));
+            }
+            out.extend(solids);
+        }
+        if out.is_empty() {
+            return Err("no letters to make".into());
+        }
+        let what = if depth <= 1e-9 { "outline curves".to_owned() } else { format!("solids {} mm", fmt(depth)) };
+        Ok((
+            out,
+            format!(
+                "\"{}\" in {}{}{}, {} mm high, {} letters as {what}",
+                spec.text,
+                spec.font,
+                if spec.bold { " Bold" } else { "" },
+                if spec.italic { " Italic" } else { "" },
+                fmt(h),
+                glyphs.len()
+            ),
+        ))
+    })
+}
+
+/// A closed cubic Bézier chain `[p0, c1, c2, p1, …]` placed by `place` (an affine map, so the
+/// curve keeps its exact shape) as one cubic NURBS curve.
+fn bezier_chain(contour: &[[f64; 2]], place: &dyn Fn([f64; 2]) -> Vec3) -> om9_addon_geom::exact::Nc {
+    let segs = (contour.len() - 1) / 3;
+    let mut knots = vec![0.0; 4];
+    for k in 1..segs {
+        knots.extend([k as f64 / segs as f64; 3]);
+    }
+    knots.extend([1.0; 4]);
+    let points = contour[..segs * 3 + 1].iter().map(|p| {
+        let q = place(*p);
+        [q[0], q[1], q[2], 1.0]
+    });
+    om9_addon_geom::exact::Nc { degree: 3, points: points.collect(), knots }
 }
 
 // ---- Rope, jump ring -------------------------------------------------------------------------

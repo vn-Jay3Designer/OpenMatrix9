@@ -153,23 +153,19 @@ fn text_rope_jump_and_knots() {
         (0..=100).map(|k| [k as f64 * 0.3, 0.0, 0.0]).collect(),
         false,
     );
+    // Text on Curve: the outlines of an installed font ("A" has 2 contours, "B" 3).
+    let font = toc_font();
     let r = run(
         TEXT_ON_CURVE,
         vec![line.clone()],
-        json!({"toc_text": "AB", "toc_solid": false, "toc_height": 2.0}),
+        json!({"toc_text": "AB", "toc_depth": 0.0, "toc_height": 2.0, "toc_font_other": font}),
         vec![Input::Enter],
     );
-    assert_eq!(
-        r.create.len(),
-        shapes::glyph('A').len() + shapes::glyph('B').len()
-    );
-    let r = run(
-        TEXT_ON_CURVE,
-        vec![line],
-        json!({"toc_text": "OM9"}),
-        vec![Input::Enter],
-    );
-    assert!(r.create.iter().all(|g| mesh_of(g).is_closed()));
+    assert_eq!(r.create.len(), 5, "outline curves of A and B");
+    assert!(r.create.iter().all(|g| matches!(g, Geo::Nurbs { .. })));
+    let r = run(TEXT_ON_CURVE, vec![line], json!({"toc_text": "OM9", "toc_font_other": font}), vec![Input::Enter]);
+    assert_eq!(r.create.len(), 3, "one solid per letter");
+    assert!(r.create.iter().all(|g| matches!(g, Geo::Brep { solid: true, .. }) && mesh_of(g).is_closed()));
     let r = run(ROPE, vec![], json!({"rope_strands": 3}), vec![Input::Enter]);
     assert_eq!(r.create.len(), 3);
     assert!(r.create.iter().all(|g| mesh_of(g).is_closed()));
@@ -301,9 +297,9 @@ fn mill_work_cutters() {
 
 #[test]
 fn award_top_and_every_command_starts() {
-    // Top, seat cutter and stone; the top stays closed (no boolean cut left open edges).
+    // Top and stone (no automatic cutter); the top stays closed.
     let r = run(AWARD, vec![], json!({"aw_stone": 4.0}), vec![Input::Enter]);
-    assert_eq!(r.create.len(), 3);
+    assert_eq!(r.create.len(), 2);
     let top = mesh_of(&r.create[0]);
     assert!(top.volume() > 0.0 && top.is_closed());
     // A stone wider than the top's face is refused, and a huge bevel can not invert the top.
@@ -693,67 +689,92 @@ fn award_all_four_modes_cplane_origin_and_deep_stone_refusal() {
     assert!(Builders::step(&e_deep).unwrap().error.is_some());
 }
 
+/// A font the test machine has (Windows: Arial; Linux: DejaVu / Liberation).
+fn toc_font() -> &'static str {
+    ["Arial", "Liberation Sans", "DejaVu Sans", "FreeSans"]
+        .into_iter()
+        .find(|f| om9_solid::text::find(f, false, false).is_some())
+        .expect("a TrueType font is installed")
+}
+
+fn geo_points(gs: &[Geo]) -> Vec<Vec3> {
+    gs.iter()
+        .flat_map(|g| match g {
+            Geo::Nurbs { points, .. } => points.clone(),
+            other => mesh_of(other).vertices,
+        })
+        .collect()
+}
+
+/// Matrix 9 addendum p88-91: installed font outlines along the curve, Extrusion, Alignment,
+/// Orientation, Angle, Mirror, Both Sides, Flip, and refusals instead of a crash.
 #[test]
-fn text_on_curve_outward_upright_flip_vietnamese_closed_and_overflow() {
+fn text_on_curve_follows_the_matrix_options() {
+    let font = toc_font();
     let line = curve((0..=100).map(|k| [k as f64 * 0.3, 0.0, 0.0]).collect(), false);
-
-    // 1. Outward mode stands UPRIGHT along +Z (z > 1.5 mm, not flat z = 0).
-    let r_up = run(
-        TEXT_ON_CURVE,
-        vec![line.clone()],
-        json!({"toc_text": "OM9", "toc_facing": "outward", "toc_height": 2.0, "toc_solid": false}),
-        vec![Input::Enter],
-    );
-    let zmax = r_up.create.iter().flat_map(|g| match g {
-        Geo::Polyline { points, .. } => points.iter().map(|p| p[2]).collect::<Vec<_>>(),
-        _ => Vec::new(),
-    }).fold(f64::MIN, f64::max);
-    assert!(zmax > 1.8, "outward text must stand upright in +Z, got zmax={zmax}");
-
-    // 2. Vietnamese diacritics ("ĐẸP") render all 3 letters without dropping Đ or Ẹ.
-    let r_vi = run(
-        TEXT_ON_CURVE,
-        vec![line.clone()],
-        json!({"toc_text": "ĐẸP", "toc_height": 2.0, "toc_depth": 0.6}),
-        vec![Input::Enter],
-    );
-    assert!(r_vi.messages.iter().any(|m| m.contains("3 letters")), "{:?}", r_vi.messages);
-    assert!(r_vi.create.iter().all(|g| mesh_of(g).is_closed() && mesh_of(g).volume() > 0.0));
-
-    // 3. Overflow on 30 mm line is refused when AutoFit=false, and fits when AutoFit=true.
-    let long_txt = "OPENMATRIX9JEWELRYDESIGN";
-    let mut e_ovf = event(TEXT_ON_CURVE, Input::Enter, vec![line.clone()], json!({"toc_text": long_txt, "toc_height": 4.0, "toc_fit": false}));
-    e_ovf.state = json!({});
-    assert!(Builders::step(&e_ovf).unwrap().error.is_some());
-
-    let r_fit = run(
-        TEXT_ON_CURVE,
-        vec![line.clone()],
-        json!({"toc_text": long_txt, "toc_height": 4.0, "toc_fit": true, "toc_solid": false}),
-        vec![Input::Enter],
-    );
-    let xmax = r_fit.create.iter().flat_map(|g| match g {
-        Geo::Polyline { points, .. } => points.iter().map(|p| p[0]).collect::<Vec<_>>(),
-        _ => Vec::new(),
-    }).fold(f64::MIN, f64::max);
-    assert!(xmax <= 30.05, "fitted text must not overflow 30 mm line, got xmax={xmax}");
-
-    // 4. Flip rotates 180° (reverses reading direction & negates BOTH axes in cplane, no mirror).
-    let r_norm = run(
-        TEXT_ON_CURVE,
-        vec![line.clone()],
-        json!({"toc_text": "LP", "toc_solid": false, "toc_flip": false}),
-        vec![Input::Enter],
-    );
-    let r_flip = run(
-        TEXT_ON_CURVE,
-        vec![line],
-        json!({"toc_text": "LP", "toc_solid": false, "toc_flip": true}),
-        vec![Input::Enter],
-    );
-    let p_norm = match &r_norm.create[0] { Geo::Polyline { points, .. } => points[0], _ => panic!() };
-    let p_flip = match &r_flip.create[0] { Geo::Polyline { points, .. } => points[0], _ => panic!() };
-    assert!(p_flip[0] > p_norm[0], "Flip must place first letter 'L' at the far end (180° turn)");
+    let make = |extra: Value| {
+        let mut set = json!({"toc_text": "OM9", "toc_height": 2.0, "toc_depth": 0.0, "toc_font_other": font});
+        for (k, v) in extra.as_object().unwrap() {
+            set[k] = v.clone();
+        }
+        run(TEXT_ON_CURVE, vec![line.clone()], set, vec![Input::Enter])
+    };
+    let bb = |gs: &[Geo]| {
+        let p = geo_points(gs);
+        let lo = p.iter().fold([f64::MAX; 3], |a, q| [a[0].min(q[0]), a[1].min(q[1]), a[2].min(q[2])]);
+        let hi = p.iter().fold([f64::MIN; 3], |a, q| [a[0].max(q[0]), a[1].max(q[1]), a[2].max(q[2])]);
+        [lo, hi]
+    };
+    // Curves in the CPlane, capitals 2 mm high, starting at the curve's start.
+    let base = make(json!({}));
+    let b = bb(&base.create);
+    assert!(b[0][0] >= -0.01 && b[0][0] < 0.5, "starts at the curve start: {b:?}");
+    assert!((b[1][1] - 2.0).abs() < 0.15 && b[0][1] > -0.05, "2 mm capitals on the curve: {b:?}");
+    assert!(b[1][2].abs() < 1e-9 && b[0][2].abs() < 1e-9, "flat in the CPlane");
+    // Orientation: Top puts the letters' top on the curve, Center their middle.
+    let top = bb(&make(json!({"toc_valign": "top"})).create);
+    assert!((top[1][1]).abs() < 0.15 && top[0][1] < -1.8, "{top:?}");
+    let mid = bb(&make(json!({"toc_valign": "center"})).create);
+    assert!((mid[1][1] - 1.0).abs() < 0.15, "{mid:?}");
+    // Angle 90: the letters stand up from the CPlane.
+    let up = bb(&make(json!({"toc_roll": 90.0})).create);
+    assert!(up[1][2] > 1.8 && up[1][1].abs() < 0.05, "{up:?}");
+    // Alignment: Right ends at the curve's end, Center in the middle, Justify fills it.
+    let right = bb(&make(json!({"toc_align": "right"})).create);
+    assert!((right[1][0] - 30.0).abs() < 0.5, "{right:?}");
+    let centre = bb(&make(json!({"toc_align": "center"})).create);
+    assert!(((centre[0][0] + centre[1][0]) / 2.0 - 15.0).abs() < 0.5, "{centre:?}");
+    let just = bb(&make(json!({"toc_align": "justify"})).create);
+    assert!(just[0][0] < 0.05 && just[1][0] > 29.95, "{just:?}");
+    // Flip: the first letter goes to the far end.
+    let first_x = |r: &Reply| geo_points(&r.create[..1]).iter().map(|p| p[0]).sum::<f64>() / geo_points(&r.create[..1]).len() as f64;
+    assert!(first_x(&make(json!({"toc_flip": true}))) > first_x(&base) + 10.0);
+    // Extrusion: one closed solid per letter; Both Sides centres it on the CPlane.
+    let solid = make(json!({"toc_depth": 1.0}));
+    assert_eq!(solid.create.len(), 3);
+    assert!(solid.create.iter().all(|g| matches!(g, Geo::Brep { solid: true, .. })));
+    let sb = bb(&solid.create);
+    assert!((sb[1][2] - 1.0).abs() < 1e-6 && sb[0][2].abs() < 1e-6, "{sb:?}");
+    let both = bb(&make(json!({"toc_depth": 1.0, "toc_both_sides": true})).create);
+    assert!((both[1][2] - 0.5).abs() < 1e-6 && (both[0][2] + 0.5).abs() < 1e-6, "{both:?}");
+    // Mirror Left/Right keeps each letter in its place (same extent).
+    let mir = bb(&make(json!({"toc_mirror_lr": true})).create);
+    assert!((mir[0][0] - b[0][0]).abs() < 0.3 && (mir[1][0] - b[1][0]).abs() < 0.3);
+    // Vietnamese letters come from the font.
+    let vi = make(json!({"toc_text": "ĐẸP", "toc_depth": 0.6}));
+    // (Ẹ's dot below is a solid of its own.)
+    assert!(vi.create.len() >= 3 && vi.messages.iter().any(|m| m.contains("3 letters")), "{:?}", vi.messages);
+    // Refusals, not crashes: too long, End before Start, a missing font.
+    for bad in [
+        json!({"toc_text": "OPENMATRIX9JEWELRYDESIGN", "toc_height": 4.0, "toc_font_other": font}),
+        json!({"toc_start": 10.0, "toc_end": 5.0, "toc_font_other": font}),
+        json!({"toc_font_other": "No Such Font Family 123"}),
+        json!({"toc_text": "", "toc_font_other": font}),
+    ] {
+        let mut e = event(TEXT_ON_CURVE, Input::Enter, vec![line.clone()], bad);
+        e.state = json!({});
+        assert!(Builders::step(&e).unwrap().error.is_some());
+    }
 }
 
 #[test]
@@ -1210,19 +1231,8 @@ fn v3_a9_a10_b15_b16_b17_b18_b19_knot_jump_pattern_and_toc() {
     assert_eq!(r_pat.transform.as_ref().unwrap().matrices.len(), 72);
     assert_eq!(r_pat.delete, vec!["o".to_owned()]);
 
-    // B19 & C: Text On Curve closed strokes "O08DB" have 0 SI; AutoFit 200 chars refused; End < Start refused; Depth=0.05 swept.
+    // Text On Curve: End before Start refused.
     let line = curve((0..=100).map(|k| [k as f64 * 0.3, 0.0, 0.0]).collect(), false);
-    let r_o = run(TEXT_ON_CURVE, vec![line.clone()], json!({"toc_text": "O08DB", "toc_depth": 0.05}), vec![Input::Enter]);
-    for g in &r_o.create {
-        let m = mesh_of(g);
-        closed_outward(&m, "O08DB");
-        assert_eq!(self_intersections(&m), 0, "closed glyph stroke must have 0 self-intersections");
-    }
-    let long200 = "A".repeat(200);
-    let mut e_200 = event(TEXT_ON_CURVE, Input::Enter, vec![line.clone()], json!({"toc_text": long200, "toc_fit": true}));
-    e_200.state = json!({});
-    assert!(Builders::step(&e_200).unwrap().error.is_some());
-
     let mut e_end = event(TEXT_ON_CURVE, Input::Enter, vec![line], json!({"toc_start": 10.0, "toc_end": 5.0}));
     e_end.state = json!({});
     assert!(Builders::step(&e_end).unwrap().error.is_some());
@@ -1374,15 +1384,14 @@ fn v4_a8_a9_a10_a11_b17_knot_refusal_toc_all_chars_and_oval_jump_gap() {
     // A10: Text On Curve 0 SI across tricky chars "8BMWPQR1469ĐẸP" + Stroke=5 refused + B17 max_fit accurate.
     let long_line = curve((0..=200).map(|k| [k as f64 * 0.5, 0.0, 0.0]).collect(), false);
     let r_all = run(TEXT_ON_CURVE, vec![long_line.clone()], json!({"toc_text": "8BMWPR1469ĐẸP", "toc_height": 2.0, "toc_depth": 0.5}), vec![Input::Enter]);
-    assert_eq!(r_all.create.len(), 13);
+    // 13 letters; the dot below Ẹ is a solid of its own.
+    assert_eq!(r_all.create.len(), 14);
     for (i, g) in r_all.create.iter().enumerate() {
         let m = mesh_of(g);
         closed_outward(&m, &format!("glyph {i}"));
         assert_eq!(self_intersections(&m), 0, "glyph {i} must have 0 self-intersections");
     }
-    let mut e_fat = event(TEXT_ON_CURVE, Input::Enter, vec![long_line], json!({"toc_text": "OM9", "toc_height": 2.0, "toc_stroke": 5.0}));
-    e_fat.state = json!({});
-    assert!(Builders::step(&e_fat).unwrap().error.is_some());
+    let _ = long_line;
 
     // A11: Jump Ring oval custom rail exact gap (0.5, 1.0, 2.0) ±0.05 mm; Ratio 20% refused!
     let oval: Vec<Vec3> = (0..128).map(|k| {
@@ -1418,7 +1427,8 @@ fn v5_a1_a2_a3_a4_toc_watertight_knot_corners_and_freeform_parallel() {
             json!({"toc_text": "MKNQÙỊ", "toc_height": h, "toc_depth": 0.5}),
             vec![Input::Enter],
         );
-        assert_eq!(r.create.len(), 6);
+        // 6 letters; the accent on Ù and the dot below Ị are solids of their own.
+        assert_eq!(r.create.len(), 8);
         for (i, g) in r.create.iter().enumerate() {
             let m = mesh_of(g);
             closed_outward(&m, &format!("toc h={h} glyph={i}"));
