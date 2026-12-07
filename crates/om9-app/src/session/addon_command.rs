@@ -204,6 +204,21 @@ impl Controller {
         if self.is_running() {
             return Err(Error::Busy);
         }
+        // On an OM9 that keeps TSClay cages as its own T-Spline cages, Edit Item / Edit Points
+        // are OM9's T-Spline manipulator (gumball) on the picked points, edges or faces.
+        if matches!(code, "TSClayEditItem" | "TSClayEditPoints")
+            && self.selected().iter().any(|id| self.document().entities.get(id).is_some_and(om9_core::model::is_tspline_box_cage))
+        {
+            use om9_scene::scene::PickKind;
+            let kind = match (code, self.tspline_component_kind()) {
+                (_, Some(k)) => k,
+                ("TSClayEditPoints", _) => PickKind::Vertex,
+                _ => PickKind::Object,
+            };
+            self.cancel_addon_builder();
+            self.cancel_addon_session();
+            return self.start_cage_manipulator(om9_scene::gumball_view::Mode::Move, kind);
+        }
         if super::metal::handles_command(code) {
             self.cancel_addon_builder();
             self.cancel_addon_session();

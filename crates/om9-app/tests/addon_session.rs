@@ -4356,3 +4356,124 @@ fn tsclay_cage_is_an_om9_tspline_cage_the_manipulator_takes() {
     c.submit("-_tsManip _Enabled=_On _Manipulator=_Translate _SelectionMode=_Object _Enter").unwrap();
     fs::remove_dir_all(&tmp).ok();
 }
+
+/// TSClay commands work on OM9's own T-Spline selection: faces picked in OM9 are extruded,
+/// the new faces stay selected there, and the selection commands write OM9's selection.
+#[test]
+fn tsclay_commands_use_om9_tspline_selection() {
+    use om9_scene::scene::Subelement;
+    let tmp = std::env::temp_dir().join(format!("om9-tsclay-sub-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<_> = feats.iter().map(|(id, command)| FeatureName { id, command: command.as_deref() }).collect();
+    let mut c = Controller::new(Document::with_template_tolerance("tsclay sub"), Limits::default()).unwrap();
+    c.attach_addons(host(&tmp), &names);
+    c.submit("TSClayBox").unwrap();
+    c.session_point([0.0, 0.0, 0.0]).unwrap();
+    c.session_point([4.0, 4.0, 0.0]).unwrap();
+    c.submit("4").unwrap();
+    let id = *c.document().entities.keys().next().unwrap();
+    let faces = |c: &Controller| match &c.document().entities[&id].geometry {
+        Geometry::Mesh(m) => m.faces.clone(),
+        g => panic!("{g:?}"),
+    };
+    let picked = |c: &Controller| -> Vec<Subelement> { c.subselection().iter().map(|r| r.subset.clone()).collect() };
+    // A top face, picked in OM9's T-Spline selection.
+    let top = {
+        let Geometry::Mesh(m) = &c.document().entities[&id].geometry else { panic!() };
+        m.faces.iter().position(|f| f.iter().all(|v| m.vertices[*v as usize][2] > 3.9)).unwrap()
+    };
+    c.select_objects(&[id]).unwrap();
+    c.select_subobject(id, Subelement::MeshFace(top as u32)).unwrap();
+    c.run_addon_command("TSClayExtrude").unwrap();
+    c.refresh_addon_session();
+    assert!(c.prompt_text().contains("Distance"), "{}", c.prompt_text());
+    c.submit("2").unwrap();
+    assert!(c.addon_session().is_none(), "{}", c.prompt_text());
+    let f = faces(&c);
+    assert_eq!(f.len(), 24 + 4, "four side walls");
+    assert!(f.iter().all(|x| x.len() == 4), "still quads");
+    let after = picked(&c);
+    assert_eq!(after.len(), 1, "the moved top face stays selected in OM9: {after:?}");
+    // Grow, then Select All / Invert / None, all in OM9's selection.
+    c.run_addon_command("TSClayGrowSelection").unwrap();
+    c.refresh_addon_session();
+    assert!(c.addon_session().is_none(), "{}", c.prompt_text());
+    assert_eq!(picked(&c).len(), 5, "top + four walls: {:?}", picked(&c));
+    c.run_addon_command("TSClayInvertSelection").unwrap();
+    c.refresh_addon_session();
+    assert_eq!(picked(&c).len(), 28 - 5);
+    c.run_addon_command("TSClaySelectNone").unwrap();
+    c.refresh_addon_session();
+    assert!(picked(&c).is_empty());
+    // Edges picked in OM9 are creased at once, and saved with the cage.
+    let [a, b] = [f[top][0], f[top][1]];
+    c.select_objects(&[id]).unwrap();
+    c.select_subobject(id, Subelement::MeshEdge { a: a.min(b), b: a.max(b) }).unwrap();
+    c.run_addon_command("TSClayCrease").unwrap();
+    c.refresh_addon_session();
+    assert!(c.addon_session().is_none(), "{}", c.prompt_text());
+    let payload = c.document().entities[&id].extension(om9_core::model::TSPLINE_BOX_CAGE_SLOT).unwrap().payload.clone();
+    let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(v["sharpness"]["edges"].as_array().map(|e| e.len()), Some(1), "{payload}");
+    fs::remove_dir_all(&tmp).ok();
+}
+
+/// Edit Item / Edit Points on a TSClay cage turn on OM9's T-Spline manipulator.
+#[test]
+fn tsclay_edit_item_is_the_om9_tspline_manipulator() {
+    use om9_scene::scene::Subelement;
+    let tmp = std::env::temp_dir().join(format!("om9-tsclay-edit-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<_> = feats.iter().map(|(id, command)| FeatureName { id, command: command.as_deref() }).collect();
+    let mut c = Controller::new(Document::with_template_tolerance("tsclay edit"), Limits::default()).unwrap();
+    c.attach_addons(host(&tmp), &names);
+    c.submit("TSClayBox").unwrap();
+    c.session_point([0.0, 0.0, 0.0]).unwrap();
+    c.session_point([4.0, 4.0, 0.0]).unwrap();
+    c.submit("4").unwrap();
+    let id = *c.document().entities.keys().next().unwrap();
+    c.select_objects(&[id]).unwrap();
+    c.select_subobject(id, Subelement::MeshVertex(0)).unwrap();
+    c.run_addon_command("TSClayEditItem").unwrap();
+    assert!(c.addon_session().is_none(), "no add-on two-click edit on a cage");
+    assert_eq!(c.subselection().len(), 1, "the picked point stays picked for the manipulator");
+    fs::remove_dir_all(&tmp).ok();
+}
+
+/// Picture: a TSClay cage with a face picked in OM9's selection and the manipulator on it.
+#[test]
+fn tsclay_face_manipulator_picture() {
+    use om9_scene::scene::Subelement;
+    let Some(dir) = std::env::var_os("OM9_SHOT_DIR") else { return };
+    let tmp = std::env::temp_dir().join(format!("om9-manip-shot-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let mut app = om9_app::ui::MatrixApp::new(Document::new("manip")).unwrap();
+    app.controller.attach_addons(host_lang(&tmp, "vi"), &names);
+    let c = &mut app.controller;
+    c.submit("TSClayBox").unwrap();
+    c.session_point([0.0, 0.0, 0.0]).unwrap();
+    c.session_point([4.0, 4.0, 0.0]).unwrap();
+    c.submit("4").unwrap();
+    let id = *c.document().entities.keys().next().unwrap();
+    let top = {
+        let Geometry::Mesh(m) = &c.document().entities[&id].geometry else { panic!() };
+        m.faces.iter().position(|f| f.iter().all(|v| m.vertices[*v as usize][2] > 3.9)).unwrap()
+    };
+    c.select_objects(&[id]).unwrap();
+    c.select_subobject(id, Subelement::MeshFace(top as u32)).unwrap();
+    c.run_addon_command("TSClayExtrude").unwrap();
+    c.refresh_addon_session();
+    c.submit("2").unwrap();
+    c.run_addon_command("TSClayEditItem").unwrap();
+    c.zoom_extents(1.4).unwrap();
+    for view in c.workspace.views.values_mut() {
+        view.mode = om9_scene::workspace::DisplayMode::Shaded;
+    }
+    let out = Path::new(&dir).join("tsclay-face-manip.png");
+    om9_app::ui_replay::screenshot(&mut app, [1400.0, 900.0], 1.0, 60, &out).unwrap();
+    fs::remove_dir_all(&tmp).ok();
+}

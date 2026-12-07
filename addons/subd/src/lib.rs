@@ -172,6 +172,21 @@ impl Interactive for SubD {
     ];
     fn step(e: &Event) -> Result<Reply, String> {
         HOST_CAGES.with(|h| h.set(e.flag(om9_addon_abi::session::HOST_CAGES, false)));
+        set_host_picks(e);
+        OUT_SUB.with(|o| o.borrow_mut().clear());
+        let mut r = step_command(e)?;
+        if r.done && host_cages() {
+            r.sub_select = OUT_SUB.with(|o| std::mem::take(&mut *o.borrow_mut()))
+                .into_iter()
+                .map(|(id, picks)| om9_addon_abi::session::SubSelect { id, picks })
+                .collect();
+        }
+        Ok(r)
+    }
+}
+
+fn step_command(e: &Event) -> Result<Reply, String> {
+    {
         Ok(match e.command.as_str() {
             BOX | SPHERE | CYLINDER | CONE | TORUS | PLANE => primitive(e),
             PIPE => pipe(e),
@@ -269,6 +284,10 @@ fn signature(p: &Poly) -> (usize, usize) {
 
 /// The faces selected on this object (empty when its cage changed since).
 pub fn selected_faces(id: &str, p: &Poly) -> BTreeSet<usize> {
+    if host_cages() {
+        // OM9 keeps the selection itself (its T-Spline points / edges / faces).
+        return host_picks(id).faces.into_iter().filter(|&i| i < p.faces.len()).collect();
+    }
     with_state(|s| match s.faces.get(id) {
         Some((v, f, set)) if (*v, *f) == signature(p) => {
             set.iter().copied().filter(|&i| i < p.faces.len()).collect()
@@ -278,6 +297,9 @@ pub fn selected_faces(id: &str, p: &Poly) -> BTreeSet<usize> {
 }
 
 pub fn set_selected(id: &str, p: &Poly, faces: BTreeSet<usize>) {
+    if host_cages() {
+        show_picks(id, &HostPicks { faces: faces.clone(), ..Default::default() });
+    }
     let (v, f) = signature(p);
     with_state(|s| {
         s.faces.insert(id.to_owned(), (v, f, faces));
@@ -374,6 +396,65 @@ thread_local! {
     /// The OM9 running this step stores add-on cages as its own T-Spline cages (quads kept,
     /// creases kept with the object); an older OM9 only takes triangle meshes.
     static HOST_CAGES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Points, edges and faces of one cage picked in OM9's own T-Spline selection.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub struct HostPicks {
+    pub faces: BTreeSet<usize>,
+    pub edges: BTreeSet<Edge>,
+    pub verts: BTreeSet<u32>,
+}
+
+impl HostPicks {
+    pub fn is_empty(&self) -> bool {
+        self.faces.is_empty() && self.edges.is_empty() && self.verts.is_empty()
+    }
+}
+
+thread_local! {
+    /// This step's OM9 cage picks, by object id.
+    static HOST_PICKS: std::cell::RefCell<BTreeMap<String, HostPicks>> = const { std::cell::RefCell::new(BTreeMap::new()) };
+    /// Cage picks to show in OM9 once the command finishes, by object id.
+    static OUT_SUB: std::cell::RefCell<BTreeMap<String, Vec<om9_addon_abi::session::SubPick>>> = const { std::cell::RefCell::new(BTreeMap::new()) };
+}
+
+fn set_host_picks(e: &Event) {
+    let mut all = BTreeMap::new();
+    if host_cages() {
+        for s in &e.selection {
+            let mut h = HostPicks::default();
+            for p in &s.sub {
+                if let Some(f) = p.face {
+                    h.faces.insert(f);
+                } else if let Some(v) = p.vertex {
+                    h.verts.insert(v as u32);
+                } else if let Some([a, b]) = p.ends {
+                    h.edges.insert(edge(a as u32, b as u32));
+                }
+            }
+            if !h.is_empty() {
+                all.insert(s.id.clone(), h);
+            }
+        }
+    }
+    HOST_PICKS.with(|p| *p.borrow_mut() = all);
+}
+
+/// What OM9's T-Spline selection holds on this object (empty on an older OM9).
+pub fn host_picks(id: &str) -> HostPicks {
+    HOST_PICKS.with(|p| p.borrow().get(id).cloned().unwrap_or_default())
+}
+
+/// Show these points, edges and faces selected in OM9 when the command finishes.
+pub fn show_picks(id: &str, h: &HostPicks) {
+    use om9_addon_abi::session::SubPick;
+    let mut v: Vec<SubPick> = h.faces.iter().map(|f| SubPick { face: Some(*f), ..Default::default() }).collect();
+    v.extend(h.edges.iter().map(|e| SubPick { ends: Some([e.0 as usize, e.1 as usize]), ..Default::default() }));
+    v.extend(h.verts.iter().map(|x| SubPick { vertex: Some(*x as usize), ..Default::default() }));
+    OUT_SUB.with(|o| {
+        o.borrow_mut().insert(id.to_owned(), v);
+    });
 }
 
 thread_local! {
@@ -2094,6 +2175,9 @@ fn pick_select(e: &Event) -> Reply {
     let Some((s, p)) = target(e) else {
         return ask_target(label);
     };
+    if host_cages() && cmd != PAINT && !host_picks(&s.id).is_empty() {
+        return host_select(e, label, &s.id, &p);
+    }
     let mut st: Picks = load(e);
     if matches!(e.input, Input::Start) {
         st.faces = selected_faces(&s.id, &p);
@@ -2199,6 +2283,9 @@ fn quick_select(e: &Event) -> Reply {
             r
         };
     };
+    if host_cages() {
+        return host_select(e, label, &s.id, &p);
+    }
     let cur = selected_faces(&s.id, &p);
     let ef = p.edge_faces();
     let neighbours = |f: usize| -> Vec<usize> {
@@ -2378,3 +2465,114 @@ use tsclay::{
 
 #[cfg(test)]
 mod tests;
+
+/// A selection command on an OM9 that keeps cages: it reads OM9's own T-Spline selection
+/// (points, edges or faces) and leaves the result selected there, where OM9's manipulator drags
+/// it. It runs at once: nothing to click.
+fn host_select(e: &Event, label: &str, id: &str, p: &Poly) -> Reply {
+    use om9_addon_geom::subd::selection::{self as sel, Component, Operation};
+    let cmd = e.command.as_str();
+    let cur = host_picks(id);
+    let comps: BTreeSet<Component> = cur
+        .faces
+        .iter()
+        .map(|f| Component::Face(*f))
+        .chain(cur.edges.iter().map(|x| Component::Edge(*x)))
+        .chain(cur.verts.iter().map(|v| Component::Vertex(*v)))
+        .collect();
+    let ef = p.edge_faces();
+    // The kind the user works in: what is selected, else faces.
+    let kind = if !cur.edges.is_empty() {
+        1
+    } else if !cur.verts.is_empty() {
+        2
+    } else {
+        0
+    };
+    let all = |k: usize| -> HostPicks {
+        match k {
+            1 => HostPicks { edges: ef.keys().copied().collect(), ..Default::default() },
+            2 => HostPicks { verts: (0..p.verts.len() as u32).collect(), ..Default::default() },
+            _ => HostPicks { faces: (0..p.faces.len()).collect(), ..Default::default() },
+        }
+    };
+    let from = |set: BTreeSet<Component>| -> HostPicks {
+        let mut h = HostPicks::default();
+        for c in set {
+            match c {
+                Component::Face(f) => {
+                    h.faces.insert(f);
+                }
+                Component::Edge(x) => {
+                    h.edges.insert(x);
+                }
+                Component::Vertex(v) => {
+                    h.verts.insert(v);
+                }
+            }
+        }
+        h
+    };
+    let op = |o: Operation| sel::select(&p.faces, &comps, o).map(from);
+    let next: Result<HostPicks, String> = match cmd {
+        SELECT_ALL => Ok(all(kind)),
+        SELECT_NONE => Ok(HostPicks::default()),
+        INVERT => {
+            let a = all(kind);
+            Ok(HostPicks {
+                faces: a.faces.difference(&cur.faces).copied().collect(),
+                edges: a.edges.difference(&cur.edges).copied().collect(),
+                verts: a.verts.difference(&cur.verts).copied().collect(),
+            })
+        }
+        GROW => op(Operation::Grow).map_err(str::to_owned),
+        SHRINK => op(Operation::Shrink).map_err(str::to_owned),
+        SELECT_LOOP => op(Operation::Loop).map_err(str::to_owned),
+        SELECT_RING => op(Operation::Ring).map_err(str::to_owned),
+        SELECT_CREASED => Ok(HostPicks {
+            edges: creases(id, p).into_iter().chain(cur.edges.iter().copied()).collect(),
+            ..Default::default()
+        }),
+        SELECT_NAKED => Ok(HostPicks {
+            edges: ef.iter().filter(|(_, f)| f.len() == 1).map(|(x, _)| *x).chain(cur.edges.iter().copied()).collect(),
+            ..Default::default()
+        }),
+        SELECT_UV => {
+            let k = if e.text("sd_uv", "u") == "v" { 1 } else { 0 };
+            let mut faces = cur.faces.clone();
+            for &f in &cur.faces {
+                let face = &p.faces[f];
+                faces.extend(p.face_ring(edge(face[k % face.len()], face[(k + 1) % face.len()])));
+            }
+            if cur.faces.is_empty() { Err("Select T-Spline faces".into()) } else { Ok(HostPicks { faces, ..Default::default() }) }
+        }
+        SELECT_COPLANAR => {
+            let angle = e.number("sd_coplanar_angle", 5.0).to_radians().cos();
+            let mut set = cur.faces.clone();
+            let mut stack: Vec<usize> = set.iter().copied().collect();
+            while let Some(f) = stack.pop() {
+                let n0 = p.face_normal(f);
+                let face = &p.faces[f];
+                for k in 0..face.len() {
+                    for &g in &ef[&edge(face[k], face[(k + 1) % face.len()])] {
+                        if !set.contains(&g) && dot(p.face_normal(g), n0) >= angle {
+                            set.insert(g);
+                            stack.push(g);
+                        }
+                    }
+                }
+            }
+            if cur.faces.is_empty() { Err("Select T-Spline faces".into()) } else { Ok(HostPicks { faces: set, ..Default::default() }) }
+        }
+        _ => Err("unknown selection".into()),
+    };
+    match next {
+        Ok(h) => {
+            let n = h.faces.len() + h.edges.len() + h.verts.len();
+            let what = if !h.edges.is_empty() { "edges" } else if !h.verts.is_empty() { "points" } else { "faces" };
+            show_picks(id, &h);
+            Reply::finish(Vec::new()).say(format!("{label}: {n} {what} selected"))
+        }
+        Err(why) => Reply::ask(format!("{label}: {why}"), json!({})).refuse(format!("{label}: {why}")),
+    }
+}

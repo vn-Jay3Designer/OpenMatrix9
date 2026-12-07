@@ -105,6 +105,20 @@ pub struct SubPick {
     /// edge is a pole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exact: Option<Geo>,
+    /// A point of a cage ([`Geo::Cage`] vertex index), picked in OM9's T-Spline selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertex: Option<usize>,
+    /// An edge of a cage, by its two vertex indices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ends: Option<[usize; 2]>,
+}
+
+/// The points, edges or faces of one cage that OM9 shows selected once a command finishes
+/// (a selection command, or the faces an extrusion made), replacing that cage's picks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SubSelect {
+    pub id: String,
+    pub picks: Vec<SubPick>,
 }
 
 /// Triangles of a selected object in world millimetres.
@@ -479,6 +493,10 @@ pub struct Reply {
     /// options ("Maximum deviation: 0.012").
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<(String, String)>,
+    /// With `done`, on an OM9 that keeps cages: the cage points, edges or faces to show
+    /// selected afterwards (OM9's own T-Spline selection, which its manipulator drags).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sub_select: Vec<SubSelect>,
 }
 
 /// New geometry for one selected object.

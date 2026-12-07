@@ -986,6 +986,20 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// The points, edges and faces of a T-Spline cage picked in OM9's selection, as the add-on
+/// reads them (indices into the [`Geo::Cage`] it gets).
+fn cage_picks<'a>(picks: impl Iterator<Item = &'a om9_scene::scene::Subelement>) -> Vec<SubPick> {
+    use om9_scene::scene::Subelement;
+    picks
+        .filter_map(|pick| match pick {
+            Subelement::MeshFace(f) => Some(SubPick { face: Some(*f as usize), ..Default::default() }),
+            Subelement::MeshVertex(v) => Some(SubPick { vertex: Some(*v as usize), ..Default::default() }),
+            Subelement::MeshEdge { a, b } => Some(SubPick { ends: Some([*a as usize, *b as usize]), ..Default::default() }),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The faces and edges of `entity` picked with Ctrl+Shift+click (`picks`), as the display
 /// keys find them: their indices and, with the kernel, their exact geometry in world mm.
 fn sub_picks(entity: &Entity, picks: &[&om9_scene::scene::Subelement], k: f64) -> Vec<SubPick> {
@@ -1008,7 +1022,7 @@ fn sub_picks(entity: &Entity, picks: &[&om9_scene::scene::Subelement], k: f64) -
                     .and_then(|r| r.0.get(i).and_then(|f| face_geo(f, &p)));
                 #[cfg(not(feature = "occt-brep"))]
                 let exact = None;
-                Some(SubPick { face: Some(i), edge: None, exact })
+                Some(SubPick { face: Some(i), edge: None, exact, ..Default::default() })
             }
             Subelement::BrepEdge(key) => {
                 let i = d.edges.iter().position(|e| e == key)?;
@@ -1030,7 +1044,7 @@ fn sub_picks(entity: &Entity, picks: &[&om9_scene::scene::Subelement], k: f64) -
                 };
                 #[cfg(not(feature = "occt-brep"))]
                 let exact = None;
-                Some(SubPick { face: None, edge: Some(i), exact })
+                Some(SubPick { face: None, edge: Some(i), exact, ..Default::default() })
             }
             _ => None,
         })
@@ -1150,6 +1164,51 @@ pub(super) struct SceneRoots {
 }
 
 impl Controller {
+    /// Show the cage points, edges or faces an add-on named once its command finished, as
+    /// OM9's own T-Spline selection (each named cage's picks are replaced).
+    fn apply_addon_sub_select(&mut self, picks: &[s::SubSelect], seen: &std::collections::BTreeSet<om9_core::identity::ObjectId>) -> Result<()> {
+        use om9_scene::scene::Subelement;
+        let scene = self.scene.as_ref().ok_or(Error::Missing("T-Spline scene"))?;
+        let epoch = self.coordinator.epoch();
+        let mut additions = Vec::new();
+        let mut roots = std::collections::BTreeSet::new();
+        for pick in picks {
+            let Some(id) = self.selection.iter().chain(seen.iter()).copied().find(|o| o.to_string() == pick.id) else {
+                continue;
+            };
+            let Some(entity) = self.document().entities.get(&id).filter(|e| om9_core::model::is_tspline_box_cage(e)) else {
+                continue;
+            };
+            let Geometry::Mesh(mesh) = &entity.geometry else { continue };
+            let Some(object) = scene.objects.iter().find(|o| o.root == id && o.path.is_empty()) else { continue };
+            roots.insert(id);
+            let (nv, nf) = (mesh.vertices.len(), mesh.faces.len());
+            for p in &pick.picks {
+                let subset = match (p.face, p.vertex, p.ends) {
+                    (Some(f), _, _) if f < nf => Subelement::MeshFace(f as u32),
+                    (_, Some(v), _) if v < nv => Subelement::MeshVertex(v as u32),
+                    (_, _, Some([a, b])) if a < nv && b < nv && a != b => {
+                        Subelement::MeshEdge { a: a.min(b) as u32, b: a.max(b) as u32 }
+                    }
+                    _ => continue,
+                };
+                additions.push(super::SelectedSubobject { root: id, path: Vec::new(), subset, source: object.source, world_epoch: epoch });
+            }
+        }
+        if roots.is_empty() {
+            return Ok(());
+        }
+        let same = |a: &super::SelectedSubobject, b: &super::SelectedSubobject| a.root == b.root && a.path == b.path && a.subset == b.subset;
+        let wanted = additions.clone();
+        let mut fresh: Vec<super::SelectedSubobject> = Vec::new();
+        for a in additions {
+            if !fresh.iter().any(|f| same(f, &a)) && !self.subselection().iter().any(|r| same(r, &a)) {
+                fresh.push(a);
+            }
+        }
+        self.update_cage_subselection(fresh, |r| !roots.contains(&r.root) || wanted.iter().any(|w| same(w, r)))
+    }
+
     /// The scene objects of the selection, in scene order (as a walk over the scene gives them).
     fn selected_scene_objects<'a>(
         &self,
@@ -1297,7 +1356,9 @@ impl Controller {
                     } else {
                         exact_in_world(&entity.geometry, &entity.placement, k)
                     },
-                    sub: if brep_data {
+                    sub: if om9_core::model::is_tspline_box_cage(entity) {
+                        cage_picks(self.subselection().iter().filter(|r| r.root == object.root && r.path.is_empty()).map(|r| &r.subset))
+                    } else if brep_data {
                         let picks: Vec<&om9_scene::scene::Subelement> = self
                             .subselection()
                             .iter()
@@ -1796,6 +1857,9 @@ impl Controller {
                 self.commit_session_result(&code, &label, &reply, &seen)?
             };
             self.addon_session = None;
+            if !reply.sub_select.is_empty() {
+                self.apply_addon_sub_select(&reply.sub_select, &seen)?;
+            }
             // The command's panel closes with it, however it was finished (Enter in the
             // command line, right-click, Accept); its values become the next defaults.
             if let Some(b) = self

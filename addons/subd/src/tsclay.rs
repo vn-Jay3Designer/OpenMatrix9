@@ -153,6 +153,20 @@ pub fn crease(e: &Event) -> Reply {
     };
     let current = sharpness(&s.id, &p);
     let faces = selected_faces(&s.id, &p);
+    // OM9's T-Spline selection holds edges or points: crease them at once (Clayoo Crease Edges).
+    let hp = host_picks(&s.id);
+    if host_cages() && matches!(e.input, Input::Start) && (!hp.edges.is_empty() || !hp.verts.is_empty()) {
+        let mut sh = current.clone();
+        let ne = hp.edges.iter().filter(|x| p.edge_faces().contains_key(x)).inspect(|x| {
+            sh.edges.insert(**x, f64::INFINITY);
+        }).count();
+        let nv = hp.verts.iter().filter(|v| (**v as usize) < p.verts.len()).inspect(|v| {
+            sh.verts.insert(**v, f64::INFINITY);
+        }).count();
+        let r = sharp_only(&s.id, &p, &sh, label, format!("{ne} edges, {nv} points creased"));
+        show_picks(&s.id, &hp);
+        return r;
+    }
     let apply = |c: &Collected, at: Option<Vec3>| -> Reply {
         let (es, vs) = match at {
             Some(q) => picked(&p, c.opt(&flow, "Pick"), q, e.plane.normal()),
@@ -219,6 +233,20 @@ pub fn remove_creases(e: &Event) -> Reply {
     };
     let current = sharpness(&s.id, &p);
     let faces = selected_faces(&s.id, &p);
+    let hp = host_picks(&s.id);
+    if host_cages() && matches!(e.input, Input::Start) && (!hp.edges.is_empty() || !hp.verts.is_empty()) {
+        let mut sh = current.clone();
+        let before = sh.edges.len() + sh.verts.len();
+        sh.edges.retain(|x, _| !hp.edges.contains(x));
+        sh.verts.retain(|v, k| !(hp.verts.contains(v) && k.is_infinite()));
+        let n = before - sh.edges.len() - sh.verts.len();
+        if n == 0 {
+            return ask_target(label).refuse(format!("{label}: no creases there"));
+        }
+        let r = sharp_only(&s.id, &p, &sh, label, format!("{n} creases removed"));
+        show_picks(&s.id, &hp);
+        return r;
+    }
     if matches!(e.input, Input::Enter) {
         let c: Collected = load(e);
         if c.p(0).is_none() {
