@@ -3709,6 +3709,7 @@ label = "TSClay Hub"
 handler = "om9_addon_session"
 interactive = true
 builder = true
+icon = "icons/TSClayHub.svg"
 new = true
 group = "Clayoo"
 mesh_data = true
