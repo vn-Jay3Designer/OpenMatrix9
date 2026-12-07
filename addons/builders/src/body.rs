@@ -376,6 +376,12 @@ pub fn pipe_with(rings: &[Vec<Vec3>], closed: bool, capped: bool, kink_deg: f64,
         let flipped: Vec<Vec<Vec3>> = rings.iter().map(|r| r.iter().rev().copied().collect()).collect();
         return pipe_with(&flipped, closed, capped, kink_deg, polygon, display);
     }
+    // A round or oval wire: exact ellipse sections swept along it (light, like Matrix).
+    if !polygon
+        && let Some(g) = smooth_pipe(rings, closed, capped, &display)
+    {
+        return Some(g);
+    }
     let breaks = if polygon { refine_breaks(rings, corners(rings))? } else { corners(rings) };
     let idx = chains(n, &breaks);
     // Stations where the run itself bends sharply (a signet's flat top meeting the shank):
@@ -449,6 +455,107 @@ pub fn pipe_with(rings: &[Vec<Vec3>], closed: bool, capped: bool, kink_deg: f64,
         }
     }
     Some(Geo::Brep { faces, solid: closed || capped, display: Some(Box::new(display)) })
+}
+
+/// A round or oval wire through `rings` (each ring an ellipse sampled evenly round its
+/// centre, as the wire builders make them: jump rings, knots, rope strands, bails), written
+/// the way Matrix sweeps a circle profile along a rail: exact rational ellipse sections at a
+/// few stations (one every ~15° the wire turns), interpolated along the wire. A ring that is
+/// not such an ellipse returns `None` (the caller keeps the fitted faces).
+fn smooth_pipe(rings: &[Vec<Vec3>], closed: bool, capped: bool, display: &Geo) -> Option<Geo> {
+    let m = rings.len();
+    let n = rings.first()?.len();
+    if m < 3 || n < 8 || n % 4 != 0 {
+        return None;
+    }
+    let centre = |l: &Vec<Vec3>| scale(l.iter().fold([0.0; 3], |a, p| add(a, *p)), 1.0 / l.len() as f64);
+    // Each ring's ellipse: centre, semi-axes along ring[0] and ring[n/4].
+    let mut ell: Vec<(Vec3, Vec3, Vec3)> = Vec::with_capacity(m);
+    for r in rings {
+        let c = centre(r);
+        let (u, v) = (sub(r[0], c), sub(r[n / 4], c));
+        for (j, p) in r.iter().enumerate() {
+            let t = std::f64::consts::TAU * j as f64 / n as f64;
+            let q = add(c, add(scale(u, t.cos()), scale(v, t.sin())));
+            if dist(*p, q) > 0.01 * dot(u, u).sqrt().max(dot(v, v).sqrt()) + 1e-6 {
+                return None;
+            }
+        }
+        ell.push((c, u, v));
+    }
+    // Stations: every ~15° of turn of the wire (and both ends), at most one per ring.
+    let cs: Vec<Vec3> = ell.iter().map(|e| e.0).collect();
+    let tangent = |k: usize| {
+        let (a, b) = if closed { ((k + m - 1) % m, (k + 1) % m) } else { (k.saturating_sub(1), (k + 1).min(m - 1)) };
+        let d = sub(cs[b], cs[a]);
+        scale(d, 1.0 / dot(d, d).sqrt().max(1e-12))
+    };
+    let mut picked = vec![0usize];
+    let mut last_t = tangent(0);
+    let mut since = 0.0;
+    for k in 1..m {
+        let t = tangent(k);
+        since += dot(last_t, t).clamp(-1.0, 1.0).acos();
+        last_t = t;
+        if since >= 15f64.to_radians() || (!closed && k == m - 1) {
+            picked.push(k);
+            since = 0.0;
+        }
+    }
+    if closed && picked.len() < 8 {
+        picked = (0..8).map(|i| i * m / 8).collect();
+    }
+    if !closed && picked.len() < 2 {
+        return None;
+    }
+    // Exact ellipse sections (unit circle's rational quarters mapped by the ellipse's axes).
+    let w = FRAC_PI_4.cos();
+    let unit_circle: [([f64; 2], f64); 9] = [
+        ([1.0, 0.0], 1.0), ([1.0, 1.0], w), ([0.0, 1.0], 1.0), ([-1.0, 1.0], w), ([-1.0, 0.0], 1.0),
+        ([-1.0, -1.0], w), ([0.0, -1.0], 1.0), ([1.0, -1.0], w), ([1.0, 0.0], 1.0),
+    ];
+    let sk = vec![0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0];
+    let section = |k: usize| -> Nc {
+        let (c, u, v) = ell[k];
+        let points = unit_circle.iter().map(|(q, wt)| h(add(c, add(scale(u, q[0]), scale(v, q[1]))), *wt)).collect();
+        Nc { degree: 2, points, knots: sk.clone() }
+    };
+    let sections: Vec<Nc> = picked.iter().map(|&k| section(k)).collect();
+    let ring_refs: Vec<&Vec<Vec3>> = picked.iter().map(|&k| &rings[k]).collect();
+    let params = run_params(&ring_refs, closed);
+    let (rows, knots_u) = exact::interpolate_across(&sections, &params, 3, closed)?;
+    let qd = 3.min(sections.len() - 1).max(1);
+    let width = rows.first()?.len();
+    let pieces = if closed { 4.max(sections.len() / 12) } else { 1 + sections.len() / 12 };
+    let mut faces = Vec::new();
+    for a in 0..pieces {
+        let (a0, a1) = (a as f64 / pieces as f64, (a + 1) as f64 / pieces as f64);
+        let cols: Vec<Nc> = (0..width)
+            .map(|j| {
+                let c = Nc { degree: qd, points: rows.iter().map(|r| r[j]).collect(), knots: knots_u.clone() };
+                if pieces == 1 { Some(c) } else { c.part(a0, a1) }
+            })
+            .collect::<Option<_>>()?;
+        let nrow = cols[0].points.len();
+        for b in 0..4 {
+            let (b0, b1) = (b as f64 / 4.0, (b + 1) as f64 / 4.0);
+            let mut out: Vec<Vec<H>> = Vec::with_capacity(nrow);
+            let mut vk = Vec::new();
+            for i in 0..nrow {
+                let c = Nc { degree: 2, points: cols.iter().map(|c| c.points[i]).collect(), knots: sk.clone() }.part(b0, b1)?;
+                vk = c.knots.clone();
+                out.push(c.points);
+            }
+            faces.push(exact::surface(&out, [qd, 2], [cols[0].knots.clone(), vk]));
+        }
+    }
+    if !closed && capped {
+        for (k, sec) in [(picked[0], &sections[0]), (picked[picked.len() - 1], &sections[sections.len() - 1])] {
+            let quarters: Vec<Geo> = (0..4).map(|b| sec.part(b as f64 / 4.0, (b + 1) as f64 / 4.0).map(|c| c.to_geo())).collect::<Option<_>>()?;
+            faces.push(planar_cap(&rings[k], quarters)?);
+        }
+    }
+    Some(Geo::Brep { faces, solid: closed || capped, display: Some(Box::new(display.clone())) })
 }
 
 /// The stations a run keeps at first: a smooth run needs far fewer stations than its
