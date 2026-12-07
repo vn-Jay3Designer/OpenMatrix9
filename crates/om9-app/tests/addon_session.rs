@@ -4162,3 +4162,58 @@ fn tsclay_menu_icons_reach_the_renamed_commands() {
     let s = c.addon_session().expect("TSClay Box session");
     assert_eq!(s.code, "TSClayBox");
 }
+
+/// TSClay Hub through OM9's controller: typing it opens its BUILDERS panel, the Tool picked in
+/// the panel runs at once, and a cage comes out.
+#[test]
+fn tsclay_hub_runs_the_tool_picked_in_its_panel() {
+    use om9_addons::settings::SettingValue as V;
+    let tmp = std::env::temp_dir().join(format!("om9-tsclay-hub-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<_> = feats.iter().map(|(id, command)| FeatureName { id, command: command.as_deref() }).collect();
+    let mut c = Controller::new(Document::with_template_tolerance("tsclay hub"), Limits::default()).unwrap();
+    c.attach_addons(host(&tmp), &names);
+    c.submit("TSClayHub").unwrap();
+    assert!(c.addon_builder().is_some(), "the hub's panel: {}", c.prompt_text());
+    assert_eq!(c.addon_session().map(|s| s.code.as_str()), Some("TSClayHub"));
+    c.set_builder_value("hub_tool", V::Str("box".into())).unwrap();
+    c.refresh_builder_preview();
+    c.refresh_addon_session();
+    let prompt = c.prompt_text();
+    assert!(prompt.contains("First corner"), "{prompt}");
+    c.session_point([0.0, 0.0, 0.0]).unwrap();
+    c.session_point([4.0, 4.0, 0.0]).unwrap();
+    c.submit("3").unwrap();
+    let cages: Vec<_> = c.document().entities.values().filter(|e| matches!(e.geometry, Geometry::Mesh(_))).collect();
+    assert_eq!(cages.len(), 1, "{}", c.prompt_text());
+    fs::remove_dir_all(&tmp).ok();
+}
+
+/// Picture of the TSClay hub's panel (OM9_SHOT_DIR=<dir>), in Vietnamese.
+#[test]
+fn tsclay_hub_panel_picture() {
+    use om9_addons::settings::SettingValue as V;
+    let Some(dir) = std::env::var_os("OM9_SHOT_DIR") else { return };
+    let tmp = std::env::temp_dir().join(format!("om9-hub-shot-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let mut app = om9_app::ui::MatrixApp::new(Document::new("hub")).unwrap();
+    app.controller.attach_addons(host_lang(&tmp, "vi"), &names);
+    let size = [1400.0f32, 900.0];
+    app.focus_command_editor();
+    om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"text": "TSClayHub"}), serde_json::json!({"key": "Enter"})]).unwrap();
+    app.controller.set_builder_value("hub_tool", V::Str("sphere".into())).unwrap();
+    app.controller.refresh_builder_preview();
+    app.controller.session_point([0.0, 0.0, 0.0]).unwrap();
+    app.controller.submit("4").unwrap();
+    app.controller.zoom_extents(1.5).unwrap();
+    app.focus_command_editor();
+    let r = om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"text": "TSClayHub"}), serde_json::json!({"key": "Enter"})]).unwrap();
+    eprintln!("prompt: {} builder: {}", r["steps"][2]["prompt"], app.controller.addon_builder().is_some());
+    let out = Path::new(&dir).join("tsclay-hub.png");
+    om9_app::ui_replay::screenshot(&mut app, size, 1.0, 60, &out).unwrap();
+    eprintln!("history:\n{}", app.transcript.history());
+    fs::remove_dir_all(&tmp).ok();
+}

@@ -847,3 +847,84 @@ pub fn edit_points(e: &Event) -> Reply {
         },
     )
 }
+
+// ---- Hub ---------------------------------------------------------------------------------------
+
+/// The TSClay hub's tools: (setting value, command, label in the BUILDERS panel). Clayoo and
+/// T-Splines together, one entry where both had the same tool (Thicken stands for Shell; Edit
+/// Points for dragging cage points).
+pub const HUB_TOOLS: &[(&str, &str, &str)] = &[
+    ("box", BOX, "Box – Hộp"),
+    ("sphere", SPHERE, "Sphere – Cầu"),
+    ("cylinder", CYLINDER, "Cylinder – Trụ"),
+    ("cone", CONE, "Cone – Nón"),
+    ("torus", TORUS, "Torus – Xuyến"),
+    ("plane", PLANE, "Plane – Mặt phẳng"),
+    ("pipe", PIPE, "Pipe – Ống theo đường"),
+    ("loft", LOFT, "Loft – Qua tiết diện"),
+    ("revolve", REVOLVE, "Revolve – Xoay"),
+    ("from_curve", FROM_CURVE, "From Curve – Từ đường cong"),
+    ("from_surface", FROM_SURFACE, "From Surface – Từ mặt"),
+    ("from_mesh", FROM_MESH, "From Mesh – Từ lưới"),
+    ("select_loop", SELECT_LOOP, "Select Loop – Chọn vòng"),
+    ("select_ring", SELECT_RING, "Select Ring – Chọn dải"),
+    ("paint", PAINT, "Paint Selection – Quét chọn"),
+    ("select_all", SELECT_ALL, "Select All – Chọn hết"),
+    ("select_none", SELECT_NONE, "Select None – Bỏ chọn"),
+    ("grow", GROW, "Grow – Nới vùng chọn"),
+    ("shrink", SHRINK, "Shrink – Thu vùng chọn"),
+    ("invert", INVERT, "Invert – Đảo vùng chọn"),
+    ("edit_points", EDIT_POINTS, "Edit Points – Kéo điểm lồng"),
+    ("edit_item", ITEM, "Move / Scale / Rotate faces – Dời, co, xoay mặt"),
+    ("extrude", EXTRUDE, "Extrude – Đùn mặt"),
+    ("extrude_curve", EXTRUDE_CURVE, "Extrude Along Curve – Đùn theo đường"),
+    ("inset", INSET, "Inset – Lồng mặt vào trong"),
+    ("offset", OFFSET, "Offset – Dời mặt"),
+    ("divide", DIVIDE, "Subdivide Face – Chia mặt"),
+    ("knife", KNIFE, "Insert Edge – Thêm cạnh"),
+    ("insert_point", INSERT_POINT, "Insert Point – Thêm điểm"),
+    ("slide", SLIDE, "Slide – Trượt cạnh"),
+    ("bridge", BRIDGE, "Bridge – Nối cầu"),
+    ("append", APPEND_FACE, "Append Face – Thêm mặt"),
+    ("fill", FILL, "Fill Hole – Lấp lỗ"),
+    ("merge", MERGE, "Merge – Gộp lồng"),
+    ("weld", WELD, "Weld – Hàn điểm"),
+    ("unweld", UNWELD, "Unweld – Tách cạnh"),
+    ("collapse", COLLAPSE, "Delete Faces – Xoá mặt"),
+    ("flatten", FLATTEN, "Flatten Points – Ép phẳng"),
+    ("make_uniform", MAKE_UNIFORM, "Make Uniform – Làm đều"),
+    ("symmetry", SYMMETRY, "Symmetry – Đối xứng"),
+    ("thicken", THICKEN, "Thicken – Làm dày"),
+    ("crease", CREASE, "Crease – Cạnh sắc"),
+    ("remove_creases", REMOVE_CREASES, "Remove Creases – Bỏ cạnh sắc"),
+    ("weight", WEIGHT, "Weight – Trọng số điểm"),
+    ("level", LEVEL, "Subdivision Level – Mức mịn"),
+    ("smooth", SMOOTH_TOGGLE, "Smooth / Cage – Bản mịn / lồng"),
+    ("to_nurbs", TO_NURBS, "To NURBS – Sang NURBS"),
+];
+
+/// TSClay Hub: one command for the whole TSClay toolset. The tool is picked in the BUILDERS
+/// panel (or `Tool=…` on the command line); the hub runs it in place and remembers it, so a
+/// right click runs the same tool again.
+pub fn hub(e: &Event) -> Result<Reply, String> {
+    let picked = e.text("hub_tool", "sphere");
+    let (tool, code, label) = HUB_TOOLS
+        .iter()
+        .copied()
+        .find(|t| t.0 == picked)
+        .unwrap_or(HUB_TOOLS[1]);
+    let before = e.state.get("hub").and_then(serde_json::Value::as_str);
+    let mut inner = e.clone();
+    inner.command = code.to_owned();
+    if matches!(e.input, Input::Start) || before != Some(tool) {
+        inner.input = Input::Start;
+        inner.state = serde_json::Value::Null;
+    } else {
+        inner.state = e.state.get("inner").cloned().unwrap_or(serde_json::Value::Null);
+    }
+    let mut r = <SubD as Interactive>::step(&inner)?;
+    r.state = json!({ "hub": tool, "inner": r.state });
+    let name = label.split(" – ").next().unwrap_or(label);
+    r.notes.push((String::new(), format!("TSClay Hub: {name}")));
+    Ok(r)
+}

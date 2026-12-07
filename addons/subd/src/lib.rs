@@ -95,6 +95,7 @@ pub const EXTRUDE_CURVE: &str = "TSClayExtrudeAlongCurve";
 pub const WEIGHT: &str = "TSClayWeight";
 pub const SMOOTH_TOGGLE: &str = "TSClaySmoothToggle";
 pub const EDIT_POINTS: &str = "TSClayEditPoints";
+pub const HUB: &str = "TSClayHub";
 
 pub struct SubD;
 
@@ -167,6 +168,7 @@ impl Interactive for SubD {
         WEIGHT,
         SMOOTH_TOGGLE,
         EDIT_POINTS,
+        HUB,
     ];
     fn step(e: &Event) -> Result<Reply, String> {
         Ok(match e.command.as_str() {
@@ -218,6 +220,7 @@ impl Interactive for SubD {
             WEIGHT => weight(e),
             SMOOTH_TOGGLE => smooth_toggle(e),
             EDIT_POINTS => edit_points(e),
+            HUB => return hub(e),
             other => return Err(format!("unknown command {other}")),
         })
     }
@@ -2309,7 +2312,7 @@ pub fn cage_of(g: &Geo) -> Poly {
 
 mod tsclay;
 use tsclay::{
-    crease, edit_points, extrude_curve, flatten, insert_point, make_uniform, merge, remove_creases, slide,
+    crease, edit_points, extrude_curve, hub, flatten, insert_point, make_uniform, merge, remove_creases, slide,
     smooth_toggle, thicken, unweld, weight,
 };
 

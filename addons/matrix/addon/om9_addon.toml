@@ -3703,6 +3703,29 @@ aliases = ["tsEditPoints", "TSClayMovePoint"]
 summary = "Kéo một điểm lồng tới chỗ mới, xem trước bản mịn khi rê chuột (như kéo điểm trong T-Splines). Vật đang ở bản mịn (Smooth Toggle) thì sửa lồng phía sau và vẫn giữ bản mịn."
 steps = ["Chọn vật SubD.", "Bấm vào điểm lồng cần kéo.", "Bấm chỗ mới (điểm dời đúng bằng quãng chuột đi từ chỗ đã bấm).", "Chuột phải để lặp lại cho điểm kế tiếp."]
 
+[[commands]]
+id = "TSClayHub"
+label = "TSClay Hub"
+handler = "om9_addon_session"
+interactive = true
+builder = true
+new = true
+group = "Clayoo"
+mesh_data = true
+aliases = ["tsHub", "TSClay"]
+summary = "Bảng TSClay: mọi công cụ TSClay (Clayoo + T-Splines) trong một lệnh. Chọn công cụ trong bảng BUILDERS (hoặc gõ Tool=…), lệnh chạy công cụ đó ngay; chuột phải để chạy lại công cụ vừa dùng."
+steps = ["Gọi TSClayHub.", "Chọn công cụ trong bảng BUILDERS (Tool).", "Làm theo câu nhắc của công cụ.", "Chuột phải để lặp lại."]
+
+[[settings]]
+key = "hub_tool"
+type = "enum"
+option = "Tool"
+label = "Công cụ"
+choices = ["box", "sphere", "cylinder", "cone", "torus", "plane", "pipe", "loft", "revolve", "from_curve", "from_surface", "from_mesh", "select_loop", "select_ring", "paint", "select_all", "select_none", "grow", "shrink", "invert", "edit_points", "edit_item", "extrude", "extrude_curve", "inset", "offset", "divide", "knife", "insert_point", "slide", "bridge", "append", "fill", "merge", "weld", "unweld", "collapse", "flatten", "make_uniform", "symmetry", "thicken", "crease", "remove_creases", "weight", "level", "smooth", "to_nurbs"]
+choice_labels = ["Box – Hộp", "Sphere – Cầu", "Cylinder – Trụ", "Cone – Nón", "Torus – Xuyến", "Plane – Mặt phẳng", "Pipe – Ống theo đường", "Loft – Qua tiết diện", "Revolve – Xoay", "From Curve – Từ đường cong", "From Surface – Từ mặt", "From Mesh – Từ lưới", "Select Loop – Chọn vòng", "Select Ring – Chọn dải", "Paint Selection – Quét chọn", "Select All – Chọn hết", "Select None – Bỏ chọn", "Grow – Nới vùng chọn", "Shrink – Thu vùng chọn", "Invert – Đảo vùng chọn", "Edit Points – Kéo điểm lồng", "Move / Scale / Rotate faces – Dời, co, xoay mặt", "Extrude – Đùn mặt", "Extrude Along Curve – Đùn theo đường", "Inset – Lồng mặt vào trong", "Offset – Dời mặt", "Subdivide Face – Chia mặt", "Insert Edge – Thêm cạnh", "Insert Point – Thêm điểm", "Slide – Trượt cạnh", "Bridge – Nối cầu", "Append Face – Thêm mặt", "Fill Hole – Lấp lỗ", "Merge – Gộp lồng", "Weld – Hàn điểm", "Unweld – Tách cạnh", "Delete Faces – Xoá mặt", "Flatten Points – Ép phẳng", "Make Uniform – Làm đều", "Symmetry – Đối xứng", "Thicken – Làm dày", "Crease – Cạnh sắc", "Remove Creases – Bỏ cạnh sắc", "Weight – Trọng số điểm", "Subdivision Level – Mức mịn", "Smooth / Cage – Bản mịn / lồng", "To NURBS – Sang NURBS"]
+default = "sphere"
+commands = ["TSClayHub"]
+
 [[settings]]
 key = "sd_levels"
 type = "int"
@@ -3711,7 +3734,7 @@ label = "Mức làm mịn khi tạo (0 = lồng)"
 default = 0
 min = 0
 max = 4
-commands = ["TSClayPipe", "TSClayBox", "TSClaySphere", "TSClayCylinder", "TSClayCone", "TSClayTorus", "TSClayPlane", "TSClaySweep1Rail", "TSClaySweep2Rails", "TSClayLoft", "TSClayRevolve", "TSClayFromCurve", "TSClayFrom2Curves", "TSClayFromSurface", "TSClayFromTSplines", "TSClayFromMesh", "TSClayLibrary"]
+commands = ["TSClayPipe", "TSClayBox", "TSClaySphere", "TSClayCylinder", "TSClayCone", "TSClayTorus", "TSClayPlane", "TSClaySweep1Rail", "TSClaySweep2Rails", "TSClayLoft", "TSClayRevolve", "TSClayFromCurve", "TSClayFrom2Curves", "TSClayFromSurface", "TSClayFromTSplines", "TSClayFromMesh", "TSClayLibrary", "TSClayHub"]
 
 [[settings]]
 key = "sd_faces"
@@ -3721,7 +3744,7 @@ label = "Số mặt mỗi cạnh"
 default = 2
 min = 1
 max = 32
-commands = ["TSClayBox", "TSClaySphere", "TSClayCylinder", "TSClayCone", "TSClayPlane"]
+commands = ["TSClayBox", "TSClaySphere", "TSClayCylinder", "TSClayCone", "TSClayPlane", "TSClayHub"]
 
 [[settings]]
 key = "sd_sides"
@@ -3731,7 +3754,7 @@ label = "Số cạnh vòng"
 default = 8
 min = 3
 max = 64
-commands = ["TSClayCylinder", "TSClayCone", "TSClayTorus", "TSClayPipe", "TSClayRevolve"]
+commands = ["TSClayCylinder", "TSClayCone", "TSClayTorus", "TSClayPipe", "TSClayRevolve", "TSClayHub"]
 
 [[settings]]
 key = "sd_stations"

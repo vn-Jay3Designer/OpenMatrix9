@@ -818,3 +818,35 @@ fn edit_points_moves_one_cage_point_and_keeps_the_smooth_view() {
     assert!(cage.verts.iter().any(|v| dist(*v, [0.0, 0.0, -1.0]) < 1e-9), "corner moved down");
     assert!(cage.verts.iter().any(|v| dist(*v, [2.0, 2.0, 1.5]) < 1e-9), "first move kept");
 }
+
+#[test]
+fn hub_runs_the_picked_tool_and_restarts_when_the_tool_changes() {
+    // Sphere from the hub: same cage as the Sphere command itself.
+    let r = run(HUB, vec![], json!({"hub_tool": "sphere"}), vec![pt([0.0, 0.0, 0.0]), num(4.0)]);
+    let direct = run(SPHERE, vec![], json!({}), vec![pt([0.0, 0.0, 0.0]), num(4.0)]);
+    assert_eq!(r.create, direct.create);
+    assert!(r.notes.iter().any(|(_, t)| t.contains("Sphere")), "{:?}", r.notes);
+    // Thicken a plate from the hub.
+    let (s, _) = plate("hub-plate");
+    let r = run(HUB, vec![s], json!({"hub_tool": "thicken"}), vec![opt("CreaseEdges", "Yes"), num(1.0)]);
+    let (_, cage) = back("hub-plate", &r);
+    assert_eq!(cage.verts.len(), 50);
+    // Changing the tool while a step is pending starts the new tool from its first prompt.
+    let mut e = event(HUB, Input::Start, vec![], json!({"hub_tool": "box"}));
+    let r = SubD::step(&e).unwrap();
+    let box_prompt = r.prompt.clone();
+    e.state = r.state.clone();
+    e.input = pt([0.0, 0.0, 0.0]);
+    let r = SubD::step(&e).unwrap();
+    assert_ne!(r.prompt, box_prompt, "box took its first corner");
+    e.state = r.state.clone();
+    e.settings = serde_json::from_value(json!({"hub_tool": "sphere"})).unwrap();
+    e.input = pt([1.0, 1.0, 0.0]);
+    let r = SubD::step(&e).unwrap();
+    let sphere_first = SubD::step(&event(SPHERE, Input::Start, vec![], json!({}))).unwrap().prompt;
+    assert_eq!(r.prompt, sphere_first, "switching tools restarts");
+    // Every hub tool is a TSClay command the add-on runs.
+    for (value, code, _) in crate::tsclay::HUB_TOOLS {
+        assert!(<SubD as Interactive>::SESSION_COMMANDS.contains(code), "{value}");
+    }
+}
