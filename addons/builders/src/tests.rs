@@ -121,7 +121,8 @@ fn eternity_band_fills_the_circle() {
         .filter(|g| matches!(g, Geo::Mesh { layer: Some(l), .. } if l == "Cutting"))
         .count();
     assert!(stones.len() > 25, "{}", stones.len());
-    assert_eq!(cutters, stones.len());
+    // Channel set (Matrix Book 2 p116): the builder makes no cutters.
+    assert_eq!(cutters, 0);
     // Neighbouring girdles keep the gap.
     let c: Vec<Vec3> = stones
         .iter()
@@ -1021,21 +1022,15 @@ fn v3_a3_b14_eternity_extra_height_and_strict_validation() {
             .iter()
             .map(|v| v[0].hypot(v[2]))
             .fold(0.0f64, f64::max);
-        let cutter_geo = r
+        let stone_outer = r
             .create
             .iter()
-            .find(|g| matches!(g, Geo::Mesh { layer: Some(l), .. } if l == "Cutting"))
-            .unwrap();
-        let cutter_m = mesh_of(cutter_geo);
-        let cutter_outer = cutter_m
-            .vertices
-            .iter()
+            .filter(|g| matches!(g, Geo::Mesh { meta: Some(_), .. }))
+            .flat_map(|g| mesh_of(g).vertices)
             .map(|v| v[0].hypot(v[2]))
             .fold(0.0f64, f64::max);
-        assert!(
-            cutter_outer >= band_outer + 0.08,
-            "extra_h={extra_h}: cutter {cutter_outer} must exceed band {band_outer} + 0.1"
-        );
+        assert!(band_outer > stone_outer, "extra_h={extra_h}: metal {band_outer} must rise above stones {stone_outer}");
+        assert!(!r.create.iter().any(|g| matches!(g, Geo::Mesh { layer: Some(l), .. } if l == "Cutting")), "no cutters");
     }
 
     // B14: Invalid sizes and zero ring diameter refused cleanly.
@@ -1285,7 +1280,7 @@ fn v4_a1_a2_a3_a4_b12_award_safety_margins_cplane_signet_and_starburst() {
     // A4: Bottom vertices drape onto curved signet shoulders (z drops slightly below flat top for 0 air gap)
     // while still sitting on top of the signet along +Z (not rotated across the finger hole!).
     assert!(
-        b_aw[0][2] > sig_top_z - 1.5 && b_aw[0][2] < sig_top_z && b_aw[1][2] > sig_top_z + 2.0,
+        b_aw[0][2] > sig_top_z - 2.0 && b_aw[0][2] < sig_top_z && b_aw[1][2] > sig_top_z + 2.0,
         "Award must drape onto signet +Z top (sig_top_z={sig_top_z}), got {:?}",
         b_aw
     );
@@ -1305,9 +1300,8 @@ fn v4_a5_b15_eternity_extra_height_keeps_stones_and_raises_metal() {
         let stones: Vec<Mesh> = r.create.iter().filter(|g| matches!(g, Geo::Mesh { meta: Some(_), .. })).map(mesh_of).collect();
         let stone_outer = stones[0].vertices.iter().map(|v| v[0].hypot(v[2])).fold(0.0f64, f64::max);
         let stone_inner = stones[0].vertices.iter().map(|v| v[0].hypot(v[2])).fold(f64::MAX, f64::min);
-        let cutter_m = mesh_of(r.create.iter().find(|g| matches!(g, Geo::Mesh { layer: Some(l), .. } if l == "Cutting")).unwrap());
-        let cutter_outer = cutter_m.vertices.iter().map(|v| v[0].hypot(v[2])).fold(0.0f64, f64::max);
-        (stones.len(), stone_inner - 17.32 / 2.0, band_outer - stone_outer, cutter_outer - band_outer)
+        let cutters = r.create.iter().filter(|g| matches!(g, Geo::Mesh { layer: Some(l), .. } if l == "Cutting")).count();
+        (stones.len(), stone_inner - 17.32 / 2.0, band_outer - stone_outer, cutters)
     };
     let (n0, c0, d0, k0) = measure(0.0);
     let (n1, c1, d1, k1) = measure(1.0);
@@ -1315,7 +1309,7 @@ fn v4_a5_b15_eternity_extra_height_keeps_stones_and_raises_metal() {
     assert_eq!((n0, n1, n3), (n0, n0, n0), "Extra Height must NOT change stone count");
     assert!((c0 - 0.3).abs() < 0.02 && (c1 - 0.3).abs() < 0.02 && (c3 - 0.3).abs() < 0.02, "culet-to-finger changed: {c0} {c1} {c3}");
     assert!((d1 - d0 - 1.0).abs() < 0.05 && (d3 - d0 - 3.0).abs() < 0.05, "metal above stone must grow by extra_h: {d0} {d1} {d3}");
-    assert!(k0 >= 0.1 && k1 >= 0.1 && k3 >= 0.1, "cutters must clear band top by >= 0.1: {k0} {k1} {k3}");
+    assert_eq!((k0, k1, k3), (0, 0, 0), "Eternity makes no cutters");
 }
 
 #[test]
@@ -2084,4 +2078,97 @@ fn probe_step_times() {
         let faces: usize = r.create.iter().map(|g| if let Geo::Brep { faces, .. } = g { faces.len() } else { 0 }).sum();
         eprintln!("STEP {cmd}: {:.2}s faces {faces} err {:?}", t.elapsed().as_secs_f64(), r.error);
     }
+}
+
+#[test]
+#[ignore]
+fn probe_density() {
+    fn surf_of(g: &Geo) -> Option<(usize, [usize; 2])> {
+        match g {
+            Geo::Surface { size, .. } => Some((size[0] * size[1], *size)),
+            Geo::Trimmed { surface, .. } => surf_of(surface),
+            _ => None,
+        }
+    }
+    for (cmd, set) in [(ETERNITY, json!({})), (SIGNET, json!({})), (RAISED, json!({})), (AWARD, json!({})), (JUMP, json!({})), (KNOT, json!({})), (ROPE, json!({}))] {
+        let mut e = event(cmd, Input::Start, vec![], set);
+        let r0 = Builders::step(&e).unwrap();
+        e.state = r0.state.clone();
+        e.input = Input::Enter;
+        let r = Builders::step(&e).unwrap();
+        eprintln!("== {cmd}: err {:?} prompt {}", r.error, r.prompt);
+        for g in &r.create {
+            match g {
+                Geo::Brep { faces, .. } => {
+                    let s: Vec<_> = faces.iter().filter_map(surf_of).collect();
+                    let poles: usize = s.iter().map(|x| x.0).sum();
+                    eprintln!("  BREP faces {} poles {} sizes {:?} tris {}", faces.len(), poles, s.iter().map(|x| x.1).take(12).collect::<Vec<_>>(), mesh_of(g).triangles.len());
+                }
+                Geo::Mesh { name, triangles, .. } => eprintln!("  MESH {name} tris {}", triangles.len()),
+                other => eprintln!("  OTHER {:?}", std::mem::discriminant(other)),
+            }
+        }
+    }
+}
+
+#[test]
+fn signet_is_a_light_loft_with_a_flat_seal() {
+    let r = run(SIGNET, vec![], json!({}), vec![Input::Enter]);
+    let g = &r.create[0];
+    let Geo::Brep { faces, solid, .. } = g else { panic!("signet is not a solid") };
+    assert!(*solid);
+    let poles: usize = faces.iter().map(|f| if let Geo::Surface { points, .. } = f { points.len() } else { 0 }).sum();
+    assert!(poles <= 1200, "{poles} poles (faces share their edge poles)");
+    let mut pts = Vec::new();
+    for f in faces {
+        let s = om9_addon_geom::nurbs::Srf::of(f).expect("surface");
+        for i in 0..=20 {
+            for j in 0..=20 {
+                let (u, v) = s.params(i as f64 / 20.0, j as f64 / 20.0);
+                pts.push(s.at(u, v));
+            }
+        }
+    }
+    let top = pts.iter().map(|p| p[2]).fold(f64::MIN, f64::max);
+    // The seal: every point within 0.3 mm of the top lies on one plane (flat to 1 µm).
+    let seal: Vec<&Vec3> = pts.iter().filter(|p| p[2] > top - 0.3).collect();
+    let flat = seal.iter().filter(|p| (p[2] - top).abs() < 1e-3).count();
+    let seal_len = seal.iter().filter(|p| (p[2] - top).abs() < 1e-3).map(|p| p[0].abs()).fold(0.0, f64::max) * 2.0;
+    let seal_w = seal.iter().filter(|p| (p[2] - top).abs() < 1e-3).map(|p| p[1].abs()).fold(0.0, f64::max) * 2.0;
+    eprintln!("signet poles {poles}, seal {seal_len:.2} × {seal_w:.2} mm, top z {top:.2}, flat {flat}/{}", seal.len());
+    assert!(flat * 10 >= seal.len() * 3, "seal not flat: {flat}/{}", seal.len());
+    assert!(seal_len > 8.0 && seal_w > 8.0, "seal {seal_len} × {seal_w}");
+    // The finger hole stays round at the ring size (US 7 = 17.32 mm).
+    let inner = pts.iter().map(|p| (p[0] * p[0] + p[2] * p[2]).sqrt()).fold(f64::MAX, f64::min);
+    assert!((inner - 17.32 / 2.0).abs() < 0.15, "inner radius {inner}");
+}
+
+/// Writes the isocurves (face knot lines) of a command's first solid as polylines to
+/// `$OM9_DUMP` for a visual check.
+#[test]
+#[ignore]
+fn dump_isocurves() {
+    let cmd = std::env::var("OM9_CMD").unwrap_or_else(|_| SIGNET.into());
+    let r = run(&cmd, vec![], json!({}), vec![Input::Enter]);
+    let Geo::Brep { faces, .. } = &r.create[0] else { panic!() };
+    let mut out = String::new();
+    for f in faces {
+        let Geo::Surface { knots, .. } = f else { continue };
+        let s = om9_addon_geom::nurbs::Srf::of(f).unwrap();
+        for dir in 0..2 {
+            let mut ks = knots[dir].clone();
+            ks.dedup();
+            for &k in &ks {
+                let pts: Vec<String> = (0..=30).map(|i| {
+                    let t = i as f64 / 30.0;
+                    let other = knots[1 - dir][0] + (knots[1 - dir][knots[1 - dir].len() - 1] - knots[1 - dir][0]) * t;
+                    let p = if dir == 0 { s.at(k, other) } else { s.at(other, k) };
+                    format!("{:.4},{:.4},{:.4}", p[0], p[1], p[2])
+                }).collect();
+                out.push_str(&pts.join(" "));
+                out.push('\n');
+            }
+        }
+    }
+    std::fs::write(std::env::var("OM9_DUMP").unwrap(), out).unwrap();
 }

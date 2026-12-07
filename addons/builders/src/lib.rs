@@ -1756,36 +1756,18 @@ fn eternity(e: &Event) -> Reply {
             let body_t = base_t.max(need_t);
             let band_thickened = need_t > base_t + 1e-4;
             let thickness = body_t + extra_h;
-            let band_outer_r = r + thickness;
             let placements = around_circle(rg, &sizes, gap);
             if placements.is_empty() {
                 return Err("stones and spacing are too large to fit around the ring".into());
             }
             let mut out = Vec::new();
-            let mut cutters = Vec::new();
+            // Channel set (Matrix Book 2 p116): band + stones, no cutters (the channel is the seat).
+            let n = placements.len();
             for (a, d) in placements {
                 let gs = gem_spec(d)?;
-                let (c, n) = on_rail(rg, a);
-                let f = admin_gem::frame(c, n, cross(n, AXIS));
+                let (c, nn) = on_rail(rg, a);
+                let f = admin_gem::frame(c, nn, cross(nn, AXIS));
                 out.push(admin_gem::gem_geo(cut, &gs, &f, &mat, "eternity_band")?);
-                let mut cutter = admin_gem::cutter(&gs, &f)?;
-                if let Geo::Mesh { ref mut vertices, .. } = cutter {
-                    let min_clear_r = band_outer_r + 0.15;
-                    let max_r = vertices
-                        .iter()
-                        .map(|v| dot(*v, n))
-                        .fold(f64::MIN, f64::max);
-                    if max_r < min_clear_r {
-                        let lift = min_clear_r - max_r;
-                        let thresh = rg + top_z * 0.15;
-                        for v in vertices.iter_mut() {
-                            if dot(*v, n) > thresh {
-                                *v = add(*v, scale(n, lift));
-                            }
-                        }
-                    }
-                }
-                cutters.push(cutter);
             }
             let mut ch_note = String::new();
             if draw_band {
@@ -1842,20 +1824,13 @@ fn eternity(e: &Event) -> Reply {
                     out.insert(0, body::revolve_band(r, &sec, AXIS, shown).ok_or("band section")?);
                 }
             }
-            let n = cutters.len();
-            let seat_note = if matches!(out.first(), Some(Geo::Brep { .. })) && n > 0 {
-                " (seat the stones with Gem Cutter and Boolean on to cut the solid band)"
-            } else {
-                ""
-            };
-            out.extend(cutters);
             let out: Vec<Geo> = out.into_iter().map(|g| translate_geo(g, rail_shift)).collect();
             let small_note = if diam < 10.0 { " (warning — ring diameter < 10 mm)" } else { "" };
             let r_note = rail_note(&rail);
             Ok((
                 out,
                 format!(
-                    "{n} stones {} on a {} mm ring{ch_note}{r_note}{small_note}{seat_note}",
+                    "{n} stones {} on a {} mm ring{ch_note}{r_note}{small_note}",
                     sizes.iter().map(|d| fmt(*d)).collect::<Vec<_>>().join("/"),
                     fmt(2.0 * r)
                 ),
@@ -2167,6 +2142,98 @@ fn signet_band_full(
     mesh::loft_rings(&rings, true).map(|m| (outward(m), rings))
 }
 
+/// The signet as Matrix builds it: profiles placed round the ring rail and lofted (Book 2
+/// p117-120): a flat seal on top in the Top Length × Top Width, the shank at Shank Thickness
+/// at 3 and 9 o'clock, the bottom at Bottom Width × Bottom Thickness (scaled, and bevelled by
+/// Bottom Cut Angle). Returns the pole grid of the loft (`body::loft_poles`): 18 stations of
+/// 20 poles, the seal stations' top poles on the seal plane so the seal is exactly flat.
+#[allow(clippy::too_many_arguments)]
+fn signet_grid(
+    r: f64,
+    bottom_w: f64,
+    middle_w: f64,
+    top_w: f64,
+    top_len: f64,
+    shank_t: f64,
+    bottom_t: f64,
+    top_h: f64,
+    bw_scale: f64,
+    bl_scale: f64,
+    bottom_cut_deg: f64,
+) -> (Vec<Vec<Vec3>>, Vec<usize>) {
+    let bw = (bottom_w * bw_scale).max(0.4);
+    let mw = middle_w.max(0.4);
+    let tw = top_w.max(0.4);
+    let st = shank_t.max(0.5);
+    let bt = (bottom_t * bl_scale).max(bottom_t.min(1.0).max(0.5));
+    let z_flat = r + top_h.max(st);
+    let half_len = (top_len * 0.5).clamp(0.0, 20.0);
+    let a_edge = if half_len > 0.05 { half_len.atan2(z_flat).min(70f64.to_radians()) } else { 0.0 };
+    let cut = bottom_cut_deg.clamp(0.0, 89.5).to_radians().tan();
+    // Station angles from the top (0) round to the bottom (π), mirrored.
+    let mut half: Vec<f64> = Vec::new();
+    // Seal stations close to its edge too, so the flat seal reaches its outline (a loose
+    // loft is flat only between four flat stations).
+    if a_edge > 1e-4 {
+        for f in [0.0, 0.5, 0.92, 1.0] {
+            half.push(a_edge * f);
+        }
+    } else {
+        half.push(0.0);
+    }
+    let rest = 7;
+    let a0 = a_edge + 0.03;
+    for k in 0..rest {
+        half.push(a0 + (PI - a0) * k as f64 / (rest - 1) as f64);
+    }
+    let mut angles: Vec<f64> = half.iter().rev().filter(|a| **a > 1e-9 && **a < PI - 1e-9).map(|a| -a).collect();
+    angles.extend(half.iter().copied());
+    angles.retain(|a| (a + PI).abs() > 1e-9);
+    let h_edge = if a_edge > 1e-4 { z_flat / a_edge.cos() - r } else { top_h.max(st) };
+    // The seal's outline: the ring is cut there (open runs on each side), so the seal stays
+    // flat and keeps its edge; with no seal, cut at top and bottom.
+    let edges: Vec<usize> = if a_edge > 1e-4 {
+        angles.iter().enumerate().filter(|(_, t)| (t.abs() - a_edge).abs() < 1e-9).map(|(k, _)| k).collect()
+    } else {
+        angles.iter().enumerate().filter(|(_, t)| t.abs() < 1e-9 || (t.abs() - PI).abs() < 1e-9).map(|(k, _)| k).collect()
+    };
+    let grid = angles
+        .iter()
+        .map(|&t| {
+            let a = t.abs();
+            let (w, h, bottom) = if a <= a_edge + 1e-9 {
+                (tw, z_flat / a.cos() - r, 0.0)
+            } else if a <= PI * 0.5 {
+                let u = ((a - a_edge) / (PI * 0.5 - a_edge).max(1e-4)).clamp(0.0, 1.0);
+                let su = smoothstep(u);
+                // Just past the seal the shoulder drops at once (≥ 0.3 mm), so the seal keeps a
+                // clear edge at its Top Length.
+                let drop = if a_edge > 1e-4 { 0.3 + 0.25 * u.sqrt() } else { 0.10 + 0.35 * u.sqrt() };
+                let h = (h_edge + (st - h_edge) * su).min(((z_flat - drop) / a.cos().max(0.05) - r).max(0.25));
+                (tw + (mw - tw) * su, h.max(0.25), 0.0)
+            } else {
+                let u = smoothstep((a - PI * 0.5) / (PI * 0.5));
+                (mw + (bw - mw) * u, st + (bt - st) * u, u)
+            };
+            // Section corners (across, out): inner edge on the finger rail, top edge flat.
+            let wi = w * 0.86;
+            let top = (w * 0.5 - cut * h * bottom).max(w * 0.2);
+            let corners = [[wi * 0.5, 0.0], [top, h], [-top, h], [-wi * 0.5, 0.0]];
+            // Five poles per side, two close to each corner: straight sides, small round corners.
+            let mut poly = Vec::with_capacity(20);
+            for k in 0..4 {
+                let (p, q) = (corners[k], corners[(k + 1) % 4]);
+                for f in [0.02, 0.08, 0.5, 0.92, 0.98] {
+                    poly.push([p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f]);
+                }
+            }
+            let (c, n) = on_rail(r, t.rem_euclid(TAU));
+            poly.iter().map(|q| add(c, add(scale(AXIS, q[0]), scale(n, q[1])))).collect()
+        })
+        .collect();
+    (grid, edges)
+}
+
 fn signet(e: &Event) -> Reply {
     let subd = e.command == SUBD_SIGNET;
     let p = if subd { "sds" } else { "sg" };
@@ -2325,8 +2392,14 @@ fn signet(e: &Event) -> Reply {
                 let real_wid = if ty1 >= ty0 { ty1 - ty0 } else { 0.0 };
                 format!("top {} × {} mm", fmt(real_len), fmt(real_wid))
             };
-            // An OM9 solid (NURBS faces through the section rings), like the Solid menu makes.
-            let solid = body::pipe(&rings, true, true, m.geo(label, None, None)).ok_or("signet surfaces")?;
+            // An OM9 solid: profiles lofted round the ring rail (light, clean isocurves).
+            let solid = if custom_profiles.is_empty() {
+                let (pts, edges) = signet_grid(r, bw_eff_in, mw, tw, top_len, st, bt, top_h, bw_scale, bl_scale, cut_deg);
+                body::loft_through(&pts, &edges, label)
+            } else {
+                body::loft_rings(&rings, 24, 20, m.geo(label, None, None))
+            }
+            .ok_or("signet surfaces")?;
             Ok((
                 vec![translate_geo(solid, rail_shift)],
                 format!("{} mm ring, {top_desc}{top_note}{r_note}{small_note}", fmt(2.0 * r)),

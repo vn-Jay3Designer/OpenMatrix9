@@ -767,3 +767,260 @@ mod tests {
     }
 }
 
+
+/// Control points of the uniform periodic cubic B-spline through `pts` at equal steps
+/// (P_i = (Q_{i-1} + 4 Q_i + Q_{i+1}) / 6, solved by Gauss-Seidel: the system is strongly
+/// diagonally dominant).
+fn periodic_through(pts: &[Vec3]) -> Vec<Vec3> {
+    let n = pts.len();
+    let mut q = pts.to_vec();
+    for _ in 0..60 {
+        for i in 0..n {
+            let s = add(q[(i + n - 1) % n], q[(i + 1) % n]);
+            q[i] = scale(sub(scale(pts[i], 6.0), s), 0.25);
+        }
+    }
+    q
+}
+
+/// The clamped closed cubic (domain [0, 1]) of the uniform periodic poles `q`.
+fn closed_cubic(q: &[Vec3]) -> Option<Nc> {
+    let n = q.len();
+    let points: Vec<H> = (0..n + 3).map(|i| h(q[i % n], 1.0)).collect();
+    let knots: Vec<f64> = (0..n + 7).map(|j| j as f64 / n as f64).collect();
+    let a = 3.0 / n as f64;
+    Nc { degree: 3, points, knots }.part(a, a + 1.0)
+}
+
+/// `ring` resampled to `n` points evenly by length, starting at its first point.
+fn resample_loop(ring: &[Vec3], n: usize) -> Vec<Vec3> {
+    let m = ring.len();
+    let mut s = vec![0.0];
+    for i in 0..m {
+        s.push(s[i] + dist(ring[i], ring[(i + 1) % m]));
+    }
+    let total = s[m].max(1e-12);
+    let mut out = Vec::with_capacity(n);
+    let mut k = 0;
+    for j in 0..n {
+        let t = total * j as f64 / n as f64;
+        while k + 1 < m && s[k + 1] <= t {
+            k += 1;
+        }
+        let seg = (s[k + 1] - s[k]).max(1e-12);
+        let f = ((t - s[k]) / seg).clamp(0.0, 1.0);
+        out.push(add(ring[k], scale(sub(ring[(k + 1) % m], ring[k]), f)));
+    }
+    out
+}
+
+/// A closed ring body (a band round the finger: every station a closed section, the run of
+/// stations closed) as a light NURBS solid, the way Matrix sweeps a few profiles round the
+/// ring rail: `stations` sections picked from `rings`, each a closed cubic through
+/// `per_section` points, interpolated round the ring. The result has
+/// `stations × per_section` poles (cut into 4 × 4 faces so the kernel sews them quickly),
+/// instead of faces fitted to the display mesh.
+pub fn loft_rings(rings: &[Vec<Vec3>], stations: usize, per_section: usize, display: Geo) -> Option<Geo> {
+    let m = rings.len();
+    if m < 4 || rings.iter().any(|r| r.len() < 3) {
+        return None;
+    }
+    let flip = signed_volume(rings, true) > 0.0;
+    let stations = stations.clamp(4, m);
+    let picked: Vec<Vec<Vec3>> = (0..stations)
+        .map(|k| {
+            let r = &rings[k * m / stations];
+            let r: Vec<Vec3> = if flip { r.iter().rev().copied().collect() } else { r.clone() };
+            resample_loop(&r, per_section)
+        })
+        .collect();
+    // Poles round each section, then round the ring (column by column).
+    let mut grid: Vec<Vec<Vec3>> = picked.iter().map(|p| periodic_through(p)).collect();
+    for j in 0..per_section {
+        let col: Vec<Vec3> = grid.iter().map(|r| r[j]).collect();
+        for (k, q) in periodic_through(&col).into_iter().enumerate() {
+            grid[k][j] = q;
+        }
+    }
+    let _ = display;
+    loft_poles(&grid, "Ring body")
+}
+
+/// A closed ring body from a grid of poles (`grid[k]`: the closed control polygon of station
+/// `k`, stations in order round the ring, all the same length): uniform periodic cubic in both
+/// directions (Rhino's Loose loft of closed sections, closed), cut into 4 × 4 faces. The
+/// display mesh is the surface itself, sampled. A grid that would face inward is reversed.
+pub fn loft_poles(grid: &[Vec<Vec3>], name: &str) -> Option<Geo> {
+    let m = grid.len();
+    let n = grid.first()?.len();
+    if m < 4 || n < 4 || grid.iter().any(|r| r.len() != n) {
+        return None;
+    }
+    if signed_volume(grid, true) > 0.0 {
+        let flipped: Vec<Vec<Vec3>> = grid.iter().map(|r| r.iter().rev().copied().collect()).collect();
+        return loft_poles(&flipped, name);
+    }
+    let sections: Vec<Nc> = grid.iter().map(|q| closed_cubic(q)).collect::<Option<_>>()?;
+    let (rows, knots_v, qd) = exact::loose_across(&sections, true)?;
+    ring_faces(&rows, &knots_v, qd, &sections[0].knots, name)
+}
+
+/// Faces (4 × 4) and a closed display grid of a closed ring body given by its poles:
+/// `rows[i][j]`, pole `i` round the ring (clamped, `knots_v`, degree `qd`), `j` round the
+/// section (closed cubic with `sec_knots`).
+fn ring_faces(rows: &[Vec<H>], knots_v: &[f64], qd: usize, sec_knots: &[f64], name: &str) -> Option<Geo> {
+    let width = rows.first()?.len();
+    let pieces = 4;
+    let mut faces = Vec::new();
+    for a in 0..pieces {
+        let (a0, a1) = (a as f64 / pieces as f64, (a + 1) as f64 / pieces as f64);
+        let cols: Vec<Nc> = (0..width)
+            .map(|j| Nc { degree: qd, points: rows.iter().map(|r| r[j]).collect(), knots: knots_v.to_vec() }.part(a0, a1))
+            .collect::<Option<_>>()?;
+        let nu = cols[0].points.len();
+        for b in 0..pieces {
+            let (b0, b1) = (b as f64 / pieces as f64, (b + 1) as f64 / pieces as f64);
+            let mut out: Vec<Vec<H>> = Vec::with_capacity(nu);
+            let mut vk = Vec::new();
+            for i in 0..nu {
+                let c = Nc { degree: 3, points: cols.iter().map(|c| c.points[i]).collect(), knots: sec_knots.to_vec() }.part(b0, b1)?;
+                vk = c.knots.clone();
+                out.push(c.points);
+            }
+            let face = exact::surface(&out, [qd, 3], [cols[0].knots.clone(), vk]);
+            faces.push(face);
+        }
+    }
+    // The display: the whole surface sampled on a closed grid that keeps every knot (each
+    // station and section break is a grid line), seams shared, so it is closed and exact at
+    // the stations.
+    let samples = |knots: &[f64], per: usize| -> Vec<f64> {
+        let mut k: Vec<f64> = knots.iter().copied().filter(|v| (0.0..1.0).contains(v)).collect();
+        k.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
+        k.push(1.0);
+        let mut out = Vec::new();
+        for w in k.windows(2) {
+            for s in 0..per {
+                out.push(w[0] + (w[1] - w[0]) * s as f64 / per as f64);
+            }
+        }
+        out
+    };
+    let us = samples(knots_v, 3);
+    let vs = samples(sec_knots, 2);
+    let full = exact::surface(rows, [qd, 3], [knots_v.to_vec(), sec_knots.to_vec()]);
+    let srf = om9_addon_geom::nurbs::Srf::of(&full)?;
+    let (nu, nv) = (us.len(), vs.len());
+    let verts: Vec<Vec3> = us.iter().flat_map(|&u| vs.iter().map(move |&v| (u, v))).map(|(u, v)| srf.at(u, v)).collect();
+    let mut triangles = Vec::with_capacity(2 * nu * nv);
+    let at = |i: usize, j: usize| ((i % nu) * nv + j % nv) as u32;
+    for i in 0..nu {
+        for j in 0..nv {
+            let (p, q, r, t) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+            triangles.push([p, q, r]);
+            triangles.push([p, r, t]);
+        }
+    }
+    let display = om9_addon_geom::mesh::Mesh { vertices: verts, triangles };
+    Some(Geo::Brep { faces, solid: true, display: Some(Box::new(display.geo(name, None, None))) })
+}
+
+
+/// A closed ring body through sections: `targets[k]` is the closed control polygon of station
+/// `k` (stations in order round the ring). The ring is cut at the stations in `edges` into
+/// open runs, each interpolated through its stations (chord-length parameters), so the
+/// surface passes through every section and keeps a crisp edge at each cut (a signet's seal
+/// outline). Sections whose top poles are coplanar give an exactly planar run between them.
+pub fn loft_through(targets: &[Vec<Vec3>], edges: &[usize], name: &str) -> Option<Geo> {
+    let m = targets.len();
+    let n = targets.first()?.len();
+    if m < 4 || n < 4 || targets.iter().any(|r| r.len() != n) {
+        return None;
+    }
+    if signed_volume(targets, true) > 0.0 {
+        let flipped: Vec<Vec<Vec3>> = targets.iter().map(|r| r.iter().rev().copied().collect()).collect();
+        return loft_through(&flipped, edges, name);
+    }
+    let sections: Vec<Nc> = targets.iter().map(|q| closed_cubic(q)).collect::<Option<_>>()?;
+    let sec_knots = sections[0].knots.clone();
+    let mut cuts: Vec<usize> = edges.iter().copied().filter(|&k| k < m).collect();
+    cuts.sort_unstable();
+    cuts.dedup();
+    if cuts.len() < 2 {
+        return None;
+    }
+    let mut faces = Vec::new();
+    // Display rows round the ring (each run without its last station, which starts the next).
+    let vs = {
+        let mut k: Vec<f64> = sec_knots.iter().copied().filter(|v| (0.0..1.0).contains(v)).collect();
+        k.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
+        k.push(1.0);
+        let mut out = Vec::new();
+        for w in k.windows(2) {
+            for s in 0..2 {
+                out.push(w[0] + (w[1] - w[0]) * s as f64 / 2.0);
+            }
+        }
+        out
+    };
+    let mut verts: Vec<Vec3> = Vec::new();
+    let mut nu = 0usize;
+    for (ci, &c0) in cuts.iter().enumerate() {
+        let c1 = cuts[(ci + 1) % cuts.len()];
+        let idx: Vec<usize> = if c1 > c0 { (c0..=c1).collect() } else { (c0..m).chain(0..=c1).collect() };
+        let run: Vec<Nc> = idx.iter().map(|&k| sections[k].clone()).collect();
+        let params = run_params(&idx.iter().map(|&k| &targets[k]).collect::<Vec<_>>(), false);
+        let (rows, knots_u) = exact::interpolate_across(&run, &params, 3, false)?;
+        let qd = 3.min(run.len() - 1).max(1);
+        let width = rows.first()?.len();
+        let pieces_u = 1 + run.len() / 8;
+        for a in 0..pieces_u {
+            let (a0, a1) = (a as f64 / pieces_u as f64, (a + 1) as f64 / pieces_u as f64);
+            let cols: Vec<Nc> = (0..width)
+                .map(|j| {
+                    let c = Nc { degree: qd, points: rows.iter().map(|r| r[j]).collect(), knots: knots_u.clone() };
+                    if pieces_u == 1 { Some(c) } else { c.part(a0, a1) }
+                })
+                .collect::<Option<_>>()?;
+            let nrow = cols[0].points.len();
+            for b in 0..4 {
+                let (b0, b1) = (b as f64 / 4.0, (b + 1) as f64 / 4.0);
+                let mut out: Vec<Vec<H>> = Vec::with_capacity(nrow);
+                let mut vk = Vec::new();
+                for i in 0..nrow {
+                    let c = Nc { degree: 3, points: cols.iter().map(|c| c.points[i]).collect(), knots: sec_knots.clone() }.part(b0, b1)?;
+                    vk = c.knots.clone();
+                    out.push(c.points);
+                }
+                faces.push(exact::surface(&out, [qd, 3], [cols[0].knots.clone(), vk]));
+            }
+        }
+        // Display: the run sampled at its stations and between them.
+        let full = exact::surface(&rows, [qd, 3], [knots_u.clone(), sec_knots.clone()]);
+        let srf = om9_addon_geom::nurbs::Srf::of(&full)?;
+        let mut us = Vec::new();
+        for w in params[..idx.len()].windows(2) {
+            for s in 0..3 {
+                us.push(w[0] + (w[1] - w[0]) * s as f64 / 3.0);
+            }
+        }
+        for &u in &us {
+            for &v in &vs {
+                verts.push(srf.at(u, v));
+            }
+        }
+        nu += us.len();
+    }
+    let nv = vs.len();
+    let mut triangles = Vec::with_capacity(2 * nu * nv);
+    let at = |i: usize, j: usize| ((i % nu) * nv + j % nv) as u32;
+    for i in 0..nu {
+        for j in 0..nv {
+            let (p, q, r, t) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+            triangles.push([p, q, r]);
+            triangles.push([p, r, t]);
+        }
+    }
+    let display = om9_addon_geom::mesh::Mesh { vertices: verts, triangles };
+    Some(Geo::Brep { faces, solid: true, display: Some(Box::new(display.geo(name, None, None))) })
+}

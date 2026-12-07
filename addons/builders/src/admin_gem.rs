@@ -133,6 +133,10 @@ pub fn gem_geo(cut: Cut, s: &GemSpec, f: &Frame, material: &str, source: &str) -
     let (top, bottom) = top_bottom(s);
     let meta = json!({
         "om9_gem": serde_json::to_value(&record).map_err(|e| e.to_string())?,
+        // The Gem Loader's display fields at the top level: OM9 main draws a gem with its
+        // material colour from these (without them a stone shows as a grey placeholder).
+        "asset": record.asset,
+        "color": record.color,
         "cut": cut.key(),
         "diameter_mm": s.length_mm.min(s.width_mm),
         "length_mm": s.length_mm,
