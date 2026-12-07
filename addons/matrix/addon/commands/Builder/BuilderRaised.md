@@ -26,6 +26,10 @@ Nhẫn dải chữ nổi/chìm (Raised Band): thân nhẫn có dải nâng mang 
 | `TextRaisedHeight=` | Text Raised Height | 0.6 | -3 … 3 |
 | `TextEdgeOffset=` | Text Edge Offset | 0.5 | 0 … 4 |
 | `Text=` | Text | OM9 |  |
+| `Font=` | Font | Arial | Arial, Arial Black, Bahnschrift, Calibri, Cambria, Candara, Comic Sans MS, Consolas, Constantia, Corbel, Courier New, Franklin Gothic Medium, Gabriola, Georgia, Impact, Lucida Console, Palatino Linotype, Segoe Print, Segoe Script, Segoe UI, Tahoma, Times New Roman, Trebuchet MS, Verdana |
+| `FontName=` | Other installed font |  |  |
+| `Bold=` | Bold | No |  |
+| `Italic=` | Italic | No |  |
 | `ShankWidth=` | Shank Width | 6 | 2 … 20 |
 | `ShankThickness=` | Shank Thickness | 1.8 | 0.5 … 6 |
 | `Profile=` | Shank Profile | d | d, comfort, flat, knife |

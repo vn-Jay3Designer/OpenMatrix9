@@ -1786,6 +1786,40 @@ default = "OM9"
 commands = ["BuilderAwardRingBuilder"]
 
 [[settings]]
+key = "aw_font"
+type = "enum"
+option = "AwardFont"
+label = "Font"
+choices = ["Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria", "Candara", "Comic Sans MS", "Consolas", "Constantia", "Corbel", "Courier New", "Franklin Gothic Medium", "Gabriola", "Georgia", "Impact", "Lucida Console", "Palatino Linotype", "Segoe Print", "Segoe Script", "Segoe UI", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"]
+choice_labels = ["Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria", "Candara", "Comic Sans MS", "Consolas", "Constantia", "Corbel", "Courier New", "Franklin Gothic Medium", "Gabriola", "Georgia", "Impact", "Lucida Console", "Palatino Linotype", "Segoe Print", "Segoe Script", "Segoe UI", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"]
+default = "Arial"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_font_other"
+type = "string"
+option = "AwardFontName"
+label = "Other installed font"
+default = ""
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_bold"
+type = "bool"
+option = "AwardBold"
+label = "Bold"
+default = false
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_italic"
+type = "bool"
+option = "AwardItalic"
+label = "Italic"
+default = false
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
 key = "aw_text_height"
 type = "length"
 option = "AwardTextHeight"
@@ -1805,6 +1839,7 @@ default = 0.0
 min = 0.0
 max = 360.0
 step = 5.0
+enabled_when = "aw_mirror_angle=false"
 commands = ["BuilderAwardRingBuilder"]
 
 [[settings]]
@@ -1816,6 +1851,25 @@ default = 180.0
 min = 0.0
 max = 360.0
 step = 5.0
+enabled_when = "aw_mirror_angle=false"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_text_orientation"
+type = "enum"
+option = "TextOrientation"
+label = "Orientation"
+choices = ["normal_top", "mirror_top", "normal_bottom", "mirror_bottom"]
+choice_labels = ["Normal Top", "Mirror Top", "Normal Bottom", "Mirror Bottom"]
+default = "normal_top"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_mirror_angle"
+type = "bool"
+option = "MirrorAngle"
+label = "Mirror Angle"
+default = false
 commands = ["BuilderAwardRingBuilder"]
 
 [[settings]]
@@ -1823,10 +1877,11 @@ key = "aw_text_mirror_angle"
 type = "angle"
 option = "TextMirrorAngle"
 label = "Text Angle Mirrored"
-default = 0.0
+default = 15.0
 min = 0.0
-max = 360.0
+max = 85.0
 step = 5.0
+enabled_when = "aw_mirror_angle=true"
 commands = ["BuilderAwardRingBuilder"]
 
 [[settings]]

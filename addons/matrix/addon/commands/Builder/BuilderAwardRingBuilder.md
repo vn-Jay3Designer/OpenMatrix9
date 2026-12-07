@@ -41,10 +41,16 @@ Tạo mặt nhẫn Award (Bezel / Flutes / Starburst / Text) đặt trên signet
 | `StarburstInnerHeight=` | Inner Height | 0.3 | 0.1 … 3 |
 | `StarburstOuterHeight=` | Outer Height | 0.9 | 0.1 … 3 |
 | `AwardText=` | Award Text | OM9 |  |
+| `AwardFont=` | Font | Arial | Arial, Arial Black, Bahnschrift, Calibri, Cambria, Candara, Comic Sans MS, Consolas, Constantia, Corbel, Courier New, Franklin Gothic Medium, Gabriola, Georgia, Impact, Lucida Console, Palatino Linotype, Segoe Print, Segoe Script, Segoe UI, Tahoma, Times New Roman, Trebuchet MS, Verdana |
+| `AwardFontName=` | Other installed font |  |  |
+| `AwardBold=` | Bold | No |  |
+| `AwardItalic=` | Italic | No |  |
 | `AwardTextHeight=` | Text Height | 0.6 | -3 … 3 |
 | `TextStartAngle=` | Text Starting Angle | 0 | 0 … 360 |
 | `TextEndAngle=` | Text Ending Angle | 180 | 0 … 360 |
-| `TextMirrorAngle=` | Text Angle Mirrored | 0 | 0 … 360 |
+| `TextOrientation=` | Orientation | normal_top | normal_top, mirror_top, normal_bottom, mirror_bottom |
+| `MirrorAngle=` | Mirror Angle | No |  |
+| `TextMirrorAngle=` | Text Angle Mirrored | 15 | 0 … 85 |
 | `TextTopOffset=` | Text Top Offset | 0.3 | 0 … 3 |
 | `TextBottomOffset=` | Text Bottom Offset | 0.3 | 0 … 3 |
 | `TextLeftOffset=` | Text Left Offset | 0.3 | 0 … 3 |

@@ -1137,13 +1137,17 @@ fn v3_a5_a6_a7_a8_b11_award_starburst_bezel_text_cplane_and_union() {
     let r_txt = run(
         AWARD,
         vec![],
-        json!({"aw_mode": "text", "aw_text": "F", "aw_text_height": 0.6, "aw_text_mirror_angle": 270.0}),
+        json!({"aw_mode": "text", "aw_text": "FG", "aw_text_height": 0.6}),
         vec![Input::Enter],
     );
-    assert_eq!(r_txt.create.len(), 2);
-    let tm = mesh_of(&r_txt.create[1]);
-    closed_outward(&tm, "award text");
-    assert_eq!(self_intersections(&tm), 0, "award text must have 0 self-intersections");
+    // Installed-font letters: one solid per letter.
+    assert_eq!(r_txt.create.len(), 3);
+    for g in &r_txt.create[1..] {
+        assert!(matches!(g, Geo::Brep { solid: true, .. }), "award letter must be an OM9 solid");
+        let tm = mesh_of(g);
+        closed_outward(&tm, "award text");
+        assert_eq!(self_intersections(&tm), 0, "award text must have 0 self-intersections");
+    }
 
     // B11: Rotated CPlane (Front: normal = +Y) orients Award along +Y instead of +Z.
     let mut e_front = event(AWARD, Input::Enter, vec![], json!({"aw_mode": "bezel", "aw_z": 3.0}));
@@ -1259,9 +1263,9 @@ fn v4_a1_a2_a3_a4_b12_award_safety_margins_cplane_signet_and_starburst() {
 
     // B12: Unsupported char "@" and End == Start and overlapping Mirror 90° refused.
     for bad in [
-        json!({"aw_mode": "text", "aw_text": "A@B"}),
+        json!({"aw_mode": "text", "aw_text": "AB", "aw_font_other": "No Such Font 123"}),
         json!({"aw_mode": "text", "aw_text_start_angle": 0.0, "aw_text_end_angle": 0.0}),
-        json!({"aw_mode": "text", "aw_text_mirror_angle": 90.0}),
+        json!({"aw_mode": "text", "aw_mirror_angle": true, "aw_text_mirror_angle": 88.0}),
     ] {
         let mut e = event(AWARD, Input::Enter, vec![], bad);
         e.state = json!({});
@@ -2181,4 +2185,36 @@ fn dump_isocurves() {
         }
     }
     std::fs::write(std::env::var("OM9_DUMP").unwrap(), out).unwrap();
+}
+
+/// Award text (Matrix Book 2 p126): Normal Top reads left to right round the top half, Normal
+/// Bottom round the bottom half, Mirror reverses the letters (seal); Mirror Angle sets both
+/// angles with one slider, symmetric.
+#[test]
+fn award_text_orientation_and_mirror_angle_follow_the_book() {
+    let centre = |g: &Geo| {
+        let b = bbox(&mesh_of(g));
+        [(b[0][0] + b[1][0]) / 2.0, (b[0][1] + b[1][1]) / 2.0]
+    };
+    let letters = |set: serde_json::Value| {
+        let mut v = json!({"aw_mode": "text", "aw_text": "LT"});
+        v.as_object_mut().unwrap().extend(set.as_object().unwrap().clone());
+        let r = run(AWARD, vec![], v, vec![Input::Enter]);
+        assert!(r.error.is_none(), "{:?}", r.error);
+        for g in &r.create[1..] {
+            closed_outward(&mesh_of(g), "award letter");
+        }
+        r.create[1..].iter().map(centre).collect::<Vec<_>>()
+    };
+    let top = letters(json!({}));
+    assert_eq!(top.len(), 2);
+    assert!(top.iter().all(|c| c[1] > 0.0), "Normal Top on the top half: {top:?}");
+    assert!(top[0][0] < top[1][0], "L left of T: {top:?}");
+    let bottom = letters(json!({"aw_text_orientation": "normal_bottom", "aw_text_start_angle": 180.0, "aw_text_end_angle": 360.0}));
+    assert!(bottom.iter().all(|c| c[1] < 0.0), "Normal Bottom on the bottom half: {bottom:?}");
+    assert!(bottom[0][0] < bottom[1][0], "bottom still reads left to right: {bottom:?}");
+    let seal = letters(json!({"aw_text_orientation": "mirror_top"}));
+    assert!(seal[0][0] > seal[1][0], "Mirror reverses the order: {seal:?}");
+    let sym = letters(json!({"aw_mirror_angle": true, "aw_text_mirror_angle": 30.0}));
+    assert!((sym[0][0] + sym[1][0]).abs() < 0.3, "Mirror Angle centres the text: {sym:?}");
 }

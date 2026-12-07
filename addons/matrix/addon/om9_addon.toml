@@ -3643,8 +3643,8 @@ interactive = true
 builder = true
 mesh_data = true
 aliases = ["TextOnCurve", "ClayEmbossTextOnCurve"]
-summary = "Chữ chạy theo đường cong (hỗ trợ tiếng Việt, nạp mặt, xoay Roll, căn lề, tự co)."
-steps = ["Chọn đường cong (và bề mặt nếu muốn bám mặt).", "Gõ chữ, chỉnh kích thước, độ sâu, hướng, căn lề.", "Enter."]
+summary = "Chữ theo đường cong bằng font đã cài trong Windows: viền chữ là curve chính xác; Extrusion > 0 thành khối chữ."
+steps = ["Chọn đường cong.", "Gõ chữ, chọn font (Bold/Italic), chỉnh Text Height, Text Spacing, Alignment, Orientation, Angle.", "Extrusion = 0: chỉ viền curve; > 0: khối chữ (Both Sides: hai phía).", "Enter."]
 
 [[commands]]
 id = "BuilderRaised"
@@ -4102,55 +4102,147 @@ default = "OM9"
 commands = ["TextOnCurve"]
 
 [[settings]]
-key = "toc_height"
+key = "toc_font"
+type = "enum"
+option = "Font"
+label = "Font"
+choices = ["Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria", "Candara", "Comic Sans MS", "Consolas", "Constantia", "Corbel", "Courier New", "Franklin Gothic Medium", "Gabriola", "Georgia", "Impact", "Lucida Console", "Palatino Linotype", "Segoe Print", "Segoe Script", "Segoe UI", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"]
+choice_labels = ["Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria", "Candara", "Comic Sans MS", "Consolas", "Constantia", "Corbel", "Courier New", "Franklin Gothic Medium", "Gabriola", "Georgia", "Impact", "Lucida Console", "Palatino Linotype", "Segoe Print", "Segoe Script", "Segoe UI", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"]
+default = "Arial"
+commands = ["TextOnCurve"]
+
+[[settings]]
+key = "toc_font_other"
+type = "string"
+option = "FontName"
+label = "Other installed font"
+default = ""
+commands = ["TextOnCurve"]
+
+[[settings]]
+key = "toc_bold"
+type = "bool"
+option = "Bold"
+label = "Bold"
+default = false
+commands = ["TextOnCurve"]
+
+[[settings]]
+key = "toc_italic"
+type = "bool"
+option = "Italic"
+label = "Italic"
+default = false
+commands = ["TextOnCurve"]
+
+[[settings]]
+key = "toc_align"
+type = "enum"
+option = "Alignment"
+label = "Alignment"
+choices = ["left", "center", "right", "justify"]
+choice_labels = ["Align Left", "Align Center", "Align Right", "Justify"]
+default = "left"
+commands = ["TextOnCurve"]
+
+[[settings]]
+key = "toc_valign"
+type = "enum"
+option = "Orientation"
+label = "Orientation"
+choices = ["top", "center", "bottom"]
+choice_labels = ["Top", "Center", "Bottom"]
+default = "bottom"
+commands = ["TextOnCurve"]
+
+[[settings]]
+key = "toc_depth"
 type = "length"
-option = "Height"
-label = "Text Height"
-default = 2.0
-min = 0.2
+option = "Extrusion"
+label = "Extrusion"
+default = 0.5
+min = 0.0
 max = 50.0
 step = 0.05
 commands = ["TextOnCurve"]
 
 [[settings]]
-key = "toc_spacing"
-type = "percent"
-option = "Spacing"
-label = "Spacing"
-default = 20.0
-min = 0.0
-max = 200.0
+key = "toc_both_sides"
+type = "bool"
+option = "BothSides"
+label = "Both Sides"
+default = false
+commands = ["TextOnCurve"]
+
+[[settings]]
+key = "toc_roll"
+type = "angle"
+option = "Angle"
+label = "Angle"
+default = 0.0
+min = -180.0
+max = 180.0
 step = 1.0
+commands = ["TextOnCurve"]
+
+[[settings]]
+key = "toc_mirror_lr"
+type = "bool"
+option = "MirrorLR"
+label = "Mirror Left/Right"
+default = false
+commands = ["TextOnCurve"]
+
+[[settings]]
+key = "toc_mirror_tb"
+type = "bool"
+option = "MirrorTB"
+label = "Mirror Top/Bottom"
+default = false
+commands = ["TextOnCurve"]
+
+[[settings]]
+key = "toc_height"
+type = "length"
+option = "TextHeight"
+label = "Text Height"
+default = 2.0
+min = 0.1
+max = 100.0
+step = 0.05
+commands = ["TextOnCurve"]
+
+[[settings]]
+key = "toc_spacing"
+type = "length"
+option = "TextSpacing"
+label = "Text Spacing"
+default = 0.2
+min = -5.0
+max = 50.0
+step = 0.05
 commands = ["TextOnCurve"]
 
 [[settings]]
 key = "toc_start"
 type = "length"
 option = "Start"
-label = "Start Position"
+label = "Start"
 default = 0.0
 min = 0.0
-max = 500.0
+max = 10000.0
 step = 0.1
 commands = ["TextOnCurve"]
 
 [[settings]]
-key = "toc_solid"
-type = "bool"
-option = "Solid"
-label = "Solid"
-default = true
-commands = ["TextOnCurve"]
-
-[[settings]]
-key = "toc_stroke"
+key = "toc_end"
 type = "length"
-option = "Stroke"
-label = "Stroke Width"
+option = "End"
+label = "End"
 default = 0.0
 min = 0.0
-max = 5.0
-step = 0.02
+max = 10000.0
+step = 0.1
 commands = ["TextOnCurve"]
 
 [[settings]]
@@ -4159,16 +4251,6 @@ type = "bool"
 option = "Flip"
 label = "Flip"
 default = false
-commands = ["TextOnCurve"]
-
-[[settings]]
-key = "toc_facing"
-type = "enum"
-option = "Facing"
-label = "Facing"
-choices = ["cplane", "outward"]
-choice_labels = ["On CPlane", "Upright (Outward)"]
-default = "cplane"
 commands = ["TextOnCurve"]
 
 [[settings]]
@@ -5051,6 +5133,40 @@ default = "OM9"
 commands = ["BuilderRaised"]
 
 [[settings]]
+key = "rb_font"
+type = "enum"
+option = "Font"
+label = "Font"
+choices = ["Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria", "Candara", "Comic Sans MS", "Consolas", "Constantia", "Corbel", "Courier New", "Franklin Gothic Medium", "Gabriola", "Georgia", "Impact", "Lucida Console", "Palatino Linotype", "Segoe Print", "Segoe Script", "Segoe UI", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"]
+choice_labels = ["Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria", "Candara", "Comic Sans MS", "Consolas", "Constantia", "Corbel", "Courier New", "Franklin Gothic Medium", "Gabriola", "Georgia", "Impact", "Lucida Console", "Palatino Linotype", "Segoe Print", "Segoe Script", "Segoe UI", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"]
+default = "Arial"
+commands = ["BuilderRaised"]
+
+[[settings]]
+key = "rb_font_other"
+type = "string"
+option = "FontName"
+label = "Other installed font"
+default = ""
+commands = ["BuilderRaised"]
+
+[[settings]]
+key = "rb_bold"
+type = "bool"
+option = "Bold"
+label = "Bold"
+default = false
+commands = ["BuilderRaised"]
+
+[[settings]]
+key = "rb_italic"
+type = "bool"
+option = "Italic"
+label = "Italic"
+default = false
+commands = ["BuilderRaised"]
+
+[[settings]]
 key = "rb_shank_width"
 type = "length"
 option = "ShankWidth"
@@ -5268,6 +5384,40 @@ default = "OM9"
 commands = ["BuilderAwardRingBuilder"]
 
 [[settings]]
+key = "aw_font"
+type = "enum"
+option = "AwardFont"
+label = "Font"
+choices = ["Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria", "Candara", "Comic Sans MS", "Consolas", "Constantia", "Corbel", "Courier New", "Franklin Gothic Medium", "Gabriola", "Georgia", "Impact", "Lucida Console", "Palatino Linotype", "Segoe Print", "Segoe Script", "Segoe UI", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"]
+choice_labels = ["Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria", "Candara", "Comic Sans MS", "Consolas", "Constantia", "Corbel", "Courier New", "Franklin Gothic Medium", "Gabriola", "Georgia", "Impact", "Lucida Console", "Palatino Linotype", "Segoe Print", "Segoe Script", "Segoe UI", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"]
+default = "Arial"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_font_other"
+type = "string"
+option = "AwardFontName"
+label = "Other installed font"
+default = ""
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_bold"
+type = "bool"
+option = "AwardBold"
+label = "Bold"
+default = false
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_italic"
+type = "bool"
+option = "AwardItalic"
+label = "Italic"
+default = false
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
 key = "aw_text_height"
 type = "length"
 option = "AwardTextHeight"
@@ -5287,6 +5437,7 @@ default = 0.0
 min = 0.0
 max = 360.0
 step = 5.0
+enabled_when = "aw_mirror_angle=false"
 commands = ["BuilderAwardRingBuilder"]
 
 [[settings]]
@@ -5298,6 +5449,25 @@ default = 180.0
 min = 0.0
 max = 360.0
 step = 5.0
+enabled_when = "aw_mirror_angle=false"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_text_orientation"
+type = "enum"
+option = "TextOrientation"
+label = "Orientation"
+choices = ["normal_top", "mirror_top", "normal_bottom", "mirror_bottom"]
+choice_labels = ["Normal Top", "Mirror Top", "Normal Bottom", "Mirror Bottom"]
+default = "normal_top"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_mirror_angle"
+type = "bool"
+option = "MirrorAngle"
+label = "Mirror Angle"
+default = false
 commands = ["BuilderAwardRingBuilder"]
 
 [[settings]]
@@ -5305,10 +5475,11 @@ key = "aw_text_mirror_angle"
 type = "angle"
 option = "TextMirrorAngle"
 label = "Text Angle Mirrored"
-default = 0.0
+default = 15.0
 min = 0.0
-max = 360.0
+max = 85.0
 step = 5.0
+enabled_when = "aw_mirror_angle=true"
 commands = ["BuilderAwardRingBuilder"]
 
 [[settings]]
@@ -5355,79 +5526,6 @@ max = 3.0
 step = 0.01
 commands = ["BuilderAwardRingBuilder"]
 
-# --- Text On Curve (MatrixGold gvTextOnCurve) ---
-
-[[settings]]
-key = "toc_depth"
-type = "length"
-option = "FontDepth"
-label = "Font Depth"
-default = 0.5
-min = 0.05
-max = 10.0
-step = 0.05
-commands = ["TextOnCurve"]
-
-[[settings]]
-key = "toc_letter_spacing"
-type = "length"
-option = "LetterSpacing"
-label = "Letter Spacing"
-default = 0.0
-min = -2.0
-max = 10.0
-step = 0.05
-commands = ["TextOnCurve"]
-
-[[settings]]
-key = "toc_end"
-type = "length"
-option = "EndPosition"
-label = "End Position"
-default = 0.0
-min = 0.0
-max = 500.0
-step = 0.1
-commands = ["TextOnCurve"]
-
-[[settings]]
-key = "toc_roll"
-type = "angle"
-option = "Roll"
-label = "Roll"
-default = 0.0
-min = -180.0
-max = 180.0
-step = 1.0
-commands = ["TextOnCurve"]
-
-[[settings]]
-key = "toc_align"
-type = "enum"
-option = "TextAlign"
-label = "Text Align"
-choices = ["left", "middle", "right", "justified"]
-choice_labels = ["Left", "Middle", "Right", "Justified"]
-default = "left"
-commands = ["TextOnCurve"]
-
-[[settings]]
-key = "toc_valign"
-type = "enum"
-option = "VerticalAlign"
-label = "Vertical Align"
-choices = ["bottom", "middle", "top"]
-choice_labels = ["Bottom", "Middle", "Top"]
-default = "bottom"
-commands = ["TextOnCurve"]
-
-[[settings]]
-key = "toc_fit"
-type = "bool"
-option = "AutoFit"
-label = "Auto Fit"
-default = false
-commands = ["TextOnCurve"]
 
 # --- Knot Builder ---
 
@@ -5630,30 +5728,6 @@ min = 0.3
 max = 20.0
 step = 0.05
 commands = ["TSClayRing"]
-
-[[settings]]
-key = "toc_mirror_lr"
-type = "bool"
-option = "MirrorLR"
-label = "Mirror L/R"
-default = false
-commands = ["TextOnCurve"]
-
-[[settings]]
-key = "toc_mirror_tb"
-type = "bool"
-option = "MirrorTB"
-label = "Mirror T/B"
-default = false
-commands = ["TextOnCurve"]
-
-[[settings]]
-key = "toc_both_sides"
-type = "bool"
-option = "BothSides"
-label = "Both Sides"
-default = false
-commands = ["TextOnCurve"]
 
 [[settings]]
 key = "rope_twists"

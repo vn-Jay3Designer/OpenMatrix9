@@ -1194,117 +1194,6 @@ fn dist_seg_2d(px: f64, py: f64, a: [f64; 2], b: [f64; 2]) -> f64 {
     (px - (a[0] + abx * t)).hypot(py - (a[1] + aby * t))
 }
 
-/// Build a zero-self-intersection, watertight, flat-topped 3D mesh from 2D stroke polylines
-/// via a local 3D SDF (`max(dist_2d - stroke_w/2, |z - z_mid| - z_half)`), then map every
-/// vertex `(x, y, z)` into world space through `map_pt`.
-/// Guarantees 0 self-intersections, 0 open edges, and exact `z0..z1` height.
-fn strokes_2d_to_sdf_mesh(
-    strokes: &[Vec<[f64; 2]>],
-    stroke_w: f64,
-    z0: f64,
-    z1: f64,
-    map_pt: &dyn Fn(f64, f64, f64) -> Vec3,
-) -> Option<Mesh> {
-    let mut segs: Vec<([f64; 2], [f64; 2])> = Vec::new();
-    let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
-    for st in strokes {
-        for w in st.windows(2) {
-            if (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]) > 1e-6 {
-                segs.push((w[0], w[1]));
-                for p in w {
-                    x0 = x0.min(p[0]);
-                    x1 = x1.max(p[0]);
-                    y0 = y0.min(p[1]);
-                    y1 = y1.max(p[1]);
-                }
-            }
-        }
-    }
-    if segs.is_empty() || z1 <= z0 + 1e-4 {
-        return None;
-    }
-    let r = (stroke_w * 0.5).max(0.06);
-    let z_thick = z1 - z0;
-    let mut cell = (stroke_w / 3.0).clamp(0.06, 0.14);
-    let pad_xy = r + 2.0 * cell;
-    let (gx0, gx1) = (x0 - pad_xy, x1 + pad_xy);
-    let (gy0, gy1) = (y0 - pad_xy, y1 + pad_xy);
-    // Stretch Z inside the SDF grid whenever z_thick < 2.2 * cell so thin extrusions
-    // (such as Text On Curve Depth = 0.05 mm) always have >= 2 negative Z voxel layers!
-    let mut z_scale: f64;
-    let mut gz0: f64;
-    let mut gz1: f64;
-    let mut dims: [usize; 3];
-    loop {
-        z_scale = ((2.2 * cell) / z_thick).max(1.0);
-        let pad_z = 2.0 * cell;
-        gz0 = -pad_z;
-        gz1 = z_thick * z_scale + pad_z;
-        dims = [
-            ((gx1 - gx0) / cell).ceil() as usize + 1,
-            ((gy1 - gy0) / cell).ceil() as usize + 1,
-            ((gz1 - gz0) / cell).ceil() as usize + 1,
-        ];
-        if dims[0] * dims[1] * dims[2] <= 600_000 {
-            break;
-        }
-        cell *= 1.15;
-    }
-    let z_mid_s = 0.5 * z_thick * z_scale;
-    let z_half_s = z_mid_s;
-    let (nx, ny, nz) = (dims[0], dims[1], dims[2]);
-    // Precompute 2D signed distance once per (i, j) column — O(nx * ny * segs), super fast!
-    let mut d2d = vec![f64::MAX; nx * ny];
-    for j in 0..ny {
-        let py = gy0 + j as f64 * cell;
-        for i in 0..nx {
-            let px = gx0 + i as f64 * cell;
-            let mut best = f64::MAX;
-            for &(a, b) in &segs {
-                let d = dist_seg_2d(px, py, a, b);
-                if d < best {
-                    best = d;
-                }
-            }
-            d2d[j * nx + i] = best - r;
-        }
-    }
-    let mut values = vec![0.0; nx * ny * nz];
-    for k in 0..nz {
-        let pz = gz0 + k as f64 * cell;
-        let dz = (pz - z_mid_s).abs() - z_half_s;
-        let k_off = k * ny * nx;
-        for ij in 0..(nx * ny) {
-            values[k_off + ij] = d2d[ij].max(dz);
-        }
-    }
-    // A1: Nudge values within 1e-3 * cell of the zero iso-surface to +1e-3 * cell so marching
-    // tetrahedra never places vertices right on grid nodes that weld(1e-6) could collapse into
-    // non-manifold 4-way edges (fixes M, K, N, Q, Ù, Ị open edges).
-    let eps_iso = 1e-3 * cell;
-    for v in &mut values {
-        if v.abs() < eps_iso {
-            *v = eps_iso;
-        }
-    }
-    let g = Grid {
-        origin: [gx0, gy0, gz0],
-        cell,
-        dims,
-        values,
-    };
-    let mut m = sdf::level(&g, 0.0);
-    if m.triangles.is_empty() {
-        return None;
-    }
-    for v in &mut m.vertices {
-        let z_real = z0 + v[2] / z_scale;
-        *v = map_pt(v[0], v[1], z_real);
-    }
-    let m = outward(shapes::weld(&m, 1e-6));
-    (!m.triangles.is_empty()).then_some(m)
-}
-
 /// Raycast downward along local `-Z` on a mesh in local coordinates to find its top surface Z at `(x, y)`.
 fn mesh_top_z_at(m: &Mesh, x: f64, y: f64) -> Option<f64> {
     let mut best_z = f64::NEG_INFINITY;
@@ -3168,11 +3057,17 @@ fn award(e: &Event) -> Reply {
     let aw_text_h = e.number("aw_text_height", 0.6).clamp(-3.0, 3.0);
     let aw_text_start = e.number("aw_text_start_angle", 0.0).clamp(0.0, 360.0);
     let aw_text_end = e.number("aw_text_end_angle", 180.0).clamp(0.0, 360.0);
-    let aw_text_mirror = e.number("aw_text_mirror_angle", 0.0).clamp(0.0, 360.0);
+    let aw_text_mirror = e.number("aw_text_mirror_angle", 15.0).clamp(0.0, 90.0);
+    let aw_mirror_on = e.flag("aw_mirror_angle", false);
+    let aw_orient = e.text("aw_text_orientation", "normal_top").to_owned();
     let aw_t_top = e.number("aw_text_top_offset", 0.3).clamp(0.0, 3.0);
     let aw_t_bot = e.number("aw_text_bottom_offset", 0.3).clamp(0.0, 3.0);
     let aw_t_left = e.number("aw_text_left_offset", 0.3).clamp(0.0, 3.0);
     let aw_t_right = e.number("aw_text_right_offset", 0.3).clamp(0.0, 3.0);
+    let aw_font = e.text("aw_font", "Arial").to_owned();
+    let aw_font_other = e.text("aw_font_other", "").trim().to_owned();
+    let aw_bold = e.flag("aw_bold", false);
+    let aw_italic = e.flag("aw_italic", false);
     let gem_d = e.number("aw_stone", 0.0).clamp(0.0, 20.0);
 
     built(
@@ -3445,28 +3340,21 @@ fn award(e: &Event) -> Reply {
             }
 
             if mode == "text" && aw_text_h.abs() > 1e-4 && !aw_text.trim().is_empty() {
-                let chars: Vec<char> = aw_text.chars().collect();
-                let mut unsupported = Vec::new();
-                let mut char_glyphs: Vec<(char, Vec<Vec<[f64; 2]>>)> = Vec::with_capacity(chars.len());
-                for ch in chars {
-                    match glyph_vi(ch) {
-                        Some(gs) => char_glyphs.push((ch, gs)),
-                        None => unsupported.push(ch),
-                    }
-                }
-                if !unsupported.is_empty() {
-                    let bad: String = unsupported.into_iter().collect();
-                    return Err(format!("unsupported characters in text: \"{bad}\""));
-                }
                 if hx < 1.0 || hy < 1.0 {
                     return Err("block is too small for text".into());
                 }
 
-                let mirror_norm = aw_text_mirror.rem_euclid(360.0);
-                let has_mirror = mirror_norm > 1e-3 && (360.0 - mirror_norm) > 1e-3;
-
-                let a_lo_deg = aw_text_start.min(aw_text_end);
-                let a_hi_deg = aw_text_start.max(aw_text_end);
+                // Orientation (Matrix Book 2 p126): Normal / Mirror (seal-style, reversed) ×
+                // Bottom / Top half of the top. Mirror Angle: one slider sets both angles,
+                // symmetric about the top's centre line.
+                let on_bottom = aw_orient.ends_with("bottom");
+                let reversed = aw_orient.starts_with("mirror");
+                let (a_lo_deg, a_hi_deg) = if aw_mirror_on {
+                    let a = aw_text_mirror.clamp(0.0, 90.0);
+                    if on_bottom { (180.0 + a, 360.0 - a) } else { (a, 180.0 - a) }
+                } else {
+                    (aw_text_start.min(aw_text_end), aw_text_start.max(aw_text_end))
+                };
                 let span_deg = a_hi_deg - a_lo_deg;
                 // B13: Tolerance 1e-6 so exact 10° span is accepted!
                 if span_deg < 10.0 - 1e-6 {
@@ -3514,21 +3402,10 @@ fn award(e: &Event) -> Reply {
                     ));
                 }
 
-                let mut arc_specs: Vec<(f64, f64, bool)> = vec![(a_right, span_eff, false)];
-                if has_mirror {
-                    let m_c = mirror_norm.to_radians();
-                    let m_lo = m_c - span_eff * 0.5;
-                    let m_hi = m_c + span_eff * 0.5;
-                    let p_c = 0.5 * (a_right + a_left);
-                    let mut diff = (m_c - p_c).rem_euclid(TAU);
-                    if diff > PI {
-                        diff = TAU - diff;
-                    }
-                    if diff < span_eff - 0.01 {
-                        return Err("Mirror text arc overlaps the primary text arc".into());
-                    }
-                    arc_specs.push((m_lo, m_hi - m_lo, true));
-                }
+                // Text reads left to right: on the top half from the high angle down, on the
+                // bottom half from the low angle up (the Left offset is at the reading start).
+                let arc_lo = if on_bottom { a_lo_deg.to_radians() + left_ang } else { a_right };
+                let arc_specs: Vec<(f64, f64, bool)> = vec![(arc_lo, span_eff, on_bottom)];
 
                 let mut min_band_w = f64::MAX;
                 let mut min_r_in = f64::MAX;
@@ -3551,140 +3428,135 @@ fn award(e: &Event) -> Reply {
                         fmt((avail_rad.max(0.0) * 100.0).floor() / 100.0)
                     ));
                 }
-                let sw = (avail_rad * 0.14).clamp(0.12, 0.46);
-                let base_letter_h = (avail_rad - sw - 0.04).max(0.25);
-
-                let n_ch = char_glyphs.len().max(1);
-                let r_letter_inner = min_r_in + aw_t_bot + sw * 0.5 + 0.04;
-                let cw_nom = base_letter_h * 0.60;
-                let gap_ch = (base_letter_h * 0.22).max(sw + 0.16);
-                let arc_len_inner = span_eff * r_letter_inner;
-                let needed_len = n_ch as f64 * (cw_nom + sw) + (n_ch.saturating_sub(1)) as f64 * gap_ch;
-                if needed_len > arc_len_inner + 1e-4 {
-                    let need_deg = ((needed_len / r_letter_inner.max(0.5)).to_degrees() * 10.0).ceil() / 10.0;
+                // Letters of an installed font (Matrix's font list), laid round the arc: the
+                // text's full height fills the band between the Top and Bottom offsets, each
+                // letter flat at its own angle, extruded from the block's top as an OM9 solid.
+                let spec = om9_solid::text::Spec {
+                    text: aw_text.replace("\\n", " "),
+                    font: if aw_font_other.is_empty() { installed_font(&aw_font) } else { aw_font_other.clone() },
+                    bold: aw_bold,
+                    italic: aw_italic,
+                    height: 1.0,
+                    spacing: 0.0,
+                    small_caps: None,
+                };
+                let glyphs: Vec<om9_solid::text::Glyph> =
+                    om9_solid::text::layout(&spec)?.into_iter().filter(|g| !g.is_empty()).collect();
+                if glyphs.is_empty() {
+                    return Err("the text has no letters in this font".into());
+                }
+                let gpts = || glyphs.iter().flatten().flatten();
+                let tx0 = gpts().map(|p| p[0]).fold(f64::MAX, f64::min);
+                let tx1 = gpts().map(|p| p[0]).fold(f64::MIN, f64::max);
+                let ty0 = gpts().map(|p| p[1]).fold(f64::MAX, f64::min);
+                let ty1 = gpts().map(|p| p[1]).fold(f64::MIN, f64::max);
+                let (tcx, tcy) = ((tx0 + tx1) / 2.0, (ty0 + ty1) / 2.0);
+                let r_letter = min_r_in + aw_t_bot + 0.5 * avail_rad;
+                let arc_len = span_eff * r_letter;
+                let mut sc = avail_rad / (ty1 - ty0).max(1e-9);
+                let needed_len = (tx1 - tx0) * sc;
+                if needed_len > arc_len + 1e-4 {
+                    let need_deg = ((needed_len / r_letter.max(0.5)).to_degrees() * 10.0).ceil() / 10.0;
                     let off_deg = ((left_ang + right_ang).to_degrees() * 10.0).ceil() / 10.0;
                     return Err(format!(
                         "text ({} mm, needs {}° + {}° offsets) is too long for the arc ({} mm, {}°) — shorten text or widen angle span",
                         fmt((needed_len * 100.0).round() / 100.0),
                         fmt(need_deg),
                         fmt(off_deg),
-                        fmt((arc_len_inner * 100.0).floor() / 100.0),
+                        fmt((arc_len * 100.0).floor() / 100.0),
                         fmt(span_deg)
                     ));
                 }
-
-                let mut all_strokes_2d: Vec<Vec<[f64; 2]>> = Vec::new();
-                for &(arc_lo, arc_span, is_mirror_arc) in &arc_specs {
-                    for (idx, (_, gs)) in char_glyphs.iter().enumerate() {
-                        if gs.is_empty() {
-                            continue;
-                        }
-                        let t_ch = (idx as f64 + 0.5) / n_ch as f64;
-                        let ang = if is_mirror_arc {
-                            arc_lo + arc_span * t_ch
-                        } else {
-                            arc_lo + arc_span * (1.0 - t_ch)
-                        };
-                        let r_out = superellipse_radius(hx, hy, ang);
-                        let r_in = superellipse_radius(ihx, ihy, ang);
-                        let (mut gy_min, mut gy_max) = (0.0f64, 1.0f64);
-                        for st in gs {
-                            for &[_, gy] in st {
-                                gy_min = gy_min.min(gy);
-                                gy_max = gy_max.max(gy);
+                // Signed distance inside the band (positive inside), from both edges.
+                let inside = |pt: [f64; 2]| -> (f64, f64) {
+                    let pr = pt[0].hypot(pt[1]);
+                    let pa = pt[1].atan2(pt[0]);
+                    let d_out = dist_to_loop(pt, &outer_poly);
+                    let d_in = dist_to_loop(pt, &inner_poly);
+                    (
+                        if pr > superellipse_radius(hx, hy, pa) { -d_out } else { d_out },
+                        if pr < superellipse_radius(ihx, ihy, pa) { -d_in } else { d_in },
+                    )
+                };
+                // Each letter: (contours in the block's plane). The straight letters on a
+                // curved band can touch the margins at the corners: shrink until they fit.
+                let mut placed_letters: Vec<Vec<Vec<[f64; 2]>>> = Vec::new();
+                for _try in 0..8 {
+                    placed_letters.clear();
+                    let mut worst = 0.0f64;
+                    for &(arc_lo, arc_span, is_mirror_arc) in &arc_specs {
+                        let a_c = arc_lo + 0.5 * arc_span;
+                        for g in &glyphs {
+                            let gx0 = g.iter().flatten().map(|p| p[0]).fold(f64::MAX, f64::min);
+                            let gx1 = g.iter().flatten().map(|p| p[0]).fold(f64::MIN, f64::max);
+                            let gm = 0.5 * (gx0 + gx1);
+                            let s = (gm - tcx) * sc;
+                            let s = if reversed { -s } else { s };
+                            let ang = if is_mirror_arc { a_c + s / r_letter } else { a_c - s / r_letter };
+                            let da = 0.01;
+                            let r_m = superellipse_radius(hx, hy, ang - da);
+                            let r_p = superellipse_radius(hx, hy, ang + da);
+                            let tan_loc = unit([
+                                r_p * (ang + da).cos() - r_m * (ang - da).cos(),
+                                r_p * (ang + da).sin() - r_m * (ang - da).sin(),
+                                0.0,
+                            ]);
+                            let mut n_out = unit([tan_loc[1], -tan_loc[0], 0.0]);
+                            if n_out[0] * ang.cos() + n_out[1] * ang.sin() < 0.0 {
+                                n_out = scale(n_out, -1.0);
                             }
-                        }
-                        let gy_span = (gy_max - gy_min).max(1.0);
-                        let gy_mid = 0.5 * (gy_min + gy_max);
-
-                        let da = 0.01;
-                        let r_m = superellipse_radius(hx, hy, ang - da);
-                        let r_p = superellipse_radius(hx, hy, ang + da);
-                        let p_m = [r_m * (ang - da).cos(), r_m * (ang - da).sin()];
-                        let p_p = [r_p * (ang + da).cos(), r_p * (ang + da).sin()];
-                        let tan_loc = unit([p_p[0] - p_m[0], p_p[1] - p_m[1], 0.0]);
-                        let mut n_out = unit([tan_loc[1], -tan_loc[0], 0.0]);
-                        if n_out[0] * ang.cos() + n_out[1] * ang.sin() < 0.0 {
-                            n_out = scale(n_out, -1.0);
-                        }
-                        let (ux, uy) = if is_mirror_arc {
-                            (tan_loc, scale(n_out, -1.0))
-                        } else {
-                            (scale(tan_loc, -1.0), n_out)
-                        };
-                        let p_mid_loc = [0.5 * (r_out + r_in) * ang.cos(), 0.5 * (r_out + r_in) * ang.sin()];
-                        let local_perp_w = dist_to_loop(p_mid_loc, &outer_poly) + dist_to_loop(p_mid_loc, &inner_poly);
-                        let local_avail = (local_perp_w - aw_t_top - aw_t_bot).max(0.25);
-                        let mut lh = (local_avail - sw).clamp(0.22, (base_letter_h * 1.15).max(local_avail - sw)) / gy_span;
-                        let mut cw = (lh * gy_span * 0.60).min(cw_nom);
-                        let mut r_mid = 0.5 * (r_out + r_in) + 0.5 * (aw_t_bot - aw_t_top);
-
-                        let place_glyph = |rm: f64, l_h: f64, c_w: f64| -> Vec<Vec<[f64; 2]>> {
-                            let cx = rm * ang.cos();
-                            let cy = rm * ang.sin();
-                            gs.iter()
-                                .map(|st| {
-                                    st.iter()
+                            let (ux, uy) = if is_mirror_arc { (tan_loc, scale(n_out, -1.0)) } else { (scale(tan_loc, -1.0), n_out) };
+                            // Seal-style: the letter reversed left to right.
+                            let ux = if reversed { scale(ux, -1.0) } else { ux };
+                            let r_out = superellipse_radius(hx, hy, ang);
+                            let r_in = superellipse_radius(ihx, ihy, ang);
+                            let rm = 0.5 * (r_out + r_in) + 0.5 * (aw_t_bot - aw_t_top);
+                            let (cx, cy) = (rm * ang.cos(), rm * ang.sin());
+                            let letter: Vec<Vec<[f64; 2]>> = g
+                                .iter()
+                                .map(|c| {
+                                    // Reversed letters run their outlines backwards so they keep
+                                    // their turning sense.
+                                    let pts: Vec<[f64; 2]> = if reversed { c.iter().rev().copied().collect() } else { c.clone() };
+                                    pts.iter()
                                         .map(|&[gx, gy]| {
-                                            let lx = (gx - 0.5) * c_w;
-                                            let ly = (gy - gy_mid) * l_h;
+                                            let lx = (gx - gm) * sc;
+                                            let ly = (gy - tcy) * sc;
                                             [cx + ux[0] * lx + uy[0] * ly, cy + ux[1] * lx + uy[1] * ly]
                                         })
                                         .collect()
                                 })
-                                .collect()
-                        };
-                        let mut placed = place_glyph(r_mid, lh, cw);
-                        for _ in 0..8 {
-                            let mut d_out_min = f64::MAX;
-                            let mut d_in_min = f64::MAX;
-                            for st in &placed {
-                                for &pt in st {
-                                    let pr = pt[0].hypot(pt[1]);
-                                    let pa = pt[1].atan2(pt[0]);
-                                    let ro_p = superellipse_radius(hx, hy, pa);
-                                    let ri_p = superellipse_radius(ihx, ihy, pa);
-                                    let do_s = if pr > ro_p { -dist_to_loop(pt, &outer_poly) } else { dist_to_loop(pt, &outer_poly) };
-                                    let di_s = if pr < ri_p { -dist_to_loop(pt, &inner_poly) } else { dist_to_loop(pt, &inner_poly) };
-                                    d_out_min = d_out_min.min(do_s - sw * 0.5);
-                                    d_in_min = d_in_min.min(di_s - sw * 0.5);
-                                }
+                                .collect();
+                            for &pt in letter.iter().flatten() {
+                                let (d_o, d_i) = inside(pt);
+                                worst = worst.max(aw_t_top.min(0.1) - d_o).max(aw_t_bot.min(0.1) - d_i);
                             }
-                            let err_out = d_out_min - aw_t_top;
-                            let err_in = d_in_min - aw_t_bot;
-                            if err_out.abs() < 0.015 && err_in.abs() < 0.015 {
-                                break;
-                            }
-                            r_mid += 0.5 * (err_out - err_in);
-                            let sum_err = err_out + err_in;
-                            lh = (lh + 0.6 * sum_err / gy_span).clamp(0.18 / gy_span, (local_avail * 1.1) / gy_span);
-                            cw = (lh * gy_span * 0.60).min(cw_nom);
-                            placed = place_glyph(r_mid, lh, cw);
+                            placed_letters.push(letter);
                         }
-                        for st in &placed {
-                            for &pt in st {
-                                let pr = pt[0].hypot(pt[1]);
-                                let pa = pt[1].atan2(pt[0]);
-                                if pr > superellipse_radius(hx, hy, pa) + 1e-4
-                                    || pr < superellipse_radius(ihx, ihy, pa) - 1e-4
-                                {
-                                    return Err("text extends outside the block surface — reduce margins or widen band".into());
-                                }
-                            }
-                        }
-                        all_strokes_2d.extend(placed);
+                    }
+                    if worst <= 1e-4 {
+                        break;
+                    }
+                    sc *= 0.9;
+                    if _try == 7 {
+                        return Err("text extends outside the block surface — reduce margins or widen band".into());
                     }
                 }
 
-                let mut min_surf_z = f64::INFINITY;
-                for st in &all_strokes_2d {
-                    for &[lx, ly] in st {
+                // The block's top under each letter.
+                let mut letter_z: Vec<(f64, f64)> = Vec::with_capacity(placed_letters.len());
+                for letter in &placed_letters {
+                    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+                    for &[lx, ly] in letter.iter().flatten() {
                         let Some(sz) = mesh_top_z_at(&top_local, lx, ly) else {
                             return Err("text extends outside the block surface — reduce margins or widen band".into());
                         };
-                        min_surf_z = min_surf_z.min(sz);
+                        lo = lo.min(sz);
+                        hi = hi.max(sz);
                     }
+                    letter_z.push((lo, hi));
                 }
+                let min_surf_z = letter_z.iter().map(|z| z.0).fold(f64::INFINITY, f64::min);
                 if aw_text_h < 0.0 {
                     let max_engrave = (((min_surf_z - 0.25).max(0.0)) * 100.0).floor() / 100.0;
                     if max_engrave <= 0.05 || aw_text_h.abs() > max_engrave + 1e-6 {
@@ -3696,37 +3568,24 @@ fn award(e: &Event) -> Reply {
                     }
                 }
 
-                if !matches!(e.input, Input::Enter) {
-                    for st in &all_strokes_2d {
-                        let pts3: Vec<Vec3> = st
-                            .iter()
-                            .map(|&[lx, ly]| {
-                                let sz = mesh_top_z_at(&top_local, lx, ly).unwrap_or(h_total);
-                                frame.point([lx, ly, sz + aw_text_h.max(0.05)])
-                            })
-                            .collect();
-                        out.push(Geo::Polyline {
-                            points: pts3,
-                            closed: false,
-                        });
+                let enter = matches!(e.input, Input::Enter);
+                for (letter, &(zlo, zhi)) in placed_letters.iter().zip(&letter_z) {
+                    // Raised: from just under the top to Text Height above it (flat top).
+                    // Engraved: from Text Height below the top to just above it (a cutter).
+                    let (z0, z1) = if aw_text_h > 0.0 { (zlo - 0.10, zhi + aw_text_h) } else { (zlo + aw_text_h, zhi + 0.10) };
+                    let z_curve = if aw_text_h > 0.0 { z1 } else { zhi };
+                    let place = |p: [f64; 2]| frame.point([p[0], p[1], z_curve]);
+                    let curves: Vec<om9_addon_geom::exact::Nc> = letter.iter().map(|c| bezier_chain(c, &place)).collect();
+                    if !enter {
+                        out.extend(curves.iter().map(|c| c.to_geo()));
+                        continue;
                     }
-                } else if !all_strokes_2d.is_empty() {
-                    let (z0, z1) = if aw_text_h > 0.0 {
-                        (-0.10, aw_text_h)
-                    } else {
-                        (aw_text_h, 0.10)
-                    };
-                    if let Some(tm) =
-                        strokes_2d_to_sdf_mesh(&all_strokes_2d, sw, z0, z1, &|lx, ly, lz| {
-                            let sz = mesh_top_z_at(&top_local, lx, ly).unwrap_or(min_surf_z);
-                            frame.point([lx, ly, sz + lz])
-                        })
-                    {
-                        if aw_text_h > 0.0 {
-                            out.push(tm.geo("Award text", None, None));
-                        } else {
-                            out.push(tm.geo("Award text cutter", None, Some("Cutting")));
-                        }
+                    let made = om9_surfaces::extruded(&curves, scale(frame.z, z0 - z_curve), scale(frame.z, z1 - z_curve), true);
+                    if made.is_empty() {
+                        return Err("this font gives no closed letter outlines".into());
+                    }
+                    for g in made {
+                        out.push(if aw_text_h > 0.0 { g } else { on_cutting_layer(g) });
                     }
                 }
             }
@@ -4066,6 +3925,19 @@ fn text_on_curve(e: &Event) -> Reply {
 
 /// A closed cubic Bézier chain `[p0, c1, c2, p1, …]` placed by `place` (an affine map, so the
 /// curve keeps its exact shape) as one cubic NURBS curve.
+/// A solid put on the "Cutting" layer (its display mesh carries the layer).
+fn on_cutting_layer(g: Geo) -> Geo {
+    match g {
+        Geo::Brep { faces, solid, display } => Geo::Brep {
+            faces,
+            solid,
+            display: display.map(|d| Box::new(on_cutting_layer(*d))),
+        },
+        Geo::Mesh { layer: _, vertices, triangles, name, meta } => Geo::Mesh { vertices, triangles, name, meta, layer: Some("Cutting".into()) },
+        other => other,
+    }
+}
+
 fn bezier_chain(contour: &[[f64; 2]], place: &dyn Fn([f64; 2]) -> Vec3) -> om9_addon_geom::exact::Nc {
     let segs = (contour.len() - 1) / 3;
     let mut knots = vec![0.0; 4];

@@ -4313,7 +4313,7 @@ fn probe_builder_object_kinds() {
     let feats = features();
     let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
     let only = std::env::var("PROBE_ONLY").ok();
-    for cmd in ["BuilderEternity", "BuilderSignet", "TSClaySignetRing", "TSClayRing", "BuilderRaised", "BuilderAwardRingBuilder", "BuilderJump", "BuilderKnot", "BuilderBailCreator", "BuilderMeshPattern"] {
+    for cmd in ["BuilderEternity", "BuilderSignet", "TSClaySignetRing", "TSClayRing", "BuilderRaised", "BuilderAwardRingBuilder", "BuilderJump", "BuilderKnot", "Builder_Rope", "BuilderBailCreator", "BuilderMeshPattern"] {
         if only.as_deref().is_some_and(|o| o != cmd) { continue; }
         let tmp = std::env::temp_dir().join(format!("om9-probe-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&tmp).unwrap();
@@ -4321,6 +4321,15 @@ fn probe_builder_object_kinds() {
         c.attach_addons(host_with(&tmp, &["builders"]), &names);
         let t = std::time::Instant::now();
         let started = c.run_addon_command(cmd);
+        // PROBE_SET="key=value,…" (numbers or text) sets the builder's panel first.
+        if let (Ok(_), Ok(set)) = (&started, std::env::var("PROBE_SET")) {
+            use om9_addons::settings::SettingValue as V;
+            for kv in set.split(',').filter(|kv| kv.contains('=')) {
+                let (k, v) = kv.split_once('=').unwrap();
+                let v = v.parse::<f64>().map(V::Float).unwrap_or_else(|_| V::Str(v.into()));
+                let _ = c.set_builder_value(k, v);
+            }
+        }
         let res = started.and_then(|_| c.submit(""));
         let mut kinds: std::collections::BTreeMap<String, usize> = Default::default();
         for e in c.document().entities.values() {
