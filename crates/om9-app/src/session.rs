@@ -5823,6 +5823,7 @@ impl Controller {
         held: om9_core::budget::Usage,
         setup: impl FnOnce(&mut TransactionCoordinator, om9_core::budget::Usage) -> Result<om9_core::budget::Usage>,
     ) -> Result<Self> {
+        om9_scene::scene::set_cage_smoothing(addon_session::cage_smooth_view);
         Self::from_prepared_initial(Self::prepare_initial_scene(document, limits, held, setup)?)
     }
     fn prepare_initial_scene(

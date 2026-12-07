@@ -39,6 +39,8 @@ struct PresentationScene {
 }
 struct PresentationObject {
     sculpt_surface: bool,
+    /// A T-Spline cage shown smooth: its surface is shaded smooth across cage faces.
+    smooth_cage: bool,
     source: om9_core::identity::SourceStamp,
     leaf_generation: u64,
     leaf_geometry_revision: u64,
@@ -148,14 +150,18 @@ fn presentation_snapshot(
         let round_topology_edges = if profile == Some(true) {
             Some(object.pick_brep_display(leaf)?.map_or(usize::MAX, |d| d.segments.len()))
         } else { None };
-        objects.push(PresentationObject { sculpt_surface: false, source: object.source, leaf_generation: object.leaf_generation,
+        let smooth_cage = om9_core::model::is_tspline_box_cage(leaf)
+            && leaf.extension(om9_core::model::TSPLINE_BOX_CAGE_SLOT)
+                .and_then(|x| serde_json::from_str::<serde_json::Value>(&x.payload).ok())
+                .is_some_and(|v| v["smooth"] == true);
+        objects.push(PresentationObject { sculpt_surface: false, smooth_cage, source: object.source, leaf_generation: object.leaf_generation,
             leaf_geometry_revision: object.leaf_geometry_revision, root: object.root, leaf: object.leaf, transform: object.transform,
             color: object.color, gem_wire_color, round_topology_edges, visible: object.visible, buffers: object.buffers.clone() });
     }
     if let Some((buffers, stamps, _)) = temporary {
         let root = stamps[0].object;
         let color = controller.sculpt_buffers().and_then(|_| scene.objects.iter().find(|o|o.root==root)).map_or([40, 200, 150, 255],|o|o.color);
-        objects.push(PresentationObject { sculpt_surface: controller.sculpt_buffers().is_some(), source: stamps[0], leaf_generation: 0, leaf_geometry_revision: 0,
+        objects.push(PresentationObject { sculpt_surface: controller.sculpt_buffers().is_some(), smooth_cage: false, source: stamps[0], leaf_generation: 0, leaf_geometry_revision: 0,
             root, leaf: root, transform: om9_core::geometry::Transform::identity(),
             color, gem_wire_color: None, round_topology_edges: None, visible: true, buffers: buffers.clone() });
     }
@@ -2023,6 +2029,10 @@ impl GpuViewport {
                         .or_insert_with(|| {
                             std::sync::Arc::new(if object.sculpt_surface {
                                 sculpt_display_mesh(vertices, triangles)
+                            } else if object.smooth_cage {
+                                // Normals blend across cage faces; creases still break above 45°.
+                                let one: Vec<_> = triangles.iter().map(|(t, _)| (*t, 0)).collect();
+                                local_display_mesh(vertices, &one, target)
                             } else { local_display_mesh(vertices, triangles, target) })
                         })
                         .clone();

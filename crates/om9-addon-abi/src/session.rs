@@ -180,6 +180,10 @@ pub enum Input {
     Selection,
 }
 
+/// Set (`true`) in [`Event::settings`] by an OM9 that takes [`Geo::Cage`]; an older OM9
+/// leaves it out, and an add-on then sends its cages as triangle meshes.
+pub const HOST_CAGES: &str = "_om9_host_cages";
+
 /// One step sent to the add-on.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Event {

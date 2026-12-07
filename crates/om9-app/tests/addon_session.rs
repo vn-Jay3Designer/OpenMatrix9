@@ -2784,7 +2784,7 @@ fn f6_factory_clay_box_and_cmd_macro_build_the_same_mesh() {
         else {
             panic!("SubD box mesh")
         };
-        assert_eq!(mesh.faces.len(), 48);
+        assert_eq!(mesh.faces.len(), 24, "OM9 keeps the cage's quads");
         results.push(mesh.clone());
         app.controller.undo().unwrap();
         assert!(app.controller.document().entities.is_empty());
@@ -2840,7 +2840,7 @@ fn subd_face_selection_survives_the_document() {
         Geometry::Mesh(m) => m.faces.len(),
         g => panic!("{g:?}"),
     };
-    assert_eq!(tris(&c), 6 * 4 * 2, "a 2 × 2 cage on every side");
+    assert_eq!(tris(&c), 6 * 4, "a 2 × 2 cage of quads on every side");
     // Paint one top face, extrude it.
     c.select_objects(&[cube]).unwrap();
     c.run_addon_command("TSClayPaintSelection").unwrap();
@@ -2853,13 +2853,13 @@ fn subd_face_selection_survives_the_document() {
     assert!(c.prompt_text().contains("Distance"), "the selection is used: {}", c.prompt_text());
     c.submit("2").unwrap();
     assert!(c.addon_session().is_none(), "{}", c.prompt_text());
-    assert_eq!(tris(&c), (24 + 4) * 2, "four side walls");
+    assert_eq!(tris(&c), 24 + 4, "four side walls");
     // Smooth it.
     c.select_objects(&[cube]).unwrap();
     c.run_addon_command("TSClaySubdivisionLevel").unwrap();
     c.submit("2").unwrap();
     assert!(c.addon_session().is_none(), "{}", c.prompt_text());
-    assert_eq!(tris(&c), 28 * 16 * 2);
+    assert_eq!(tris(&c), 28 * 16, "two steps refine the cage, still quads");
     fs::remove_dir_all(&tmp).unwrap();
 }
 
@@ -4237,5 +4237,122 @@ fn tsclay_hub_panel_picture() {
     let out = Path::new(&dir).join("tsclay-hub.png");
     om9_app::ui_replay::screenshot(&mut app, size, 1.0, 60, &out).unwrap();
     eprintln!("history:\n{}", app.transcript.history());
+    fs::remove_dir_all(&tmp).ok();
+}
+
+/// Picture of TSClay cages as OM9 shows them: the smooth surface with the cage wire over it.
+#[test]
+fn tsclay_smooth_cage_picture() {
+    let Some(dir) = std::env::var_os("OM9_SHOT_DIR") else { return };
+    let tmp = std::env::temp_dir().join(format!("om9-cage-shot-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let mut app = om9_app::ui::MatrixApp::new(Document::new("cages")).unwrap();
+    app.controller.attach_addons(host_lang(&tmp, "vi"), &names);
+    let c = &mut app.controller;
+    c.submit("TSClaySphere").unwrap();
+    c.session_point([0.0, 0.0, 0.0]).unwrap();
+    c.submit("4").unwrap();
+    c.submit("TSClayBox").unwrap();
+    c.session_point([8.0, -4.0, -4.0]).unwrap();
+    c.session_point([16.0, 4.0, -4.0]).unwrap();
+    c.submit("8").unwrap();
+    for (id, e) in c.document().entities.clone() {
+        let payload = &e.extension(om9_core::model::TSPLINE_BOX_CAGE_SLOT).expect("a cage").payload;
+        eprintln!("{id:?}: {payload}");
+        if serde_json::from_str::<serde_json::Value>(payload).unwrap()["smooth"].as_bool() != Some(true) {
+            c.select_objects(&[id]).unwrap();
+            c.submit("TSClaySmoothToggle").unwrap();
+        }
+    }
+    c.select_objects(&[]).unwrap();
+    for o in &c.scene().unwrap().objects {
+        if let om9_scene::scene::RenderBuffers::Mesh { vertices, triangles, edges } = o.buffers.as_ref() {
+            eprintln!("shown {:?}: {} points {} triangles {} edges; {}", o.root, vertices.len(), triangles.len(), edges.len(),
+                c.document().entities[&o.root].extension(om9_core::model::TSPLINE_BOX_CAGE_SLOT).unwrap().payload);
+        }
+    }
+    c.zoom_extents(1.3).unwrap();
+    for view in c.workspace.views.values_mut() {
+        view.mode = om9_scene::workspace::DisplayMode::Shaded;
+    }
+    let out = Path::new(&dir).join("tsclay-smooth-cage.png");
+    om9_app::ui_replay::screenshot(&mut app, [1400.0, 900.0], 1.0, 60, &out).unwrap();
+    fs::remove_dir_all(&tmp).ok();
+}
+
+/// A TSClay cage made through OM9: stored as OM9's own T-Spline cage (quads, no diagonals),
+/// its creases saved with it, and OM9's T-Splines manipulator takes it.
+#[test]
+fn tsclay_cage_is_an_om9_tspline_cage_the_manipulator_takes() {
+    let tmp = std::env::temp_dir().join(format!("om9-tsclay-cage-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<_> = feats.iter().map(|(id, command)| FeatureName { id, command: command.as_deref() }).collect();
+    let mut c = Controller::new(Document::with_template_tolerance("tsclay cage"), Limits::default()).unwrap();
+    c.attach_addons(host(&tmp), &names);
+    c.submit("TSClayBox").unwrap();
+    c.session_point([0.0, 0.0, 0.0]).unwrap();
+    c.session_point([4.0, 4.0, 0.0]).unwrap();
+    c.submit("4").unwrap();
+    let (id, entity) = c.document().entities.iter().next().map(|(i, e)| (*i, e.clone())).expect("a cage");
+    assert!(om9_core::model::is_tspline_box_cage(&entity), "{:?}", entity.extensions.keys().collect::<Vec<_>>());
+    let Geometry::Mesh(mesh) = &entity.geometry else { panic!() };
+    assert_eq!(mesh.faces.len(), 24);
+    assert!(mesh.faces.iter().all(|f| f.len() == 4), "quads, no triangle pairs");
+    // OM9 shades the smooth surface and draws the cage over it.
+    let smooth_of = |c: &Controller| -> bool {
+        let payload = &c.document().entities[&id].extension(om9_core::model::TSPLINE_BOX_CAGE_SLOT).unwrap().payload;
+        serde_json::from_str::<serde_json::Value>(payload).unwrap()["smooth"].as_bool() == Some(true)
+    };
+    let shown = |c: &Controller| -> (usize, usize, usize, u32) {
+        let object = c.scene().unwrap().objects.iter().find(|o| o.root == id).expect("cage in scene");
+        let om9_scene::scene::RenderBuffers::Mesh { vertices, triangles, edges } = object.buffers.as_ref() else { panic!() };
+        let max_face = triangles.iter().map(|(_, f)| *f).max().unwrap();
+        (vertices.len(), triangles.len(), edges.len(), max_face)
+    };
+    if !smooth_of(&c) {
+        c.select_objects(&[id]).unwrap();
+        c.submit("TSClaySmoothToggle").unwrap();
+    }
+    assert!(smooth_of(&c), "the box cage is shown smooth: {} / {:?}", c.document().entities[&id].extension(om9_core::model::TSPLINE_BOX_CAGE_SLOT).unwrap().payload, c.prompt());
+    let (nv, nt, ne, max_face) = shown(&c);
+    assert!(nv > mesh.vertices.len(), "smooth points follow the cage points: {nv}");
+    assert_eq!(nt, 24 * 16 * 2, "two Catmull–Clark steps, two triangles a quad");
+    assert_eq!(ne, 24 * 4, "the wire is the cage's own quad edges");
+    assert!(max_face < 24, "each smooth triangle picks its cage face");
+    // Point picking takes cage points only, never the smooth surface's display points.
+    {
+        use om9_scene::{camera::{Camera, Viewport}, scene::{PickIntent, PickKind, Subelement}};
+        let camera = Camera::orthographic([2., 2., 100.], [2., 2., 0.], [0., 1., 0.], 10.).unwrap();
+        let viewport = Viewport { origin: [0.; 2], size: [800., 600.] };
+        let object = c.scene().unwrap().objects.iter().find(|o| o.root == id).unwrap();
+        let om9_scene::scene::RenderBuffers::Mesh { vertices, .. } = object.buffers.as_ref() else { panic!() };
+        let n = mesh.vertices.len();
+        let mut cage_hits = 0;
+        for (i, p) in vertices.iter().enumerate() {
+            let at = object.transform.point(*p).unwrap();
+            let Some(screen) = camera.project(at, viewport).unwrap() else { continue };
+            let hit = c.scene().unwrap().pick_kind(screen.screen, &camera, viewport, 2.0, PickIntent::Select, PickKind::Vertex).unwrap();
+            if let Some(h) = hit {
+                let Subelement::MeshVertex(v) = h.subset else { panic!("{:?}", h.subset) };
+                assert!((v as usize) < n, "picked display point {v} (of {n} cage points)");
+                if i < n { cage_hits += 1; }
+            }
+        }
+        assert!(cage_hits > 0, "cage points are picked");
+    }
+    // Crease an edge: the crease is saved in the object's cage record.
+    c.select_objects(&[id]).unwrap();
+    c.submit("TSClayCrease").unwrap();
+    c.session_point([0.0, 2.0, 4.0]).unwrap();
+    let payload = c.document().entities[&id].extension(om9_core::model::TSPLINE_BOX_CAGE_SLOT).unwrap().payload.clone();
+    let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    assert!(v["sharpness"]["edges"].as_array().is_some_and(|e| !e.is_empty()), "{payload}");
+    assert!(om9_core::model::is_tspline_box_cage(&c.document().entities[&id]));
+    // OM9's T-Splines manipulator takes the cage.
+    c.select_objects(&[id]).unwrap();
+    c.submit("-_tsManip _Enabled=_On _Manipulator=_Translate _SelectionMode=_Object _Enter").unwrap();
     fs::remove_dir_all(&tmp).ok();
 }

@@ -1606,6 +1606,8 @@ impl Controller {
                 (key, json)
             })
             .collect();
+        // This OM9 stores [`Geo::Cage`] as its own T-Spline cage: an add-on may send cages.
+        settings.insert(s::HOST_CAGES.into(), Value::Bool(true));
         if mesh_op.is_some() || session.code == "BuilderBooleanBuilder" {
             settings.insert("_om9_document_tolerance_mm".into(), Value::from(boolean_tolerance.expect("Boolean tolerance")));
         }
@@ -2557,4 +2559,45 @@ mod tests {
             "singular"
         );
     }
+}
+
+/// Faces above which a smooth cage view takes one subdivision step instead of two.
+const CAGE_SMOOTH_TWO_LEVELS: usize = 20_000;
+
+/// The smooth surface OM9 shades for a T-Spline cage whose payload says `"smooth": true`
+/// (Catmull–Clark with the payload's creases); the cage itself stays the wire and the points.
+/// Registered with the scene as its [`om9_scene::scene::CageSmoothing`].
+pub(crate) fn cage_smooth_view(
+    mesh: &om9_core::geometry::Mesh,
+    payload: &str,
+) -> Option<(Vec<[f64; 3]>, Vec<([u32; 3], u32)>)> {
+    use om9_addon_geom::subd::{Poly, sharp};
+    let v: serde_json::Value = serde_json::from_str(payload).ok()?;
+    if v.get("smooth").and_then(|s| s.as_bool()) != Some(true) || mesh.faces.is_empty() {
+        return None;
+    }
+    let n = mesh.vertices.len() as u32;
+    if mesh.faces.iter().any(|f| f.len() < 3 || f.iter().any(|i| *i >= n)) {
+        return None;
+    }
+    let p = Poly { verts: mesh.vertices.clone(), faces: mesh.faces.clone() };
+    let s = v.get("sharpness").map(|j| sharp::sharp_from_json(j, &p)).unwrap_or_default();
+    let levels = if mesh.faces.len() > CAGE_SMOOTH_TWO_LEVELS { 1 } else { 2 };
+    let (fine, _) = sharp::refine(&p, levels, &s);
+    // Children come in parent order: a k-sided face gives k quads, each later step 4 per quad.
+    let per = |k: usize| k * 4usize.pow(levels as u32 - 1);
+    if fine.faces.len() != mesh.faces.iter().map(|f| per(f.len())).sum::<usize>() {
+        return None;
+    }
+    let mut parent = Vec::with_capacity(fine.faces.len());
+    for (face, f) in mesh.faces.iter().enumerate() {
+        parent.extend(std::iter::repeat_n(face as u32, per(f.len())));
+    }
+    let mut tris = Vec::with_capacity(fine.faces.len() * 2);
+    for (f, face) in fine.faces.iter().zip(parent) {
+        for i in 1..f.len() - 1 {
+            tris.push(([f[0] + n, f[i] + n, f[i + 1] + n], face));
+        }
+    }
+    Some((fine.verts, tris))
 }

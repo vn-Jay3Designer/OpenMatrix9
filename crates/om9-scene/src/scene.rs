@@ -1697,7 +1697,36 @@ fn cache_entity(entity: &Entity, usage: &mut Usage, limits: &Limits, representat
     {
         edges.retain(|&[a, b]| !om9_core::gem::gem_tessellation_edge(mesh, a, b));
     }
+    if let (Geometry::Mesh(mesh), RenderBuffers::Mesh { vertices, triangles, .. }) = (&entity.geometry, &mut buffers)
+        && let Some(smooth) = CAGE_SMOOTHING.get()
+        && om9_core::model::is_tspline_box_cage(entity)
+        && let Some(ext) = entity.extension(om9_core::model::TSPLINE_BOX_CAGE_SLOT)
+        && let Some((points, tris)) = smooth(mesh, &ext.payload)
+    {
+        // The smooth surface is shaded; the cage stays the wire and the pickable points
+        // (its vertices keep indices 0..n, the smooth points follow them).
+        let n = vertices.len() as u64;
+        if tris.iter().all(|([a, b, c], f)| (*f as usize) < mesh.faces.len()
+            && [a, b, c].iter().all(|i| (**i as u64) >= n && (**i as u64) < n + points.len() as u64))
+        {
+            usage.add(Usage { points: points.len() as u64, ..Usage::array::<Point3>(points.len())? }, limits)?;
+            usage.add(Usage::array::<([u32; 3], u32)>(tris.len())?, limits)?;
+            vertices.extend_from_slice(&points);
+            *triangles = tris;
+        }
+    }
     Ok((buffers, fallback))
+}
+
+/// Smooth view of an OM9 T-Spline cage: given the cage and its extension payload, the smooth
+/// points (indexed from the cage's vertex count on) and their triangles, each tagged with the
+/// cage face it came from; `None` keeps the cage shaded as it is.
+pub type CageSmoothing =
+    fn(&om9_core::geometry::Mesh, &str) -> Option<(Vec<Point3>, Vec<([u32; 3], u32)>)>;
+static CAGE_SMOOTHING: OnceLock<CageSmoothing> = OnceLock::new();
+/// Register the [`CageSmoothing`] (once, at start-up).
+pub fn set_cage_smoothing(f: CageSmoothing) {
+    let _ = CAGE_SMOOTHING.set(f);
 }
 /// Tessellate a NURBS surface for display and picking only. The exact surface
 /// remains the document geometry; this grid is never written back.
@@ -3571,7 +3600,7 @@ impl HoverPickSnapshot {
             PickKind::Object,true,false,|index,object| {
                 let source=self.sources.get(index).ok_or(Error::Stale("hover pick source"))?;
                 let display=if source.brep_display {Some(object.brep_pick_display.as_ref().ok_or(Error::Stale("hover BRep pin"))?.display())} else {None};
-                Ok(crate::picking::PickData {curve:source.curve.as_ref(),cloud:source.cloud,display})
+                Ok(crate::picking::PickData {curve:source.curve.as_ref(),cloud:source.cloud,display,mesh_vertices:None})
             })?;
         Ok(hits.into_iter().next())
     }

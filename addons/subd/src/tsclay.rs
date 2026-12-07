@@ -4,6 +4,16 @@
 //! Points, Make Uniform, Extrude Along Curve, Weight and Smooth Toggle.
 use super::*;
 
+/// A change of creases only: kept by the add-on, and on an OM9 that keeps cages saved with the
+/// object too (so its smooth display and a restart see it).
+fn sharp_only(id: &str, p: &Poly, sh: &Sharpness, label: &str, what: String) -> Reply {
+    if host_cages() {
+        return commit_sharp(id, p, sh, Some(selected_faces(id, p)), label, what);
+    }
+    set_sharpness(id, p, sh);
+    Reply::finish(Vec::new()).say(format!("{label}: {what}"))
+}
+
 /// The cage vertex nearest to the line through `q` along `dir` (of those as near, the highest).
 pub fn pick_vertex(p: &Poly, q: Vec3, dir: Vec3) -> Option<u32> {
     let d = unit(dir);
@@ -164,14 +174,13 @@ pub fn crease(e: &Event) -> Reply {
                 sh.verts.remove(v);
             }
         }
-        set_sharpness(&s.id, &p, &sh);
         let what = if vs.is_empty() {
             format!("{} edges", es.len())
         } else {
             format!("{} points", vs.len())
         };
-        Reply::finish(Vec::new()).say(format!(
-            "{label}: {what} {} (they stay sharp in Subdivision Level and Thicken)",
+        sharp_only(&s.id, &p, &sh, label, format!(
+            "{what} {} (they stay sharp in Subdivision Level and Thicken)",
             if add_them { "creased" } else { "smooth again" }
         ))
     };
@@ -230,8 +239,7 @@ pub fn remove_creases(e: &Event) -> Reply {
             if n == 0 {
                 return ask_target(label).refuse(format!("{label}: no creases there"));
             }
-            set_sharpness(&s.id, &p, &sh);
-            return Reply::finish(Vec::new()).say(format!("{label}: {n} creases removed"));
+            return sharp_only(&s.id, &p, &sh, label, format!("{n} creases removed"));
         }
     }
     flow.step(
@@ -265,8 +273,7 @@ pub fn remove_creases(e: &Event) -> Reply {
             if n == 0 {
                 return Err(format!("{label}: nothing creased there"));
             }
-            set_sharpness(&s.id, &p, &sh);
-            Ok(Reply::finish(Vec::new()).say(format!("{label}: {n} creases removed")))
+            Ok(sharp_only(&s.id, &p, &sh, label, format!("{n} creases removed")))
         },
     )
 }
@@ -411,11 +418,7 @@ pub fn merge(e: &Event) -> Reply {
     let mut owner: Vec<usize> = vec![0; p.verts.len()];
     let mut others = Vec::new();
     for o in e.selection.iter().filter(|o| o.id != s.id && o.gem.is_none() && o.kind != "curve") {
-        let Some(m) = &o.mesh else { continue };
-        let q = Poly::from_mesh(&Mesh {
-            vertices: m.vertices.clone(),
-            triangles: m.triangles.clone(),
-        });
+        let Some(q) = poly_of(o) else { continue };
         let base = all.verts.len() as u32;
         let qs = sharpness(&o.id, &q);
         for (ed, k) in qs.edges {
@@ -656,8 +659,7 @@ pub fn weight(e: &Event) -> Reply {
                 sh.verts.insert(*v, w - 1.0);
             }
         }
-        set_sharpness(&s.id, &p, &sh);
-        Ok(Reply::finish(Vec::new()).say(format!("{label}: {} points at weight {}", free.len(), fmt(w))))
+        Ok(sharp_only(&s.id, &p, &sh, label, format!("{} points at weight {}", free.len(), fmt(w))))
     };
     if matches!(e.input, Input::Enter) && !faces.is_empty() {
         let c: Collected = load(e);
@@ -782,6 +784,17 @@ pub fn smooth_toggle(e: &Event) -> Reply {
     let Some((s, p)) = target(e) else {
         return need_target(e, label);
     };
+    if host_cages() {
+        // OM9 keeps the cage and draws it smooth: only the display changes.
+        let smooth = !shown_smooth(s);
+        let sh = sharpness(&s.id, &p);
+        let mut r = Reply::finish(Vec::new()).say(format!(
+            "{label}: {}",
+            if smooth { "smooth, the cage stays editable" } else { "back to the cage" }
+        ));
+        r.replace.push(Replacement { id: s.id.clone(), geo: cage_geo(&finalize(&p), &sh, "SubD", smooth) });
+        return r;
+    }
     if let Some((cage, sh)) = smooth_cage(&s.id, &p) {
         return commit_sharp(&s.id, &cage, &sh, None, label, "back to the cage".into());
     }

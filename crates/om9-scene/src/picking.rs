@@ -297,7 +297,8 @@ pub(crate) fn pick_candidates<'a>(
     pick_candidates_resolved(scene,screen,camera,viewport,tolerance,intent,kind,nearest_only,all_edges,|_,object| {
         let entity=scene.entity_for(document,object)?;
         Ok(PickData {curve:match &entity.geometry {Geometry::Curve(curve)=>Some(curve),_=>None},
-            cloud:matches!(entity.geometry,Geometry::Cloud(_)),display:object.pick_brep_display(entity)?})
+            cloud:matches!(entity.geometry,Geometry::Cloud(_)),display:object.pick_brep_display(entity)?,
+            mesh_vertices:match &entity.geometry {Geometry::Mesh(m)=>Some(m.vertices.len()),_=>None}})
     })
 }
 
@@ -305,6 +306,8 @@ pub(crate) struct PickData<'a> {
     pub curve: Option<&'a Curve>,
     pub cloud: bool,
     pub display: Option<&'a om9_core::brep::BrepDisplay>,
+    /// Vertices of the document mesh; display-only points after them are never picked.
+    pub mesh_vertices: Option<usize>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -517,7 +520,7 @@ pub(crate) fn pick_candidates_resolved<'a>(
                 edges,
             } => {
                 if kind == PickKind::Vertex {
-                    for (index, vertex) in vertices.iter().enumerate() {
+                    for (index, vertex) in vertices.iter().enumerate().take(data.mesh_vertices.unwrap_or(usize::MAX)) {
                         if let Some(h) = hit(
                             scene,
                             object,

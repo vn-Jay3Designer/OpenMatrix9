@@ -171,6 +171,7 @@ impl Interactive for SubD {
         HUB,
     ];
     fn step(e: &Event) -> Result<Reply, String> {
+        HOST_CAGES.with(|h| h.set(e.flag(om9_addon_abi::session::HOST_CAGES, false)));
         Ok(match e.command.as_str() {
             BOX | SPHERE | CYLINDER | CONE | TORUS | PLANE => primitive(e),
             PIPE => pipe(e),
@@ -300,7 +301,7 @@ fn stored_of(p: &Poly, s: &Sharpness) -> StoredSharp {
     // The signature OM9 will give back (faces of five or more sides come back split).
     let sig = if s.is_empty() {
         (0, 0)
-    } else if p.faces.iter().all(|f| f.len() <= 4) {
+    } else if host_cages() || p.faces.iter().all(|f| f.len() <= 4) {
         signature(p)
     } else {
         signature(&Poly::from_mesh(&finalize(p).to_mesh()))
@@ -367,6 +368,72 @@ pub fn set_sharpness(id: &str, p: &Poly, s: &Sharpness) {
     });
 }
 
+// ---- cages as OM9 stores them ------------------------------------------------------------------
+
+thread_local! {
+    /// The OM9 running this step stores add-on cages as its own T-Spline cages (quads kept,
+    /// creases kept with the object); an older OM9 only takes triangle meshes.
+    static HOST_CAGES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
+    /// SubD objects OM9 shows smooth (their cage drawn over the smooth surface).
+    static SMOOTH_IDS: std::cell::RefCell<BTreeSet<String>> = const { std::cell::RefCell::new(BTreeSet::new()) };
+}
+
+pub fn host_cages() -> bool {
+    HOST_CAGES.with(|h| h.get())
+}
+
+pub use om9_addon_geom::subd::sharp::{sharp_from_json, sharp_json};
+
+/// The cage of a selected SubD object: OM9's own T-Spline cage when it sends one (its quads,
+/// and the creases saved with it, which become this object's creases), else its triangles
+/// paired back into quads.
+pub fn poly_of(s: &Selected) -> Option<Poly> {
+    if let Some(Geo::Cage { vertices, faces, sharpness: sh, .. }) = &s.exact {
+        let p = Poly { verts: vertices.clone(), faces: faces.clone() };
+        SMOOTH_IDS.with(|ids| {
+            let mut ids = ids.borrow_mut();
+            if shown_smooth(s) { ids.insert(s.id.clone()) } else { ids.remove(&s.id) }
+        });
+        if let Some(v) = sh {
+            let stored = sharp_from_json(v, &p);
+            // OM9's copy wins when the add-on has none for it (after a restart, or a copy).
+            if sharpness(&s.id, &p).is_empty() {
+                set_sharpness(&s.id, &p, &stored);
+            }
+        }
+        return Some(p);
+    }
+    s.mesh
+        .as_ref()
+        .filter(|m| !m.triangles.is_empty())
+        .map(|m| Poly::from_mesh(&Mesh { vertices: m.vertices.clone(), triangles: m.triangles.clone() }))
+}
+
+/// Whether a selected cage is shown smooth (OM9's T-Spline cage with `smooth`).
+pub fn shown_smooth(s: &Selected) -> bool {
+    matches!(&s.exact, Some(Geo::Cage { smooth: true, .. }))
+}
+
+/// The object for cage `p` (already finalized): a T-Spline cage on an OM9 that takes them,
+/// else its triangles.
+pub fn cage_geo(p: &Poly, s: &Sharpness, name: &str, smooth: bool) -> Geo {
+    if host_cages() {
+        Geo::Cage {
+            name: name.to_owned(),
+            vertices: p.verts.clone(),
+            faces: p.faces.clone(),
+            sharpness: (!s.is_empty()).then(|| sharp_json(s)),
+            smooth,
+            layer: None,
+        }
+    } else {
+        p.to_mesh().geo(name, None, None)
+    }
+}
+
 // ---- shared ----------------------------------------------------------------------------------
 
 fn levels(e: &Event) -> usize {
@@ -405,6 +472,12 @@ fn out_geo(p: &Poly, levels: usize, name: &str, creased: &BTreeSet<Edge>) -> Geo
 /// [`out_geo`] with semi-sharp creases and corners.
 fn out_geo_sharp(p: &Poly, levels: usize, name: &str, s: &Sharpness) -> Geo {
     let p = finalize(p);
+    if host_cages() {
+        // OM9 shows the smooth surface with the cage over it and keeps the cage editable
+        // (T-Splines smooth mode), so a new object always starts smooth.
+        let _ = levels;
+        return cage_geo(&p, s, name, true);
+    }
     let m = if levels == 0 {
         p.to_mesh()
     } else {
@@ -425,20 +498,7 @@ fn target(e: &Event) -> Option<(&Selected, Poly)> {
     e.selection
         .iter()
         .filter(|s| s.gem.is_none() && s.kind != "curve")
-        .find_map(|s| {
-            s.mesh
-                .as_ref()
-                .filter(|m| !m.triangles.is_empty())
-                .map(|m| {
-                    (
-                        s,
-                        Poly::from_mesh(&Mesh {
-                            vertices: m.vertices.clone(),
-                            triangles: m.triangles.clone(),
-                        }),
-                    )
-                })
-        })
+        .find_map(|s| poly_of(s).map(|p| (s, p)))
 }
 
 /// The selected faces' outlines (shown while a command runs).
@@ -501,14 +561,17 @@ fn commit_sharp(
     with_state(|s| s.smooth.remove(id));
     let mut r = Reply::finish(Vec::new()).say(format!("{label}: {what}"));
     let fin = finalize(p);
-    let mesh = fin.to_mesh();
-    // The stored selection refers to the new cage as OM9 will give it back (faces of five or
-    // more sides come back split, then the selection is dropped).
-    let back = Poly::from_mesh(&mesh);
-    r.replace.push(Replacement {
-        id: id.to_owned(),
-        geo: mesh.geo("SubD", None, None),
-    });
+    // The stored selection refers to the new cage as OM9 will give it back (as it is on an OM9
+    // that keeps cages; else faces of five or more sides come back split, then the selection is
+    // dropped). A cage shown smooth stays smooth.
+    let (geo, back) = if host_cages() {
+        (cage_geo(&fin, sh, "SubD", SMOOTH_IDS.with(|s| s.borrow().contains(id))), fin.clone())
+    } else {
+        let mesh = fin.to_mesh();
+        let back = Poly::from_mesh(&mesh);
+        (mesh.geo("SubD", None, None), back)
+    };
+    r.replace.push(Replacement { id: id.to_owned(), geo });
     let keep = if back.faces.len() == fin.faces.len() {
         faces.unwrap_or_default()
     } else {
@@ -1825,11 +1888,7 @@ fn weld(e: &Event) -> Reply {
         .iter()
         .filter(|o| o.id != s.id && o.gem.is_none())
     {
-        if let Some(m) = &o.mesh {
-            let q = Poly::from_mesh(&Mesh {
-                vertices: m.vertices.clone(),
-                triangles: m.triangles.clone(),
-            });
+        if let Some(q) = poly_of(o) {
             let base = all.verts.len() as u32;
             all.verts.extend(q.verts);
             all.faces.extend(
@@ -2306,6 +2365,7 @@ pub fn cage_of(g: &Geo) -> Poly {
             vertices: vertices.clone(),
             triangles: triangles.clone(),
         }),
+        Geo::Cage { vertices, faces, .. } => Poly { verts: vertices.clone(), faces: faces.clone() },
         _ => Poly::default(),
     }
 }

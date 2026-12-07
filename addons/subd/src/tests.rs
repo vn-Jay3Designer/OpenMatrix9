@@ -850,3 +850,56 @@ fn hub_runs_the_picked_tool_and_restarts_when_the_tool_changes() {
         assert!(<SubD as Interactive>::SESSION_COMMANDS.contains(code), "{value}");
     }
 }
+
+/// A SubD object as an OM9 that keeps cages hands it over: its quads (exact) and its triangles.
+fn cage_obj(id: &str, g: &Geo) -> Selected {
+    let p = cage_of(g);
+    let mut s = obj(id, &p);
+    s.exact = Some(g.clone());
+    s
+}
+
+#[test]
+fn on_an_om9_that_keeps_cages_the_cage_stays_quads_with_its_creases() {
+    let host = json!({ om9_addon_abi::session::HOST_CAGES: true });
+    // Box: a cage of quads, not triangle pairs.
+    let r = run(BOX, vec![], host.clone(), vec![pt([0.0, 0.0, 0.0]), pt([4.0, 4.0, 0.0]), num(4.0)]);
+    let g = r.create[0].clone();
+    let Geo::Cage { faces, smooth, sharpness: sh, .. } = &g else { panic!("{g:?}") };
+    assert!(faces.iter().all(|f| f.len() == 4), "{faces:?}");
+    assert_eq!(faces.len(), 24, "2 × 2 quads on each of 6 sides");
+    assert!(*smooth && sh.is_none(), "OM9 shows a new cage smooth, the cage stays editable");
+    // Levels > 0 at creation: the same cage, shown smooth (still editable).
+    let r = run(BOX, vec![], json!({ om9_addon_abi::session::HOST_CAGES: true, "sd_levels": 2 }), vec![pt([0.0, 0.0, 0.0]), pt([4.0, 4.0, 0.0]), num(4.0)]);
+    assert!(matches!(&r.create[0], Geo::Cage { smooth: true, faces, .. } if faces.len() == 24));
+    // A crease is saved with the object, and comes back from OM9's copy after a restart.
+    let s = cage_obj("kc", &g);
+    let r = run(CREASE, vec![s], host.clone(), vec![pt([0.0, 2.0, 4.0])]);
+    let creased = r.replace[0].geo.clone();
+    let Geo::Cage { sharpness: Some(sv), faces, .. } = &creased else { panic!("{creased:?}") };
+    assert!(faces.iter().all(|f| f.len() == 4));
+    let n = sv["edges"].as_array().unwrap().len();
+    assert!(n >= 1, "{sv}");
+    with_state(|st| st.creases.clear()); // OM9 restarted: the add-on forgot
+    let s = cage_obj("kc", &creased);
+    let p = poly_of(&s).unwrap();
+    assert_eq!(sharpness("kc", &p).edges.len(), n, "creases read back from OM9's copy");
+    // Thicken keeps quads and the creases it makes.
+    let (pl, _) = plate("kt");
+    let r = run(THICKEN, vec![pl], host.clone(), vec![opt("CreaseEdges", "Yes"), num(1.0)]);
+    let Geo::Cage { faces, sharpness: Some(_), .. } = &r.replace[0].geo else { panic!() };
+    assert!(faces.iter().all(|f| f.len() == 4));
+    // Editing keeps it smooth; Smooth Toggle only flips how OM9 shows it, and back.
+    let sm = creased.clone();
+    assert!(matches!(&sm, Geo::Cage { smooth: true, faces, .. } if faces.len() == 24));
+    let r = run(EDIT_POINTS, vec![cage_obj("kc", &sm)], host.clone(), vec![pt([0.0, 0.0, 0.0]), pt([-1.0, 0.0, 0.0])]);
+    assert!(matches!(&r.replace[0].geo, Geo::Cage { smooth: true, faces, .. } if faces.len() == 24));
+    let r = run(SMOOTH_TOGGLE, vec![cage_obj("kc", &sm)], host.clone(), vec![]);
+    let boxed = r.replace[0].geo.clone();
+    assert!(matches!(&boxed, Geo::Cage { smooth: false, faces, .. } if faces.len() == 24));
+    let r = run(SMOOTH_TOGGLE, vec![cage_obj("kc", &boxed)], host.clone(), vec![]);
+    assert!(matches!(&r.replace[0].geo, Geo::Cage { smooth: true, .. }));
+    // An older OM9 (no flag) still gets triangles.
+    let r = run(BOX, vec![], json!({}), vec![pt([0.0, 0.0, 0.0]), pt([4.0, 4.0, 0.0]), num(4.0)]);
+    assert!(matches!(&r.create[0], Geo::Mesh { .. }));
+}

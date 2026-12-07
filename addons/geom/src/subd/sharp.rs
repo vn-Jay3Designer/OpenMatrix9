@@ -197,3 +197,40 @@ pub fn refine(p: &Poly, levels: usize, s: &Sharpness) -> (Poly, Sharpness) {
     }
     (cur, sh)
 }
+
+/// Sharpness as stored with the object: `{"edges": [[a, b, s]], "verts": [[v, s]]}`, `"inf"`
+/// for a hard crease or corner.
+pub fn sharp_json(s: &Sharpness) -> serde_json::Value {
+    let k = |x: f64| if x.is_finite() { serde_json::json!(x) } else { serde_json::json!("inf") };
+    serde_json::json!({
+        "edges": s.edges.iter().map(|(e, x)| serde_json::json!([e.0, e.1, k(*x)])).collect::<Vec<_>>(),
+        "verts": s.verts.iter().map(|(v, x)| serde_json::json!([v, k(*x)])).collect::<Vec<_>>(),
+    })
+}
+
+/// [`sharp_json`] read back (entries that do not fit `p` are dropped).
+pub fn sharp_from_json(v: &serde_json::Value, p: &Poly) -> Sharpness {
+    let k = |x: &serde_json::Value| match x {
+        serde_json::Value::String(s) if s == "inf" => Some(f64::INFINITY),
+        x => x.as_f64().filter(|x| x.is_finite() && *x > 0.0),
+    };
+    let n = p.verts.len() as u64;
+    let edges_of = p.edge_faces();
+    let mut s = Sharpness::default();
+    for e in v.get("edges").and_then(|e| e.as_array()).into_iter().flatten() {
+        if let (Some(a), Some(b), Some(x)) = (e.get(0).and_then(|a| a.as_u64()), e.get(1).and_then(|b| b.as_u64()), e.get(2).and_then(k))
+            && a < n && b < n && edges_of.contains_key(&edge(a as u32, b as u32))
+        {
+            s.edges.insert(edge(a as u32, b as u32), x);
+        }
+    }
+    for e in v.get("verts").and_then(|e| e.as_array()).into_iter().flatten() {
+        if let (Some(a), Some(x)) = (e.get(0).and_then(|a| a.as_u64()), e.get(1).and_then(k))
+            && a < n
+        {
+            s.verts.insert(a as u32, x);
+        }
+    }
+    s
+}
+
