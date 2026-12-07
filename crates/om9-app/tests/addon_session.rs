@@ -4161,7 +4161,9 @@ fn tsclay_menu_icons_reach_the_renamed_commands() {
     c.dispatch("ClayooPrimitivesBox", InvocationOrigin::Menu).unwrap();
     let s = c.addon_session().expect("TSClay Box session");
     assert_eq!(s.code, "TSClayBox");
+}
 
+#[test]
 fn addon_commands_are_offered_by_their_typed_names() {
     let tmp = std::env::temp_dir().join(format!("om9-typeable-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&tmp).unwrap();
