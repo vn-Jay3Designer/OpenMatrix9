@@ -1,6 +1,6 @@
 # Toolpath Builder C
 
-Matrix 9 Revo toolpath C (not supported yet). Use Knurl Cutter for decorative knurls.
+Matrix 9 Revo toolpath C (not supported yet).
 
 - **Mã lệnh:** `BuilderMillWorkC`
 - **Vị trí:** menu Builder, ô số 16

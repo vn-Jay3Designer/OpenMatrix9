@@ -3,7 +3,7 @@
 # tools/ci/build-addons-windows.ps1 fills @ENTRY@/@PLATFORM@.
 schema_version = "1.0.0"
 id = "om9_matrix"
-version = "0.9.11"
+version = "0.9.12"
 name = "OM9 Matrix"
 tagline = "Lệnh kiểu Matrix 9 cho 11 menu: Curve, Surface, SubD, Gems …"
 maintainer = "OpenMatrix9 contributors"
@@ -3733,7 +3733,7 @@ label = "Toolpath Builder"
 handler = "om9_addon_session"
 interactive = true
 aliases = ["MillWork"]
-summary = "Matrix 9 Revo toolpath (requires Revo Mill module — not supported yet). Use Milgrain Cutter for decorative beads."
+summary = "Matrix 9 Revo toolpath (requires Revo Mill module — not supported yet)."
 steps = ["Reports Revo toolpath unsupported; press Esc."]
 
 [[commands]]
@@ -3742,7 +3742,7 @@ label = "Mill Large Fixture Area"
 handler = "om9_addon_session"
 interactive = true
 aliases = ["MillArea"]
-summary = "Matrix 9 Revo large fixture area (not supported yet). Use Florentine Area for cross-hatch cutters."
+summary = "Matrix 9 Revo large fixture area (not supported yet)."
 steps = ["Reports Revo toolpath unsupported; press Esc."]
 
 [[commands]]
@@ -3751,74 +3751,8 @@ label = "Toolpath Builder C"
 handler = "om9_addon_session"
 interactive = true
 aliases = ["MillWorkC"]
-summary = "Matrix 9 Revo toolpath C (not supported yet). Use Knurl Cutter for decorative knurls."
+summary = "Matrix 9 Revo toolpath C (not supported yet)."
 steps = ["Reports Revo toolpath unsupported; press Esc."]
-
-[[commands]]
-id = "BuilderMeshPattern"
-label = "Mesh Pattern"
-icon = "icons/BuilderMeshPattern.svg"
-handler = "om9_addon_session"
-interactive = true
-builder = true
-new = true
-group = "Builder"
-mesh_data = true
-aliases = ["MeshPattern", "Lattice"]
-summary = "Lưới hoa văn hở (tổ ong, quả trám, ô vuông, tròn, hữu cơ, filigree) trên CPlane, quấn theo ring rail hoặc phủ lên mặt đang chọn."
-steps = ["Chọn ring rail hoặc mặt (không chọn gì thì làm tấm phẳng trên CPlane).", "Chỉnh kiểu, số ô, bản rộng, nan, dày.", "Enter."]
-
-[[commands]]
-id = "BuilderBailCreator"
-label = "Bail Creator"
-icon = "icons/BuilderBailCreator.svg"
-handler = "om9_addon_session"
-interactive = true
-builder = true
-new = true
-group = "Builder"
-aliases = ["BailCreator", "Bail"]
-summary = "Khoen móc mặt dây (bail) theo kiểu và tiết diện dây, đặt trên đỉnh mặt dây đang chọn."
-steps = ["Chọn mặt dây (không bắt buộc).", "Chỉnh kiểu, tiết diện, cao, rộng, sâu, dày.", "Enter."]
-
-[[commands]]
-id = "BuilderMilgrainCutter"
-label = "Milgrain Cutter"
-icon = "icons/BuilderMilgrainCutter.svg"
-handler = "om9_addon_session"
-interactive = true
-builder = true
-new = true
-group = "Builder"
-aliases = ["MilgrainCutter"]
-summary = "Decorative bead (milgrain) or V-groove cutters along edge curves."
-steps = ["Select curves.", "Adjust shape, size, spacing, depth.", "Enter."]
-
-[[commands]]
-id = "BuilderKnurlCutter"
-label = "Knurl Cutter"
-icon = "icons/BuilderKnurlCutter.svg"
-handler = "om9_addon_session"
-interactive = true
-builder = true
-new = true
-group = "Builder"
-aliases = ["KnurlCutter"]
-summary = "Decorative knurl cutters across edge curves."
-steps = ["Select curves.", "Adjust size, spacing, depth.", "Enter."]
-
-[[commands]]
-id = "BuilderFlorentineArea"
-label = "Florentine Area"
-icon = "icons/BuilderFlorentineArea.svg"
-handler = "om9_addon_session"
-interactive = true
-builder = true
-new = true
-group = "Builder"
-aliases = ["FlorentineArea"]
-summary = "Cross-hatch V-groove Florentine area cutter inside a closed curve."
-steps = ["Select a closed curve.", "Adjust spacing, width, depth, angle, cross-hatch.", "Enter."]
 
 [[settings]]
 key = "et_size_system"
@@ -4706,283 +4640,6 @@ option = "Flip"
 label = "Flip"
 default = false
 commands = ["BuilderNautilusBuilder"]
-
-[[settings]]
-key = "mw_shape"
-type = "enum"
-option = "Shape"
-label = "Shape"
-choices = ["bead", "v"]
-choice_labels = ["Bead (milgrain)", "V Groove"]
-default = "bead"
-commands = ["BuilderMilgrainCutter"]
-
-[[settings]]
-key = "mw_size"
-type = "length"
-option = "Size"
-label = "Size"
-default = 0.5
-min = 0.05
-max = 5.0
-step = 0.01
-commands = ["BuilderMilgrainCutter", "BuilderKnurlCutter"]
-
-[[settings]]
-key = "mw_spacing"
-type = "length"
-option = "Spacing"
-label = "Spacing"
-default = 0.1
-min = 0.0
-max = 5.0
-step = 0.01
-commands = ["BuilderMilgrainCutter", "BuilderKnurlCutter"]
-
-[[settings]]
-key = "mw_depth"
-type = "length"
-option = "Depth"
-label = "Depth"
-default = 0.25
-min = 0.0
-max = 5.0
-step = 0.01
-commands = ["BuilderMilgrainCutter", "BuilderKnurlCutter"]
-
-[[settings]]
-key = "mla_spacing"
-type = "length"
-option = "Spacing"
-label = "Groove Spacing"
-default = 0.4
-min = 0.05
-max = 5.0
-step = 0.01
-commands = ["BuilderFlorentineArea"]
-
-[[settings]]
-key = "mla_width"
-type = "length"
-option = "Width"
-label = "Groove Width"
-default = 0.3
-min = 0.02
-max = 5.0
-step = 0.01
-commands = ["BuilderFlorentineArea"]
-
-[[settings]]
-key = "mla_depth"
-type = "length"
-option = "Depth"
-label = "Depth"
-default = 0.15
-min = 0.01
-max = 5.0
-step = 0.01
-commands = ["BuilderFlorentineArea"]
-
-[[settings]]
-key = "mla_angle"
-type = "angle"
-option = "Angle"
-label = "Angle"
-default = 45.0
-min = -90.0
-max = 90.0
-step = 1.0
-commands = ["BuilderFlorentineArea"]
-
-[[settings]]
-key = "mla_cross"
-type = "bool"
-option = "Cross"
-label = "Cross Hatch"
-default = true
-commands = ["BuilderFlorentineArea"]
-
-[[settings]]
-key = "mp_pattern"
-type = "enum"
-option = "Pattern"
-label = "Pattern"
-choices = ["honeycomb", "diamond", "square", "circle", "organic", "filigree"]
-choice_labels = ["Honeycomb", "Diamond Grid", "Square", "Circle", "Organic", "Filigree"]
-default = "honeycomb"
-commands = ["BuilderMeshPattern"]
-
-[[settings]]
-key = "mp_target"
-type = "enum"
-option = "Target"
-label = "Target"
-choices = ["auto", "flat", "rail", "surface"]
-choice_labels = ["Auto", "Flat on CPlane", "Ring Rail", "Surface / Mesh"]
-default = "auto"
-commands = ["BuilderMeshPattern"]
-
-[[settings]]
-key = "mp_u_count"
-type = "int"
-option = "URepeat"
-label = "U Repeat"
-default = 12
-min = 2
-max = 40
-commands = ["BuilderMeshPattern"]
-
-[[settings]]
-key = "mp_v_count"
-type = "int"
-option = "VRepeat"
-label = "V Repeat"
-default = 3
-min = 1
-max = 20
-commands = ["BuilderMeshPattern"]
-
-[[settings]]
-key = "mp_band_width"
-type = "length"
-option = "BandWidth"
-label = "Band Width"
-default = 6.0
-min = 1.0
-max = 40.0
-step = 0.1
-commands = ["BuilderMeshPattern"]
-
-[[settings]]
-key = "mp_length"
-type = "length"
-option = "Length"
-label = "Length"
-default = 24.0
-min = 2.0
-max = 120.0
-step = 0.5
-commands = ["BuilderMeshPattern"]
-
-[[settings]]
-key = "mp_strut_width"
-type = "length"
-option = "StrutWidth"
-label = "Strut Width"
-default = 0.75
-min = 0.4
-max = 4.0
-step = 0.05
-commands = ["BuilderMeshPattern"]
-
-[[settings]]
-key = "mp_thickness"
-type = "length"
-option = "Thickness"
-label = "Thickness"
-default = 1.2
-min = 0.4
-max = 6.0
-step = 0.05
-commands = ["BuilderMeshPattern"]
-
-[[settings]]
-key = "mp_border"
-type = "bool"
-option = "BorderRails"
-label = "Border Rails"
-default = true
-commands = ["BuilderMeshPattern"]
-
-[[settings]]
-key = "bl_style"
-type = "enum"
-option = "Style"
-label = "Bail Style"
-choices = ["pear", "rabbit", "hidden", "v", "oval"]
-choice_labels = ["Pear", "Rabbit Ear", "Hidden", "V Shape", "Tapered Oval"]
-default = "pear"
-commands = ["BuilderBailCreator"]
-
-[[settings]]
-key = "bl_profile"
-type = "enum"
-option = "Profile"
-label = "Wire Profile"
-choices = ["half_round", "flat", "comfort", "knife", "round"]
-choice_labels = ["Half Round", "Flat", "Comfort", "Knife Edge", "Round"]
-default = "half_round"
-commands = ["BuilderBailCreator"]
-
-[[settings]]
-key = "bl_height"
-type = "length"
-option = "Height"
-label = "Height"
-default = 8.0
-min = 4.0
-max = 40.0
-step = 0.1
-commands = ["BuilderBailCreator"]
-
-[[settings]]
-key = "bl_width"
-type = "length"
-option = "Width"
-label = "Bottom Width"
-default = 3.2
-min = 0.6
-max = 20.0
-step = 0.05
-commands = ["BuilderBailCreator"]
-
-[[settings]]
-key = "bl_top_width"
-type = "length"
-option = "TopWidth"
-label = "Top Width"
-default = 4.2
-min = 0.6
-max = 24.0
-step = 0.05
-commands = ["BuilderBailCreator"]
-
-[[settings]]
-key = "bl_depth"
-type = "length"
-option = "Opening"
-label = "Opening Depth"
-default = 3.0
-min = 2.0
-max = 25.0
-step = 0.1
-commands = ["BuilderBailCreator"]
-
-[[settings]]
-key = "bl_thickness"
-type = "length"
-option = "Thickness"
-label = "Wire Thickness"
-default = 1.1
-min = 0.3
-max = 5.0
-step = 0.05
-commands = ["BuilderBailCreator"]
-
-[[settings]]
-key = "bl_pinch"
-type = "percent"
-option = "Pinch"
-label = "Pinch"
-default = 55.0
-min = 20.0
-max = 120.0
-step = 1.0
-commands = ["BuilderBailCreator"]
-
-# ---- Bổ sung thanh trượt chuẩn Matrix 9 / MatrixGold (Mục 4 & 5) ----
-
-# --- Eternity ---
 
 [[settings]]
 key = "et_channel_depth"

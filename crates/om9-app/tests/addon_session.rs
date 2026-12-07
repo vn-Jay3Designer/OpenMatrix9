@@ -2309,7 +2309,8 @@ fn every_addon_command_has_an_icon_that_calls_it() {
         assert!(c.is_available(&code), "{code}");
         addon_iconed += 1;
     }
-    assert!(addon_iconed >= 5, "{addon_iconed}");
+    // Every Builder command now is a Matrix 9 command with its own OM9 icon.
+    eprintln!("{addon_iconed} commands shown with their add-on icon");
     let codes: Vec<String> = blocks
         .iter()
         .map(|b| id_of(b))
@@ -4313,7 +4314,7 @@ fn probe_builder_object_kinds() {
     let feats = features();
     let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
     let only = std::env::var("PROBE_ONLY").ok();
-    for cmd in ["BuilderEternity", "BuilderSignet", "TSClaySignetRing", "TSClayRing", "BuilderRaised", "BuilderAwardRingBuilder", "BuilderJump", "BuilderKnot", "Builder_Rope", "BuilderBailCreator", "BuilderMeshPattern"] {
+    for cmd in ["BuilderEternity", "BuilderSignet", "TSClaySignetRing", "TSClayRing", "BuilderRaised", "BuilderAwardRingBuilder", "BuilderJump", "BuilderKnot", "Builder_Rope"] {
         if only.as_deref().is_some_and(|o| o != cmd) { continue; }
         let tmp = std::env::temp_dir().join(format!("om9-probe-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&tmp).unwrap();
@@ -4341,29 +4342,25 @@ fn probe_builder_object_kinds() {
     }
 }
 
-/// New Builder commands appear on the Builder menu with the icon the add-on ships, only while
-/// the add-on is enabled.
+/// The Builder menu is Matrix 9's: its sixteen commands, in Matrix order, and nothing the
+/// add-on invented on top of them (no extra "new" entries appended to the menu).
 #[test]
-fn new_addon_commands_show_on_their_menu_only_while_enabled() {
+fn builder_menu_is_matrix_9s_sixteen_commands() {
     let tmp = std::env::temp_dir().join(format!("om9-addon-menu-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&tmp).unwrap();
     let feats = features();
     let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
     let mut c = Controller::new(Document::new("menu"), Limits::default()).unwrap();
     let host = host_with(&tmp, &["builders"]);
-    c.attach_addons(host.clone(), &names);
-    let codes: Vec<String> = c.addon_menu_commands("Builder").map(|e| e.code.clone()).collect();
-    for code in ["BuilderMeshPattern", "BuilderBailCreator", "BuilderMilgrainCutter", "BuilderKnurlCutter", "BuilderFlorentineArea"] {
-        assert!(codes.iter().any(|c| c == code), "{code} not on the Builder menu: {codes:?}");
-    }
-    assert_eq!(c.addon_menu_commands("Curve").count(), 0);
-    let entry = c.addon_menu_commands("Builder").next().unwrap().clone();
-    assert!(om9_app::icons::addon_svg_renders(&entry.svg));
-    c.run_addon_command(&entry.code).unwrap();
-    c.cancel();
-    host.lock().unwrap().disable("om9_matrix").unwrap();
-    c.refresh_addon_names(&names);
-    assert_eq!(c.addon_menu_commands("Builder").count(), 0, "gone with the add-on");
+    c.attach_addons(host, &names);
+    let extra: Vec<String> = c.addon_menu_commands("Builder").map(|e| e.code.clone()).collect();
+    assert!(extra.is_empty(), "not Matrix 9 Builder commands: {extra:?}");
+    assert_eq!(om9_app::menu_catalog::BUILDER, &[
+        "BuilderEternity", "BuilderSignet", "ClayooCreationSignetRing", "ClayooCreationRing", "TextOnCurve",
+        "BuilderRaised", "BuilderAwardRingBuilder", "Builder_Rope", "BuilderJump", "BuilderFreeFormKnot",
+        "BuilderKnot", "BuilderPatternBuilder", "BuilderNautilusBuilder", "BuilderMillWork", "BuilderMillArea",
+        "BuilderMillWorkC",
+    ]);
     fs::remove_dir_all(&tmp).unwrap();
 }
 
@@ -4394,4 +4391,29 @@ fn large_knot_commits_as_one_solid() {
     let m = om9_kernel::creation::measure(b, c.coordinator().limits()).unwrap();
     assert!(m.closed && m.solids == 1, "{m:?}");
     fs::remove_dir_all(&tmp).unwrap();
+}
+
+/// OM9_SHOT_DIR=<dir> (and OM9_SHOT_LANG=vi): the BUILDERS panel of each Matrix 9 builder,
+/// for a look against Matrix's layout (Input, Options, Editing Dimensions with one slider).
+#[test]
+fn builder_panel_pictures() {
+    let Some(dir) = std::env::var_os("OM9_SHOT_DIR") else { return };
+    let lang = std::env::var("OM9_SHOT_LANG").unwrap_or_else(|_| "en".into());
+    let only = std::env::var("OM9_SHOT_ONLY").ok();
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    for cmd in ["BuilderEternity", "BuilderSignet", "BuilderRaised", "BuilderAwardRingBuilder", "Builder_Rope", "BuilderKnot", "BuilderJump"] {
+        if only.as_deref().is_some_and(|o| o != cmd) { continue; }
+        let tmp = std::env::temp_dir().join(format!("om9-builder-shot-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let mut app = om9_app::ui::MatrixApp::new(Document::new("builder-shot")).unwrap();
+        app.controller.attach_addons(host_lang(&tmp, &lang), &names);
+        app.controller.run_addon_command(cmd).unwrap();
+        let size = [1400.0f32, 900.0];
+        om9_app::ui_replay::replay_app(&mut app, size, 1.0, serde_json::json!([{"wait": 2}]).as_array().unwrap()).unwrap();
+        let out = Path::new(&dir).join(format!("builder-{cmd}-{lang}.png"));
+        om9_app::ui_replay::screenshot(&mut app, size, 1.0, 40, &out).unwrap();
+        eprintln!("screenshot: {} ({})", out.display(), app.controller.prompt_text());
+        let _ = fs::remove_dir_all(&tmp);
+    }
 }

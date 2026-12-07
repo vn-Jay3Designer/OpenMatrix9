@@ -1809,7 +1809,7 @@ dependencies = [
 
 [[package]]
 name = "om9-addon-builders"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "om9-addon-abi",
  "om9-addon-geom",
@@ -1904,7 +1904,7 @@ dependencies = [
 
 [[package]]
 name = "om9-addon-matrix"
-version = "0.9.11"
+version = "0.9.12"
 dependencies = [
  "om9-addon-abi",
  "om9-addon-builders",

@@ -1,6 +1,6 @@
 # Mill Large Fixture Area
 
-Matrix 9 Revo large fixture area (not supported yet). Use Florentine Area for cross-hatch cutters.
+Matrix 9 Revo large fixture area (not supported yet).
 
 - **Mã lệnh:** `BuilderMillArea`
 - **Vị trí:** menu Builder, ô số 15

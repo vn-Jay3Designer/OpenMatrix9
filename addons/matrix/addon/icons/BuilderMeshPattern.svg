@@ -1,5 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-<title>Mesh Pattern</title>
-<desc>Open lattice pattern (honeycomb) on a band. OpenMatrix9 Builder add-on icon; authored vector geometry.</desc>
-<path d="M3 9 Q16 3 29 9 V23 Q16 29 3 23 Z" fill="#D92D32" fill-opacity="0.18" stroke="#D92D32" stroke-width="2.2" stroke-linejoin="round"/><path d="M9 11 L12 9.5 L15 11 V14.5 L12 16 L9 14.5 Z M17 11 L20 9.5 L23 11 V14.5 L20 16 L17 14.5 Z M13 17.5 L16 16 L19 17.5 V21 L16 22.5 L13 21 Z M5 17.5 L8 16 L11 17.5 V21 L8 22.5 L5 21 Z M21 17.5 L24 16 L27 17.5 V21 L24 22.5 L21 21 Z" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-linejoin="round"/>
-</svg>

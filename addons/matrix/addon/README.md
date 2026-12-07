@@ -7,9 +7,9 @@ gọi được từ icon trên menu, từ dòng lệnh (tên lệnh hoặc tên 
 
 Mỗi lệnh có một trang trong `commands/<Menu>/`.
 
-Tổng cộng: 343 lệnh.
+Tổng cộng: 338 lệnh.
 
-## Builder (21 lệnh)
+## Builder (16 lệnh)
 
 | Mã lệnh | Lệnh | Vị trí menu |
 |---|---|---|
@@ -29,11 +29,6 @@ Tổng cộng: 343 lệnh.
 | `BuilderMillWork` | [Toolpath Builder](commands/Builder/BuilderMillWork.md) | Builder #14 |
 | `BuilderMillArea` | [Mill Large Fixture Area](commands/Builder/BuilderMillArea.md) | Builder #15 |
 | `BuilderMillWorkC` | [Toolpath Builder C](commands/Builder/BuilderMillWorkC.md) | Builder #16 |
-| `BuilderMeshPattern` | [Mesh Pattern](commands/Builder/BuilderMeshPattern.md) | — |
-| `BuilderBailCreator` | [Bail Creator](commands/Builder/BuilderBailCreator.md) | — |
-| `BuilderMilgrainCutter` | [Milgrain Cutter](commands/Builder/BuilderMilgrainCutter.md) | — |
-| `BuilderKnurlCutter` | [Knurl Cutter](commands/Builder/BuilderKnurlCutter.md) | — |
-| `BuilderFlorentineArea` | [Florentine Area](commands/Builder/BuilderFlorentineArea.md) | — |
 
 ## Curve (59 lệnh)
 

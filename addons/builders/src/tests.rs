@@ -246,56 +246,6 @@ fn patterns_and_nautilus_copy_the_selection() {
 }
 
 #[test]
-fn mill_work_cutters() {
-    let circle = curve(
-        (0..128)
-            .map(|k| {
-                let t = TAU * k as f64 / 128.0;
-                [10.0 * t.cos(), 10.0 * t.sin(), 0.0]
-            })
-            .collect(),
-        true,
-    );
-    // MT9 Revo IDs return explicit "Revo toolpath is not supported yet" without creating geometry.
-    for revo_cmd in [MILL_WORK, MILL_WORK_C, MILL_AREA] {
-        let r = Builders::step(&event(revo_cmd, Input::Enter, vec![circle.clone()], json!({}))).unwrap();
-        assert!(!r.done && r.create.is_empty());
-        assert!(r.error.as_deref().unwrap_or("").contains("Revo toolpath is not supported yet"));
-    }
-    // New decorative cutter commands produce the exact cutters safely.
-    let r = run(
-        MILGRAIN_CUTTER,
-        vec![circle.clone()],
-        json!({"mw_size": 0.5, "mw_spacing": 0.1}),
-        vec![Input::Enter],
-    );
-    let n = (TAU * 10.0 / 0.6f64).floor() as usize;
-    assert_eq!(r.create.len(), 1);
-    assert!(r.messages.iter().any(|m| m.contains(&format!("{n} cutters"))), "{:?} vs {n}", r.messages);
-    let beads = mesh_of(&r.create[0]);
-    assert!(beads.is_closed());
-    let low = |depth: f64| {
-        let r = run(KNURL_CUTTER, vec![circle.clone()], json!({"mw_depth": depth}), vec![Input::Enter]);
-        mesh_of(&r.create[0]).vertices.iter().map(|v| v[2]).fold(f64::MAX, f64::min)
-    };
-    assert!(low(0.4) < low(0.1) - 0.25, "depth has no effect");
-    let r = run(KNURL_CUTTER, vec![circle.clone()], json!({}), vec![Input::Enter]);
-    assert!(!r.create.is_empty());
-    // Florentine Area merges grooves into 1 closed mesh and guards spacing == 0 against OOM!
-    let r = run(
-        FLORENTINE_AREA,
-        vec![circle.clone()],
-        json!({"mla_cross": false, "mla_spacing": 1.0}),
-        vec![Input::Enter],
-    );
-    assert_eq!(r.create.len(), 1);
-    assert!(mesh_of(&r.create[0]).is_closed());
-    let mut e_zero = event(FLORENTINE_AREA, Input::Enter, vec![circle], json!({"mla_spacing": 0.0}));
-    e_zero.state = json!({});
-    assert!(Builders::step(&e_zero).unwrap().error.is_some());
-}
-
-#[test]
 fn award_top_and_every_command_starts() {
     // Top and stone (no automatic cutter); the top stays closed.
     let r = run(AWARD, vec![], json!({"aw_stone": 4.0}), vec![Input::Enter]);
@@ -338,101 +288,6 @@ fn closed_outward(m: &Mesh, what: &str) {
         })
         .sum();
     assert!(v > 0.0, "{what}: inside out ({v})");
-}
-
-#[test]
-fn mesh_pattern_flat_rail_and_refusals() {
-    // While values change: centre lines only.
-    let mut e = event(MESH_PATTERN, Input::Start, vec![], json!({}));
-    let r = Builders::step(&e).unwrap();
-    assert!(!r.preview.is_empty() && r.preview.iter().all(|g| matches!(g, Geo::Line { .. })));
-    // Flat panel on the CPlane: 24 × 6 mm (plus half a strut round the edge), 1.2 mm thick,
-    // one closed solid facing out.
-    let r = run(MESH_PATTERN, vec![], json!({}), vec![Input::Enter]);
-    let m = mesh_of(&r.create[0]);
-    closed_outward(&m, "flat");
-    let [lo, hi] = bbox(&m);
-    assert!((hi[0] - lo[0] - 24.75).abs() < 0.3 && (hi[1] - lo[1] - 6.75).abs() < 0.3, "{lo:?} {hi:?}");
-    assert!((hi[2] - lo[2] - 1.2).abs() < 0.1, "thickness {}", hi[2] - lo[2]);
-    for p in ["honeycomb", "diamond", "square", "circle", "organic", "filigree"] {
-        let r = run(MESH_PATTERN, vec![], json!({"mp_pattern": p, "mp_u_count": 8, "mp_v_count": 2}), vec![Input::Enter]);
-        closed_outward(&mesh_of(&r.create[0]), p);
-    }
-    // Round a closed ring rail (US 7, r 8.66 in XZ, sent without the repeated end point):
-    // closed all the way round, inside on the rail, thickness outward.
-    let rail: Vec<Vec3> = (0..64)
-        .map(|k| {
-            let t = TAU * k as f64 / 64.0;
-            [8.66 * t.sin(), 0.0, 8.66 * t.cos()]
-        })
-        .collect();
-    let mut c = curve(rail, true);
-    c.bbox = [[-8.66, 0.0, -8.66], [8.66, 0.0, 8.66]];
-    let r = run(MESH_PATTERN, vec![c], json!({"mp_u_count": 16}), vec![Input::Enter]);
-    let m = mesh_of(&r.create[0]);
-    closed_outward(&m, "rail");
-    let (mut rmin, mut rmax) = (f64::MAX, 0.0f64);
-    for v in &m.vertices {
-        let d = (v[0] * v[0] + v[2] * v[2]).sqrt();
-        rmin = rmin.min(d);
-        rmax = rmax.max(d);
-    }
-    assert!(rmin > 8.66 - 0.15 && (rmax - 8.66 - 1.2).abs() < 0.3, "{rmin} … {rmax}");
-    // Rail asked for but none selected: refused on Enter, not a flat panel.
-    let mut e2 = event(MESH_PATTERN, Input::Enter, vec![], json!({"mp_target": "rail"}));
-    e2.state = json!({});
-    let r = Builders::step(&e2).unwrap();
-    assert!(!r.done && r.error.is_some());
-    e.input = Input::Enter;
-}
-
-#[test]
-fn mesh_pattern_lies_on_the_real_surface() {
-    // A bicubic patch with its middle control points at z = 4: the surface centre is lower
-    // than the control net; the lattice must sit on the surface.
-    let size = [4usize, 4usize];
-    let mut points = Vec::new();
-    for i in 0..4 {
-        for j in 0..4 {
-            let z = if (1..3).contains(&i) && (1..3).contains(&j) { 4.0 } else { 0.0 };
-            points.push([i as f64 * 10.0, j as f64 * 10.0, z]);
-        }
-    }
-    let g = Geo::Surface { degree: [3, 3], size, points, weights: vec![], knots: [vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]] };
-    let srf = om9_addon_geom::nurbs::Srf::of(&g).unwrap();
-    let centre = srf.at_st(0.5, 0.5);
-    let s = Selected { id: "s".into(), kind: "surface".into(), bbox: [[0.0; 3], [30.0, 30.0, 4.0]], exact: Some(g), ..Default::default() };
-    let r = run(MESH_PATTERN, vec![s], json!({"mp_u_count": 6, "mp_v_count": 6}), vec![Input::Enter]);
-    let m = mesh_of(&r.create[0]);
-    closed_outward(&m, "surface");
-    // The lowest point of the lattice near the middle is on the surface (within a grid cell).
-    let near: Vec<&Vec3> = m.vertices.iter().filter(|v| (v[0] - 15.0).abs() < 1.0 && (v[1] - 15.0).abs() < 1.0).collect();
-    let low = near.iter().map(|v| v[2]).fold(f64::MAX, f64::min);
-    assert!(!near.is_empty() && (low - centre[2]).abs() < 0.3, "lattice at {low}, surface at {}", centre[2]);
-}
-
-#[test]
-fn bail_sizes_follow_the_panel_and_sit_on_the_pendant() {
-    // Height is the overall height, Depth the opening inside the wire.
-    let r = run(BAIL_CREATOR, vec![], json!({"bl_height": 10.0, "bl_depth": 4.0, "bl_thickness": 1.0}), vec![Input::Enter]);
-    let m = mesh_of(&r.create[0]);
-    closed_outward(&m, "bail");
-    let [lo, hi] = bbox(&m);
-    assert!((hi[2] - lo[2] - 10.0).abs() < 0.2, "height {}", hi[2] - lo[2]);
-    assert!((hi[1] - lo[1] - 6.0).abs() < 0.3, "depth over the wire {}", hi[1] - lo[1]);
-    // On a selected pendant: half a wire into its top so the two join.
-    let mut p = curve(vec![[0.0; 3], [1.0, 0.0, 0.0]], false);
-    p.kind = "mesh".into();
-    p.bbox = [[-5.0, -5.0, 0.0], [5.0, 5.0, 3.0]];
-    let r = run(BAIL_CREATOR, vec![p], json!({"bl_thickness": 1.0}), vec![Input::Enter]);
-    let [lo, _] = bbox(&mesh_of(&r.create[0]));
-    assert!((lo[2] - 2.5).abs() < 0.2, "bail bottom at {}", lo[2]);
-    for st in ["pear", "rabbit", "hidden", "v", "oval"] {
-        for pr in ["half_round", "flat", "comfort", "knife", "round"] {
-            let r = run(BAIL_CREATOR, vec![], json!({"bl_style": st, "bl_profile": pr}), vec![Input::Enter]);
-            closed_outward(&mesh_of(&r.create[0]), &format!("{st} {pr}"));
-        }
-    }
 }
 
 #[test]
@@ -485,53 +340,6 @@ fn pieces(m: &Mesh) -> usize {
     let used: std::collections::BTreeSet<usize> = m.triangles.iter().flat_map(|t| t.iter().map(|v| *v as usize)).collect();
     used.into_iter().map(|v| find(&mut parent, v)).collect::<std::collections::BTreeSet<_>>().len()
 }
-
-#[test]
-fn round_three_lattice_knot_gap_and_bail() {
-    // Every lattice is one piece of metal, flat and round a ring, and a light mesh.
-    let rail: Vec<Vec3> = (0..64).map(|k| {
-        let t = TAU * k as f64 / 64.0;
-        [8.66 * t.sin(), 0.0, 8.66 * t.cos()]
-    }).collect();
-    let mut c = curve(rail, true);
-    c.bbox = [[-8.66, 0.0, -8.66], [8.66, 0.0, 8.66]];
-    for p in ["honeycomb", "diamond", "square", "circle", "organic", "filigree"] {
-        for (sel, u, v) in [(vec![], 3, 1), (vec![c.clone()], 12, 3)] {
-            let r = run(MESH_PATTERN, sel.clone(), json!({"mp_pattern": p, "mp_u_count": u, "mp_v_count": v}), vec![Input::Enter]);
-            let m = mesh_of(&r.create[0]);
-            assert_eq!(pieces(&m), 1, "{p} {u}×{v} on {}", if sel.is_empty() { "CPlane" } else { "rail" });
-            assert!(m.triangles.len() < 200_000, "{p}: {} triangles", m.triangles.len());
-        }
-    }
-    // Jump ring gap: measured across the inside of the ring.
-    for (gap, width) in [(1.0, 0.8), (0.5, 0.8), (1.0, 3.0)] {
-        let r = run(JUMP, vec![], json!({"jr_gap": gap, "jr_width": width, "jr_wire": 0.8, "jr_diameter": 5.0}), vec![Input::Enter]);
-        let m = mesh_of(&r.create[0]);
-        // Inside points near +X (x > 2): their y spread around 0 leaves the gap.
-        let ys: Vec<f64> = m.vertices.iter().filter(|v| v[0] > 2.3 && v[0] < 2.6).map(|v| v[1]).collect();
-        let above = ys.iter().copied().filter(|y| *y > 0.0).fold(f64::MAX, f64::min);
-        let below = ys.iter().copied().filter(|y| *y < 0.0).fold(f64::MIN, f64::max);
-        assert!((above - below - gap).abs() < 0.12, "gap {gap}: {}", above - below);
-    }
-    // Knot: each Columns value its own shape.
-    for rows in [2.0, 4.0, 6.0] {
-        let mut seen = Vec::new();
-        for cols in 1..=8 {
-            // Large canvas (50x35) so every 1..8 column count fits real 0.8 mm wire without silent clamping
-            let r = run(KNOT, vec![], json!({"knot_rows": rows, "knot_columns": cols, "knot_size_x": 50.0, "knot_size_y": 35.0}), vec![Input::Point { point: [0.0; 3] }]);
-            let n = mesh_of(&r.create[0]).vertices.len();
-            let key: Vec<i64> = mesh_of(&r.create[0]).vertices.iter().take(50).map(|v| (v[0] * 1e3) as i64).collect();
-            assert!(!seen.contains(&key), "rows {rows} cols {cols} repeats ({n})");
-            seen.push(key);
-        }
-    }
-    // Bail: thick wire on a small bail is limited so the loop never folds over itself.
-    for st in ["pear", "hidden", "v", "oval", "rabbit"] {
-        let r = run(BAIL_CREATOR, vec![], json!({"bl_style": st, "bl_thickness": 5.0, "bl_depth": 1.0, "bl_height": 2.0}), vec![Input::Enter]);
-        closed_outward(&mesh_of(&r.create[0]), st);
-    }
-}
-
 
 #[test]
 fn raised_band_matrix_sliders_text_and_engraving() {
@@ -1568,7 +1376,7 @@ fn v6_a1_a2_a3_a4_a5_a6_a7_a8_a9_a10_b12_b13_round7_verification() {
         assert!(r_ot.error.is_some());
     }
 
-    // A4: Award + Signet local-window SDF union produces 1 watertight manifold mesh.
+    // Award + Signet with Union: the top stays an exact solid, never a remeshed ring.
     let r_sig = run(SIGNET, vec![], json!({"sg_ring_size": 7}), vec![Input::Enter]);
     let sig_m = mesh_of(&r_sig.create[0]);
     let sig_sel = Selected {
@@ -1625,34 +1433,6 @@ fn v6_a1_a2_a3_a4_a5_a6_a7_a8_a9_a10_b12_b13_round7_verification() {
         assert_eq!(p_counts[1], p_counts[2], "{ch_s} piece count must be consistent across heights: {p_counts:?}");
     }
 
-    // B12: Bail pear, rabbit, hidden, v, oval defaults have 0 SI AND numerically keep full 1.10 mm wire!
-    let parse_wire_mm = |msg: &str| -> f64 {
-        msg.split("wire ")
-            .nth(1)
-            .and_then(|s| s.split_whitespace().next())
-            .and_then(|num| num.parse::<f64>().ok())
-            .unwrap_or(0.0)
-    };
-    for st in ["pear", "rabbit", "hidden", "v", "oval"] {
-        let r = run(BAIL_CREATOR, vec![], json!({"bl_style": st}), vec![Input::Enter]);
-        let m = mesh_of(&r.create[0]);
-        closed_outward(&m, &format!("bail {st}"));
-        assert_eq!(self_intersections(&m), 0, "bail {st} must have 0 SI");
-        let msg = r.messages.join(" ");
-        let wire_mm = parse_wire_mm(&msg);
-        assert!(
-            (wire_mm - 1.1).abs() < 0.02,
-            "default bail {st} must keep 1.10 mm wire, got {wire_mm} mm ({msg})"
-        );
-    }
-    // Extreme bail height=40 keeps wire >= 0.30 mm and explicitly reports reduction.
-    let r_b40 = run(BAIL_CREATOR, vec![], json!({"bl_style": "pear", "bl_height": 40.0}), vec![Input::Enter]);
-    let m_b40 = mesh_of(&r_b40.create[0]);
-    closed_outward(&m_b40, "bail pear h=40");
-    assert_eq!(self_intersections(&m_b40), 0);
-    let msg_b40 = r_b40.messages.join(" ");
-    let w_b40 = parse_wire_mm(&msg_b40);
-    assert!(w_b40 >= 0.30, "extreme bail wire must stay >= 0.30 mm, got {w_b40} ({msg_b40})");
 }
 
 
@@ -1784,18 +1564,6 @@ fn v11_mt9_parity_ring_rail_subd_knot_rope_nautilus_mill_verification() {
 
 #[test]
 fn v13_mt9_final_fixes() {
-    let make_rail = |diam: f64, center: Vec3, label: &str| -> Selected {
-        let r = diam * 0.5;
-        let pts: Vec<Vec3> = (0..128)
-            .map(|k| {
-                let a = TAU * k as f64 / 128.0;
-                [center[0] + r * a.cos(), center[1], center[2] + r * a.sin()]
-            })
-            .collect();
-        let mut s = curve(pts, true);
-        s.name = label.to_owned();
-        s
-    };
 
     // 1. Knot Builder (A4): Size Y 100 and 1x6 / 2x6 / 4x4 succeed cleanly with 0 self-intersections.
     let r_k100 = run(KNOT, vec![], json!({"knot_size_x": 15.0, "knot_size_y": 100.0, "knot_width": 0.8}), vec![Input::Enter]);
@@ -1845,64 +1613,16 @@ fn v13_mt9_final_fixes() {
         assert!(wy >= min_w, "subd signet {tag} top width {wy} < {min_w}");
     }
 
-    // 4. Milgrain / Knurl on vertical Ring Rail Ø20: 0 degenerate/non-manifold cutters, consistent volume.
-    let rail20 = make_rail(20.0, [0.0, 0.0, 0.0], "Ring Rail");
-    let r_mg = run(MILGRAIN_CUTTER, vec![rail20.clone()], json!({}), vec![Input::Enter]);
-    let m_mg = mesh_of(&r_mg.create[0]);
-    closed_outward(&m_mg, "milgrain rail20");
-    assert!(m_mg.volume() > 6.0, "milgrain rail20 volume must include all 104 beads, got {}", m_mg.volume());
-    let r_kn = run(KNURL_CUTTER, vec![rail20], json!({}), vec![Input::Enter]);
-    closed_outward(&mesh_of(&r_kn.create[0]), "knurl rail20");
-
-    // 5. Florentine Area on vertical Ring Rail Ø16: refused with "no area".
-    let rail16 = make_rail(16.0, [0.0, 0.0, 0.0], "Ring Rail");
-    let mut e_fl = event(FLORENTINE_AREA, Input::Enter, vec![rail16], json!({}));
-    e_fl.state = json!({});
-    let r_fl = Builders::step(&e_fl).unwrap();
-    assert!(r_fl.error.as_deref().unwrap_or("").contains("no area"), "florentine vertical rail must refuse: {:?}", r_fl.error);
-
-    // 6. Mesh Pattern on non-rail closed square: "on curve" + "not a Ring Rail" in both Start and Enter.
-    let sq = curve(vec![[-5.0, -5.0, 0.0], [5.0, -5.0, 0.0], [5.0, 5.0, 0.0], [-5.0, 5.0, 0.0]], true);
-    let mut e_mp_s = event(MESH_PATTERN, Input::Start, vec![sq.clone()], json!({}));
-    e_mp_s.state = json!({});
-    let r_mp_s = Builders::step(&e_mp_s).unwrap();
-    assert!(r_mp_s.prompt.contains("not a Ring Rail") && !r_mp_s.prompt.contains("on ring rail"), "mesh pattern start prompt: {}", r_mp_s.prompt);
-    let r_mp_e = run(MESH_PATTERN, vec![sq], json!({}), vec![Input::Enter]);
-    let msg_e = r_mp_e.messages.join(" ");
-    assert!(msg_e.contains("on curve") && msg_e.contains("not a Ring Rail") && !msg_e.contains("on ring rail"), "mesh pattern enter msg: {msg_e}");
 }
 
 #[test]
 fn v14_i18n_strings_and_edge_cases() {
-    // 1. Mesh Pattern organic uses "Organic" (not "VoronoiOrganic") and separate sentence for non-rail note.
-    let sq = curve(vec![[-5.0, -5.0, 0.0], [5.0, -5.0, 0.0], [5.0, 5.0, 0.0], [-5.0, 5.0, 0.0]], true);
-    let r_org = run(MESH_PATTERN, vec![sq], json!({"mp_pattern": "organic"}), vec![Input::Enter]);
-    let msg_org = r_org.messages.join(" ");
-    assert!(msg_org.contains("Organic on curve") && msg_org.contains(". Following curve, not a Ring Rail"), "mesh organic msg: {msg_org}");
-    assert!(!msg_org.contains("VoronoiOrganic"), "must not expose internal name: {msg_org}");
-
-    // 2. Bail Creator uses panel labels ("Pear / Half Round") and separate sentence for Wire reduced.
-    let r_bl = run(BAIL_CREATOR, vec![], json!({"bl_style": "pear", "bl_profile": "half_round", "bl_thickness": 5.0, "bl_depth": 2.0}), vec![Input::Enter]);
-    let msg_bl = r_bl.messages.join(" ");
-    assert!(msg_bl.contains("Pear / Half Round, height"), "bail msg must use panel labels: {msg_bl}");
-    assert!(msg_bl.contains(". Wire reduced from "), "bail wire note must be separate sentence: {msg_bl}");
-
     // 3. Rope along vertical Z line in Top CPlane: 3 strands twist properly (volume ~9.80, not collapsed 8.10).
     let line_z = curve((0..=60).map(|k| [0.0, 0.0, k as f64 * 0.5]).collect(), false);
     let r_rz = run(ROPE, vec![line_z], json!({"rope_strands": 3, "rope_cap": "flat"}), vec![Input::Enter]);
     let v_rz = mesh_of(&r_rz.create[0]).volume();
     assert!(v_rz > 9.4 && v_rz < 10.2, "vertical rope strand must twist properly, got V={v_rz}");
 
-    // 4. Florentine Area rejects 89.9 deg tilted circle as having no area in CPlane.
-    let tilt = 89.9_f64.to_radians();
-    let tilted: Vec<Vec3> = (0..64).map(|k| {
-        let a = TAU * k as f64 / 64.0;
-        [8.0 * a.cos(), 8.0 * a.sin() * tilt.cos(), 8.0 * a.sin() * tilt.sin()]
-    }).collect();
-    let mut e_fl = event(FLORENTINE_AREA, Input::Enter, vec![curve(tilted, true)], json!({}));
-    e_fl.state = json!({});
-    let r_fl = Builders::step(&e_fl).unwrap();
-    assert!(r_fl.error.as_deref().unwrap_or("").contains("no area"), "tilted 89.9 deg circle must refuse: {:?}", r_fl.error);
 }
 
 #[test]
@@ -1948,30 +1668,6 @@ fn v15_rope_parallel_transport_and_florentine_narrow() {
         }
     }
 
-    // 3. Florentine Area: flat 4x4 square with Width 5 refuses with "narrower than the Groove Width",
-    // while tiny r=0.1 circle refuses with "no groove cutters fit inside the curve".
-    let sq4 = curve(vec![[-2.0, -2.0, 0.0], [2.0, -2.0, 0.0], [2.0, 2.0, 0.0], [-2.0, 2.0, 0.0]], true);
-    let mut e_narrow = event(FLORENTINE_AREA, Input::Enter, vec![sq4], json!({"mla_width": 5.0}));
-    e_narrow.state = json!({});
-    let r_narrow = Builders::step(&e_narrow).unwrap();
-    assert!(
-        r_narrow.error.as_deref().unwrap_or("").contains("narrower than the Groove Width"),
-        "florentine narrow error: {:?}",
-        r_narrow.error
-    );
-
-    let tiny = curve(
-        (0..32).map(|k| { let a = TAU * k as f64 / 32.0; [0.1 * a.cos(), 0.1 * a.sin(), 0.0] }).collect(),
-        true,
-    );
-    let mut e_tiny = event(FLORENTINE_AREA, Input::Enter, vec![tiny], json!({}));
-    e_tiny.state = json!({});
-    let r_tiny = Builders::step(&e_tiny).unwrap();
-    assert!(
-        r_tiny.error.as_deref().unwrap_or("").contains("no groove cutters fit inside the curve"),
-        "florentine tiny r=0.1 error: {:?}",
-        r_tiny.error
-    );
 }
 
 #[test]
@@ -2218,3 +1914,4 @@ fn award_text_orientation_and_mirror_angle_follow_the_book() {
     let sym = letters(json!({"aw_mirror_angle": true, "aw_text_mirror_angle": 30.0}));
     assert!((sym[0][0] + sym[1][0]).abs() < 0.3, "Mirror Angle centres the text: {sym:?}");
 }
+

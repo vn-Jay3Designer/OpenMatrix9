@@ -1,6 +1,6 @@
 # Toolpath Builder
 
-Matrix 9 Revo toolpath (requires Revo Mill module — not supported yet). Use Milgrain Cutter for decorative beads.
+Matrix 9 Revo toolpath (requires Revo Mill module — not supported yet).
 
 - **Mã lệnh:** `BuilderMillWork`
 - **Vị trí:** menu Builder, ô số 14
