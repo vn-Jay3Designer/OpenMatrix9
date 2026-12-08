@@ -64,6 +64,11 @@ impl Controller {
         Ok(())
     }
 
+    /// Only T-Spline cages are selected (whole objects): Tab toggles them box / smooth.
+    pub(crate) fn tspline_cages_selected(&self) -> bool {
+        self.whole_cages_selected()
+    }
+
     fn whole_cages_selected(&self) -> bool {
         !self.selected().is_empty()
             && self.selected().iter().all(|id| {

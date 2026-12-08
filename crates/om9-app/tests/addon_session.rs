@@ -4477,3 +4477,67 @@ fn tsclay_face_manipulator_picture() {
     om9_app::ui_replay::screenshot(&mut app, [1400.0, 900.0], 1.0, 60, &out).unwrap();
     fs::remove_dir_all(&tmp).ok();
 }
+
+/// Clayoo Ring / Clayoo Signet Ring through OM9's controller: the panel opens with Clayoo's
+/// values, Sizes and Diameter follow each other, Enter makes one cage.
+#[test]
+fn clayoo_rings_open_their_panel_and_make_a_cage() {
+    use om9_addons::settings::SettingValue as V;
+    let tmp = std::env::temp_dir().join(format!("om9-clayoo-rings-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<_> = feats.iter().map(|(id, command)| FeatureName { id, command: command.as_deref() }).collect();
+    let mut c = Controller::new(Document::with_template_tolerance("clayoo rings"), Limits::default()).unwrap();
+    c.attach_addons(host(&tmp), &names);
+    for (code, p) in [("TSClayRing", "clr"), ("TSClaySignetRing", "cls")] {
+        c.submit(code).unwrap();
+        assert!(c.addon_builder().is_some(), "{code}: {}", c.prompt_text());
+        c.set_builder_value(&format!("{p}_size"), V::Str("8".into())).unwrap();
+        let d = c.addon_builder().unwrap().value(&format!("{p}_diameter")).cloned();
+        assert_eq!(d, Some(V::Float(18.163)), "{code}");
+        c.set_builder_value(&format!("{p}_diameter"), V::Float(18.0)).unwrap();
+        let s = c.addon_builder().unwrap().value(&format!("{p}_size")).cloned();
+        assert_eq!(s, Some(V::Str("custom".into())), "{code}");
+        c.refresh_builder_preview();
+        c.refresh_addon_session();
+        assert!(c.addon_builder().unwrap().preview.count > 0, "{code}: {}", c.prompt_text());
+        c.accept_addon_builder().unwrap();
+    }
+    let cages = c.document().entities.values().filter(|e| om9_core::model::is_tspline_box_cage(e)).count();
+    assert_eq!(cages, 2, "{}", c.prompt_text());
+    fs::remove_dir_all(&tmp).ok();
+}
+
+/// Pictures of the Clayoo Ring and Signet Ring panels with their previews, the smooth result
+/// with its cage, and the box cage after Smooth Toggle (OM9_SHOT_DIR=<dir>).
+#[test]
+fn clayoo_ring_panel_pictures() {
+    let Some(dir) = std::env::var_os("OM9_SHOT_DIR") else { return };
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    for code in ["TSClayRing", "TSClaySignetRing"] {
+        let tmp = std::env::temp_dir().join(format!("om9-clayoo-shot-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let mut app = om9_app::ui::MatrixApp::new(Document::new("clayoo")).unwrap();
+        app.controller.attach_addons(host_lang(&tmp, "vi"), &names);
+        let size = [1400.0f32, 900.0];
+        for view in app.controller.workspace.views.values_mut() {
+            view.mode = om9_scene::workspace::DisplayMode::Shaded;
+        }
+        app.focus_command_editor();
+        om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"text": code}), serde_json::json!({"key": "Enter"})]).unwrap();
+        app.controller.refresh_builder_preview();
+        app.controller.refresh_addon_session();
+        let _ = app.controller.zoom_extents(1.3);
+        om9_app::ui_replay::screenshot(&mut app, size, 1.0, 30, &Path::new(&dir).join(format!("{code}-panel.png"))).unwrap();
+        app.controller.accept_addon_builder().unwrap();
+        let _ = app.controller.zoom_extents(1.3);
+        om9_app::ui_replay::screenshot(&mut app, size, 1.0, 30, &Path::new(&dir).join(format!("{code}-smooth.png"))).unwrap();
+        let ids: Vec<_> = app.controller.document().entities.keys().copied().collect();
+        app.controller.select_objects(&ids).unwrap();
+        om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"key": "Tab"})]).unwrap();
+        app.controller.select_objects(&[]).unwrap();
+        om9_app::ui_replay::screenshot(&mut app, size, 1.0, 30, &Path::new(&dir).join(format!("{code}-box.png"))).unwrap();
+        fs::remove_dir_all(&tmp).ok();
+    }
+}

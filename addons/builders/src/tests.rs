@@ -59,17 +59,7 @@ fn ring_sizes() {
 #[test]
 fn rings_are_closed_and_fit_the_finger() {
     for (cmd, set) in [
-        (
-            SUBD_RING,
-            json!({"sdr_ring_size": 7, "sdr_profile": "comfort"}),
-        ),
-        (SUBD_RING, json!({"sdr_ring_size": 7, "sdr_profile": "d"})),
-        (
-            SUBD_RING,
-            json!({"sdr_ring_size": 7, "sdr_profile": "knife"}),
-        ),
         (SIGNET, json!({"sg_ring_size": 7})),
-        (SUBD_SIGNET, json!({"sds_ring_size": 7})),
         (RAISED, json!({"rb_ring_size": 7})),
     ] {
         let r = run(cmd, vec![], set, vec![Input::Enter]);

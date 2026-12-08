@@ -5190,6 +5190,17 @@ impl MatrixApp {
         {
             self.open_context_actions(&ctx);
         }
+        // T-Splines habit: Tab flips selected TSClay cages between the box cage and smooth.
+        if !self.viewport_menu_owns_frame
+            && !self.controller.is_running()
+            && !ctx.egui_wants_keyboard_input()
+            && !egui::Popup::is_any_open(&ctx)
+            && self.controller.tspline_cages_selected()
+            && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Tab))
+        {
+            let result = self.controller.submit("TSClaySmoothToggle");
+            self.feedback(result);
+        }
         self.file_f6_rects.clear();
         self.sync_tools(&ctx);
         if !self.tool_host.reveal.is_empty() { ctx.request_discard("measure newly opened panels"); }

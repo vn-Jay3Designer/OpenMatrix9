@@ -493,6 +493,10 @@ impl MatrixApp {
         let Some(b) = self.controller.addon_builder().cloned() else {
             return false;
         };
+        if matches!(b.code.as_str(), "TSClayRing" | "TSClaySignetRing") {
+            self.clayoo_panel_ui(ui, &b);
+            return true;
+        }
         let mut changes: Vec<(String, SettingValue)> = Vec::new();
         let (mut accept, mut cancel, mut reset) = (false, false, false);
         ui.label(RichText::new(&b.label).strong().color(PANEL_INK))
@@ -607,6 +611,73 @@ impl MatrixApp {
             self.feedback(result);
         }
         true
+    }
+
+    /// Clayoo's own panel (Clayoo Ring, Clayoo Signet Ring): one row per value, its name, a
+    /// box to type it and a slider beside it; OK and Cancel under the rows. The viewport shows
+    /// the smooth ring with its cage while the values change.
+    fn clayoo_panel_ui(&mut self, ui: &mut egui::Ui, b: &AddonBuilder) {
+        let mut changes: Vec<(String, SettingValue)> = Vec::new();
+        ui.label(RichText::new(&b.label).strong().color(PANEL_INK))
+            .on_hover_text(format!("Add-on: {}", b.addon_name));
+        // Name, box and slider share the column; the slider takes what is left.
+        let slider_w = (ui.available_width() - 230.).clamp(50., 160.);
+        egui::Grid::new(("clayoo-params", &b.code))
+            .num_columns(3)
+            .spacing([6., 4.])
+            .show(ui, |ui| {
+                for spec in &b.specs {
+                    let value = b.value(&spec.key).unwrap_or(&spec.default).clone();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(&spec.label).color(PANEL_INK)).on_hover_text(format!(
+                            "{}  ·  CMD: {}=…",
+                            spec.description.as_deref().unwrap_or(&spec.label),
+                            spec.option
+                        ));
+                    });
+                    if let Some(change) = param_widget(ui, b, spec, &value) {
+                        changes.push((spec.key.clone(), change));
+                    }
+                    if let Some((lo, hi, step, _)) = numeric_range(spec) {
+                        let mut v = as_f64(&value);
+                        ui.spacing_mut().slider_width = slider_w;
+                        if ui
+                            .add(egui::Slider::new(&mut v, lo..=hi).step_by(step).show_value(false))
+                            .changed()
+                        {
+                            changes.push((spec.key.clone(), number_value(spec, v)));
+                        }
+                    } else {
+                        ui.label("");
+                    }
+                    ui.end_row();
+                }
+            });
+        if let Some(e) = &b.preview.error {
+            ui.colored_label(WARN, RichText::new(e).small());
+        }
+        let (mut ok, mut cancel) = (false, false);
+        ui.separator();
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            cancel = ui.add_sized([60., 22.], egui::Button::new("Cancel")).on_hover_text("Esc").clicked();
+            ok = ui
+                .add_enabled(b.preview.count > 0, egui::Button::new("OK").min_size(Vec2::new(60., 22.)))
+                .on_hover_text("Enter")
+                .clicked();
+        });
+        for (key, value) in changes {
+            if let Err(e) = self.controller.set_builder_value(&key, value) {
+                self.status.error(&e.to_string());
+            }
+        }
+        if cancel {
+            self.controller.cancel();
+            self.transcript.append_history(&format!("{}: đã huỷ", b.label));
+            self.feedback(Ok(()));
+        } else if ok {
+            let result = self.controller.accept_addon_builder();
+            self.feedback(result);
+        }
     }
 
     /// The thumbnail: the command's menu picture and a live sketch of the current layout.

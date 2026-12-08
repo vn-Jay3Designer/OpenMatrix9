@@ -3507,6 +3507,30 @@ summary = "Thư viện hình SubD (tim, giọt nước, lá, sao, bi)."
 steps = ["Chọn hình, cỡ.", "Bấm vị trí."]
 
 [[commands]]
+id = "TSClayRing"
+new = true
+group = "Clayoo"
+label = "Clayoo Ring"
+handler = "om9_addon_session"
+interactive = true
+builder = true
+aliases = ["ClayooCreationRing", "ClayooRing", "SubDRing"]
+summary = "Nhẫn trơn dạng lồng SubD như Clayoo Ring: số đoạn quanh vòng, số đoạn trong/ngoài/trái/phải, rộng và cao ở đỉnh, giữa, đáy. Ra lồng mịn, kéo điểm bằng gumball T-Splines."
+steps = ["Chọn cỡ (Sizes) hoặc gõ Diameter.", "Chỉnh số đoạn và rộng/cao trong bảng, xem trước trên màn hình.", "Enter (OK) để tạo."]
+
+[[commands]]
+id = "TSClaySignetRing"
+new = true
+group = "Clayoo"
+label = "Clayoo Signet Ring"
+handler = "om9_addon_session"
+interactive = true
+builder = true
+aliases = ["ClayooCreationSignetRing", "ClayooSignetRing", "TSClaySignet", "SubDSignet"]
+summary = "Nhẫn signet dạng lồng SubD như Clayoo Signet Ring: mặt dấu (Seal) phẳng có vát góc, gờ dưới mặt dấu, vai, giữa, đáy. Ra lồng mịn, kéo điểm bằng gumball T-Splines."
+steps = ["Chọn cỡ (Sizes) hoặc gõ Diameter.", "Chỉnh Seal, Corner, Top, Shoulder, Middle, Bottom trong bảng.", "Enter (OK) để tạo."]
+
+[[commands]]
 id = "TSClaySetPlane"
 new = true
 group = "Clayoo"
@@ -3883,6 +3907,308 @@ label = "Đường mượt"
 default = true
 commands = ["TSClayCreateIsocurves"]
 
+[[settings]]
+key = "clr_size"
+type = "enum"
+option = "Sizes"
+label = "Sizes"
+description = "Cỡ nhẫn US (7 = Ø 17.35 mm); chọn Tự nhập để gõ Diameter."
+choices = ["3", "3.5", "4", "4.5", "5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "10.5", "11", "11.5", "12", "12.5", "13", "custom"]
+choice_labels = ["3", "3.5", "4", "4.5", "5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "10.5", "11", "11.5", "12", "12.5", "13", "Tự nhập Diameter"]
+default = "7"
+commands = ["TSClayRing"]
+
+[[settings]]
+key = "clr_diameter"
+type = "length"
+option = "Diameter"
+label = "Diameter"
+description = "Đường kính trong (mm). Chọn Sizes thì Diameter tự đổi theo; gõ Diameter thì Sizes thành Tự nhập."
+default = 17.35
+min = 5.0
+max = 40.0
+step = 0.01
+commands = ["TSClayRing"]
+
+[[settings]]
+key = "clr_segments"
+type = "int"
+option = "Segments"
+label = "Segments"
+description = "Số đoạn quanh vòng nhẫn."
+default = 16
+min = 4
+max = 64
+commands = ["TSClayRing"]
+
+[[settings]]
+key = "clr_outer_segments"
+type = "int"
+option = "OuterSegments"
+label = "Outer Segments"
+default = 3
+min = 1
+max = 12
+commands = ["TSClayRing"]
+
+[[settings]]
+key = "clr_inner_segments"
+type = "int"
+option = "InnerSegments"
+label = "Inner Segments"
+default = 3
+min = 1
+max = 12
+commands = ["TSClayRing"]
+
+[[settings]]
+key = "clr_left_segments"
+type = "int"
+option = "LeftSegments"
+label = "Left Segments"
+default = 2
+min = 1
+max = 8
+commands = ["TSClayRing"]
+
+[[settings]]
+key = "clr_right_segments"
+type = "int"
+option = "RightSegments"
+label = "Right Segments"
+default = 2
+min = 1
+max = 8
+commands = ["TSClayRing"]
+
+[[settings]]
+key = "clr_top_width"
+type = "length"
+option = "TopWidth"
+label = "Top Width"
+default = 4.0
+min = 0.3
+max = 30.0
+step = 0.05
+commands = ["TSClayRing"]
+
+[[settings]]
+key = "clr_top_height"
+type = "length"
+option = "TopHeight"
+label = "Top Height"
+default = 1.7
+min = 0.2
+max = 15.0
+step = 0.05
+commands = ["TSClayRing"]
+
+[[settings]]
+key = "clr_middle_width"
+type = "length"
+option = "MiddleWidth"
+label = "Middle Width"
+default = 4.0
+min = 0.3
+max = 30.0
+step = 0.05
+commands = ["TSClayRing"]
+
+[[settings]]
+key = "clr_middle_height"
+type = "length"
+option = "MiddleHeight"
+label = "Middle Height"
+default = 1.7
+min = 0.2
+max = 15.0
+step = 0.05
+commands = ["TSClayRing"]
+
+[[settings]]
+key = "clr_bottom_width"
+type = "length"
+option = "BottomWidth"
+label = "Bottom Width"
+default = 4.0
+min = 0.3
+max = 30.0
+step = 0.05
+commands = ["TSClayRing"]
+
+[[settings]]
+key = "clr_bottom_height"
+type = "length"
+option = "BottomHeight"
+label = "Bottom Height"
+default = 1.7
+min = 0.2
+max = 15.0
+step = 0.05
+commands = ["TSClayRing"]
+
+[[settings]]
+key = "cls_size"
+type = "enum"
+option = "Sizes"
+label = "Sizes"
+description = "Cỡ nhẫn US (7 = Ø 17.35 mm); chọn Tự nhập để gõ Diameter."
+choices = ["3", "3.5", "4", "4.5", "5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "10.5", "11", "11.5", "12", "12.5", "13", "custom"]
+choice_labels = ["3", "3.5", "4", "4.5", "5", "5.5", "6", "6.5", "7", "7.5", "8", "8.5", "9", "9.5", "10", "10.5", "11", "11.5", "12", "12.5", "13", "Tự nhập Diameter"]
+default = "7"
+commands = ["TSClaySignetRing"]
+
+[[settings]]
+key = "cls_diameter"
+type = "length"
+option = "Diameter"
+label = "Diameter"
+description = "Đường kính trong (mm). Chọn Sizes thì Diameter tự đổi theo; gõ Diameter thì Sizes thành Tự nhập."
+default = 17.35
+min = 5.0
+max = 40.0
+step = 0.01
+commands = ["TSClaySignetRing"]
+
+[[settings]]
+key = "cls_seal_width"
+type = "length"
+option = "SealWidth"
+label = "Seal Width"
+description = "Mặt dấu: bề ngang theo trục nhẫn."
+default = 15.0
+min = 0.2
+max = 40.0
+step = 0.05
+commands = ["TSClaySignetRing"]
+
+[[settings]]
+key = "cls_seal_depth"
+type = "length"
+option = "SealDepth"
+label = "Seal Depth"
+description = "Mặt dấu: bề dọc theo vòng nhẫn."
+default = 15.0
+min = 0.2
+max = 40.0
+step = 0.05
+commands = ["TSClaySignetRing"]
+
+[[settings]]
+key = "cls_corner_width"
+type = "length"
+option = "CornerWidth"
+label = "Corner Width"
+description = "Vát góc mặt dấu theo bề ngang."
+default = 2.25
+min = 0.0
+max = 15.0
+step = 0.001
+commands = ["TSClaySignetRing"]
+
+[[settings]]
+key = "cls_corner_depth"
+type = "length"
+option = "CornerDepth"
+label = "Corner Depth"
+description = "Vát góc mặt dấu theo bề dọc."
+default = 2.266
+min = 0.0
+max = 15.0
+step = 0.001
+commands = ["TSClaySignetRing"]
+
+[[settings]]
+key = "cls_top_width"
+type = "length"
+option = "TopWidth"
+label = "Top Width"
+description = "Gờ ngay dưới mặt dấu: bề ngang."
+default = 15.0
+min = 0.2
+max = 40.0
+step = 0.05
+commands = ["TSClaySignetRing"]
+
+[[settings]]
+key = "cls_top_thickness"
+type = "length"
+option = "TopThickness"
+label = "Top Thickness"
+description = "Gờ ngay dưới mặt dấu: cao."
+default = 1.0
+min = 0.2
+max = 10.0
+step = 0.05
+commands = ["TSClaySignetRing"]
+
+[[settings]]
+key = "cls_shoulder_width"
+type = "length"
+option = "ShoulderWidth"
+label = "Shoulder Width"
+default = 8.0
+min = 0.2
+max = 30.0
+step = 0.05
+commands = ["TSClaySignetRing"]
+
+[[settings]]
+key = "cls_shoulder_thickness"
+type = "length"
+option = "ShoulderThickness"
+label = "Shoulder Thickness"
+description = "Dày ở vai; mặt dấu cao hơn đỉnh ngón đúng chừng này."
+default = 3.0
+min = 0.2
+max = 15.0
+step = 0.05
+commands = ["TSClaySignetRing"]
+
+[[settings]]
+key = "cls_middle_width"
+type = "length"
+option = "MiddleWidth"
+label = "Middle Width"
+default = 4.0
+min = 0.2
+max = 30.0
+step = 0.05
+commands = ["TSClaySignetRing"]
+
+[[settings]]
+key = "cls_middle_thickness"
+type = "length"
+option = "MiddleThickness"
+label = "Middle Thickness"
+default = 2.0
+min = 0.2
+max = 15.0
+step = 0.05
+commands = ["TSClaySignetRing"]
+
+[[settings]]
+key = "cls_bottom_width"
+type = "length"
+option = "BottomWidth"
+label = "Bottom Width"
+default = 4.0
+min = 0.2
+max = 30.0
+step = 0.05
+commands = ["TSClaySignetRing"]
+
+[[settings]]
+key = "cls_bottom_thickness"
+type = "length"
+option = "BottomThickness"
+label = "Bottom Thickness"
+default = 2.0
+min = 0.2
+max = 15.0
+step = 0.05
+commands = ["TSClaySignetRing"]
+
 # ---- Builder (addons/builders) ----
 
 [[commands]]
@@ -3904,30 +4230,6 @@ builder = true
 aliases = ["Signet", "gvSignet"]
 summary = "Nhẫn signet: bản rộng và dày dần lên đỉnh, mặt trên phẳng."
 steps = ["Chọn cỡ nhẫn.", "Chỉnh rộng/dày đáy và đỉnh, cao mặt phẳng.", "Enter."]
-
-[[commands]]
-id = "TSClaySignetRing"
-new = true
-group = "Clayoo"
-label = "SubD Signet"
-handler = "om9_addon_session"
-interactive = true
-builder = true
-aliases = ["ClayooCreationSignetRing", "TSClaySignet", "SubDSignet"]
-summary = "Signet mềm (tiết diện bo tròn)."
-steps = ["Chọn cỡ nhẫn.", "Chỉnh kích thước.", "Enter."]
-
-[[commands]]
-id = "TSClayRing"
-new = true
-group = "Clayoo"
-label = "SubD Ring"
-handler = "om9_addon_session"
-interactive = true
-builder = true
-aliases = ["ClayooCreationRing", "SubDRing"]
-summary = "Nhẫn trơn với tiết diện comfort / D / phẳng / knife / tròn."
-steps = ["Chọn cỡ nhẫn, rộng, dày, tiết diện.", "Enter."]
 
 [[commands]]
 id = "TextOnCurve"
@@ -4225,135 +4527,6 @@ min = 0.5
 max = 20.0
 step = 0.05
 commands = ["BuilderSignet"]
-
-[[settings]]
-key = "sds_size_system"
-type = "enum"
-option = "SizeSystem"
-label = "Hệ cỡ nhẫn"
-choices = ["us", "iso", "diameter"]
-choice_labels = ["US / Canada", "ISO (chu vi mm)", "Đường kính mm"]
-default = "us"
-commands = ["TSClaySignetRing"]
-
-[[settings]]
-key = "sds_ring_size"
-type = "float"
-option = "RingSize"
-label = "Cỡ nhẫn"
-default = 7.0
-min = 0.0
-max = 80.0
-step = 0.25
-commands = ["TSClaySignetRing"]
-
-[[settings]]
-key = "sds_bottom_width"
-type = "length"
-option = "BottomWidth"
-label = "Rộng đáy"
-default = 3.0
-min = 1.0
-max = 20.0
-step = 0.05
-commands = ["TSClaySignetRing"]
-
-[[settings]]
-key = "sds_top_width"
-type = "length"
-option = "TopWidth"
-label = "Rộng đỉnh"
-default = 12.0
-min = 1.0
-max = 30.0
-step = 0.05
-commands = ["TSClaySignetRing"]
-
-[[settings]]
-key = "sds_bottom_thickness"
-type = "length"
-option = "BottomThickness"
-label = "Dày đáy"
-default = 1.6
-min = 0.5
-max = 10.0
-step = 0.05
-commands = ["TSClaySignetRing"]
-
-[[settings]]
-key = "sds_top_thickness"
-type = "length"
-option = "TopThickness"
-label = "Dày đỉnh"
-default = 6.0
-min = 0.5
-max = 20.0
-step = 0.05
-commands = ["TSClaySignetRing"]
-
-[[settings]]
-key = "sds_top_height"
-type = "length"
-option = "TopHeight"
-label = "Cao mặt trên ngón"
-default = 4.0
-min = 0.5
-max = 20.0
-step = 0.05
-commands = ["TSClaySignetRing"]
-
-[[settings]]
-key = "sdr_size_system"
-type = "enum"
-option = "SizeSystem"
-label = "Hệ cỡ nhẫn"
-choices = ["us", "iso", "diameter"]
-choice_labels = ["US / Canada", "ISO (chu vi mm)", "Đường kính mm"]
-default = "us"
-commands = ["TSClayRing"]
-
-[[settings]]
-key = "sdr_ring_size"
-type = "float"
-option = "RingSize"
-label = "Cỡ nhẫn"
-default = 7.0
-min = 0.0
-max = 80.0
-step = 0.25
-commands = ["TSClayRing"]
-
-[[settings]]
-key = "sdr_width"
-type = "length"
-option = "Width"
-label = "Rộng bản"
-default = 4.0
-min = 0.5
-max = 20.0
-step = 0.05
-commands = ["TSClayRing"]
-
-[[settings]]
-key = "sdr_thickness"
-type = "length"
-option = "Thickness"
-label = "Dày"
-default = 1.8
-min = 0.3
-max = 10.0
-step = 0.05
-commands = ["TSClayRing"]
-
-[[settings]]
-key = "sdr_profile"
-type = "enum"
-option = "Profile"
-label = "Tiết diện"
-choices = ["comfort", "d", "flat", "knife", "round"]
-choice_labels = ["Comfort", "D", "Phẳng", "Knife", "Tròn / oval"]
-default = "comfort"
-commands = ["TSClayRing"]
 
 [[settings]]
 key = "toc_text"

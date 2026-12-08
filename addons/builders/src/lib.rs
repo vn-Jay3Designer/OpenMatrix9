@@ -21,8 +21,6 @@ use std::f64::consts::{PI, TAU};
 
 pub const ETERNITY: &str = "BuilderEternity";
 pub const SIGNET: &str = "BuilderSignet";
-pub const SUBD_SIGNET: &str = "TSClaySignetRing";
-pub const SUBD_RING: &str = "TSClayRing";
 pub const TEXT_ON_CURVE: &str = "TextOnCurve";
 pub const RAISED: &str = "BuilderRaised";
 pub const AWARD: &str = "BuilderAwardRingBuilder";
@@ -42,8 +40,6 @@ impl Interactive for Builders {
     const SESSION_COMMANDS: &'static [&'static str] = &[
         ETERNITY,
         SIGNET,
-        SUBD_SIGNET,
-        SUBD_RING,
         TEXT_ON_CURVE,
         RAISED,
         AWARD,
@@ -60,8 +56,7 @@ impl Interactive for Builders {
     fn step(e: &Event) -> Result<Reply, String> {
         Ok(match e.command.as_str() {
             ETERNITY => eternity(e),
-            SIGNET | SUBD_SIGNET => signet(e),
-            SUBD_RING => subd_ring(e),
+            SIGNET => signet(e),
             TEXT_ON_CURVE => text_on_curve(e),
             RAISED => raised(e),
             AWARD => award(e),
@@ -358,15 +353,15 @@ pub fn signet_band(
 }
 
 fn signet(e: &Event) -> Reply {
-    let subd = e.command == SUBD_SIGNET;
-    let p = if subd { "sds" } else { "sg" };
+    let subd = false;
+    let p = "sg";
     let r = ring_radius(e, p);
     let bw = e.number(&format!("{p}_bottom_width"), 3.0);
     let tw = e.number(&format!("{p}_top_width"), 12.0);
     let bt = e.number(&format!("{p}_bottom_thickness"), 1.6);
     let tt = e.number(&format!("{p}_top_thickness"), 6.0);
     let flat = e.number(&format!("{p}_top_height"), 4.0);
-    let label = if subd { "SubD Signet" } else { "Signet" };
+    let label = "Signet";
     built(
         e,
         label,
@@ -419,30 +414,6 @@ fn raised(e: &Event) -> Reply {
             Ok((
                 vec![m.geo("Raised band", None, None)],
                 format!("{} mm ring", fmt(2.0 * r)),
-            ))
-        },
-    )
-}
-
-fn subd_ring(e: &Event) -> Reply {
-    let r = ring_radius(e, "sdr");
-    let w = e.number("sdr_width", 4.0);
-    let t = e.number("sdr_thickness", 1.8);
-    let kind = e.text("sdr_profile", "comfort").to_owned();
-    built(
-        e,
-        "SubD Ring",
-        "adjust the ring in the builder, Enter to create",
-        || {
-            let m = band(r, 128, &|_| profile(&kind, w, t)).ok_or("ring")?;
-            Ok((
-                vec![m.geo("Ring", None, None)],
-                format!(
-                    "{} mm ring, {} × {} mm {kind}",
-                    fmt(2.0 * r),
-                    fmt(w),
-                    fmt(t)
-                ),
             ))
         },
     )

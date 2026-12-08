@@ -9,14 +9,12 @@ Mỗi lệnh có một trang trong `commands/<Menu>/`.
 
 Tổng cộng: 351 lệnh.
 
-## Builder (16 lệnh)
+## Builder (14 lệnh)
 
 | Mã lệnh | Lệnh | Vị trí menu |
 |---|---|---|
 | `BuilderEternity` | [Eternity Band](commands/Builder/BuilderEternity.md) | Builder #1 |
 | `BuilderSignet` | [Signet](commands/Builder/BuilderSignet.md) | Builder #2 |
-| `TSClaySignetRing` | [SubD Signet](commands/Builder/TSClaySignetRing.md) | — |
-| `TSClayRing` | [SubD Ring](commands/Builder/TSClayRing.md) | — |
 | `TextOnCurve` | [Text on Curve](commands/Builder/TextOnCurve.md) | Builder #5 |
 | `BuilderRaised` | [Raised Band](commands/Builder/BuilderRaised.md) | Builder #6 |
 | `BuilderAwardRingBuilder` | [Award Ring Top](commands/Builder/BuilderAwardRingBuilder.md) | Builder #7 |
@@ -201,7 +199,7 @@ Tổng cộng: 351 lệnh.
 | `SolidShell` | [Shell](commands/Solid/SolidShell.md) | Solid #29 |
 | `SolidPtOn` | [Solid Points On](commands/Solid/SolidPtOn.md) | Solid #30 |
 
-## SubD (68 lệnh)
+## SubD (70 lệnh)
 
 | Mã lệnh | Lệnh | Vị trí menu |
 |---|---|---|
@@ -257,6 +255,8 @@ Tổng cộng: 351 lệnh.
 | `TSClaySelectCoplanar` | [Select Coplanar](commands/SubD/TSClaySelectCoplanar.md) | — |
 | `TSClaySubdivisionLevel` | [Subdivision Level](commands/SubD/TSClaySubdivisionLevel.md) | — |
 | `TSClayLibrary` | [SubD Library](commands/SubD/TSClayLibrary.md) | — |
+| `TSClayRing` | [Clayoo Ring](commands/SubD/TSClayRing.md) | — |
+| `TSClaySignetRing` | [Clayoo Signet Ring](commands/SubD/TSClaySignetRing.md) | — |
 | `TSClaySetPlane` | [Set SubD Plane](commands/SubD/TSClaySetPlane.md) | — |
 | `TSClayResetPlane` | [Reset SubD Plane](commands/SubD/TSClayResetPlane.md) | — |
 | `TSClayCreateIsocurves` | [Create Isocurves](commands/SubD/TSClayCreateIsocurves.md) | — |

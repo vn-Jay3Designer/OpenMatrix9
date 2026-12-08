@@ -169,6 +169,8 @@ impl Interactive for SubD {
         SMOOTH_TOGGLE,
         EDIT_POINTS,
         HUB,
+        clay_rings::CLAY_RING,
+        clay_rings::CLAY_SIGNET,
     ];
     fn step(e: &Event) -> Result<Reply, String> {
         HOST_CAGES.with(|h| h.set(e.flag(om9_addon_abi::session::HOST_CAGES, false)));
@@ -198,6 +200,8 @@ fn step_command(e: &Event) -> Result<Reply, String> {
             FROM_TSPLINES | FROM_MESH => from_mesh(e),
             TO_NURBS => to_nurbs(e),
             LIBRARY => library(e),
+            clay_rings::CLAY_RING => clay_rings::clay_ring(e),
+            clay_rings::CLAY_SIGNET => clay_rings::clay_signet(e),
             ITEM => item(e),
             DIVIDE => divide(e),
             SPLIT_SIDES => split_sides(e),
@@ -2458,6 +2462,7 @@ pub fn cage_of(g: &Geo) -> Poly {
 }
 
 mod tsclay;
+pub mod clay_rings;
 use tsclay::{
     crease, edit_points, extrude_curve, hub, flatten, insert_point, make_uniform, merge, remove_creases, slide,
     smooth_toggle, thicken, unweld, weight,

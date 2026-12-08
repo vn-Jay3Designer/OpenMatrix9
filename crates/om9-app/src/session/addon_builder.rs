@@ -55,6 +55,7 @@ pub struct AddonBuilder {
 impl AddonBuilder {
     /// Ring Rail adapters keep the physical size while switching input systems.
     fn adjust_ring_size(&mut self, key: &str, value: &SettingValue) -> Result<()> {
+        self.adjust_clayoo_size(key, value);
         let size_key = match (self.code.as_str(), key) {
             ("BuilderRingRail", "rr_size_system") => "rr_ring_size",
             ("TopIconRingRail", "t11_size_system") => "t11_ring_size",
@@ -67,6 +68,36 @@ impl AddonBuilder {
         let size = om9_core::ring_size::rail_size_for_diameter(next, diameter)?;
         self.values.insert(size_key.into(), SettingValue::Float(size));
         Ok(())
+    }
+    /// Clayoo Ring / Signet Ring panels: picking a US size writes its Diameter (size 7 =
+    /// 17.35 mm, 0.8128 mm a size), typing a Diameter sets Sizes to the listed size with that
+    /// diameter, else to "custom".
+    fn adjust_clayoo_size(&mut self, key: &str, value: &SettingValue) {
+        let Some(prefix) = key.strip_suffix("_size").or_else(|| key.strip_suffix("_diameter")) else { return };
+        if !matches!(prefix, "clr" | "cls") || !self.code.starts_with("TSClay") {
+            return;
+        }
+        let us = |size: f64| 17.35 + (size - 7.0) * 0.8128;
+        match value {
+            SettingValue::Str(size) if key.ends_with("_size") => {
+                if let Ok(s) = size.parse::<f64>() {
+                    self.values.insert(format!("{prefix}_diameter"), SettingValue::Float((us(s) * 1e3).round() / 1e3));
+                }
+            }
+            SettingValue::Float(_) | SettingValue::Int(_) if key.ends_with("_diameter") => {
+                let d = match value { SettingValue::Int(i) => *i as f64, SettingValue::Float(f) => *f, _ => return };
+                let size_key = format!("{prefix}_size");
+                let listed = self.specs.iter().find(|s| s.key == size_key).and_then(|spec| match &spec.kind {
+                    Kind::Enum { choices } => choices
+                        .iter()
+                        .find(|c| c.parse::<f64>().is_ok_and(|s| (us(s) - d).abs() < 0.005))
+                        .cloned(),
+                    _ => None,
+                });
+                self.values.insert(size_key, SettingValue::Str(listed.unwrap_or_else(|| "custom".into())));
+            }
+            _ => {}
+        }
     }
     /// The current value of a setting.
     pub fn value(&self, key: &str) -> Option<&SettingValue> {
