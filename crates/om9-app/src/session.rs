@@ -5561,6 +5561,10 @@ pub struct Controller {
     cage_paint_mode: Option<(om9_core::identity::DocumentId, om9_scene::scene::PickKind)>,
     cage_manipulator: Option<(om9_core::identity::DocumentId, om9_scene::gumball_view::Mode, om9_scene::scene::PickKind)>,
     cage_preview_edges: Vec<[Point3; 2]>,
+    /// The dragged cages' smooth (or box) surface while a part drag runs, world triangles.
+    cage_preview_tris: Vec<[Point3; 3]>,
+    /// Scene objects hidden while their live preview stands in for them.
+    cage_preview_hidden: Vec<om9_core::identity::ObjectId>,
     isolated_selection: Option<show_selected::IsolatedSelection>,
     boolean_builder_worker: Option<boolean_builder_worker::BooleanBuilderJob>,
     boolean_builder_active: Arc<std::sync::atomic::AtomicBool>,
@@ -6102,6 +6106,8 @@ impl Controller {
             cage_paint_mode: None,
             cage_manipulator: None,
             cage_preview_edges: Vec::new(),
+            cage_preview_tris: Vec::new(),
+            cage_preview_hidden: Vec::new(),
             isolated_selection: None,
             boolean_builder_worker: None,
             boolean_builder_active: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -9827,7 +9833,12 @@ impl Controller {
     pub fn preview_gumball(&mut self, delta: om9_core::geometry::Transform) -> Result<()> {
         delta.validate()?;
         if self.cage_component_mode().is_some() {
-            self.cage_preview_edges = self.preview_cage_vertices(delta)?;
+            // Live, as in Clayoo: the whole cage and its smooth surface follow the drag.
+            let (lines, tris, owners) = self.preview_cage_surface(delta)?;
+            self.cage_preview_edges = lines;
+            self.cage_preview_tris = tris;
+            // The viewports leave the dragged cages out while the live surface stands in.
+            self.cage_preview_hidden = owners;
             self.preview_revision = self.preview_revision.saturating_add(1);
             return Ok(());
         }
@@ -9860,8 +9871,10 @@ impl Controller {
 
     /// Drops the transient transform, leaving the document as it was before the drag.
     pub fn clear_gumball_preview(&mut self) {
-        if !self.cage_preview_edges.is_empty() {
+        if !self.cage_preview_edges.is_empty() || !self.cage_preview_tris.is_empty() || !self.cage_preview_hidden.is_empty() {
             self.cage_preview_edges.clear();
+            self.cage_preview_tris.clear();
+            self.cage_preview_hidden.clear();
             self.preview_revision = self.preview_revision.saturating_add(1);
         }
         self.grip_preview = None;

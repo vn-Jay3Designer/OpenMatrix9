@@ -5923,7 +5923,7 @@ impl MatrixApp {
             let port=self.gpu_viewports.get(&id);
             let current=self.gpu_state.is_none() || self.controller.scene().is_some_and(|scene|
                 port.is_some_and(|p|p.displays_content(scene,self.controller.selection_state().revision,
-                    self.controller.preview_revision(),view.cplane.revision,self.controller.solid_boolean_two_hidden_sources(),view.mode)));
+                    self.controller.preview_revision(),view.cplane.revision,self.controller.display_hidden_sources(),view.mode)));
             let displayed=port.and_then(|p|p.displayed_camera()).unwrap_or(&view.camera).clone();
             self.sculpt_pointer(ui,&displayed,viewport,rect,current);
         }
@@ -5986,7 +5986,7 @@ impl MatrixApp {
                 self.controller.selected(),
                 self.controller.selection_state().revision,
                 self.controller.preview_revision(),
-                self.controller.solid_boolean_two_hidden_sources(),
+                self.controller.display_hidden_sources(),
                 close,
             );
             if port.final_complete() {
@@ -6027,7 +6027,7 @@ impl MatrixApp {
                 self.gpu_viewports.get(&id).is_some_and(|port| {
                     port.displays_content(scene, self.controller.selection_state().revision,
                         self.controller.preview_revision(), view.cplane.revision,
-                        self.controller.solid_boolean_two_hidden_sources(), view.mode)
+                        self.controller.display_hidden_sources(), view.mode)
                 })
             });
         #[cfg(feature = "occt-brep")]
@@ -6053,7 +6053,7 @@ impl MatrixApp {
             let content_matches = self.controller.scene().is_some_and(|scene| port.is_some_and(|p| {
                 p.displays_content(scene, self.controller.selection_state().revision,
                     self.controller.preview_revision(), view.cplane.revision,
-                    self.controller.solid_boolean_two_hidden_sources(), view.mode)
+                    self.controller.display_hidden_sources(), view.mode)
             }));
             let press_matches = captured.is_some_and(|(press_id, press_key, press_camera, _)| {
                 *press_id == id && port.is_some_and(|p| p.displayed_key().is_some_and(|key| key.same_input_basis(*press_key))
@@ -8463,6 +8463,13 @@ impl MatrixApp {
         let painter = ui.painter().with_clip_rect(rect);
         let green = Color32::from_rgb(90, 220, 130);
         if !self.controller.cage_preview_edges().is_empty() {
+            // Live drag: the cage's smooth surface follows the points (the object is hidden).
+            if view.mode != om9_scene::workspace::DisplayMode::Wireframe {
+                // In the cage's own colour, a touch brighter so it reads as lit.
+                let base = scene.objects.iter().find(|o| self.controller.cage_preview_hidden().contains(&o.root))
+                    .map(|o| [o.color[0], o.color[1], o.color[2]].map(|c| c.saturating_add(25))).unwrap_or([110, 190, 235]);
+                builder_panel::paint_shaded(&painter, &view.camera, viewport, self.controller.cage_preview_tris().iter(), base);
+            }
             for &[a,b] in self.controller.cage_preview_edges() {
                 if let (Ok(Some(a)),Ok(Some(b)))=(view.camera.project(a,viewport),view.camera.project(b,viewport)) {
                     painter.line_segment([egui::pos2(a.screen[0] as f32,a.screen[1] as f32),egui::pos2(b.screen[0] as f32,b.screen[1] as f32)],Stroke::new(1.5,green));

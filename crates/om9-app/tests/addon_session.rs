@@ -4340,6 +4340,14 @@ fn tsclay_primitive_panel_and_hud() {
     // Faces mode with nothing picked yet: the gumball stays on the whole cage.
     assert!(app.controller.gumball_pivot().is_some(), "the gumball shows on the cage");
     shot(&mut app, "tsclay-hud-faces.png");
+    // The TSClay toolbar opened with the first TSClay command, Hub on; it docks under the views.
+    let bar = app.clay_toolbar();
+    assert!(bar.open && bar.hub_on, "{bar:?}");
+    app.set_clay_toolbar(true, true, om9_app::ui::clay_toolbar::ClayDock::Bottom);
+    shot(&mut app, "tsclay-toolbar-bottom.png");
+    app.set_clay_toolbar(true, true, om9_app::ui::clay_toolbar::ClayDock::Left);
+    shot(&mut app, "tsclay-toolbar-left.png");
+    app.set_clay_toolbar(true, true, om9_app::ui::clay_toolbar::ClayDock::Floating);
     // A click on the cage picks the face under it and the gumball moves to that face.
     // Top view, between the X arrow and the plane disc: the gumball has no handle there.
     let active = om9_scene::workspace::ViewId::LookingDown;
@@ -4354,13 +4362,12 @@ fn tsclay_primitive_panel_and_hud() {
     let part = app.controller.gumball_pivot().unwrap().origin;
     assert!(whole != part, "the gumball moved to the face: {whole:?} {part:?}");
     shot(&mut app, "tsclay-face-picked.png");
-    // The TSClay toolbar opened with the first TSClay command, Hub on; it docks under the views.
-    let bar = app.clay_toolbar();
-    assert!(bar.open && bar.hub_on, "{bar:?}");
-    app.set_clay_toolbar(true, true, om9_app::ui::clay_toolbar::ClayDock::Bottom);
-    shot(&mut app, "tsclay-toolbar-bottom.png");
-    app.set_clay_toolbar(true, true, om9_app::ui::clay_toolbar::ClayDock::Left);
-    shot(&mut app, "tsclay-toolbar-left.png");
+    // Live drag: the picked face pulled out, the surface follows before the release.
+    app.controller.preview_gumball(om9_core::geometry::Transform::translation([0., 0., 4.])).unwrap();
+    assert!(!app.controller.cage_preview_tris().is_empty());
+    assert!(app.controller.display_hidden_sources().is_some());
+    app.controller.clear_gumball_preview();
+    assert!(app.controller.display_hidden_sources().is_none());
     // Shape axes: the box is 3 × 3 × 2 segments of a cube; the cylinder is taller than wide.
     app.controller.clear_subselection();
     app.controller.select_objects(&ids[1..2]).unwrap();
@@ -4376,6 +4383,53 @@ fn tsclay_primitive_panel_and_hud() {
     assert_eq!(app.controller.gumball_alignment(), om9_app::session::GumballAlignment::Custom);
     let g = app.controller.gumball_pivot().unwrap();
     assert!((g.x[1] - 1.0).abs() < 1e-9 && (g.y[0] - 1.0).abs() < 1e-9 && (g.z[2] + 1.0).abs() < 1e-9, "{g:?}");
+    fs::remove_dir_all(&tmp).ok();
+}
+
+/// Live part drag on a smooth TSClay box: the top face pulled up, the smooth surface and the
+/// whole cage follow before the mouse is released (the stored object is left out meanwhile).
+#[test]
+fn tsclay_live_drag_picture() {
+    use om9_addons::settings::SettingValue as V;
+    let tmp = std::env::temp_dir().join(format!("om9-live-drag-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let mut app = om9_app::ui::MatrixApp::new(Document::new("live drag")).unwrap();
+    app.controller.attach_addons(host_lang(&tmp, "vi"), &names);
+    let size = [1400.0f32, 900.0];
+    for view in app.controller.workspace.views.values_mut() {
+        view.mode = om9_scene::workspace::DisplayMode::Shaded;
+    }
+    app.focus_command_editor();
+    om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"text": "TSClayBox"}), serde_json::json!({"key": "Enter"})]).unwrap();
+    for (k, v) in [("cbx_seg_x", V::Int(3)), ("cbx_seg_y", V::Int(3)), ("cbx_seg_z", V::Int(2))] {
+        app.controller.set_builder_value(k, v).unwrap();
+    }
+    app.controller.refresh_builder_preview();
+    app.controller.refresh_addon_session();
+    app.controller.accept_addon_builder().unwrap();
+    let id = *app.controller.document().entities.keys().next().unwrap();
+    let Geometry::Mesh(m) = app.controller.document().entities[&id].geometry.clone() else { panic!() };
+    // The face whose corners sit highest: the middle of the top.
+    let top = (0..m.faces.len()).max_by(|&a, &b| {
+        let z = |f: usize| m.faces[f].iter().map(|&v| m.vertices[v as usize][2]).sum::<f64>()
+            - m.faces[f].iter().map(|&v| m.vertices[v as usize][0].abs() + m.vertices[v as usize][1].abs()).sum::<f64>() * 1e-3;
+        z(a).total_cmp(&z(b))
+    }).unwrap() as u32;
+    app.controller.select_objects(&[id]).unwrap();
+    app.controller.submit("-_tsManip _Enabled=_On _Manipulator=_Translate _SelectionMode=_Face _Enter").unwrap();
+    app.controller.select_subobject(id, om9_scene::scene::Subelement::MeshFace(top)).unwrap();
+    app.controller.preview_gumball(om9_core::geometry::Transform::translation([0., 0., 5.])).unwrap();
+    let tris = app.controller.cage_preview_tris();
+    assert!(tris.len() > 4 * m.faces.len(), "a smooth surface, not the box faces: {}", tris.len());
+    let zmax = tris.iter().flatten().map(|p| p[2]).fold(f64::MIN, f64::max);
+    assert!(zmax > 6.0, "the surface rises with the face: {zmax}");
+    app.controller.workspace.active = om9_scene::workspace::ViewId::Perspective;
+    let _ = app.controller.zoom_extents(1.8);
+    if let Some(d) = std::env::var_os("OM9_SHOT_DIR") {
+        om9_app::ui_replay::screenshot(&mut app, size, 1.0, 30, &Path::new(&d).join("tsclay-live-drag.png")).unwrap();
+    }
     fs::remove_dir_all(&tmp).ok();
 }
 

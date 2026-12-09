@@ -257,7 +257,7 @@ impl MatrixApp {
         if shaded {
             let session = self.controller.addon_session().map(|s| s.tris.as_slice()).unwrap_or_default();
             let builder = self.controller.addon_builder().map(|b| b.preview.triangles.as_slice()).unwrap_or_default();
-            paint_shaded(painter, camera, viewport, session.iter().chain(builder));
+            paint_shaded(painter, camera, viewport, session.iter().chain(builder), [110, 190, 235]);
         }
         if let Some(preview) = self.controller.builder()
             .and_then(|session| session.preview_for_document(self.controller.document()))
@@ -994,11 +994,12 @@ fn gem_picker_ui(
 
 /// A shaded preview body: flat, two-sided Lambert shading lit from the eye, painted far to
 /// near so it reads as a solid while the panel values change.
-fn paint_shaded<'a>(
+pub(super) fn paint_shaded<'a>(
     painter: &egui::Painter,
     camera: &Camera,
     viewport: Viewport,
     triangles: impl Iterator<Item = &'a [[f64; 3]; 3]>,
+    base: [u8; 3],
 ) {
     let forward = [camera.target[0] - camera.eye[0], camera.target[1] - camera.eye[1], camera.target[2] - camera.eye[2]];
     let reach = (forward[0] * forward[0] + forward[1] * forward[1] + forward[2] * forward[2]).sqrt();
@@ -1022,7 +1023,7 @@ fn paint_shaded<'a>(
         let (Some(pa), Some(pb), Some(pc)) = (p(a), p(b), p(c)) else { continue };
         let shade = 0.32 + 0.68 * light as f32;
         let tint = |base: f32| (base * shade).clamp(0.0, 255.0) as u8;
-        let colour = Color32::from_rgba_unmultiplied(tint(110.0), tint(190.0), tint(235.0), 235);
+        let colour = Color32::from_rgba_unmultiplied(tint(base[0] as f32), tint(base[1] as f32), tint(base[2] as f32), 235);
         let pos = |q: om9_scene::camera::Projected| egui::pos2(q.screen[0] as f32, q.screen[1] as f32);
         faces.push(((pa.depth + pb.depth + pc.depth) / 3.0, [pos(pa), pos(pb), pos(pc)], colour));
     }

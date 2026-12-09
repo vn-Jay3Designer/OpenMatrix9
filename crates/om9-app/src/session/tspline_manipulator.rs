@@ -312,6 +312,71 @@ impl Controller {
         out
     }
 
+    /// Cages a live part drag stands in for.
+    pub fn cage_preview_hidden(&self) -> &[ObjectId] {
+        &self.cage_preview_hidden
+    }
+
+    /// The dragged cages' surface for the live drag preview (world triangles).
+    pub fn cage_preview_tris(&self) -> &[[Vec3; 3]] {
+        &self.cage_preview_tris
+    }
+
+    /// Every edge of the dragged cages and their smooth surface (or the box faces when shown
+    /// as a box), with the picked points moved by `delta`; and the cages it covers.
+    pub(super) fn preview_cage_surface(
+        &self,
+        delta: om9_core::geometry::Transform,
+    ) -> Result<(Vec<[Vec3; 2]>, Vec<[Vec3; 3]>, Vec<ObjectId>)> {
+        let mut lines = Vec::new();
+        let mut tris = Vec::new();
+        let mut owners = Vec::new();
+        for (id, selected) in self.cage_vertex_indices()? {
+            let entity = &self.document().entities[&id];
+            let Geometry::Mesh(mesh) = &entity.geometry else {
+                return Err(Error::Invalid("T-Spline cage"));
+            };
+            Usage::array::<[Vec3; 3]>(mesh.faces.len().saturating_mul(64))?.check(self.coordinator.limits())?;
+            let inverse = om9_core::top11::inverse_affine(entity.placement)?;
+            let mut moved = mesh.clone();
+            for &v in &selected {
+                let Some(p) = moved.vertices.get_mut(v as usize) else { continue };
+                *p = inverse.point(delta.point(entity.placement.point(*p)?)?)?;
+            }
+            let world = |p: Vec3| entity.placement.point(p);
+            let edges = moved.faces.iter()
+                .flat_map(|face| face.iter().copied().zip(face.iter().copied().cycle().skip(1)))
+                .map(|(a, b)| om9_addon_geom::subd::edge(a, b))
+                .collect::<BTreeSet<_>>();
+            for (a, b) in edges {
+                lines.push([world(moved.vertices[a as usize])?, world(moved.vertices[b as usize])?]);
+            }
+            let smooth = entity.extension(om9_core::model::TSPLINE_BOX_CAGE_SLOT)
+                .and_then(|ext| super::addon_session::cage_smooth_view(&moved, &ext.payload));
+            match smooth {
+                Some((points, triangles)) => {
+                    let n = moved.vertices.len();
+                    let at = |i: u32| points.get((i as usize).wrapping_sub(n)).copied();
+                    for ([a, b, c], _) in triangles {
+                        if let (Some(a), Some(b), Some(c)) = (at(a), at(b), at(c)) {
+                            tris.push([world(a)?, world(b)?, world(c)?]);
+                        }
+                    }
+                }
+                None => {
+                    for face in &moved.faces {
+                        for i in 1..face.len().saturating_sub(1) {
+                            let p = |k: u32| world(moved.vertices[k as usize]);
+                            tris.push([p(face[0])?, p(face[i])?, p(face[i + 1])?]);
+                        }
+                    }
+                }
+            }
+            owners.push(id);
+        }
+        Ok((lines, tris, owners))
+    }
+
     pub fn cage_preview_edges(&self) -> &[[Vec3; 2]] {
         &self.cage_preview_edges
     }

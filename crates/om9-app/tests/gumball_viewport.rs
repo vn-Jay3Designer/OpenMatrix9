@@ -977,6 +977,10 @@ fn cage_point_drag_frames_stay_fast_on_a_dense_cage() {
         events_with(&mut app, &ctx, Modifiers::NONE, vec![Event::PointerMoved(start + Vec2::new(step as f32 * 2.0, 0.0))]);
     }
     let per_frame = t0.elapsed().as_secs_f64() * 1000.0 / steps as f64;
+    // Live preview: the whole cage surface follows the drag and stands in for the object.
+    assert!(!app.controller.cage_preview_tris().is_empty(), "live surface while dragging");
+    assert_eq!(app.controller.cage_preview_edges().len(), 2 * 40 * 41, "every cage edge follows");
+    assert_eq!(app.controller.display_hidden_sources(), Some([id, id]), "the viewports leave the cage out");
     let t1 = std::time::Instant::now();
     events_with(&mut app, &ctx, Modifiers::NONE, vec![Event::PointerButton {
         pos: start + Vec2::new(steps as f32 * 2.0, 0.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
@@ -984,5 +988,7 @@ fn cage_point_drag_frames_stay_fast_on_a_dense_cage() {
     let release = t1.elapsed().as_secs_f64() * 1000.0;
     println!("dense cage drag: {per_frame:.1} ms per pointer frame, {release:.1} ms to commit");
     assert_ne!(app.controller.document(), &before, "the points moved");
+    assert!(app.controller.cage_preview_tris().is_empty());
+    assert!(app.controller.display_hidden_sources().is_none());
     assert!(per_frame < 250.0, "{per_frame} ms per frame");
 }
