@@ -4326,6 +4326,12 @@ fn tsclay_primitive_panel_and_hud() {
         let Geometry::Mesh(m) = &e.geometry else { panic!() };
         assert!(m.faces.iter().all(|f| f.len() == 4), "quads only");
     }
+    // The box (42 cage faces) first: map order is random and the click below is sized to it.
+    let mut ids = ids;
+    ids.sort_by_key(|id| match &app.controller.document().entities[id].geometry {
+        Geometry::Mesh(m) => (m.faces.len() != 42) as u8,
+        _ => 1,
+    });
     app.controller.select_objects(&ids[..1]).unwrap();
     let _ = app.controller.zoom_extents(1.4);
     shot(&mut app, "tsclay-hud.png");
