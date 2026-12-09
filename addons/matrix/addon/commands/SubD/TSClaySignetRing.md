@@ -1,4 +1,4 @@
-# Clayoo Signet Ring
+# TSClay Signet Ring
 
 Nhẫn signet dạng lồng SubD như Clayoo Signet Ring: mặt dấu (Seal) phẳng có vát góc, gờ dưới mặt dấu, vai, giữa, đáy. Ra lồng mịn, kéo điểm bằng gumball T-Splines.
 

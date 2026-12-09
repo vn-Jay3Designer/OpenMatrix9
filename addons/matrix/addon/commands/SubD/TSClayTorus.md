@@ -1,4 +1,4 @@
-# Clayoo Torus
+# TSClay Torus
 
 Xuyến Clayoo: Radius, Tube Radius, Sides, Segments.
 

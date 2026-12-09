@@ -1,4 +1,4 @@
-# Clayoo Sphere
+# TSClay Sphere
 
 Cầu Clayoo: Radius, Sides, Segments Z; kiểu Quad (lồng dạng hộp, mọi mặt 4 cạnh) hoặc Polygonal.
 

@@ -251,8 +251,14 @@ impl MatrixApp {
         painter: &egui::Painter,
         camera: &Camera,
         viewport: Viewport,
+        shaded: bool,
     ) {
         if self.builder_ui.rail_toolbar.is_some() && self.controller.ring_rail_is_open() { return; }
+        if shaded {
+            let session = self.controller.addon_session().map(|s| s.tris.as_slice()).unwrap_or_default();
+            let builder = self.controller.addon_builder().map(|b| b.preview.triangles.as_slice()).unwrap_or_default();
+            paint_shaded(painter, camera, viewport, session.iter().chain(builder));
+        }
         if let Some(preview) = self.controller.builder()
             .and_then(|session| session.preview_for_document(self.controller.document()))
             && let om9_core::geometry::Geometry::Curve(curve) = &preview.geometry {
@@ -984,4 +990,53 @@ fn gem_picker_ui(
         }
     }
     out
+}
+
+/// A shaded preview body: flat, two-sided Lambert shading lit from the eye, painted far to
+/// near so it reads as a solid while the panel values change.
+fn paint_shaded<'a>(
+    painter: &egui::Painter,
+    camera: &Camera,
+    viewport: Viewport,
+    triangles: impl Iterator<Item = &'a [[f64; 3]; 3]>,
+) {
+    let forward = [camera.target[0] - camera.eye[0], camera.target[1] - camera.eye[1], camera.target[2] - camera.eye[2]];
+    let reach = (forward[0] * forward[0] + forward[1] * forward[1] + forward[2] * forward[2]).sqrt();
+    if !(reach > 1e-12) {
+        return;
+    }
+    let forward = forward.map(|v| v / reach);
+    let Ok(projector) = camera.projector(viewport) else { return };
+    let mut faces: Vec<(f64, [egui::Pos2; 3], Color32)> = Vec::new();
+    for t in triangles {
+        let [a, b, c] = *t;
+        let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+        let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+        if !(length > 1e-18) {
+            continue;
+        }
+        let light = ((n[0] * forward[0] + n[1] * forward[1] + n[2] * forward[2]) / length).abs();
+        let p = |q: [f64; 3]| projector.project(q).ok().flatten();
+        let (Some(pa), Some(pb), Some(pc)) = (p(a), p(b), p(c)) else { continue };
+        let shade = 0.32 + 0.68 * light as f32;
+        let tint = |base: f32| (base * shade).clamp(0.0, 255.0) as u8;
+        let colour = Color32::from_rgba_unmultiplied(tint(110.0), tint(190.0), tint(235.0), 235);
+        let pos = |q: om9_scene::camera::Projected| egui::pos2(q.screen[0] as f32, q.screen[1] as f32);
+        faces.push(((pa.depth + pb.depth + pc.depth) / 3.0, [pos(pa), pos(pb), pos(pc)], colour));
+    }
+    if faces.is_empty() {
+        return;
+    }
+    faces.sort_by(|x, y| y.0.total_cmp(&x.0));
+    let mut mesh = egui::Mesh::default();
+    for (_, [a, b, c], colour) in faces {
+        let i = mesh.vertices.len() as u32;
+        for p in [a, b, c] {
+            mesh.colored_vertex(p, colour);
+        }
+        mesh.add_triangle(i, i + 1, i + 2);
+    }
+    painter.add(egui::Shape::mesh(mesh));
 }

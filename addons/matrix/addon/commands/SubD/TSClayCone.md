@@ -1,4 +1,4 @@
-# Clayoo Cone
+# TSClay Cone
 
 Nón Clayoo: Radius, Top Radius (> 0 là nón cụt), Height, Sides, Segments, nắp.
 

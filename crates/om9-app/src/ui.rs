@@ -6894,7 +6894,7 @@ impl MatrixApp {
                 );
             }
         }
-        self.paint_builder_preview(&painter, &view.camera, viewport);
+        self.paint_builder_preview(&painter, &view.camera, viewport, view.mode != om9_scene::workspace::DisplayMode::Wireframe);
         let wire_click=self.from_lines_view(ui,&painter,&view.camera,viewport,id,&response);
         let title_width = ui.fonts_mut(|fonts| {
             fonts
@@ -11351,7 +11351,7 @@ mod tests {
         let view = app.controller.workspace.views.values().next().unwrap();
         let viewport = om9_scene::camera::Viewport { origin: [0., 0.], size: [1200., 800.] };
         let output = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
-            app.paint_builder_preview(ui.painter(), &view.camera, viewport);
+            app.paint_builder_preview(ui.painter(), &view.camera, viewport, view.mode != om9_scene::workspace::DisplayMode::Wireframe);
         });
         assert!(!output.shapes.is_empty(), "the ring preview must paint its boundary");
         app.controller.builder_apply().unwrap();

@@ -1,4 +1,4 @@
-# Clayoo Ring
+# TSClay Ring
 
 Nhẫn trơn dạng lồng SubD như Clayoo Ring: số đoạn quanh vòng, số đoạn trong/ngoài/trái/phải, rộng và cao ở đỉnh, giữa, đáy. Ra lồng mịn, kéo điểm bằng gumball T-Splines.
 

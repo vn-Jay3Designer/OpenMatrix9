@@ -24,6 +24,8 @@ use std::collections::BTreeMap;
 pub struct BuilderPreview {
     /// Feature edges of every previewed object (sharp or open edges only).
     pub edges: Vec<[[f64; 3]; 2]>,
+    /// Shaded preview triangles (document units).
+    pub triangles: Vec<[[f64; 3]; 3]>,
     /// Number of objects Enter would create.
     pub count: usize,
     /// What the add-on reported for these values (count, real gap, …).
@@ -420,7 +422,15 @@ impl Controller {
             },
             Ok(out) => {
                 let mut edges = Vec::new();
+                let mut triangles = Vec::new();
                 for m in &out.meshes {
+                    for t in &m.triangles {
+                        if triangles.len() >= 40_000 { break; }
+                        let p = |i: u32| m.vertices.get(i as usize).map(|p| [p[0] / to_mm, p[1] / to_mm, p[2] / to_mm]);
+                        if let (Some(a), Some(b), Some(c)) = (p(t[0]), p(t[1]), p(t[2])) {
+                            triangles.push([a, b, c]);
+                        }
+                    }
                     for [a, c] in feature_edges(&m.vertices, &m.triangles) {
                         let (p, q) = (m.vertices[a], m.vertices[c]);
                         edges.push([
@@ -431,6 +441,7 @@ impl Controller {
                 }
                 BuilderPreview {
                     edges,
+                    triangles,
                     count: out.meshes.len(),
                     messages: out.messages,
                     error: None,

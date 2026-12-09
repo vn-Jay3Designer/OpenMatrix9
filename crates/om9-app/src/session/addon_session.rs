@@ -111,6 +111,8 @@ pub struct AddonSession {
     /// selection under `preview_transforms`.
     pub lines: Vec<[Point3; 2]>,
     pub hover_lines: Vec<[Point3; 2]>,
+    /// Shaded preview triangles (document units) of the last reply.
+    pub tris: Vec<[Point3; 3]>,
     /// Rubber band start (document units) from the last hover or reply.
     pub rubber_from: Option<Point3>,
     /// The last accepted point (document units), for `@dx,dy` input.
@@ -650,6 +652,46 @@ fn brep_geometry(
             None => Err(Error::Invalid("this build has no B-Rep kernel and the body has no display mesh")),
         }
     }
+}
+
+/// Most triangles a shaded preview draws (the painter sorts them every frame).
+const PREVIEW_TRIANGLES: usize = 40_000;
+
+/// Triangles (document units) that shade a reply's preview: meshes and display meshes, and
+/// cages only when the reply has no smooth mesh of its own.
+pub(super) fn preview_tris(preview: &[Geo], k: f64) -> Vec<[Point3; 3]> {
+    fn mesh(g: &Geo, k: f64, cages: bool, out: &mut Vec<[Point3; 3]>) {
+        match g {
+            Geo::Mesh { vertices, triangles, .. } => {
+                for t in triangles {
+                    if out.len() >= PREVIEW_TRIANGLES { return; }
+                    let p = |i: u32| vertices.get(i as usize).map(|v| doc(*v, k));
+                    if let (Some(a), Some(b), Some(c)) = (p(t[0]), p(t[1]), p(t[2])) {
+                        out.push([a, b, c]);
+                    }
+                }
+            }
+            Geo::Cage { vertices, faces, .. } if cages => {
+                for f in faces {
+                    for i in 1..f.len().saturating_sub(1) {
+                        if out.len() >= PREVIEW_TRIANGLES { return; }
+                        let p = |i: u32| vertices.get(i as usize).map(|v| doc(*v, k));
+                        if let (Some(a), Some(b), Some(c)) = (p(f[0]), p(f[i]), p(f[i + 1])) {
+                            out.push([a, b, c]);
+                        }
+                    }
+                }
+            }
+            Geo::Brep { display: Some(d), .. } | Geo::Trimmed { display: Some(d), .. } => mesh(d, k, cages, out),
+            _ => {}
+        }
+    }
+    let cages = !preview.iter().any(|g| matches!(g, Geo::Mesh { .. } | Geo::Brep { display: Some(_), .. } | Geo::Trimmed { display: Some(_), .. }));
+    let mut out = Vec::new();
+    for g in preview {
+        mesh(g, k, cages, &mut out);
+    }
+    out
 }
 
 /// Line segments (document units) that draw one preview geometry.
@@ -1372,6 +1414,7 @@ impl Controller {
         if let Some(session) = self.addon_session.as_mut() {
             session.lines.clear();
             session.hover_lines.clear();
+            session.tris.clear();
             session.reply.preview.clear();
             session.selection_seen = self.selection_revision.wrapping_sub(1);
         }
@@ -1672,6 +1715,7 @@ impl Controller {
             reply: Reply::default(),
             lines: Vec::new(),
             hover_lines: Vec::new(),
+            tris: Vec::new(),
             rubber_from: None,
             last_point: None,
             selection_seen: self.selection_revision,
@@ -1994,7 +2038,9 @@ impl Controller {
             .collect();
         lines.extend(self.transformed_selection_lines(&reply.preview_transforms, k));
         let error = reply.error.clone();
+        let tris = preview_tris(&reply.preview, k);
         if let Some(session) = self.addon_session.as_mut() {
+            session.tris = tris;
             session.prompt_revision = session.prompt_revision.wrapping_add(1);
             session.rubber_from = reply.rubber_from.map(|p| doc(p, k));
             session.hover_lines.clear();

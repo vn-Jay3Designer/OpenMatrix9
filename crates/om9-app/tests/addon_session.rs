@@ -4191,7 +4191,8 @@ fn tsclay_menu_icons_reach_the_renamed_commands() {
     }
     println!("resolved {ok}; not add-on: {missing:?}");
     assert!(ok >= 58, "{ok} {missing:?}");
-    assert_eq!(c.addon_code("TSClayEditPoints").as_deref(), Some("TSClayEditPoints"));
+    assert_eq!(c.addon_code("TSClayEditPoints").as_deref(), Some("TSClayEditItem"));
+    assert_eq!(c.addon_code("ClayooEditShell").as_deref(), Some("TSClayThicken"));
     assert_eq!(c.addon_code("ClayooEditItem").as_deref(), Some("TSClayEditItem"));
     c.dispatch("ClayooPrimitivesBox", InvocationOrigin::Menu).unwrap();
     let s = c.addon_session().expect("TSClay Box session");

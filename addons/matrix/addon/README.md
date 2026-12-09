@@ -7,7 +7,7 @@ gọi được từ icon trên menu, từ dòng lệnh (tên lệnh hoặc tên 
 
 Mỗi lệnh có một trang trong `commands/<Menu>/`.
 
-Tổng cộng: 350 lệnh.
+Tổng cộng: 348 lệnh.
 
 ## Builder (13 lệnh)
 
@@ -198,7 +198,7 @@ Tổng cộng: 350 lệnh.
 | `SolidShell` | [Shell](commands/Solid/SolidShell.md) | Solid #29 |
 | `SolidPtOn` | [Solid Points On](commands/Solid/SolidPtOn.md) | Solid #30 |
 
-## SubD (70 lệnh)
+## SubD (68 lệnh)
 
 | Mã lệnh | Lệnh | Vị trí menu |
 |---|---|---|
@@ -219,12 +219,12 @@ Tổng cộng: 350 lệnh.
 | `TSClayMatch` | [Match](commands/SubD/TSClayMatch.md) | — |
 | `TSClayWeld` | [Weld](commands/SubD/TSClayWeld.md) | — |
 | `TSClaySymmetry` | [Symmetry](commands/SubD/TSClaySymmetry.md) | — |
-| `TSClayBox` | [Clayoo Box](commands/SubD/TSClayBox.md) | — |
-| `TSClaySphere` | [Clayoo Sphere](commands/SubD/TSClaySphere.md) | — |
-| `TSClayCylinder` | [Clayoo Cylinder](commands/SubD/TSClayCylinder.md) | — |
-| `TSClayCone` | [Clayoo Cone](commands/SubD/TSClayCone.md) | — |
-| `TSClayTorus` | [Clayoo Torus](commands/SubD/TSClayTorus.md) | — |
-| `TSClayPlane` | [Clayoo Plane](commands/SubD/TSClayPlane.md) | — |
+| `TSClayBox` | [TSClay Box](commands/SubD/TSClayBox.md) | — |
+| `TSClaySphere` | [TSClay Sphere](commands/SubD/TSClaySphere.md) | — |
+| `TSClayCylinder` | [TSClay Cylinder](commands/SubD/TSClayCylinder.md) | — |
+| `TSClayCone` | [TSClay Cone](commands/SubD/TSClayCone.md) | — |
+| `TSClayTorus` | [TSClay Torus](commands/SubD/TSClayTorus.md) | — |
+| `TSClayPlane` | [TSClay Plane](commands/SubD/TSClayPlane.md) | — |
 | `TSClaySweep1Rail` | [SubD Sweep 1 Rail](commands/SubD/TSClaySweep1Rail.md) | — |
 | `TSClaySweep2Rails` | [SubD Sweep 2 Rails](commands/SubD/TSClaySweep2Rails.md) | — |
 | `TSClayLoft` | [SubD Loft](commands/SubD/TSClayLoft.md) | — |
@@ -233,7 +233,6 @@ Tổng cộng: 350 lệnh.
 | `TSClayFromCurve` | [SubD from Curve](commands/SubD/TSClayFromCurve.md) | — |
 | `TSClayFrom2Curves` | [SubD from 2 Curves](commands/SubD/TSClayFrom2Curves.md) | — |
 | `TSClayFill` | [Fill](commands/SubD/TSClayFill.md) | — |
-| `TSClayShell` | [Shell](commands/SubD/TSClayShell.md) | — |
 | `TSClayExtract` | [Extract](commands/SubD/TSClayExtract.md) | — |
 | `TSClayFromSurface` | [SubD from Surface](commands/SubD/TSClayFromSurface.md) | — |
 | `TSClayFromTSplines` | [SubD from T-Splines](commands/SubD/TSClayFromTSplines.md) | — |
@@ -254,8 +253,8 @@ Tổng cộng: 350 lệnh.
 | `TSClaySelectCoplanar` | [Select Coplanar](commands/SubD/TSClaySelectCoplanar.md) | — |
 | `TSClaySubdivisionLevel` | [Subdivision Level](commands/SubD/TSClaySubdivisionLevel.md) | — |
 | `TSClayLibrary` | [SubD Library](commands/SubD/TSClayLibrary.md) | — |
-| `TSClayRing` | [Clayoo Ring](commands/SubD/TSClayRing.md) | — |
-| `TSClaySignetRing` | [Clayoo Signet Ring](commands/SubD/TSClaySignetRing.md) | — |
+| `TSClayRing` | [TSClay Ring](commands/SubD/TSClayRing.md) | — |
+| `TSClaySignetRing` | [TSClay Signet Ring](commands/SubD/TSClaySignetRing.md) | — |
 | `TSClaySetPlane` | [Set SubD Plane](commands/SubD/TSClaySetPlane.md) | — |
 | `TSClayResetPlane` | [Reset SubD Plane](commands/SubD/TSClayResetPlane.md) | — |
 | `TSClayCreateIsocurves` | [Create Isocurves](commands/SubD/TSClayCreateIsocurves.md) | — |
@@ -270,7 +269,6 @@ Tổng cộng: 350 lệnh.
 | `TSClayExtrudeAlongCurve` | [Extrude Along Curve](commands/SubD/TSClayExtrudeAlongCurve.md) | — |
 | `TSClayWeight` | [Weight](commands/SubD/TSClayWeight.md) | — |
 | `TSClaySmoothToggle` | [Smooth Toggle](commands/SubD/TSClaySmoothToggle.md) | — |
-| `TSClayEditPoints` | [Edit Points](commands/SubD/TSClayEditPoints.md) | — |
 | `TSClayHub` | [TSClay Hub](commands/SubD/TSClayHub.md) | — |
 
 ## Surface (40 lệnh)

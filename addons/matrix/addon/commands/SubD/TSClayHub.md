@@ -20,7 +20,7 @@ Bảng TSClay: mọi công cụ TSClay (Clayoo + T-Splines) trong một lệnh. 
 
 | Dòng lệnh | Ý nghĩa | Mặc định | Khoảng |
 |---|---|---|---|
-| `Tool=` | Công cụ | sphere | box, sphere, cylinder, cone, torus, plane, pipe, loft, revolve, from_curve, from_surface, from_mesh, select_loop, select_ring, paint, select_all, select_none, grow, shrink, invert, edit_points, edit_item, extrude, extrude_curve, inset, offset, divide, knife, insert_point, slide, bridge, append, fill, merge, weld, unweld, collapse, flatten, make_uniform, symmetry, thicken, crease, remove_creases, weight, level, smooth, to_nurbs |
+| `Tool=` | Công cụ | sphere | box, sphere, cylinder, cone, torus, plane, pipe, loft, revolve, from_curve, from_surface, from_mesh, select_loop, select_ring, paint, select_all, select_none, grow, shrink, invert, edit_item, extrude, extrude_curve, inset, offset, divide, knife, insert_point, slide, bridge, append, fill, merge, weld, unweld, collapse, flatten, make_uniform, symmetry, thicken, crease, remove_creases, weight, level, smooth, to_nurbs |
 | `Levels=` | Mức làm mịn khi tạo (0 = lồng) | 0 | 0 … 4 |
 | `Sides=` | Số cạnh vòng | 8 | 3 … 64 |
 | `SizeX=` | Size X | 10 | 0.1 … 1000 |

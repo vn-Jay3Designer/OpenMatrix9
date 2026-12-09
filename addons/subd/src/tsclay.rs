@@ -915,7 +915,6 @@ pub const HUB_TOOLS: &[(&str, &str, &str)] = &[
     ("grow", GROW, "Grow – Nới vùng chọn"),
     ("shrink", SHRINK, "Shrink – Thu vùng chọn"),
     ("invert", INVERT, "Invert – Đảo vùng chọn"),
-    ("edit_points", EDIT_POINTS, "Edit Points – Kéo điểm lồng"),
     ("edit_item", ITEM, "Move / Scale / Rotate faces – Dời, co, xoay mặt"),
     ("extrude", EXTRUDE, "Extrude – Đùn mặt"),
     ("extrude_curve", EXTRUDE_CURVE, "Extrude Along Curve – Đùn theo đường"),

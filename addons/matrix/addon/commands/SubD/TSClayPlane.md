@@ -1,4 +1,4 @@
-# Clayoo Plane
+# TSClay Plane
 
 Mặt phẳng Clayoo: Size X/Y, Segments X/Y.
 

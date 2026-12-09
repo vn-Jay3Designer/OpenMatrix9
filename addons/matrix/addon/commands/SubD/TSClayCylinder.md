@@ -1,4 +1,4 @@
-# Clayoo Cylinder
+# TSClay Cylinder
 
 Trụ Clayoo: Radius, Height, Sides, Segments Z, nắp trên/dưới Polygonal, Ngon hoặc None.
 
