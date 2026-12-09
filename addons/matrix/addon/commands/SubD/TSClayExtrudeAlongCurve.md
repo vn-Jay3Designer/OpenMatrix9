@@ -3,7 +3,8 @@
 Đùn mặt dọc theo đường cong.
 
 - **Mã lệnh:** `TSClayExtrudeAlongCurve`
-- **Vị trí:** gõ tên lệnh trên dòng lệnh hoặc tìm bằng F6
+- **Vị trí:** menu SubD, sau các icon có sẵn (icon đi kèm add-on, chỉ hiện khi add-on bật)
+- **Icon:** `icons/TSClayExtrudeAlongCurve.svg` (trong gói add-on)
 - **Gọi bằng dòng lệnh:** `TSClayExtrudeAlongCurve`, `tsExtrudeAlongCurve`
 - **Cách chạy:** từng bước trên dòng lệnh; Enter để tạo, Esc để huỷ
 

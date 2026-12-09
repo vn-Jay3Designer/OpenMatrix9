@@ -350,9 +350,6 @@ pub const BUILDER: &[&str] = &[
     "BuilderKnot",
     "BuilderPatternBuilder",
     "BuilderNautilusBuilder",
-    "BuilderMillWork",
-    "BuilderMillArea",
-    "BuilderMillWorkC",
 ];
 pub const TOOLS: &[&str] = &[
     "BuilderRingRail",
@@ -514,7 +511,7 @@ mod tests {
             ("Transform", 40),
             ("SubD", 58),
             ("Art", 7),
-            ("Builder", 16),
+            ("Builder", 13),
             ("Tools", 31),
             ("Gems", 35),
             ("Setting", 12),

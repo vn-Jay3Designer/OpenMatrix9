@@ -7,12 +7,11 @@
 //! the origin, the ring axis is world Y and the top of the ring is +Z.
 #![allow(clippy::too_many_arguments)]
 use om9_addon_abi::session::{
-    Event, Geo, Input, Interactive, Replacement, Reply, Selected, TransformOp, Vec3, Want, add,
-    compose, cross, fmt, mirror, scale, sub, translation, unit,
+    Event, Geo, Input, Interactive, Reply, Selected, TransformOp, Vec3, Want, add,
+    compose, cross, dist, dot, fmt, mirror, norm, scale, scale_about, sub, translation, unit,
 };
 use om9_addon_geom::cmd::{Flow, Show};
-use om9_addon_geom::csg::{self, Op};
-use om9_addon_geom::gems::{Cut, Gem, PlacedGem};
+use om9_addon_geom::gems::Cut;
 use om9_addon_geom::mesh::{self, Frame, Mesh};
 use om9_addon_geom::path::Path;
 use om9_addon_geom::shapes;
@@ -30,9 +29,15 @@ pub const FREEFORM_KNOT: &str = "BuilderFreeFormKnot";
 pub const KNOT: &str = "BuilderKnot";
 pub const PATTERN: &str = "BuilderPatternBuilder";
 pub const NAUTILUS: &str = "BuilderNautilusBuilder";
-pub const MILL_WORK: &str = "BuilderMillWork";
-pub const MILL_AREA: &str = "BuilderMillArea";
-pub const MILL_WORK_C: &str = "BuilderMillWorkC";
+/// Matrix Gold pendant bail (new on the Builder menu).
+pub const BAIL_CREATOR: &str = "BuilderBailCreator";
+/// Matrix Gold gallery ("giác lòng"): pierced plate projected onto the ring inside closed curves.
+pub const GALLERY: &str = "BuilderGallery";
+
+mod admin_gem;
+pub(crate) mod body;
+mod extra;
+mod gallery;
 
 pub struct Builders;
 
@@ -49,9 +54,8 @@ impl Interactive for Builders {
         KNOT,
         PATTERN,
         NAUTILUS,
-        MILL_WORK,
-        MILL_AREA,
-        MILL_WORK_C,
+        BAIL_CREATOR,
+        GALLERY,
     ];
     fn step(e: &Event) -> Result<Reply, String> {
         Ok(match e.command.as_str() {
@@ -66,8 +70,8 @@ impl Interactive for Builders {
             KNOT => grid_knot(e),
             PATTERN => pattern(e),
             NAUTILUS => nautilus(e),
-            MILL_WORK | MILL_WORK_C => mill_work(e),
-            MILL_AREA => mill_area(e),
+            BAIL_CREATOR => extra::bail_creator(e),
+            GALLERY => gallery::gallery(e),
             other => return Err(format!("unknown command {other}")),
         })
     }
@@ -77,6 +81,11 @@ impl Interactive for Builders {
 
 /// Inner diameter (mm) of a ring size: US/Canada sizes, or a diameter typed directly.
 pub fn inner_diameter(system: &str, size: f64) -> f64 {
+    // OM9's ring-size standards (the Ring Rail builder's table) first: US sizes follow
+    // Stuller's published inside diameters, the same numbers the Ring Rail command uses.
+    if let Ok(d) = om9_core::ring_size::rail_diameter_mm(system, size) {
+        return d;
+    }
     match system {
         "diameter" => size,
         // ISO 8653: the size is the inner circumference in mm.
@@ -173,6 +182,9 @@ fn built(
     ask: &str,
     make: impl FnOnce() -> Result<(Vec<Geo>, String), String>,
 ) -> Reply {
+    if matches!(e.input, Input::Hover { .. }) {
+        return Reply::ask(format!("{label}: {ask}"), e.state.clone()).want(Want::Objects);
+    }
     match make() {
         Ok((geo, what)) if !geo.is_empty() => {
             if matches!(e.input, Input::Enter) {
@@ -188,12 +200,214 @@ fn built(
         }
         Ok((_, why)) | Err(why) => {
             let r = Reply::ask(format!("{label}: {ask}"), json!({})).want(Want::Objects);
-            if matches!(e.input, Input::Enter) {
+            // Always show parameter/geometry errors immediately on the BUILDERS panel (before Enter)
+            // so the user sees why there is no preview; only suppress selection prompts on Start.
+            let is_select_prompt = why.starts_with("select ") || why.starts_with("choose ");
+            if matches!(e.input, Input::Enter) || !is_select_prompt {
                 r.refuse(format!("{label}: {why}"))
             } else {
                 r
             }
         }
+    }
+}
+
+/// A recognized Ring Rail (either labeled "Ring Rail" or a closed circular curve in the Front
+/// plane around the ring axis Y with radius 4..=20 mm).
+#[derive(Clone, Debug)]
+pub struct RingRail {
+    pub center: Vec3,
+    pub diameter: f64,
+    pub id: String,
+    pub is_custom: bool,
+}
+
+fn curve_perimeter_and_centroid(pts: &[Vec3]) -> (f64, Vec3) {
+    let n = pts.len();
+    if n == 0 {
+        return (0.0, [0.0; 3]);
+    }
+    let mut c = [0.0; 3];
+    let mut perim = 0.0;
+    for i in 0..n {
+        c = add(c, pts[i]);
+        perim += dist(pts[i], pts[(i + 1) % n]);
+    }
+    (perim, scale(c, 1.0 / n as f64))
+}
+
+pub(crate) fn is_ring_rail(s: &Selected) -> Option<RingRail> {
+    if s.kind != "curve" || !s.closed {
+        return None;
+    }
+    if s.name.eq_ignore_ascii_case("Ring Rail") {
+        if let Some(Geo::Circle { center, radius, .. }) = s.exact {
+            if radius.is_finite() && radius > 0.5 {
+                return Some(RingRail {
+                    center,
+                    diameter: 2.0 * radius,
+                    id: s.id.clone(),
+                    is_custom: false,
+                });
+            }
+        }
+        if s.points.len() >= 3 {
+            let (perim, c) = curve_perimeter_and_centroid(&s.points);
+            if perim > PI {
+                return Some(RingRail {
+                    center: c,
+                    diameter: perim / PI,
+                    id: s.id.clone(),
+                    is_custom: true,
+                });
+            }
+        }
+    }
+    if let Some(Geo::Circle { center, x, y, radius, .. }) = s.exact {
+        let n = cross(x, y);
+        if norm(n) > 1e-9 && dot(unit(n), AXIS).abs() > 0.999 && (4.0..=20.0).contains(&radius) {
+            return Some(RingRail {
+                center,
+                diameter: 2.0 * radius,
+                id: s.id.clone(),
+                is_custom: false,
+            });
+        }
+    }
+    if s.points.len() >= 8 {
+        if let Some((c, n)) = shapes::loop_plane(&s.points) {
+            if dot(n, AXIS).abs() > 0.999 {
+                let mut r_min = f64::MAX;
+                let mut r_max = 0.0f64;
+                let mut r_sum = 0.0;
+                for &p in &s.points {
+                    let r = dist(p, c);
+                    r_min = r_min.min(r);
+                    r_max = r_max.max(r);
+                    r_sum += r;
+                }
+                let r_mean = r_sum / s.points.len() as f64;
+                if r_min > 1e-6 && r_max / r_min < 1.02 && (4.0..=20.0).contains(&r_mean) {
+                    return Some(RingRail {
+                        center: c,
+                        diameter: 2.0 * r_mean,
+                        id: s.id.clone(),
+                        is_custom: false,
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn ring_rail_of(e: &Event) -> Result<Option<RingRail>, String> {
+    let rails: Vec<RingRail> = e.selection.iter().filter_map(is_ring_rail).collect();
+    match rails.len() {
+        0 => Ok(None),
+        1 => Ok(Some(rails.into_iter().next().unwrap())),
+        _ => Err("More than one Ring Rail found — select one".into()),
+    }
+}
+
+fn profile_curves(e: &Event) -> Vec<&Selected> {
+    e.selection
+        .iter()
+        .filter(|s| s.kind == "curve" && s.points.len() >= 2 && is_ring_rail(s).is_none())
+        .collect()
+}
+
+/// An OM9 body through the section rings of a ring-major builder mesh (a sweep, a pipe, a
+/// loft of rings): `count` rings of `sides` vertices from vertex `first`. A closed run closes
+/// on itself; an open one is capped with planar faces when `capped`. The mesh stays as the
+/// display a build without the B-Rep kernel shows.
+fn ring_body(m: Mesh, first: usize, sides: usize, count: usize, closed: bool, capped: bool, name: &str) -> Option<Geo> {
+    ring_body_kink(m, first, sides, count, closed, capped, body::KINK_DEG, false, name)
+}
+
+/// [`ring_body`] with its own kink angle (180: a smooth run, no edges along it).
+#[allow(clippy::too_many_arguments)]
+fn ring_body_kink(m: Mesh, first: usize, sides: usize, count: usize, closed: bool, capped: bool, kink_deg: f64, polygon: bool, name: &str) -> Option<Geo> {
+    if sides < 3 || count < 2 || first + count * sides > m.vertices.len() {
+        return None;
+    }
+    let rings: Vec<Vec<Vec3>> =
+        (0..count).map(|k| m.vertices[first + k * sides..first + (k + 1) * sides].to_vec()).collect();
+    body::pipe_with(&rings, closed, capped, kink_deg, polygon, m.geo(name, None, None))
+}
+
+fn translate_geo(g: Geo, shift: Vec3) -> Geo {
+    if norm(shift) <= 1e-9 {
+        return g;
+    }
+    match g {
+        Geo::Mesh { name, mut vertices, triangles, mut meta, layer } => {
+            for v in &mut vertices {
+                *v = add(*v, shift);
+            }
+            if let Some(serde_json::Value::Object(obj)) = meta.as_mut() {
+                if let Some(serde_json::Value::Array(arr)) = obj.get_mut("center") {
+                    if arr.len() == 3 {
+                        if let (Some(x), Some(y), Some(z)) =
+                            (arr[0].as_f64(), arr[1].as_f64(), arr[2].as_f64())
+                        {
+                            arr[0] = serde_json::json!(x + shift[0]);
+                            arr[1] = serde_json::json!(y + shift[1]);
+                            arr[2] = serde_json::json!(z + shift[2]);
+                        }
+                    }
+                }
+            }
+            Geo::Mesh { name, vertices, triangles, meta, layer }
+        }
+        Geo::Polyline { mut points, closed } => {
+            for p in &mut points {
+                *p = add(*p, shift);
+            }
+            Geo::Polyline { points, closed }
+        }
+        Geo::Line { start, end } => Geo::Line {
+            start: add(start, shift),
+            end: add(end, shift),
+        },
+        Geo::Nurbs { degree, points, weights, knots } => Geo::Nurbs {
+            degree,
+            points: points.into_iter().map(|p| add(p, shift)).collect(),
+            weights,
+            knots,
+        },
+        Geo::Surface { degree, size, points, weights, knots } => Geo::Surface {
+            degree,
+            size,
+            points: points.into_iter().map(|p| add(p, shift)).collect(),
+            weights,
+            knots,
+        },
+        Geo::Trimmed { surface, loops, display } => Geo::Trimmed {
+            surface: Box::new(translate_geo(*surface, shift)),
+            loops: loops
+                .into_iter()
+                .map(|l| l.into_iter().map(|c| translate_geo(c, shift)).collect())
+                .collect(),
+            display: display.map(|d| Box::new(translate_geo(*d, shift))),
+        },
+        Geo::Brep { faces, solid, display } => Geo::Brep {
+            faces: faces.into_iter().map(|f| translate_geo(f, shift)).collect(),
+            solid,
+            display: display.map(|d| Box::new(translate_geo(*d, shift))),
+        },
+        other => other,
+    }
+}
+
+fn rail_note(rail: &Option<RingRail>) -> String {
+    match rail {
+        Some(rr) if rr.is_custom => format!(
+            " (custom Ring Rail — using equivalent diameter Ø{} mm)",
+            fmt(rr.diameter)
+        ),
+        Some(rr) => format!(" (ring size from Ring Rail Ø{} mm)", fmt(rr.diameter)),
+        None => String::new(),
     }
 }
 
@@ -204,11 +418,431 @@ fn curves(e: &Event) -> Vec<&Selected> {
         .collect()
 }
 
-fn stone(g: &Gem, f: &Frame, source: &str, material: &str) -> Geo {
-    g.mesh()
-        .placed(f)
-        .geo(&g.name(), Some(g.record(f, source, material)), None)
+
+/// Ensure a closed mesh has positive volume (normals pointing outward for casting/3D printing).
+fn outward(mut m: Mesh) -> Mesh {
+    if m.volume() < 0.0 {
+        for t in &mut m.triangles {
+            t.swap(1, 2);
+        }
+    }
+    m
 }
+
+
+
+
+/// Fast early-exit triangle-triangle self-intersection check (3D spatial hash grid).
+/// Used as a final Enter-only gate on Knot, Freeform Knot, and Bail so no SI mesh is committed.
+fn seg_tri_hit_fast(p0: Vec3, p1: Vec3, a: Vec3, b: Vec3, c: Vec3) -> bool {
+    let eps = 1e-7;
+    let d = sub(p1, p0);
+    let e1 = sub(b, a);
+    let e2 = sub(c, a);
+    let h = cross(d, e2);
+    let det = dot(e1, h);
+    if det.abs() < 1e-12 {
+        return false;
+    }
+    let inv = 1.0 / det;
+    let s = sub(p0, a);
+    let u = inv * dot(s, h);
+    if u < eps || u > 1.0 - eps {
+        return false;
+    }
+    let q = cross(s, e1);
+    let v = inv * dot(d, q);
+    if v < eps || u + v > 1.0 - eps {
+        return false;
+    }
+    let t = inv * dot(e2, q);
+    t > eps && t < 1.0 - eps
+}
+
+pub(crate) fn has_self_intersection(m: &Mesh) -> bool {
+    if m.triangles.len() < 4 {
+        return false;
+    }
+    let b = m.bbox();
+    let diag = dist(b[0], b[1]).max(1.0);
+    let cell = (diag / 24.0).clamp(0.4, 2.0);
+    let mut grid: std::collections::HashMap<(i32, i32, i32), Vec<usize>> =
+        std::collections::HashMap::new();
+    let mut boxes: Vec<[Vec3; 2]> = Vec::with_capacity(m.triangles.len());
+    for (idx, t) in m.triangles.iter().enumerate() {
+        let (p0, p1, p2) = (
+            m.vertices[t[0] as usize],
+            m.vertices[t[1] as usize],
+            m.vertices[t[2] as usize],
+        );
+        let lo = [
+            p0[0].min(p1[0]).min(p2[0]),
+            p0[1].min(p1[1]).min(p2[1]),
+            p0[2].min(p1[2]).min(p2[2]),
+        ];
+        let hi = [
+            p0[0].max(p1[0]).max(p2[0]),
+            p0[1].max(p1[1]).max(p2[1]),
+            p0[2].max(p1[2]).max(p2[2]),
+        ];
+        boxes.push([lo, hi]);
+        for ix in (lo[0] / cell).floor() as i32..=(hi[0] / cell).floor() as i32 {
+            for iy in (lo[1] / cell).floor() as i32..=(hi[1] / cell).floor() as i32 {
+                for iz in (lo[2] / cell).floor() as i32..=(hi[2] / cell).floor() as i32 {
+                    grid.entry((ix, iy, iz)).or_default().push(idx);
+                }
+            }
+        }
+    }
+    let mut checked = std::collections::HashSet::<(usize, usize)>::new();
+    for bucket in grid.values() {
+        for ai in 0..bucket.len() {
+            let i = bucket[ai];
+            let t1 = m.triangles[i];
+            let b1 = boxes[i];
+            for &j in &bucket[(ai + 1)..] {
+                let pair = if i < j { (i, j) } else { (j, i) };
+                if !checked.insert(pair) {
+                    continue;
+                }
+                let t2 = m.triangles[j];
+                if t1[0] == t2[0]
+                    || t1[0] == t2[1]
+                    || t1[0] == t2[2]
+                    || t1[1] == t2[0]
+                    || t1[1] == t2[1]
+                    || t1[1] == t2[2]
+                    || t1[2] == t2[0]
+                    || t1[2] == t2[1]
+                    || t1[2] == t2[2]
+                {
+                    continue;
+                }
+                let b2 = boxes[j];
+                if b1[1][0] < b2[0][0]
+                    || b2[1][0] < b1[0][0]
+                    || b1[1][1] < b2[0][1]
+                    || b2[1][1] < b1[0][1]
+                    || b1[1][2] < b2[0][2]
+                    || b2[1][2] < b1[0][2]
+                {
+                    continue;
+                }
+                let (a0, a1, a2) = (
+                    m.vertices[t1[0] as usize],
+                    m.vertices[t1[1] as usize],
+                    m.vertices[t1[2] as usize],
+                );
+                let (c0, c1, c2) = (
+                    m.vertices[t2[0] as usize],
+                    m.vertices[t2[1] as usize],
+                    m.vertices[t2[2] as usize],
+                );
+                if seg_tri_hit_fast(a0, a1, c0, c1, c2)
+                    || seg_tri_hit_fast(a1, a2, c0, c1, c2)
+                    || seg_tri_hit_fast(a2, a0, c0, c1, c2)
+                    || seg_tri_hit_fast(c0, c1, a0, a1, a2)
+                    || seg_tri_hit_fast(c1, c2, a0, a1, a2)
+                    || seg_tri_hit_fast(c2, c0, a0, a1, a2)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+
+
+
+
+
+fn dist_seg_2d(px: f64, py: f64, a: [f64; 2], b: [f64; 2]) -> f64 {
+    let (abx, aby) = (b[0] - a[0], b[1] - a[1]);
+    let (apx, apy) = (px - a[0], py - a[1]);
+    let d2 = abx * abx + aby * aby;
+    let t = if d2 < 1e-12 {
+        0.0
+    } else {
+        ((apx * abx + apy * aby) / d2).clamp(0.0, 1.0)
+    };
+    (px - (a[0] + abx * t)).hypot(py - (a[1] + aby * t))
+}
+
+/// Raycast downward along local `-Z` on a mesh in local coordinates to find its top surface Z at `(x, y)`.
+fn mesh_top_z_at(m: &Mesh, x: f64, y: f64) -> Option<f64> {
+    let mut best_z = f64::NEG_INFINITY;
+    for t in &m.triangles {
+        let (a, b, c) = (
+            m.vertices[t[0] as usize],
+            m.vertices[t[1] as usize],
+            m.vertices[t[2] as usize],
+        );
+        let min_x = a[0].min(b[0]).min(c[0]);
+        let max_x = a[0].max(b[0]).max(c[0]);
+        let min_y = a[1].min(b[1]).min(c[1]);
+        let max_y = a[1].max(b[1]).max(c[1]);
+        if x < min_x - 1e-9 || x > max_x + 1e-9 || y < min_y - 1e-9 || y > max_y + 1e-9 {
+            continue;
+        }
+        let (v0x, v0y) = (b[0] - a[0], b[1] - a[1]);
+        let (v1x, v1y) = (c[0] - a[0], c[1] - a[1]);
+        let det = v0x * v1y - v1x * v0y;
+        if det.abs() < 1e-14 {
+            continue;
+        }
+        let (px, py) = (x - a[0], y - a[1]);
+        let u = (px * v1y - v1x * py) / det;
+        let v = (v0x * py - px * v0y) / det;
+        if u >= -1e-9 && v >= -1e-9 && u + v <= 1.0 + 1e-9 {
+            let z = a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]);
+            if z > best_z {
+                best_z = z;
+            }
+        }
+    }
+    best_z.is_finite().then_some(best_z)
+}
+
+
+/// Resample a closed 2D polygon to `n` evenly spaced points and guarantee counter-clockwise order.
+fn resample_2d_closed(pts: &[[f64; 2]], n: usize) -> Vec<[f64; 2]> {
+    if pts.len() < 3 || n < 3 {
+        return pts.to_vec();
+    }
+    let mut poly = pts.to_vec();
+    if shapes::area2(&poly) < 0.0 {
+        poly.reverse();
+    }
+    let m = poly.len();
+    let mut acc = Vec::with_capacity(m + 1);
+    acc.push(0.0);
+    let mut total = 0.0;
+    for i in 0..m {
+        let a = poly[i];
+        let b = poly[(i + 1) % m];
+        total += (b[0] - a[0]).hypot(b[1] - a[1]);
+        acc.push(total);
+    }
+    if total < 1e-9 {
+        return poly;
+    }
+    (0..n)
+        .map(|k| {
+            let target = total * k as f64 / n as f64;
+            let idx = acc
+                .partition_point(|&l| l < target)
+                .saturating_sub(1)
+                .min(m - 1);
+            let seg = (acc[idx + 1] - acc[idx]).max(1e-12);
+            let t = ((target - acc[idx]) / seg).clamp(0.0, 1.0);
+            let a = poly[idx];
+            let b = poly[(idx + 1) % m];
+            [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
+        })
+        .collect()
+}
+
+/// Extract a selected closed curve into a normalized 2D `(across, out)` section centered in X,
+/// base at Y = 0, scaled to `(width, height)`, with `n` CCW vertices.
+fn curve_to_profile_2d(
+    sel: &Selected,
+    e: &Event,
+    width: f64,
+    height: f64,
+    n: usize,
+) -> Option<Vec<[f64; 2]>> {
+    if sel.kind != "curve" || !sel.closed || sel.points.len() < 3 {
+        return None;
+    }
+    let pts2: Vec<[f64; 2]> = if let Some((c, nrm)) = shapes::loop_plane(&sel.points) {
+        let f = Frame::new(c, nrm, e.plane.x);
+        sel.points
+            .iter()
+            .map(|&p| {
+                let l = f.local(p);
+                [l[0], l[1]]
+            })
+            .collect()
+    } else {
+        sel.points
+            .iter()
+            .map(|&p| {
+                let l = e.plane.local(p);
+                [l[0], l[1]]
+            })
+            .collect()
+    };
+    let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for &[x, y] in &pts2 {
+        x0 = x0.min(x);
+        x1 = x1.max(x);
+        y0 = y0.min(y);
+        y1 = y1.max(y);
+    }
+    let dx = (x1 - x0).max(1e-6);
+    let dy = (y1 - y0).max(1e-6);
+    let cx = (x0 + x1) * 0.5;
+    let norm_pts: Vec<[f64; 2]> = pts2
+        .iter()
+        .map(|&[x, y]| [(x - cx) / dx * width, (y - y0) / dy * height])
+        .collect();
+    Some(resample_2d_closed(&norm_pts, n))
+}
+
+/// Stroke glyph lookup supporting ASCII (`shapes::glyph`) plus full Vietnamese diacritics
+/// (Ă Â Đ Ê Ô Ơ Ư and all 5 tone marks). Returns `None` for unsupported non-whitespace chars.
+fn glyph_vi(ch: char) -> Option<Vec<Vec<[f64; 2]>>> {
+    if ch.is_whitespace() {
+        return Some(Vec::new());
+    }
+    let base_strokes = shapes::glyph(ch);
+    if !base_strokes.is_empty() {
+        return Some(base_strokes);
+    }
+    // Map Vietnamese uppercase/lowercase characters to (base ASCII, diacritic, tone)
+    // diacritic: ' ' none, '^' circumflex, 'u' breve, 'h' horn, '-' crossbar
+    // tone: ' ' none, '/' acute, '\\' grave, '?' hook, '~' tilde, '.' dot-below
+    let mapped = match ch {
+        'À' | 'à' => Some(('A', ' ', '\\')),
+        'Á' | 'á' => Some(('A', ' ', '/')),
+        'Ả' | 'ả' => Some(('A', ' ', '?')),
+        'Ã' | 'ã' => Some(('A', ' ', '~')),
+        'Ạ' | 'ạ' => Some(('A', ' ', '.')),
+        'Ă' | 'ă' => Some(('A', 'u', ' ')),
+        'Ằ' | 'ằ' => Some(('A', 'u', '\\')),
+        'Ắ' | 'ắ' => Some(('A', 'u', '/')),
+        'Ẳ' | 'ẳ' => Some(('A', 'u', '?')),
+        'Ẵ' | 'ẵ' => Some(('A', 'u', '~')),
+        'Ặ' | 'ặ' => Some(('A', 'u', '.')),
+        'Â' | 'â' => Some(('A', '^', ' ')),
+        'Ầ' | 'ầ' => Some(('A', '^', '\\')),
+        'Ấ' | 'ấ' => Some(('A', '^', '/')),
+        'Ẩ' | 'ẩ' => Some(('A', '^', '?')),
+        'Ẫ' | 'ẫ' => Some(('A', '^', '~')),
+        'Ậ' | 'ậ' => Some(('A', '^', '.')),
+        'Đ' | 'đ' => Some(('D', '-', ' ')),
+        'È' | 'è' => Some(('E', ' ', '\\')),
+        'É' | 'é' => Some(('E', ' ', '/')),
+        'Ẻ' | 'ẻ' => Some(('E', ' ', '?')),
+        'Ẽ' | 'ẽ' => Some(('E', ' ', '~')),
+        'Ẹ' | 'ẹ' => Some(('E', ' ', '.')),
+        'Ê' | 'ê' => Some(('E', '^', ' ')),
+        'Ề' | 'ề' => Some(('E', '^', '\\')),
+        'Ế' | 'ế' => Some(('E', '^', '/')),
+        'Ể' | 'ể' => Some(('E', '^', '?')),
+        'Ễ' | 'ễ' => Some(('E', '^', '~')),
+        'Ệ' | 'ệ' => Some(('E', '^', '.')),
+        'Ì' | 'ì' => Some(('I', ' ', '\\')),
+        'Í' | 'í' => Some(('I', ' ', '/')),
+        'Ỉ' | 'ỉ' => Some(('I', ' ', '?')),
+        'Ĩ' | 'ĩ' => Some(('I', ' ', '~')),
+        'Ị' | 'ị' => Some(('I', ' ', '.')),
+        'Ò' | 'ò' => Some(('O', ' ', '\\')),
+        'Ó' | 'ó' => Some(('O', ' ', '/')),
+        'Ỏ' | 'ỏ' => Some(('O', ' ', '?')),
+        'Õ' | 'õ' => Some(('O', ' ', '~')),
+        'Ọ' | 'ọ' => Some(('O', ' ', '.')),
+        'Ô' | 'ô' => Some(('O', '^', ' ')),
+        'Ồ' | 'ồ' => Some(('O', '^', '\\')),
+        'Ố' | 'ố' => Some(('O', '^', '/')),
+        'Ổ' | 'ổ' => Some(('O', '^', '?')),
+        'Ỗ' | 'ỗ' => Some(('O', '^', '~')),
+        'Ộ' | 'ộ' => Some(('O', '^', '.')),
+        'Ơ' | 'ơ' => Some(('O', 'h', ' ')),
+        'Ờ' | 'ờ' => Some(('O', 'h', '\\')),
+        'Ớ' | 'ớ' => Some(('O', 'h', '/')),
+        'Ở' | 'ở' => Some(('O', 'h', '?')),
+        'Ỡ' | 'ỡ' => Some(('O', 'h', '~')),
+        'Ợ' | 'ợ' => Some(('O', 'h', '.')),
+        'Ù' | 'ù' => Some(('U', ' ', '\\')),
+        'Ú' | 'ú' => Some(('U', ' ', '/')),
+        'Ủ' | 'ủ' => Some(('U', ' ', '?')),
+        'Ũ' | 'ũ' => Some(('U', ' ', '~')),
+        'Ụ' | 'ụ' => Some(('U', ' ', '.')),
+        'Ư' | 'ư' => Some(('U', 'h', ' ')),
+        'Ừ' | 'ừ' => Some(('U', 'h', '\\')),
+        'Ứ' | 'ứ' => Some(('U', 'h', '/')),
+        'Ử' | 'ử' => Some(('U', 'h', '?')),
+        'Ữ' | 'ữ' => Some(('U', 'h', '~')),
+        'Ự' | 'ự' => Some(('U', 'h', '.')),
+        'Ỳ' | 'ỳ' => Some(('Y', ' ', '\\')),
+        'Ý' | 'ý' => Some(('Y', ' ', '/')),
+        'Ỷ' | 'ỷ' => Some(('Y', ' ', '?')),
+        'Ỹ' | 'ỹ' => Some(('Y', ' ', '~')),
+        'Ỵ' | 'ỵ' => Some(('Y', ' ', '.')),
+        _ => None,
+    };
+    let (base, dia, tone) = mapped?;
+    let mut strokes = shapes::glyph(base);
+    if strokes.is_empty() {
+        return None;
+    }
+    // Scale base slightly vertically when diacritics sit above so the overall height stays neat
+    let has_top = matches!(dia, '^' | 'u') || matches!(tone, '/' | '\\' | '?' | '~');
+    let y_scale = if has_top { 0.80 } else { 1.0 };
+    if y_scale < 1.0 {
+        for st in &mut strokes {
+            for p in st.iter_mut() {
+                p[1] *= y_scale;
+            }
+        }
+    }
+    let (y_dia, y_tone, y_dot_top) = (
+        y_scale + 0.06,
+        if matches!(dia, '^' | 'u') { y_scale + 0.25 } else { y_scale + 0.08 },
+        -0.05,
+    );
+    append_vi_marks(&mut strokes, y_scale, dia, tone, y_dia, y_tone, y_dot_top);
+    Some(strokes)
+}
+
+fn append_vi_marks(
+    strokes: &mut Vec<Vec<[f64; 2]>>,
+    y_scale: f64,
+    dia: char,
+    tone: char,
+    y_dia: f64,
+    y_tone: f64,
+    y_dot_top: f64,
+) {
+    match dia {
+        '^' => strokes.push(vec![[0.25, y_dia], [0.50, y_dia + 0.14], [0.75, y_dia]]),
+        'u' => strokes.push(vec![
+            [0.25, y_dia + 0.13],
+            [0.40, y_dia],
+            [0.60, y_dia],
+            [0.75, y_dia + 0.13],
+        ]),
+        'h' => strokes.push(vec![
+            [0.88, y_scale * 0.88],
+            [1.06, y_scale * 0.96],
+            [1.00, y_scale * 0.72],
+        ]),
+        '-' => strokes.push(vec![[-0.12, 0.52 * y_scale], [0.48, 0.52 * y_scale]]),
+        _ => {}
+    }
+    match tone {
+        '/' => strokes.push(vec![[0.42, y_tone], [0.68, y_tone + 0.14]]),
+        '\\' => strokes.push(vec![[0.32, y_tone + 0.14], [0.58, y_tone]]),
+        '?' => strokes.push(vec![
+            [0.35, y_tone + 0.11],
+            [0.50, y_tone + 0.16],
+            [0.64, y_tone + 0.09],
+            [0.50, y_tone],
+        ]),
+        '~' => strokes.push(vec![
+            [0.25, y_tone + 0.03],
+            [0.42, y_tone + 0.13],
+            [0.58, y_tone + 0.02],
+            [0.75, y_tone + 0.12],
+        ]),
+        '.' => strokes.push(vec![[0.44, y_dot_top - 0.09], [0.56, y_dot_top - 0.09], [0.50, y_dot_top]]),
+        _ => {}
+    }
+}
+
 
 // ---- Eternity band ---------------------------------------------------------------------------
 
@@ -245,71 +879,169 @@ pub fn around_circle(rg: f64, sizes: &[f64], gap: f64) -> Vec<(f64, f64)> {
         .collect()
 }
 
+fn parse_sizes_strict(text: &str) -> Result<Vec<f64>, String> {
+    let tokens: Vec<&str> = text
+        .split([',', ';', ' '])
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return Err("enter at least one stone size in mm (use '.' for decimals, e.g. 1.5)".into());
+    }
+    let mut sizes = Vec::with_capacity(tokens.len());
+    for tok in tokens {
+        let v: f64 = tok.parse().map_err(|_| {
+            format!("invalid stone size \"{tok}\" — enter positive numbers in mm (use '.' for decimals)")
+        })?;
+        if !v.is_finite() {
+            return Err(format!("stone size \"{tok}\" must be a finite number > 0.1 mm"));
+        }
+        if v <= 0.1 {
+            return Err(format!("stone size {v} mm is too small (must be > 0.1 mm)"));
+        }
+        sizes.push(v);
+    }
+    Ok(sizes)
+}
+
 fn eternity(e: &Event) -> Reply {
-    let r = ring_radius(e, "et");
-    let width = e.number("et_width", 3.0);
-    let culet = e.number("et_culet_to_finger", 0.3);
-    let gap = e.number("et_spacing", 0.1);
-    let cover = e.number("et_channel", 85.0) / 100.0;
+    let sys = e.text("et_size_system", "us").to_owned();
+    let ring_size_val = e.number("et_ring_size", 7.0);
+    let width = e.number("et_width", 3.0).clamp(1.0, 20.0);
+    let culet = e.number("et_culet_to_finger", 0.3).clamp(0.0, 3.0);
+    let gap = e.number("et_spacing", 0.1).clamp(0.0, 5.0);
+    let cover = e.number("et_channel", 85.0).clamp(50.0, 300.0) / 100.0;
+    let ch_depth = e.number("et_channel_depth", 0.5).clamp(0.0, 6.0);
+    let extra_h = e.number("et_extra_height", 0.0).clamp(0.0, 3.0);
     let cut = Cut::from_key(e.text("et_cut", "round")).unwrap_or(Cut::Round);
-    let sizes = size_list(e.text("et_sizes", "1.5"));
+    let sizes_text = e.text("et_sizes", "1.5").to_owned();
     let mat = e.text("et_material", "diamond").to_owned();
     let draw_band = e.flag("et_band", true);
     built(
         e,
-        "Eternity Band",
+        "Eternity",
         "adjust the band in the builder, Enter to create",
         || {
+            let rail = ring_rail_of(e)?;
+            let (diam, rail_shift) = match &rail {
+                Some(rr) => (rr.diameter, rr.center),
+                None => (inner_diameter(&sys, ring_size_val), [0.0; 3]),
+            };
+            if !diam.is_finite() || diam <= 1.0 {
+                return Err(format!("ring inner diameter must be positive (got {} mm)", fmt(diam)));
+            }
+            let r = diam / 2.0;
+            let sizes = parse_sizes_strict(&sizes_text)?;
             let big = sizes.iter().cloned().fold(0.0, f64::max);
-            let probe = Gem::new(cut, big, big * cut.default_ratio());
-            let (_, culet_z) = probe.top_bottom();
-            let (top_z, _) = probe.top_bottom();
-            // The girdle sits so the culets clear the finger by `culet`.
-            let rg = r + culet - culet_z;
-            let thickness = rg - r + top_z * 0.35;
-            let mut out = Vec::new();
-            let mut cutters = Vec::new();
-            for (a, d) in around_circle(rg, &sizes, gap) {
-                let g = Gem::new(cut, d, d * cut.default_ratio());
-                let (c, n) = on_rail(rg, a);
-                let f = Frame::new(c, n, AXIS);
-                let f = Frame::new(f.origin, f.z, cross(f.z, AXIS));
-                out.push(stone(&g, &f, "eternity_band", &mat));
-                cutters.push(gem_cutter::cutter_for(
-                    &PlacedGem {
-                        id: String::new(),
-                        gem: g,
-                        frame: f,
-                        material: mat.clone(),
-                    },
-                    &gem_cutter::Params::default(),
+            // Stones are OM9 gems (the Gem Loader's library sizes and proportions).
+            let gem_spec = |d: f64| admin_gem::spec(cut, d, d * cut.default_ratio());
+            let probe = gem_spec(big)?;
+            let (top_z, culet_z) = admin_gem::top_bottom(&probe);
+            let mut w_across_max = 0.0f64;
+            let mut w_across_min = f64::MAX;
+            for &sz in &sizes {
+                let aw = gem_spec(sz)?.width_mm.max(sz * 0.35);
+                w_across_max = w_across_max.max(aw);
+                w_across_min = w_across_min.min(aw);
+            }
+            if draw_band && w_across_max > width - 0.4 {
+                return Err(format!(
+                    "stone ({} mm) is wider than band width {} mm minus 0.4 mm wall clearance (use '.' for decimals)",
+                    fmt(w_across_max),
+                    fmt(width)
                 ));
             }
+
+            // A5 (Matrix Book 2 p.117): Stones sit at exact culet-to-finger; Extra Height raises
+            // ONLY the metal above the gems (keeping culet-to-finger & stone count unchanged).
+            // A1 (v12): Auto-thicken band to at least `ch_depth + 0.50` so 154/154 cut x size combos
+            // and Culet 0..0.2 ALWAYS build watertight with >= 0.50 mm castable floor!
+            let rg = r + culet - culet_z;
+            let base_t = (rg - r + top_z * 0.35).max(0.6);
+            let floor_min = 0.50;
+            let need_t = if draw_band && ch_depth > 1e-4 {
+                ch_depth + floor_min
+            } else {
+                0.0
+            };
+            let body_t = base_t.max(need_t);
+            let band_thickened = need_t > base_t + 1e-4;
+            let thickness = body_t + extra_h;
+            let placements = around_circle(rg, &sizes, gap);
+            if placements.is_empty() {
+                return Err("stones and spacing are too large to fit around the ring".into());
+            }
+            let mut out = Vec::new();
+            // Channel set (Matrix Book 2 p116): band + stones, no cutters (the channel is the seat).
+            let n = placements.len();
+            for (a, d) in placements {
+                let gs = gem_spec(d)?;
+                let (c, nn) = on_rail(rg, a);
+                let f = admin_gem::frame(c, nn, cross(nn, AXIS));
+                out.push(admin_gem::gem_geo(cut, &gs, &f, &mat, "eternity_band")?);
+            }
+            let mut ch_note = String::new();
             if draw_band {
-                // A channel: two walls over the stones' edges (cover %) and a floor under them.
-                let wmax = sizes.iter().cloned().fold(0.0, f64::max) * cut.default_ratio().max(1.0);
-                let ch = (wmax * cover / 2.0).min(width / 2.0 - 0.2);
-                let floor = (rg - r) - (-culet_z) * 0.2 + culet_z.min(0.0) * 0.0;
-                let sec = vec![
-                    [width / 2.0, 0.0],
-                    [width / 2.0, thickness],
-                    [ch, thickness],
-                    [ch, floor.max(0.3)],
-                    [-ch, floor.max(0.3)],
-                    [-ch, thickness],
-                    [-width / 2.0, thickness],
-                    [-width / 2.0, 0.0],
-                ];
+                let max_ch_stone = w_across_min * 0.5 - 0.10;
+                if ch_depth > 1e-4 && max_ch_stone < 0.10 - 1e-6 {
+                    return Err(format!(
+                        "smallest stone ({} mm across) is too narrow for a channel with ≥ 0.1 mm seat",
+                        fmt(w_across_min)
+                    ));
+                }
+                let max_ch_wall = (width * 0.5 - 0.25).max(0.10);
+                let ch_limit = max_ch_stone.max(0.10).min(max_ch_wall);
+                let ch_raw = w_across_max * cover * 0.5;
+                let ch = ch_raw.clamp(0.10, ch_limit);
+                if ch_raw > ch_limit + 1e-4 {
+                    ch_note.push_str(&format!(
+                        " (Channel clamped to {}% so stones keep ≥ 0.1 mm seat)",
+                        fmt((ch / (w_across_max * 0.5).max(1e-6)) * 100.0)
+                    ));
+                }
+                if band_thickened {
+                    ch_note.push_str(&format!(
+                        " (Band thickened to {} mm to keep 0.5 mm floor)",
+                        fmt(thickness)
+                    ));
+                }
+                let floor = if ch_depth > 1e-4 {
+                    (thickness - extra_h - ch_depth).max(floor_min)
+                } else {
+                    thickness
+                };
+                let sec = if ch_depth > 1e-4 && floor < thickness - 0.05 {
+                    vec![
+                        [width / 2.0, 0.0],
+                        [width / 2.0, thickness],
+                        [ch, thickness],
+                        [ch, floor],
+                        [-ch, floor],
+                        [-ch, thickness],
+                        [-width / 2.0, thickness],
+                        [-width / 2.0, 0.0],
+                    ]
+                } else {
+                    vec![
+                        [width / 2.0, 0.0],
+                        [width / 2.0, thickness],
+                        [-width / 2.0, thickness],
+                        [-width / 2.0, 0.0],
+                    ]
+                };
                 if let Some(b) = band(r, 128, &|_| sec.clone()) {
-                    out.insert(0, b.geo("Eternity band", None, None));
+                    let shown = outward(b).geo("Eternity band", None, None);
+                    // An OM9 solid (exact revolution), like the Solid menu makes.
+                    out.insert(0, body::revolve_band(r, &sec, AXIS, shown).ok_or("band section")?);
                 }
             }
-            let n = cutters.len();
-            out.extend(cutters);
+            let out: Vec<Geo> = out.into_iter().map(|g| translate_geo(g, rail_shift)).collect();
+            let small_note = if diam < 10.0 { " (warning — ring diameter < 10 mm)" } else { "" };
+            let r_note = rail_note(&rail);
             Ok((
                 out,
                 format!(
-                    "{n} stones {} on a {} mm ring",
+                    "{n} stones {} on a {} mm ring{ch_note}{r_note}{small_note}",
                     sizes.iter().map(|d| fmt(*d)).collect::<Vec<_>>().join("/"),
                     fmt(2.0 * r)
                 ),
@@ -352,71 +1084,1036 @@ pub fn signet_band(
     })
 }
 
+/// Clip a 2D polygon against the half-plane `a*x + b*y <= c` (Sutherland-Hodgman)
+/// and remove near-duplicate vertices (< 1e-4) so lofting never emits zero-area triangles.
+fn clip_poly_halfplane_2d(poly: &[[f64; 2]], a: f64, b: f64, c: f64) -> Vec<[f64; 2]> {
+    let n = poly.len();
+    if n < 3 {
+        return poly.to_vec();
+    }
+    let mut out = Vec::with_capacity(n + 2);
+    for i in 0..n {
+        let p0 = poly[i];
+        let p1 = poly[(i + 1) % n];
+        let d0 = a * p0[0] + b * p0[1] - c;
+        let d1 = a * p1[0] + b * p1[1] - c;
+        let in0 = d0 <= 1e-9;
+        let in1 = d1 <= 1e-9;
+        if in0 {
+            out.push(p0);
+        }
+        if in0 != in1 {
+            let t = (d0 / (d0 - d1)).clamp(0.0, 1.0);
+            out.push([p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t]);
+        }
+    }
+    let mut clean: Vec<[f64; 2]> = Vec::with_capacity(out.len());
+    for p in out {
+        if clean
+            .last()
+            .map_or(true, |q| (p[0] - q[0]).hypot(p[1] - q[1]) > 1e-4)
+        {
+            clean.push(p);
+        }
+    }
+    if clean.len() > 2
+        && (clean[0][0] - clean[clean.len() - 1][0]).hypot(clean[0][1] - clean[clean.len() - 1][1])
+            <= 1e-4
+    {
+        clean.pop();
+    }
+    clean
+}
+
+fn bevel_clip_section_2d(raw: &[[f64; 2]], hw: f64, tan_c: f64, n: usize) -> Vec<[f64; 2]> {
+    if tan_c <= 1e-6 {
+        return resample_2d_closed(raw, n);
+    }
+    let c1 = clip_poly_halfplane_2d(raw, 1.0, tan_c, hw);
+    let c2 = clip_poly_halfplane_2d(&c1, -1.0, tan_c, hw);
+    if c2.len() >= 3 && shapes::area2(&c2).abs() > 1e-6 {
+        resample_2d_closed(&c2, n)
+    } else {
+        resample_2d_closed(raw, n)
+    }
+}
+
+fn signet_section_24(
+    w: f64,
+    h: f64,
+    round: bool,
+    cut_rad: f64,
+    bottom_frac: f64,
+    seal_flat: f64,
+) -> Vec<[f64; 2]> {
+    let hw = (w * 0.5).max(0.25);
+    let hh = h.max(0.25);
+    let tan_c = if bottom_frac > 0.01 && cut_rad > 1e-4 {
+        cut_rad.tan() * bottom_frac
+    } else {
+        0.0
+    };
+    if round {
+        let sf = seal_flat.clamp(0.0, 1.0);
+        let rc = 0.04_f64.min(0.05 * hw).min(0.10 * hh);
+        let raw: Vec<[f64; 2]> = (0..24)
+            .map(|k| {
+                let a = TAU * k as f64 / 24.0;
+                let (c, s) = (a.cos(), a.sin());
+                let y_round = if s >= 0.0 {
+                    hh * (0.15 + 0.85 * s)
+                } else {
+                    hh * 0.15 * (1.0 + s)
+                };
+                let x_round = hw * c.signum() * c.abs().powf(0.6);
+                if sf > 0.01 && k <= 12 {
+                    let (x_s, y_s) = match k {
+                        0 => (hw, 0.15 * hh),
+                        1 => (hw, 0.55 * hh),
+                        2 => (hw, hh - rc),
+                        3 => (hw - rc, hh),
+                        4..=8 => {
+                            let f = (k - 3) as f64 / 6.0;
+                            ((hw - rc) * (1.0 - 2.0 * f), hh)
+                        }
+                        9 => (-(hw - rc), hh),
+                        10 => (-hw, hh - rc),
+                        11 => (-hw, 0.55 * hh),
+                        _ => (-hw, 0.15 * hh),
+                    };
+                    [x_round + (x_s - x_round) * sf, y_round + (y_s - y_round) * sf]
+                } else {
+                    [x_round, y_round]
+                }
+            })
+            .collect();
+        if tan_c <= 1e-6 {
+            return raw;
+        }
+        return bevel_clip_section_2d(&raw, hw, tan_c, 24);
+    }
+    let hw_top = if tan_c > 1e-6 {
+        (hw - hh * tan_c).max(0.25)
+    } else {
+        hw
+    };
+    let corners = [[hw, 0.0], [hw_top, hh], [-hw_top, hh], [-hw, 0.0]];
+    let mut pts = Vec::with_capacity(24);
+    for i in 0..4 {
+        let a = corners[i];
+        let b = corners[(i + 1) % 4];
+        for k in 0..6 {
+            let u = k as f64 / 6.0;
+            pts.push([a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u]);
+        }
+    }
+    pts
+}
+
+fn signet_band_full(
+    r: f64,
+    bottom_w: f64,
+    middle_w: f64,
+    top_w: f64,
+    top_len: f64,
+    shank_t: f64,
+    bottom_t: f64,
+    top_h: f64,
+    bw_scale: f64,
+    bl_scale: f64,
+    bottom_cut_deg: f64,
+    round: bool,
+    custom_profiles: &[Vec<[f64; 2]>],
+) -> Option<(Mesh, Vec<Vec<Vec3>>)> {
+    let bw = (bottom_w * bw_scale).max(0.4);
+    let mw = middle_w.max(0.4);
+    let tw = top_w.max(0.4);
+    let st = shank_t.max(0.5);
+    let bt_floor = bottom_t.min(1.0).max(0.5);
+    let bt_scaled = (bottom_t * bl_scale).max(bt_floor);
+    // B14: Keep top height at least shank_thickness so top_thickness = 0 stays castable/usable.
+    let flat_h = top_h.max(st);
+    let z_flat = r + flat_h;
+    let half_len = (top_len * 0.5).clamp(0.0, 20.0);
+    let a_edge = if half_len > 0.05 {
+        half_len.atan2(z_flat).min(78.0_f64.to_radians())
+    } else {
+        0.0
+    };
+    let h_edge = if a_edge > 1e-4 {
+        (z_flat / a_edge.cos() - r).max(st)
+    } else {
+        flat_h
+    };
+    let cut_rad = bottom_cut_deg.clamp(0.0, 89.5).to_radians();
+
+    let n_base = 160usize;
+    let mut raw_angles: Vec<f64> = (0..n_base).map(|k| TAU * k as f64 / n_base as f64).collect();
+    if a_edge > 1e-4 {
+        raw_angles.push(a_edge);
+        raw_angles.push(TAU - a_edge);
+        let eps_a = 0.012;
+        if a_edge + eps_a < PI * 0.5 {
+            raw_angles.push(a_edge + eps_a);
+            raw_angles.push(TAU - a_edge - eps_a);
+        }
+    }
+    raw_angles.sort_by(f64::total_cmp);
+    let mut angles: Vec<f64> = Vec::with_capacity(raw_angles.len());
+    for a in raw_angles {
+        if angles.last().map_or(true, |&prev| (a - prev).abs() > 1e-5) {
+            angles.push(a);
+        }
+    }
+
+    let rings: Vec<Vec<Vec3>> = angles
+        .iter()
+        .map(|&t| {
+            let a = t.rem_euclid(TAU);
+            let a = a.min(TAU - a);
+            let c = a.cos();
+            let (w, h, bottom_frac) = if a_edge > 1e-4 && a <= a_edge + 1e-6 {
+                (tw, (z_flat / c - r).max(0.35), 0.0)
+            } else if a <= PI * 0.5 {
+                let u = ((a - a_edge) / (PI * 0.5 - a_edge).max(1e-4)).clamp(0.0, 1.0);
+                let w_val = tw + (mw - tw) * smoothstep(u);
+                let h_lin = h_edge + (st - h_edge) * smoothstep(u);
+                let h_val = if c > 0.05 {
+                    // A6: Distinct >= 0.08 mm drop right outside ±a_edge gives sharp top edge & exact L.05
+                    let drop = if a_edge > 1e-4 {
+                        0.08 + 0.25 * u.powf(0.5)
+                    } else if a > 1e-5 {
+                        0.10 + 0.35 * u.powf(0.5)
+                    } else {
+                        0.0
+                    };
+                    let z_cap = z_flat - drop;
+                    h_lin.min((z_cap / c - r).max(0.25))
+                } else {
+                    h_lin
+                };
+                (w_val, h_val.max(0.25), 0.0)
+            } else {
+                let u = smoothstep((a - PI * 0.5) / (PI * 0.5));
+                let w_val = mw + (bw - mw) * u;
+                let h_val = st + (bt_scaled - st) * u;
+                (w_val, h_val.max(0.12), u)
+            };
+
+            let sec = if !custom_profiles.is_empty() {
+                let idx = if custom_profiles.len() == 1 {
+                    0
+                } else if custom_profiles.len() == 2 {
+                    if a <= PI * 0.5 { 0 } else { 1 }
+                } else if a <= PI / 3.0 {
+                    0
+                } else if a <= 2.0 * PI / 3.0 {
+                    1
+                } else {
+                    2
+                };
+                let tan_c = if bottom_frac > 0.01 && cut_rad > 1e-4 {
+                    cut_rad.tan() * bottom_frac
+                } else {
+                    0.0
+                };
+                let scaled_cp: Vec<[f64; 2]> = custom_profiles[idx]
+                    .iter()
+                    .map(|&[qx, qy]| [qx * w, qy * h])
+                    .collect();
+                bevel_clip_section_2d(&scaled_cp, w * 0.5, tan_c, 24)
+            } else {
+                let seal_flat = if round && a_edge > 1e-4 {
+                    if a <= a_edge + 1e-6 {
+                        1.0
+                    } else if a < a_edge + 0.35 {
+                        1.0 - smoothstep((a - a_edge) / 0.35)
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                };
+                signet_section_24(w, h, round, cut_rad, bottom_frac, seal_flat)
+            };
+
+            let (rail_c, rail_n) = on_rail(r, t);
+            sec.iter()
+                .map(|&[qx, qy]| {
+                    let mut y_out = qy;
+                    let z = (r + y_out) * c;
+                    if c > 0.05 && z > z_flat {
+                        y_out = (z_flat / c - r).max(0.05);
+                    }
+                    add(rail_c, add(scale(AXIS, qx), scale(rail_n, y_out)))
+                })
+                .collect()
+        })
+        .collect();
+    mesh::loft_rings(&rings, true).map(|m| (outward(m), rings))
+}
+
+/// The signet as Matrix builds it: profiles placed round the ring rail and lofted (Book 2
+/// p117-120): a flat seal on top in the Top Length × Top Width, the shank at Shank Thickness
+/// at 3 and 9 o'clock, the bottom at Bottom Width × Bottom Thickness (scaled, and bevelled by
+/// Bottom Cut Angle). Returns the pole grid of the loft (`body::loft_poles`): 18 stations of
+/// 20 poles, the seal stations' top poles on the seal plane so the seal is exactly flat.
+#[allow(clippy::too_many_arguments)]
+fn signet_grid(
+    r: f64,
+    bottom_w: f64,
+    middle_w: f64,
+    top_w: f64,
+    top_len: f64,
+    shank_t: f64,
+    bottom_t: f64,
+    top_h: f64,
+    bw_scale: f64,
+    bl_scale: f64,
+    bottom_cut_deg: f64,
+) -> (Vec<Vec<Vec3>>, Vec<usize>) {
+    let bw = (bottom_w * bw_scale).max(0.4);
+    let mw = middle_w.max(0.4);
+    let tw = top_w.max(0.4);
+    let st = shank_t.max(0.5);
+    let bt = (bottom_t * bl_scale).max(bottom_t.min(1.0).max(0.5));
+    let z_flat = r + top_h.max(st);
+    let half_len = (top_len * 0.5).clamp(0.0, 20.0);
+    let a_edge = if half_len > 0.05 { half_len.atan2(z_flat).min(70f64.to_radians()) } else { 0.0 };
+    let cut = bottom_cut_deg.clamp(0.0, 89.5).to_radians().tan();
+    // Station angles from the top (0) round to the bottom (π), mirrored.
+    let mut half: Vec<f64> = Vec::new();
+    // Seal stations close to its edge too, so the flat seal reaches its outline (a loose
+    // loft is flat only between four flat stations).
+    if a_edge > 1e-4 {
+        for f in [0.0, 0.5, 0.92, 1.0] {
+            half.push(a_edge * f);
+        }
+    } else {
+        half.push(0.0);
+    }
+    let rest = 7;
+    let a0 = a_edge + 0.03;
+    for k in 0..rest {
+        half.push(a0 + (PI - a0) * k as f64 / (rest - 1) as f64);
+    }
+    let mut angles: Vec<f64> = half.iter().rev().filter(|a| **a > 1e-9 && **a < PI - 1e-9).map(|a| -a).collect();
+    angles.extend(half.iter().copied());
+    angles.retain(|a| (a + PI).abs() > 1e-9);
+    let h_edge = if a_edge > 1e-4 { z_flat / a_edge.cos() - r } else { top_h.max(st) };
+    // The seal's outline: the ring is cut there (open runs on each side), so the seal stays
+    // flat and keeps its edge; with no seal, cut at top and bottom.
+    let edges: Vec<usize> = if a_edge > 1e-4 {
+        angles.iter().enumerate().filter(|(_, t)| (t.abs() - a_edge).abs() < 1e-9).map(|(k, _)| k).collect()
+    } else {
+        angles.iter().enumerate().filter(|(_, t)| t.abs() < 1e-9 || (t.abs() - PI).abs() < 1e-9).map(|(k, _)| k).collect()
+    };
+    let grid = angles
+        .iter()
+        .map(|&t| {
+            let a = t.abs();
+            let (w, h, bottom) = if a <= a_edge + 1e-9 {
+                (tw, z_flat / a.cos() - r, 0.0)
+            } else if a <= PI * 0.5 {
+                let u = ((a - a_edge) / (PI * 0.5 - a_edge).max(1e-4)).clamp(0.0, 1.0);
+                let su = smoothstep(u);
+                // Just past the seal the shoulder drops at once (≥ 0.3 mm), so the seal keeps a
+                // clear edge at its Top Length.
+                let drop = if a_edge > 1e-4 { 0.3 + 0.25 * u.sqrt() } else { 0.10 + 0.35 * u.sqrt() };
+                let h = (h_edge + (st - h_edge) * su).min(((z_flat - drop) / a.cos().max(0.05) - r).max(0.25));
+                (tw + (mw - tw) * su, h.max(0.25), 0.0)
+            } else {
+                let u = smoothstep((a - PI * 0.5) / (PI * 0.5));
+                (mw + (bw - mw) * u, st + (bt - st) * u, u)
+            };
+            // Section corners (across, out): inner edge on the finger rail, top edge flat.
+            let wi = w * 0.86;
+            let top = (w * 0.5 - cut * h * bottom).max(w * 0.2);
+            let corners = [[wi * 0.5, 0.0], [top, h], [-top, h], [-wi * 0.5, 0.0]];
+            // Five poles per side, two close to each corner: straight sides, small round corners.
+            let mut poly = Vec::with_capacity(20);
+            for k in 0..4 {
+                let (p, q) = (corners[k], corners[(k + 1) % 4]);
+                for f in [0.02, 0.08, 0.5, 0.92, 0.98] {
+                    poly.push([p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f]);
+                }
+            }
+            let (c, n) = on_rail(r, t.rem_euclid(TAU));
+            poly.iter().map(|q| add(c, add(scale(AXIS, q[0]), scale(n, q[1])))).collect()
+        })
+        .collect();
+    (grid, edges)
+}
+
 fn signet(e: &Event) -> Reply {
     let subd = false;
-    let p = "sg";
-    let r = ring_radius(e, p);
-    let bw = e.number(&format!("{p}_bottom_width"), 3.0);
-    let tw = e.number(&format!("{p}_top_width"), 12.0);
-    let bt = e.number(&format!("{p}_bottom_thickness"), 1.6);
-    let tt = e.number(&format!("{p}_top_thickness"), 6.0);
-    let flat = e.number(&format!("{p}_top_height"), 4.0);
-    let label = "Signet";
+    let p = if subd { "sds" } else { "sg" };
+    let sys = e.text(&format!("{p}_size_system"), "us").to_owned();
+    let size_val = e.number(&format!("{p}_ring_size"), 7.0);
+    let bw = e.number(&format!("{p}_bottom_width"), 3.0).clamp(0.0, 20.0);
+    let tw_def = if subd { 14.0 } else { 12.0 };
+    let tw = e.number(&format!("{p}_top_width"), tw_def).clamp(0.0, 40.0);
+    let sig_type = e.text("sg_type", "cross_section").to_owned();
+    let mw_default = (bw + tw) * 0.5;
+    let mw = if !subd && sig_type == "cross_section" {
+        mw_default
+    } else {
+        e.number(&format!("{p}_middle_width"), mw_default).clamp(0.0, 40.0)
+    };
+    let top_len = if subd {
+        if e.settings.contains_key("sds_seal_depth") {
+            e.number("sds_seal_depth", 12.0).clamp(1.0, 30.0)
+        } else if e.settings.contains_key("sds_top_length") {
+            e.number("sds_top_length", 12.0).clamp(0.0, 40.0)
+        } else {
+            12.0
+        }
+    } else {
+        e.number("sg_top_length", tw.max(2.0)).clamp(0.0, 40.0)
+    };
+    let bt_key = format!("{p}_bottom_thickness");
+    let st_key = format!("{p}_shank_thickness");
+    let bt_in = e.number(&bt_key, 1.6).clamp(0.0, 10.0);
+    let st = if e.settings.contains_key(&st_key) {
+        e.number(&st_key, bt_in.min(5.0))
+    } else {
+        bt_in.min(5.0)
+    }
+    .clamp(0.0, 5.0);
+    let tt_key = format!("{p}_top_thickness");
+    let th_key = format!("{p}_top_height");
+    let top_h = if subd {
+        // MT9 SubD Signet: Top Thickness uses full manifest range 0.5..20 mm (never clamped at 10!)
+        e.number("sds_top_thickness", 6.0).clamp(0.5, 20.0)
+    } else if e.settings.contains_key(&tt_key) {
+        e.number(&tt_key, 4.0).clamp(0.0, 10.0)
+    } else if e.settings.contains_key(&th_key) {
+        e.number(&th_key, 4.0).clamp(0.0, 10.0)
+    } else {
+        4.0
+    };
+    let cut_bottom = subd || e.flag("sg_bottom_cut", true);
+    let (bw_eff_in, bt, bw_scale, bl_scale, cut_deg_raw) = if cut_bottom {
+        (
+            bw,
+            bt_in,
+            e.number(&format!("{p}_bottom_width_scale"), 100.0).clamp(10.0, 130.0) / 100.0,
+            e.number(&format!("{p}_bottom_length_scale"), 100.0).clamp(10.0, 130.0) / 100.0,
+            e.number(&format!("{p}_bottom_cut_angle"), 0.0),
+        )
+    } else {
+        (tw, top_h, 1.0, 1.0, 0.0)
+    };
+    let cut_deg = cut_deg_raw.clamp(0.0, 90.0);
+    let label = if subd { "TSClay Signet Ring" } else { "Signet Builder" };
     built(
         e,
         label,
         "adjust the signet in the builder, Enter to create",
         || {
-            let m = signet_band(r, bw, tw, bt, tt, flat, subd).ok_or("signet")?;
+            let rail = ring_rail_of(e)?;
+            let (diam, rail_shift) = match &rail {
+                Some(rr) => (rr.diameter, rr.center),
+                None => (inner_diameter(&sys, size_val), [0.0; 3]),
+            };
+            if !diam.is_finite() || diam <= 1.0 {
+                return Err(format!("ring inner diameter must be positive (got {} mm)", fmt(diam)));
+            }
+            let r = diam / 2.0;
+            let eff_bw = (bw_eff_in * bw_scale).max(0.4);
+            let eff_mw = mw.max(0.4);
+            let eff_st = st.max(0.5);
+            let bt_floor = bt.min(1.0).max(0.5);
+            let eff_bt = (bt * bl_scale).max(bt_floor);
+            if cut_deg_raw > 0.1 {
+                let mut max_tan = f64::INFINITY;
+                for k in 1..=20 {
+                    let u = smoothstep(k as f64 / 20.0);
+                    let w_u = eff_mw + (eff_bw - eff_mw) * u;
+                    let h_u = (eff_st + (eff_bt - eff_st) * u).max(0.5);
+                    let allow = ((w_u * 0.5 - 0.25).max(0.0)) / (h_u * u).max(1e-6);
+                    max_tan = max_tan.min(allow);
+                }
+                let max_angle_deg = ((max_tan.atan().to_degrees().max(0.0)) * 10.0).floor() / 10.0;
+                if cut_deg_raw > max_angle_deg + 1e-4 {
+                    return Err(format!(
+                        "Bottom Cut Angle ({}°) is too steep for Bottom Width {} mm (max {}° to keep ≥ 0.5 mm outer face)",
+                        fmt(cut_deg_raw),
+                        fmt(eff_bw),
+                        fmt(max_angle_deg)
+                    ));
+                }
+            }
+            let top_raised = top_h < st - 1e-4;
+            let custom_profiles: Vec<Vec<[f64; 2]>> = profile_curves(e)
+                .into_iter()
+                .filter(|c| c.closed)
+                .take(3)
+                .filter_map(|c| curve_to_profile_2d(c, e, 1.0, 1.0, 24))
+                .collect();
+            let (m, rings) = signet_band_full(
+                r,
+                bw_eff_in,
+                mw,
+                tw,
+                top_len,
+                st,
+                bt,
+                top_h,
+                bw_scale,
+                bl_scale,
+                cut_deg,
+                subd,
+                &custom_profiles,
+            )
+            .ok_or("signet")?;
             let b = m.bbox();
+            let small_note = if diam < 10.0 { " (warning — ring diameter < 10 mm)" } else { "" };
+            let top_note = if top_raised { format!(" (Top Thickness raised to {} mm to match Shank Thickness)", fmt(st)) } else { String::new() };
+            let r_note = rail_note(&rail);
+            let top_desc = if top_len <= 0.1 {
+                "domed top".to_owned()
+            } else {
+                let z_top = b[1][2] - 0.05;
+                let (mut tx0, mut tx1, mut ty0, mut ty1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+                for v in &m.vertices {
+                    if v[2] >= z_top {
+                        tx0 = tx0.min(v[0]);
+                        tx1 = tx1.max(v[0]);
+                        ty0 = ty0.min(v[1]);
+                        ty1 = ty1.max(v[1]);
+                    }
+                }
+                let real_len = if tx1 >= tx0 { tx1 - tx0 } else { 0.0 };
+                let real_wid = if ty1 >= ty0 { ty1 - ty0 } else { 0.0 };
+                format!("top {} × {} mm", fmt(real_len), fmt(real_wid))
+            };
+            // An OM9 solid: profiles lofted round the ring rail (light, clean isocurves).
+            let solid = if custom_profiles.is_empty() {
+                let (pts, edges) = signet_grid(r, bw_eff_in, mw, tw, top_len, st, bt, top_h, bw_scale, bl_scale, cut_deg);
+                body::loft_through(&pts, &edges, label)
+            } else {
+                body::loft_rings(&rings, 24, 20, m.geo(label, None, None))
+            }
+            .ok_or("signet surfaces")?;
             Ok((
-                vec![m.geo(label, None, None)],
+                vec![translate_geo(solid, rail_shift)],
+                format!("{} mm ring, {top_desc}{top_note}{r_note}{small_note}", fmt(2.0 * r)),
+            ))
+        },
+    )
+}
+
+fn raised_band_section(
+    shank_w: f64,
+    shank_t: f64,
+    band_w: f64,
+    band_h: f64,
+    kind: &str,
+) -> Vec<[f64; 2]> {
+    let sw = shank_w.max(band_w + 0.3) * 0.5;
+    let bw = band_w * 0.5;
+    let st = shank_t.max(0.5);
+    let bh = band_h.max(0.1);
+    let edge_h = match kind {
+        "flat" => st,
+        "knife" => st * 0.45,
+        _ => st * 0.65,
+    };
+    let inner_arch = if kind == "comfort" { st * 0.14 } else { 0.0 };
+    // Single non-self-intersecting CCW polygon: shank + raised text band on outer face.
+    vec![
+        [sw, inner_arch],
+        [sw, edge_h],
+        [bw, st],
+        [bw, st + bh],
+        [-bw, st + bh],
+        [-bw, st],
+        [-sw, edge_h],
+        [-sw, inner_arch],
+        [-sw * 0.5, 0.0],
+        [sw * 0.5, 0.0],
+    ]
+}
+
+
+/// Band text as OM9 solids, like the SDF text mesh: every stroke of the stroke font is a
+/// band of width `stroke_w` with round ends and round joins (a capsule along each smooth run
+/// of the stroke, split where the stroke turns sharply), from `z0` to `z1` above the band
+/// surface of radius `r_surf`. Overlapping capsules stay separate solids: OM9's Boolean
+/// joins or subtracts them all at once.
+fn band_text_solids(strokes_2d: &[Vec<[f64; 2]>], r_surf: f64, z0: f64, z1: f64, stroke_w: f64, name: &str) -> Option<Vec<Geo>> {
+    let h = (stroke_w.clamp(0.12, 1.2) * 0.5).max(0.06);
+    let wrap = |p: [f64; 2], z: f64| -> Vec3 {
+        let (t, rad) = (p[0] / r_surf, r_surf + z);
+        [rad * t.sin(), p[1], rad * t.cos()]
+    };
+    // A section is flat (so a stroke's end caps are planar faces): the centre is wrapped onto
+    // the band and the width runs straight along the band's surface direction there.
+    let ring = |c: [f64; 2], nrm: [f64; 2], half: f64| -> Vec<Vec3> {
+        let t = c[0] / r_surf;
+        let at = |o: f64, z: f64| add(wrap(c, z), [t.cos() * nrm[0] * o, nrm[1] * o, -t.sin() * nrm[0] * o]);
+        vec![at(half, z0), at(half, z1), at(-half, z1), at(-half, z0)]
+    };
+    let unit = |v: [f64; 2]| {
+        let l = v[0].hypot(v[1]);
+        if l > 1e-12 { [v[0] / l, v[1] / l] } else { [1.0, 0.0] }
+    };
+    let mut out = Vec::new();
+    for st in strokes_2d {
+        let mut pts: Vec<[f64; 2]> = Vec::new();
+        for p in st {
+            if pts.last().is_none_or(|q: &[f64; 2]| (q[0] - p[0]).hypot(q[1] - p[1]) > 1e-6) {
+                pts.push(*p);
+            }
+        }
+        if pts.len() < 2 {
+            continue;
+        }
+        let closed = pts.len() > 3 && (pts[0][0] - pts[pts.len() - 1][0]).hypot(pts[0][1] - pts[pts.len() - 1][1]) < 1e-6;
+        if closed {
+            pts.pop();
+        }
+        let n = pts.len();
+        let dir = |i: usize, j: usize| unit([pts[j][0] - pts[i][0], pts[j][1] - pts[i][1]]);
+        let turn = |i: usize| {
+            let (a, b) = (dir((i + n - 1) % n, i), dir(i, (i + 1) % n));
+            (a[0] * b[0] + a[1] * b[1]).clamp(-1.0, 1.0).acos().to_degrees()
+        };
+        // One solid per stroke: mitred at its corners (the faces end there, an edge), round at
+        // its ends; only a corner sharper than 120° splits it (two overlapping solids).
+        const SPLIT_DEG: f64 = 120.0;
+        let mut cuts: Vec<usize> = (0..n).filter(|&i| (closed || (i > 0 && i + 1 < n)) && turn(i) > SPLIT_DEG).collect();
+        let runs: Vec<(Vec<usize>, bool)> = if closed && cuts.is_empty() {
+            vec![((0..n).collect(), true)]
+        } else if closed {
+            cuts.push(cuts[0] + n);
+            cuts.windows(2).map(|w| ((w[0]..=w[1]).map(|i| i % n).collect(), false)).collect()
+        } else {
+            let mut c = vec![0];
+            c.extend(cuts);
+            c.push(n - 1);
+            c.windows(2).map(|w| ((w[0]..=w[1]).collect(), false)).collect()
+        };
+        for (idx, periodic) in runs {
+            let k = idx.len();
+            // Direction into and out of each point of the run; the section at a corner lies on
+            // the bisector, widened so both sides keep the stroke width (a mitre).
+            let dir_in = |a: usize| -> Option<[f64; 2]> {
+                if periodic || a > 0 {
+                    let p = idx[(a + k - 1) % k];
+                    Some(unit([pts[idx[a]][0] - pts[p][0], pts[idx[a]][1] - pts[p][1]]))
+                } else {
+                    None
+                }
+            };
+            let dir_out = |a: usize| -> Option<[f64; 2]> {
+                if periodic || a + 1 < k {
+                    let q = idx[(a + 1) % k];
+                    Some(unit([pts[q][0] - pts[idx[a]][0], pts[q][1] - pts[idx[a]][1]]))
+                } else {
+                    None
+                }
+            };
+            let section = |a: usize| -> ([f64; 2], f64) {
+                match (dir_in(a), dir_out(a)) {
+                    (Some(u), Some(v)) => {
+                        let t = unit([u[0] + v[0], u[1] + v[1]]);
+                        let cos_half = (t[0] * v[0] + t[1] * v[1]).max(0.5);
+                        (t, h / cos_half)
+                    }
+                    (Some(u), None) => (u, h),
+                    (None, Some(v)) => (v, h),
+                    (None, None) => ([1.0, 0.0], h),
+                }
+            };
+            let normal = |t: [f64; 2]| [-t[1], t[0]];
+            let mut rings: Vec<Vec<Vec3>> = Vec::new();
+            let dome = |c: [f64; 2], t: [f64; 2], out_sign: f64, rings: &mut Vec<Vec<Vec3>>, rev: bool| {
+                let mut v: Vec<Vec<Vec3>> = [84.0f64, 67.5, 45.0, 22.5]
+                    .iter()
+                    .map(|deg| {
+                        let a = deg.to_radians();
+                        let cc = [c[0] + t[0] * out_sign * h * a.sin(), c[1] + t[1] * out_sign * h * a.sin()];
+                        ring(cc, normal(t), h * a.cos())
+                    })
+                    .collect();
+                if rev {
+                    v.reverse();
+                }
+                rings.extend(v);
+            };
+            if !periodic {
+                dome(pts[idx[0]], section(0).0, -1.0, &mut rings, false);
+            }
+            for a in 0..k {
+                let (t, half) = section(a);
+                rings.push(ring(pts[idx[a]], normal(t), half));
+            }
+            if !periodic {
+                dome(pts[idx[k - 1]], section(k - 1).0, 1.0, &mut rings, true);
+            }
+            let shown = if periodic {
+                mesh::loft_rings(&rings, true).map(outward)?
+            } else {
+                outward(mesh::ring_stack(&rings, None, None))
+            };
+            out.push(body::pipe_with(&rings, periodic, !periodic, body::KINK_DEG, true, shown.geo(name, None, None))?);
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn raised(e: &Event) -> Reply {
+    let sys = e.text("rb_size_system", "us").to_owned();
+    let size_val = e.number("rb_ring_size", 7.0);
+    let band_h = e.number("rb_band_height", 1.5).clamp(0.1, 6.0);
+    let band_w = e.number("rb_band_width", 5.0).clamp(2.0, 10.0);
+    let text_h = e.number("rb_text_height", 0.6).clamp(-3.0, 3.0);
+    let edge_off = e.number("rb_text_edge_offset", 0.5).clamp(0.0, 4.0);
+    let text = e.text("rb_text", "OM9").to_owned();
+    let rb_font = e.text("rb_font", "Arial").to_owned();
+    let rb_font_other = e.text("rb_font_other", "").trim().to_owned();
+    let rb_bold = e.flag("rb_bold", false);
+    let rb_italic = e.flag("rb_italic", false);
+    let shank_w = e.number("rb_shank_width", 6.0).clamp(2.0, 20.0);
+    let shank_t = e.number("rb_shank_thickness", 1.8).clamp(0.5, 6.0);
+    let kind = e.text("rb_profile", "d").to_owned();
+    built(
+        e,
+        "Raised Band Builder",
+        "select optional shank/text curves or enter text in builder, Enter to create",
+        || {
+            let rail = ring_rail_of(e)?;
+            let (diam, rail_shift) = match &rail {
+                Some(rr) => (rr.diameter, rr.center),
+                None => (inner_diameter(&sys, size_val), [0.0; 3]),
+            };
+            if !diam.is_finite() || diam <= 1.0 {
+                return Err(format!("ring inner diameter must be positive (got {} mm)", fmt(diam)));
+            }
+            let r = diam / 2.0;
+            let avail_w = band_w - 2.0 * edge_off;
+            if avail_w < 0.45 {
+                return Err(format!(
+                    "Text Edge Offset ({} mm × 2) leaves no room on Raised Band Width ({} mm)",
+                    fmt(edge_off),
+                    fmt(band_w)
+                ));
+            }
+            let inner_y_max = if kind == "comfort" {
+                let sw_half = shank_w.max(band_w + 0.3) * 0.5;
+                let x_edge = (avail_w * 0.5).min(sw_half);
+                let half_flat = sw_half * 0.5;
+                if x_edge <= half_flat {
+                    0.0
+                } else {
+                    0.14 * shank_t * ((x_edge - half_flat) / half_flat.max(1e-6))
+                }
+            } else {
+                0.0
+            };
+            let max_recess = (((shank_t + band_h - inner_y_max - 0.50).max(0.0)) * 100.0).floor() / 100.0;
+            if text_h < -max_recess - 1e-6 {
+                return Err(format!(
+                    "recessed text depth ({} mm) exceeds available band thickness ({} mm)",
+                    fmt(text_h.abs()),
+                    fmt(max_recess)
+                ));
+            }
+
+            let sel_curves = profile_curves(e);
+            let open_text_curves: Vec<&Selected> =
+                sel_curves.iter().copied().filter(|c| !c.closed).collect();
+            let closed_profiles: Vec<&Selected> =
+                sel_curves.iter().copied().filter(|c| c.closed).collect();
+            if open_text_curves.is_empty() && text.trim().is_empty() {
+                return Err("enter text or select text curves".into());
+            }
+
+            let eff_shank_w = shank_w.max(band_w + 0.3);
+            let sec = if let Some(custom_shank) = closed_profiles.first() {
+                let mut base = curve_to_profile_2d(custom_shank, e, eff_shank_w, shank_t, 32)
+                    .unwrap_or_else(|| {
+                        raised_band_section(eff_shank_w, shank_t, band_w, band_h, &kind)
+                    });
+                for p in &mut base {
+                    if p[1] > shank_t * 0.45 && p[0].abs() <= band_w * 0.5 {
+                        p[1] += band_h;
+                    }
+                }
+                base
+            } else {
+                raised_band_section(eff_shank_w, shank_t, band_w, band_h, &kind)
+            };
+            let ring_mesh = outward(band(r, 160, &|_| sec.clone()).ok_or("raised band")?);
+            let r_surf = r + shank_t + band_h;
+            let max_arc = TAU * r_surf * 0.92;
+
+            // Typed text: the letters of an installed font (Book 2 p122: the font drop-down
+            // lists the fonts on the computer), each an exact outline solid standing on the
+            // band where it falls, raised (Text Raised Height > 0) or as a cutter (< 0).
+            if open_text_curves.is_empty() {
+                let spec = om9_solid::text::Spec {
+                    text: text.clone(),
+                    font: if rb_font_other.is_empty() { installed_font(&rb_font) } else { rb_font_other.clone() },
+                    bold: rb_bold,
+                    italic: rb_italic,
+                    height: 1.0,
+                    spacing: 0.0,
+                    small_caps: None,
+                };
+                let band_shown = ring_mesh.clone().geo("Raised band", None, None);
+                let (z0, z1) = if text_h >= 0.0 { (-0.10, text_h.max(0.0)) } else { (text_h, 0.10) };
+                let enter = matches!(e.input, Input::Enter);
+                let (letters, outlines) = band_font_text(&spec, avail_w, r_surf, max_arc, z0, z1, enter && text_h.abs() > 1e-4)?;
+                let mut out = if enter {
+                    vec![body::revolve_band(r, &sec, AXIS, band_shown).ok_or("raised band surfaces")?]
+                } else {
+                    vec![band_shown]
+                };
+                let note = if !enter {
+                    String::new()
+                } else if text_h > 0.0 {
+                    " (letters are separate solids: Solid > Boolean Union joins them to the band)".to_owned()
+                } else if text_h < 0.0 {
+                    " (cut the letters in with Solid > Boolean Difference)".to_owned()
+                } else {
+                    String::new()
+                };
+                if enter && text_h.abs() > 1e-4 {
+                    out.extend(letters);
+                } else {
+                    out.extend(outlines);
+                }
+                let out: Vec<Geo> = out.into_iter().map(|g| translate_geo(g, rail_shift)).collect();
+                let mode_str = if text_h < 0.0 { "recessed" } else { "raised" };
+                return Ok((
+                    out,
+                    format!(
+                        "{} mm ring, band {} × {} mm, {} text {} mm in {}{note}{}",
+                        fmt(2.0 * r),
+                        fmt(band_w),
+                        fmt(band_h),
+                        mode_str,
+                        fmt(text_h),
+                        spec.font,
+                        rail_note(&rail)
+                    ),
+                ));
+            }
+
+            // A2: Reserve full stroke width + SDF cell margin inside `avail_w = band_w - 2*edge_off`
+            // so even Vietnamese diacritics (e.g. "Đẹp") NEVER cross `±(band_w/2 - edge_off)`.
+            let stroke_w = (avail_w * 0.12).clamp(0.14, 0.72);
+            let inner_h = (avail_w - stroke_w - 0.06).max(0.25);
+
+            // Gather raw 2D strokes first, then normalize to exact `[-inner_h/2, +inner_h/2]`!
+            let mut raw_strokes: Vec<Vec<[f64; 2]>> = Vec::new();
+            let mut unsupported = Vec::new();
+            if !open_text_curves.is_empty() {
+                for c in &open_text_curves {
+                    raw_strokes.push(
+                        c.points
+                            .iter()
+                            .map(|&p| {
+                                let l = e.plane.local(p);
+                                [l[0], l[1]]
+                            })
+                            .collect(),
+                    );
+                }
+            } else {
+                let cw_unit = 0.65;
+                let sp_unit = 0.22;
+                let chars: Vec<char> = text.chars().collect();
+                let mut cur_x = 0.0;
+                for ch in chars {
+                    match glyph_vi(ch) {
+                        Some(gs) => {
+                            for st in gs {
+                                raw_strokes.push(
+                                    st.into_iter()
+                                        .map(|[gx, gy]| [cur_x + gx * cw_unit, gy])
+                                        .collect(),
+                                );
+                            }
+                        }
+                        None => unsupported.push(ch),
+                    }
+                    cur_x += cw_unit + sp_unit;
+                }
+                if !unsupported.is_empty() {
+                    let bad: String = unsupported.into_iter().collect();
+                    return Err(format!("unsupported characters in text: \"{bad}\""));
+                }
+            }
+
+            let mut strokes_2d: Vec<Vec<[f64; 2]>> = Vec::new();
+            if !raw_strokes.is_empty() {
+                let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+                for st in &raw_strokes {
+                    for &[x, y] in st {
+                        x0 = x0.min(x);
+                        x1 = x1.max(x);
+                        y0 = y0.min(y);
+                        y1 = y1.max(y);
+                    }
+                }
+                let dy = (y1 - y0).max(1e-6);
+                let sc = inner_h / dy;
+                let total_w = (x1 - x0) * sc + stroke_w;
+                if total_w > max_arc {
+                    return Err(format!(
+                        "text ({} mm) is too long for ring circumference ({} mm)",
+                        fmt(total_w),
+                        fmt(max_arc)
+                    ));
+                }
+                let cx = (x0 + x1) * 0.5;
+                let cy = (y0 + y1) * 0.5;
+                for st in raw_strokes {
+                    strokes_2d.push(
+                        st.into_iter()
+                            .map(|[x, y]| [(x - cx) * sc, (y - cy) * sc])
+                            .collect(),
+                    );
+                }
+            }
+
+            // On preview (non-Enter), return lightweight ring + text centerlines (< 15 ms);
+            // on Enter, build exact zero-self-intersection SDF text solid!
+            if !matches!(e.input, Input::Enter) {
+                let mut prev = vec![ring_mesh.geo("Raised band", None, None)];
+                for st in &strokes_2d {
+                    let pts: Vec<Vec3> = st
+                        .iter()
+                        .map(|&[x, y]| {
+                            let theta = x / r_surf;
+                            let rad = r_surf + text_h.max(0.05);
+                            [rad * theta.sin(), y, rad * theta.cos()]
+                        })
+                        .collect();
+                    prev.push(Geo::Polyline {
+                        points: pts,
+                        closed: false,
+                    });
+                }
+                return Ok((
+                    prev,
+                    format!(
+                        "{} mm ring, band {} × {} mm, text {} mm",
+                        fmt(2.0 * r),
+                        fmt(band_w),
+                        fmt(band_h),
+                        fmt(text_h)
+                    ),
+                ));
+            }
+
+            // The band is an OM9 solid (exact revolution of its section).
+            let band_solid = body::revolve_band(r, &sec, AXIS, ring_mesh.geo("Raised band", None, None))
+                .ok_or("raised band surfaces")?;
+            let mut out = vec![band_solid];
+            let mut note_sep = String::new();
+            if text_h.abs() > 1e-4 && !strokes_2d.is_empty() {
+                // The text as OM9 solids (round-ended stroke bands), so OM9's own Boolean
+                // joins it to the solid band or cuts it in.
+                let (z0, z1) = if text_h > 0.0 { (-0.10, text_h) } else { (text_h, 0.10) };
+                let name = if text_h > 0.0 { "Raised text" } else { "Engraved text cutter" };
+                let solids = band_text_solids(&strokes_2d, r_surf, z0, z1, stroke_w, name).ok_or("text surfaces")?;
+                out.extend(solids);
+                note_sep = if text_h > 0.0 {
+                    " (text kept as separate closed solids — use Solid > Boolean Union to merge)".into()
+                } else {
+                    " (cut the engraved text in with Solid > Boolean Difference)".into()
+                };
+            }
+            let out: Vec<Geo> = out.into_iter().map(|g| translate_geo(g, rail_shift)).collect();
+            let small_note = if diam < 10.0 { " (warning — ring diameter < 10 mm)" } else { "" };
+            let r_note = rail_note(&rail);
+            let mode_str = if text_h < 0.0 { "recessed" } else { "raised" };
+            Ok((
+                out,
                 format!(
-                    "{} mm ring, top {} × {} mm",
+                    "{} mm ring, band {} × {} mm, {} text {} mm{note_sep}{r_note}{small_note}",
                     fmt(2.0 * r),
-                    fmt(b[1][0] - b[0][0]),
-                    fmt(b[1][1] - b[0][1])
+                    fmt(band_w),
+                    fmt(band_h),
+                    mode_str,
+                    fmt(text_h)
                 ),
             ))
         },
     )
 }
 
-fn raised(e: &Event) -> Reply {
-    let r = ring_radius(e, "rb");
-    let w = e.number("rb_width", 4.0);
-    let top_w = e.number("rb_top_width", 6.0);
-    let span = e.number("rb_top_depth", 40.0).to_radians() / 2.0;
-    let top_t = e.number("rb_top_thickness", 3.5);
-    let mid_t = e.number("rb_middle_thickness", 2.0);
-    let bot_t = e.number("rb_bottom_thickness", 1.5);
-    built(
-        e,
-        "Raised Band",
-        "adjust the band in the builder, Enter to create",
-        || {
-            let m = band(r, 180, &|t| {
-                let a = t.rem_euclid(TAU);
-                let a = a.min(TAU - a);
-                // Plateau on top, shoulders at 2 and 10 o'clock, the bottom thinnest.
-                let (h, wid) = if a <= span {
-                    (top_t, top_w)
-                } else if a <= PI / 3.0 {
-                    let f = smoothstep((a - span) / (PI / 3.0 - span).max(1e-6));
-                    (top_t + (mid_t - top_t) * f, top_w + (w - top_w) * f)
-                } else {
-                    let f = smoothstep((a - PI / 3.0) / (2.0 * PI / 3.0));
-                    (mid_t + (bot_t - mid_t) * f, w)
-                };
-                profile("flat", wid, h)
-            })
-            .ok_or("band")?;
-            Ok((
-                vec![m.geo("Raised band", None, None)],
-                format!("{} mm ring", fmt(2.0 * r)),
-            ))
-        },
-    )
+/// The font picked from the panel's list, or, when this computer lacks it (the list holds
+/// the usual Windows fonts), the nearest common sans font it has. A name typed in "Other
+/// installed font" is used as typed (a missing one is refused by the text layout).
+fn installed_font(name: &str) -> String {
+    use om9_solid::text::{find, installed};
+    if find(name, false, false).is_some() {
+        return name.to_owned();
+    }
+    ["Arial", "Segoe UI", "Liberation Sans", "DejaVu Sans", "FreeSans"]
+        .into_iter()
+        .find(|f| find(f, false, false).is_some())
+        .map(str::to_owned)
+        .or_else(|| installed().first().map(|f| f.family.clone()))
+        .unwrap_or_else(|| name.to_owned())
+}
+
+/// Letters of an installed font round a band: the text is scaled so its full height fills
+/// `avail` across the band (Text Edge Offset kept at both edges) and centred on the top of
+/// the ring; each letter is placed flat on the band's tangent plane at its own angle
+/// (`r_surf`: the band's outer radius), its outline exact. Returns the letter solids (from
+/// `z0` to `z1` along the band's normal; only when `solids`) and the outline curves.
+fn band_font_text(
+    spec: &om9_solid::text::Spec,
+    avail: f64,
+    r_surf: f64,
+    max_arc: f64,
+    z0: f64,
+    z1: f64,
+    solids: bool,
+) -> Result<(Vec<Geo>, Vec<Geo>), String> {
+    if spec.text.trim().is_empty() {
+        return Err("enter text or select text curves".into());
+    }
+    let glyphs = om9_solid::text::layout(spec)?;
+    let pts = || glyphs.iter().flatten().flatten();
+    let (x0, x1) = (pts().map(|p| p[0]).fold(f64::MAX, f64::min), pts().map(|p| p[0]).fold(f64::MIN, f64::max));
+    let (y0, y1) = (pts().map(|p| p[1]).fold(f64::MAX, f64::min), pts().map(|p| p[1]).fold(f64::MIN, f64::max));
+    let sc = avail / (y1 - y0).max(1e-9);
+    let total = (x1 - x0) * sc;
+    if total > max_arc {
+        return Err(format!("text ({} mm) is too long for the ring ({} mm round)", fmt(total), fmt(max_arc)));
+    }
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let mut letters = Vec::new();
+    let mut outlines = Vec::new();
+    for g in &glyphs {
+        let gx0 = g.iter().flatten().map(|p| p[0]).fold(f64::MAX, f64::min);
+        let gx1 = g.iter().flatten().map(|p| p[0]).fold(f64::MIN, f64::max);
+        let mid = ((gx0 + gx1) / 2.0 - cx) * sc;
+        let theta = mid / r_surf;
+        let n = [theta.sin(), 0.0, theta.cos()];
+        let t = [theta.cos(), 0.0, -theta.sin()];
+        let origin = scale(n, r_surf);
+        let gm = (gx0 + gx1) / 2.0;
+        let place = |p: [f64; 2]| add(origin, add(scale(t, (p[0] - gm) * sc), scale(AXIS, (p[1] - cy) * sc)));
+        let curves: Vec<om9_addon_geom::exact::Nc> = g.iter().map(|c| bezier_chain(c, &place)).collect();
+        if solids {
+            let made = om9_surfaces::extruded(&curves, scale(n, z0), scale(n, z1), true);
+            if made.is_empty() {
+                return Err("this font gives no closed letter outlines".into());
+            }
+            letters.extend(made);
+        }
+        outlines.extend(curves.iter().map(|c| c.to_geo()));
+    }
+    Ok((letters, outlines))
 }
 
 // ---- Award ring top --------------------------------------------------------------------------
@@ -441,75 +2138,654 @@ pub fn award_top(base: Vec3, x: f64, y: f64, height: f64, bevel: f64, bevel_h: f
     mesh::ring_stack(&rings, None, None)
 }
 
+fn award_ring_point(
+    base: Vec3,
+    hx: f64,
+    hy: f64,
+    z: f64,
+    k: usize,
+    n: usize,
+    custom: Option<&[[f64; 2]]>,
+) -> Vec3 {
+    if let Some(pts) = custom {
+        if !pts.is_empty() {
+            let idx = (k * pts.len()) / n.max(1);
+            let [qx, qy] = pts[idx % pts.len()];
+            return add(base, [qx * hx * 2.0, qy * hy * 2.0, z]);
+        }
+    }
+    let a = TAU * k as f64 / n.max(1) as f64;
+    let c = a.cos();
+    let s = a.sin();
+    let sx = c.signum() * c.abs().powf(0.65);
+    let sy = s.signum() * s.abs().powf(0.65);
+    add(base, [hx * sx, hy * sy, z])
+}
+
+fn award_ring_loop(base: Vec3, hx: f64, hy: f64, z: f64, n: usize, custom: Option<&[[f64; 2]]>) -> Vec<Vec3> {
+    (0..n)
+        .map(|k| award_ring_point(base, hx, hy, z, k, n, custom))
+        .collect()
+}
+
+/// Exact radius of the superellipse `(sx = sign(cos)*|cos|^0.65, sy = sign(sin)*|sin|^0.65)`
+/// along the ray at angle `theta` (exact to < 1e-6).
+fn superellipse_radius(hx: f64, hy: f64, theta: f64) -> f64 {
+    // A5: Exact polar radius of (hx*sign(cos)*|cos|^0.65, hy*sign(sin)*|sin|^0.65) has exponent 2/0.65
+    let p = 2.0 / 0.65;
+    let tx = (theta.cos().abs() / hx.max(1e-6)).powf(p);
+    let ty = (theta.sin().abs() / hy.max(1e-6)).powf(p);
+    let sum = tx + ty;
+    if sum <= 1e-18 {
+        hx.min(hy)
+    } else {
+        sum.powf(-0.325)
+    }
+}
+
 fn award(e: &Event) -> Reply {
-    let x = e.number("aw_x", 14.0);
-    let y = e.number("aw_y", 12.0);
-    let h = e.number("aw_z", 2.0);
-    let bevel = e.number("aw_bevel", 1.5);
-    let bevel_h = e.number("aw_bevel_height", 1.2);
-    let gem_d = e.number("aw_stone", 0.0);
+    let mode = e.text("aw_mode", "bezel").to_owned();
+    let x = e.number("aw_x", 14.0).clamp(1.0, 30.0);
+    let y = e.number("aw_y", 12.0).clamp(1.0, 30.0);
+    let outer_z = e.number("aw_z", 2.0).clamp(0.0, 5.0);
+    let inner_x = e
+        .number("aw_inner_x", (x - 3.0).max(0.4))
+        .clamp(0.4, (x - 0.2).max(0.4));
+    let inner_y = e
+        .number("aw_inner_y", (y - 3.0).max(0.4))
+        .clamp(0.4, (y - 0.2).max(0.4));
+    let inner_z = e.number("aw_inner_z", 1.2).clamp(0.0, 5.0);
+    let z_offset = e.number("aw_z_offset", 0.0).clamp(-40.0, 40.0);
+    let bezel_w = e.number("aw_bezel_width", 0.8).clamp(0.1, 3.0);
+    let bezel_h = e.number("aw_bezel_height", 0.8).clamp(0.1, 3.0);
+    let flutes_count = e.number("aw_flutes_count", 16.0).round().clamp(1.0, 40.0) as usize;
+    let flutes_w = e.number("aw_flutes_width", 0.6).clamp(0.1, 3.0);
+    let flutes_h = e.number("aw_flutes_height", 0.8).clamp(0.1, 10.0);
+    let flutes_x_ang = e.number("aw_flutes_x_angle", 0.0).clamp(-45.0, 45.0).to_radians();
+    let flutes_z_ang = e.number("aw_flutes_z_angle", 0.0).clamp(-60.0, 60.0).to_radians();
+    let flutes_z_off = e.number("aw_flutes_z_offset", 0.2).clamp(0.0, 3.0);
+    let star_count = e.number("aw_star_count", 12.0).round().clamp(4.0, 40.0) as usize;
+    let star_in_h = e.number("aw_star_inner_h", 0.3).clamp(0.1, 3.0);
+    let star_out_h = e.number("aw_star_outer_h", 0.9).clamp(0.1, 3.0);
+    let aw_text = e.text("aw_text", "OM9").to_owned();
+    let aw_text_h = e.number("aw_text_height", 0.6).clamp(-3.0, 3.0);
+    let aw_text_start = e.number("aw_text_start_angle", 0.0).clamp(0.0, 360.0);
+    let aw_text_end = e.number("aw_text_end_angle", 180.0).clamp(0.0, 360.0);
+    let aw_text_mirror = e.number("aw_text_mirror_angle", 15.0).clamp(0.0, 90.0);
+    let aw_mirror_on = e.flag("aw_mirror_angle", false);
+    let aw_orient = e.text("aw_text_orientation", "normal_top").to_owned();
+    let aw_t_top = e.number("aw_text_top_offset", 0.3).clamp(0.0, 3.0);
+    let aw_t_bot = e.number("aw_text_bottom_offset", 0.3).clamp(0.0, 3.0);
+    let aw_t_left = e.number("aw_text_left_offset", 0.3).clamp(0.0, 3.0);
+    let aw_t_right = e.number("aw_text_right_offset", 0.3).clamp(0.0, 3.0);
+    let aw_font = e.text("aw_font", "Arial").to_owned();
+    let aw_font_other = e.text("aw_font_other", "").trim().to_owned();
+    let aw_bold = e.flag("aw_bold", false);
+    let aw_italic = e.flag("aw_italic", false);
+    let gem_d = e.number("aw_stone", 0.0).clamp(0.0, 20.0);
+
     built(
         e,
-        "Award Ring Top",
-        "select the signet (optional), Enter",
+        "Award Ring Builder",
+        "select the signet or rails (optional), Enter",
         || {
             let solids: Vec<&Selected> = e
                 .selection
                 .iter()
                 .filter(|s| s.mesh.is_some() && s.gem.is_none())
                 .collect();
-            // On the selected signet's top, else on a size 7 ring.
-            let base =
-                solids
-                    .first()
-                    .map_or([0.0, 0.0, inner_diameter("us", 7.0) / 2.0 + 2.0], |s| {
-                        [
-                            (s.bbox[0][0] + s.bbox[1][0]) / 2.0,
-                            (s.bbox[0][1] + s.bbox[1][1]) / 2.0,
-                            s.bbox[1][2] - 0.2,
-                        ]
+            let rail_curves: Vec<Vec<[f64; 2]>> = profile_curves(e)
+                .into_iter()
+                .filter(|c| c.closed)
+                .take(2)
+                .filter_map(|c| {
+                    let raw = curve_to_profile_2d(c, e, 1.0, 1.0, 96)?;
+                    Some(raw.into_iter().map(|[px, py]| [px, py - 0.5]).collect())
+                })
+                .collect();
+
+            let mut sig_mesh_opt: Option<Mesh> = None;
+            let frame = if let Some(s) = solids.first() {
+                let cx = (s.bbox[0][0] + s.bbox[1][0]) * 0.5;
+                let cy = (s.bbox[0][1] + s.bbox[1][1]) * 0.5;
+                let contact_z = s.bbox[1][2];
+                if let Some(sm) = s.mesh.as_ref() {
+                    sig_mesh_opt = Some(Mesh {
+                        vertices: sm.vertices.clone(),
+                        triangles: sm.triangles.clone(),
                     });
-            let mut top = award_top(base, x, y, h, bevel, bevel_h);
-            let mut out = Vec::new();
-            if gem_d > 0.0 {
-                let g = Gem::new(Cut::Round, gem_d, gem_d);
-                let f = Frame::new(
-                    add(base, [0.0, 0.0, h + bevel_h - g.girdle().0 - 0.2]),
-                    [0.0, 0.0, 1.0],
-                    [1.0, 0.0, 0.0],
-                );
-                let cutter = gem_cutter::cutter_for(
-                    &PlacedGem {
-                        id: String::new(),
-                        gem: g.clone(),
-                        frame: f,
-                        material: "diamond".into(),
-                    },
-                    &gem_cutter::Params::default(),
-                );
-                if let Geo::Mesh {
-                    vertices,
-                    triangles,
-                    ..
-                } = &cutter
-                {
-                    top = csg::boolean(
-                        &top,
-                        &Mesh {
-                            vertices: vertices.clone(),
-                            triangles: triangles.clone(),
-                        },
-                        Op::Difference,
-                    );
                 }
-                out.push(stone(&g, &f, "award_ring", "diamond"));
+                let base = [cx, cy, contact_z - 0.35 + z_offset];
+                Frame::new(base, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+            } else {
+                let plane_n = unit(e.plane.normal());
+                let base = add(e.plane.origin, scale(plane_n, z_offset));
+                Frame::new(base, plane_n, e.plane.x)
+            };
+            let origin_local = [0.0, 0.0, 0.0];
+
+            let h_wall = outer_z.max(0.2);
+            let h_total = h_wall + inner_z;
+            let (hx, hy) = (x * 0.5, y * 0.5);
+            let (ihx, ihy) = (inner_x * 0.5, inner_y * 0.5);
+            let outer_custom = rail_curves.first().map(|v| v.as_slice());
+            let inner_custom = rail_curves.get(1).or(rail_curves.first()).map(|v| v.as_slice());
+
+            let star_mult = (96usize.div_ceil(star_count * 2)).max(2);
+            let n_ring = match mode.as_str() {
+                "flutes" => (flutes_count * 12).clamp(96, 384),
+                "starburst" => star_count * 2 * star_mult,
+                _ => 64,
+            };
+
+            let r_bot = award_ring_loop(origin_local, hx, hy, 0.0, n_ring, outer_custom);
+            let r_mid = award_ring_loop(origin_local, hx, hy, h_wall, n_ring, outer_custom);
+            let bw_eff = bezel_w.min((ihx.min(ihy) - 0.25).max(0.05));
+            let bh_eff = bezel_h.max(0.05);
+            let mut extra_note = String::new();
+
+            let top_local = match mode.as_str() {
+                "flutes" => {
+                    let fh = flutes_h;
+                    let z_base_start = h_wall + flutes_z_off.min(inner_z * 0.85).max(0.05);
+                    let z_top_base = (h_wall + inner_z).max(z_base_start + 0.12);
+                    let mid_r = 0.5 * (hx.min(hy) + ihx.min(ihy));
+                    let pitch_ang = TAU / (flutes_count.max(1) as f64);
+                    let groove_ang_frac = (flutes_w / (mid_r * pitch_ang).max(0.1)).clamp(0.12, 0.88);
+                    let depth_frac = (0.04 + 0.14 * groove_ang_frac + 0.04 * (flutes_w / 3.0))
+                        .clamp(0.05, 0.26);
+                    let x_tilt = flutes_x_ang.tan().clamp(-1.0, 1.0) * 0.35;
+                    let mut rings = vec![r_bot, r_mid];
+                    let n_layers = 6usize;
+                    for li in 0..n_layers {
+                        let u = li as f64 / (n_layers - 1) as f64;
+                        let rx_u = (hx + (ihx - hx) * u).clamp(ihx * 0.65, hx * 0.98);
+                        let ry_u = (hy + (ihy - hy) * u).clamp(ihy * 0.65, hy * 0.98);
+                        let z_u_base = z_base_start + (z_top_base - z_base_start) * u;
+                        let ring: Vec<Vec3> = (0..n_ring)
+                            .map(|k| {
+                                let a0 = TAU * k as f64 / n_ring as f64;
+                                let phase = ((a0 + u * flutes_z_ang) * flutes_count as f64 / TAU)
+                                    .rem_euclid(1.0);
+                                let d_signed = phase - 0.5;
+                                let center_shift = x_tilt * (0.25 + 0.55 * u) * (groove_ang_frac * 0.5);
+                                let hw_p = groove_ang_frac * 0.5;
+                                let d_eff = d_signed - center_shift;
+                                let groove = if d_eff.abs() < hw_p {
+                                    let q = d_eff / hw_p;
+                                    (1.0 - q * q).max(0.0)
+                                } else {
+                                    0.0
+                                };
+                                let k_rad = 1.0 - depth_frac * groove * (0.30 + 0.70 * u);
+                                let z_val = z_u_base + (fh * u) * (1.0 - 0.75 * groove);
+                                award_ring_point(
+                                    origin_local,
+                                    rx_u * k_rad,
+                                    ry_u * k_rad,
+                                    z_val,
+                                    k,
+                                    n_ring,
+                                    if u > 0.5 { inner_custom } else { outer_custom },
+                                )
+                            })
+                            .collect();
+                        rings.push(ring);
+                    }
+                    let inner_sc = 0.55 * (1.0 - depth_frac);
+                    let z_table = z_top_base + fh + 0.05;
+                    rings.push(award_ring_loop(
+                        origin_local,
+                        ihx * inner_sc,
+                        ihy * inner_sc,
+                        z_table,
+                        n_ring,
+                        inner_custom,
+                    ));
+                    rings.reverse();
+                    outward(mesh::ring_stack(&rings, None, None))
+                }
+                "starburst" => {
+                    if star_in_h > star_out_h {
+                        extra_note = " (note — Inner Height > Outer Height inverts rays)".into();
+                    }
+                    let period_k = 2 * star_mult;
+                    let ray_weight = |k: usize| -> f64 {
+                        let rem = k % period_k;
+                        let d_peak = if rem <= star_mult {
+                            rem as f64 / star_mult as f64
+                        } else {
+                            (period_k - rem) as f64 / star_mult as f64
+                        };
+                        (1.0 - d_peak).powf(1.5)
+                    };
+                    let r_rim = award_ring_loop(origin_local, ihx, ihy, h_total, n_ring, inner_custom);
+                    let r_outer_rays: Vec<Vec3> = (0..n_ring)
+                        .map(|k| {
+                            let w = ray_weight(k);
+                            let sc = 0.84 + 0.14 * w;
+                            let dz = star_in_h + (star_out_h - star_in_h) * w;
+                            award_ring_point(
+                                origin_local,
+                                ihx * sc,
+                                ihy * sc,
+                                h_total + dz,
+                                k,
+                                n_ring,
+                                inner_custom,
+                            )
+                        })
+                        .collect();
+                    let r_inner_rays: Vec<Vec3> = (0..n_ring)
+                        .map(|k| {
+                            let w = ray_weight(k);
+                            let sc = 0.28 + 0.08 * w;
+                            let dz = star_in_h + (star_out_h - star_in_h) * 0.45 * w;
+                            award_ring_point(
+                                origin_local,
+                                ihx * sc,
+                                ihy * sc,
+                                h_total + dz,
+                                k,
+                                n_ring,
+                                inner_custom,
+                            )
+                        })
+                        .collect();
+                    let center_apex = [0.0, 0.0, h_total + star_in_h.min(star_out_h) * 0.8];
+                    outward(mesh::ring_stack(
+                        &[r_inner_rays, r_outer_rays, r_rim, r_mid, r_bot],
+                        Some(center_apex),
+                        None,
+                    ))
+                }
+                "bezel" => {
+                    let r_top_outer = award_ring_loop(origin_local, ihx, ihy, h_total, n_ring, inner_custom);
+                    if ihx - bw_eff > 0.2 && ihy - bw_eff > 0.2 {
+                        let r_bez_out = award_ring_loop(origin_local, ihx, ihy, h_total + bh_eff, n_ring, inner_custom);
+                        let r_bez_in = award_ring_loop(
+                            origin_local,
+                            ihx - bw_eff,
+                            ihy - bw_eff,
+                            h_total + bh_eff,
+                            n_ring,
+                            inner_custom,
+                        );
+                        let r_well = award_ring_loop(
+                            origin_local,
+                            ihx - bw_eff,
+                            ihy - bw_eff,
+                            (h_total - bh_eff * 0.3).max(0.2),
+                            n_ring,
+                            inner_custom,
+                        );
+                        outward(mesh::ring_stack(
+                            &[r_well, r_bez_in, r_bez_out, r_top_outer, r_mid, r_bot],
+                            None,
+                            None,
+                        ))
+                    } else {
+                        outward(mesh::ring_stack(&[r_top_outer, r_mid, r_bot], None, None))
+                    }
+                }
+                _ => {
+                    let r_top = award_ring_loop(origin_local, ihx, ihy, h_total, n_ring, inner_custom);
+                    outward(mesh::ring_stack(&[r_top, r_mid, r_bot], None, None))
+                }
+            };
+
+            let mut top_draped = top_local.clone();
+            if let Some(ref sig_m) = sig_mesh_opt {
+                for v in &mut top_draped.vertices {
+                    if v[2] <= 1e-4 {
+                        let wp = frame.point(*v);
+                        let mut z_hit = mesh_top_z_at(sig_m, wp[0], wp[1]);
+                        if z_hit.is_none() {
+                            for sc in [0.92_f64, 0.84, 0.75, 0.65, 0.50] {
+                                let wq = frame.point([v[0] * sc, v[1] * sc, 0.0]);
+                                if let Some(zh) = mesh_top_z_at(sig_m, wq[0], wq[1]) {
+                                    z_hit = Some(zh);
+                                    break;
+                                }
+                            }
+                        }
+                        if let Some(zh) = z_hit {
+                            let target_local_z = (zh - 0.35 - frame.origin[2]).clamp(-(h_wall + 5.0), 0.0);
+                            v[2] = target_local_z;
+                        }
+                    }
+                }
             }
-            let mut geo = vec![top.clone().geo("Award top", None, None)];
+            let top = outward(top_draped.placed(&frame));
+            let mut out = Vec::new();
+
+            // B13: Round reported max stone opening down to 0.01 mm & compare with 1e-6 tolerance
+            let room_raw = match mode.as_str() {
+                "bezel" => inner_x.min(inner_y) - 2.0 * bw_eff - 0.2,
+                "starburst" => 0.84 * inner_x.min(inner_y) - 0.4,
+                _ => inner_x.min(inner_y) - 0.4,
+            };
+            let room = (room_raw.max(0.0) * 100.0).floor() / 100.0;
+            if gem_d > 0.0 && gem_d > room + 1e-6 {
+                return Err(format!(
+                    "the stone is larger than the top's opening (at most {} mm)",
+                    fmt(room)
+                ));
+            }
+            if gem_d > 0.0 {
+                let gs = admin_gem::spec(Cut::Round, gem_d, gem_d)?;
+                let (_, culet_z) = admin_gem::top_bottom(&gs);
+                let girdle_half = gs.girdle_mm * 0.5;
+                let bezel_lift = if mode == "bezel" { bh_eff * 0.5 } else { 0.0 };
+                let top_z_seat = h_total + bezel_lift;
+                let girdle_z = top_z_seat - girdle_half - 0.2;
+                let min_block_h = ((-culet_z) + girdle_half + 0.4 - bezel_lift).max(0.2);
+                if girdle_z + culet_z < 0.2 - 1e-6 {
+                    return Err(format!(
+                        "stone ({} mm) is too deep for block height {} mm (need Outer Z + Inner Z at least {} mm)",
+                        fmt(gem_d),
+                        fmt(h_total),
+                        fmt(min_block_h)
+                    ));
+                }
+                let f = admin_gem::frame(frame.point([0.0, 0.0, girdle_z]), frame.z, frame.x);
+                // The stone only: its seat is cut with Gem Cutter (no automatic cutter).
+                out.push(admin_gem::gem_geo(Cut::Round, &gs, &f, "diamond", "award_ring")?);
+            }
+
+            if mode == "text" && aw_text_h.abs() > 1e-4 && !aw_text.trim().is_empty() {
+                if hx < 1.0 || hy < 1.0 {
+                    return Err("block is too small for text".into());
+                }
+
+                // Orientation (Matrix Book 2 p126): Normal / Mirror (seal-style, reversed) ×
+                // Bottom / Top half of the top. Mirror Angle: one slider sets both angles,
+                // symmetric about the top's centre line.
+                let on_bottom = aw_orient.ends_with("bottom");
+                let reversed = aw_orient.starts_with("mirror");
+                let (a_lo_deg, a_hi_deg) = if aw_mirror_on {
+                    let a = aw_text_mirror.clamp(0.0, 90.0);
+                    if on_bottom { (180.0 + a, 360.0 - a) } else { (a, 180.0 - a) }
+                } else {
+                    (aw_text_start.min(aw_text_end), aw_text_start.max(aw_text_end))
+                };
+                let span_deg = a_hi_deg - a_lo_deg;
+                // B13: Tolerance 1e-6 so exact 10° span is accepted!
+                if span_deg < 10.0 - 1e-6 {
+                    return Err("Text Start and End angles must differ by at least 10°".into());
+                }
+
+                let outer_poly: Vec<[f64; 2]> = award_ring_loop(origin_local, hx, hy, 0.0, 64, outer_custom)
+                    .into_iter()
+                    .map(|p| [p[0], p[1]])
+                    .collect();
+                let inner_poly: Vec<[f64; 2]> = award_ring_loop(origin_local, ihx, ihy, 0.0, 64, inner_custom)
+                    .into_iter()
+                    .map(|p| [p[0], p[1]])
+                    .collect();
+                let dist_to_loop = |pt: [f64; 2], poly: &[[f64; 2]]| -> f64 {
+                    let m = poly.len();
+                    let mut best = f64::MAX;
+                    for i in 0..m {
+                        let d = dist_seg_2d(pt[0], pt[1], poly[i], poly[(i + 1) % m]);
+                        if d < best {
+                            best = d;
+                        }
+                    }
+                    best
+                };
+
+                let mut avg_rad = 0.0;
+                for k in 0..=24 {
+                    let ang = (a_lo_deg + span_deg * k as f64 / 24.0).to_radians();
+                    avg_rad += 0.5 * (superellipse_radius(hx, hy, ang) + superellipse_radius(ihx, ihy, ang));
+                }
+                avg_rad /= 25.0;
+
+                let left_ang = aw_t_left / avg_rad.max(1.0);
+                let right_ang = aw_t_right / avg_rad.max(1.0);
+                let a_right = a_lo_deg.to_radians() + right_ang;
+                let a_left = a_hi_deg.to_radians() - left_ang;
+                let span_eff = a_left - a_right;
+                if span_eff <= 1e-4 {
+                    let off_deg = ((left_ang + right_ang).to_degrees() * 10.0).ceil() / 10.0;
+                    return Err(format!(
+                        "Left and Right text offsets use {}° on a {}° arc — reduce offsets or widen angle span",
+                        fmt(off_deg),
+                        fmt(span_deg)
+                    ));
+                }
+
+                // Text reads left to right: on the top half from the high angle down, on the
+                // bottom half from the low angle up (the Left offset is at the reading start).
+                let arc_lo = if on_bottom { a_lo_deg.to_radians() + left_ang } else { a_right };
+                let arc_specs: Vec<(f64, f64, bool)> = vec![(arc_lo, span_eff, on_bottom)];
+
+                let mut min_band_w = f64::MAX;
+                let mut min_r_in = f64::MAX;
+                for &(a_lo_r, a_sp_r, _) in &arc_specs {
+                    for k in 0..=24 {
+                        let ang = a_lo_r + a_sp_r * k as f64 / 24.0;
+                        let r_out = superellipse_radius(hx, hy, ang);
+                        let r_in = superellipse_radius(ihx, ihy, ang);
+                        let p_mid = [0.5 * (r_out + r_in) * ang.cos(), 0.5 * (r_out + r_in) * ang.sin()];
+                        let perp_w = dist_to_loop(p_mid, &outer_poly) + dist_to_loop(p_mid, &inner_poly);
+                        min_band_w = min_band_w.min(perp_w).min(r_out - r_in);
+                        min_r_in = min_r_in.min(r_in);
+                    }
+                }
+
+                let avail_rad = min_band_w - aw_t_top - aw_t_bot;
+                if avail_rad < 0.45 - 1e-6 {
+                    return Err(format!(
+                        "block is too small for text margins (available band width {} mm, need >= 0.45 mm)",
+                        fmt((avail_rad.max(0.0) * 100.0).floor() / 100.0)
+                    ));
+                }
+                // Letters of an installed font (Matrix's font list), laid round the arc: the
+                // text's full height fills the band between the Top and Bottom offsets, each
+                // letter flat at its own angle, extruded from the block's top as an OM9 solid.
+                let spec = om9_solid::text::Spec {
+                    text: aw_text.replace("\\n", " "),
+                    font: if aw_font_other.is_empty() { installed_font(&aw_font) } else { aw_font_other.clone() },
+                    bold: aw_bold,
+                    italic: aw_italic,
+                    height: 1.0,
+                    spacing: 0.0,
+                    small_caps: None,
+                };
+                let glyphs: Vec<om9_solid::text::Glyph> =
+                    om9_solid::text::layout(&spec)?.into_iter().filter(|g| !g.is_empty()).collect();
+                if glyphs.is_empty() {
+                    return Err("the text has no letters in this font".into());
+                }
+                let gpts = || glyphs.iter().flatten().flatten();
+                let tx0 = gpts().map(|p| p[0]).fold(f64::MAX, f64::min);
+                let tx1 = gpts().map(|p| p[0]).fold(f64::MIN, f64::max);
+                let ty0 = gpts().map(|p| p[1]).fold(f64::MAX, f64::min);
+                let ty1 = gpts().map(|p| p[1]).fold(f64::MIN, f64::max);
+                let (tcx, tcy) = ((tx0 + tx1) / 2.0, (ty0 + ty1) / 2.0);
+                let r_letter = min_r_in + aw_t_bot + 0.5 * avail_rad;
+                let arc_len = span_eff * r_letter;
+                let mut sc = avail_rad / (ty1 - ty0).max(1e-9);
+                let needed_len = (tx1 - tx0) * sc;
+                if needed_len > arc_len + 1e-4 {
+                    let need_deg = ((needed_len / r_letter.max(0.5)).to_degrees() * 10.0).ceil() / 10.0;
+                    let off_deg = ((left_ang + right_ang).to_degrees() * 10.0).ceil() / 10.0;
+                    return Err(format!(
+                        "text ({} mm, needs {}° + {}° offsets) is too long for the arc ({} mm, {}°) — shorten text or widen angle span",
+                        fmt((needed_len * 100.0).round() / 100.0),
+                        fmt(need_deg),
+                        fmt(off_deg),
+                        fmt((arc_len * 100.0).floor() / 100.0),
+                        fmt(span_deg)
+                    ));
+                }
+                // Signed distance inside the band (positive inside), from both edges.
+                let inside = |pt: [f64; 2]| -> (f64, f64) {
+                    let pr = pt[0].hypot(pt[1]);
+                    let pa = pt[1].atan2(pt[0]);
+                    let d_out = dist_to_loop(pt, &outer_poly);
+                    let d_in = dist_to_loop(pt, &inner_poly);
+                    (
+                        if pr > superellipse_radius(hx, hy, pa) { -d_out } else { d_out },
+                        if pr < superellipse_radius(ihx, ihy, pa) { -d_in } else { d_in },
+                    )
+                };
+                // Each letter: (contours in the block's plane). The straight letters on a
+                // curved band can touch the margins at the corners: shrink until they fit.
+                let mut placed_letters: Vec<Vec<Vec<[f64; 2]>>> = Vec::new();
+                for _try in 0..8 {
+                    placed_letters.clear();
+                    let mut worst = 0.0f64;
+                    for &(arc_lo, arc_span, is_mirror_arc) in &arc_specs {
+                        let a_c = arc_lo + 0.5 * arc_span;
+                        for g in &glyphs {
+                            let gx0 = g.iter().flatten().map(|p| p[0]).fold(f64::MAX, f64::min);
+                            let gx1 = g.iter().flatten().map(|p| p[0]).fold(f64::MIN, f64::max);
+                            let gm = 0.5 * (gx0 + gx1);
+                            let s = (gm - tcx) * sc;
+                            let s = if reversed { -s } else { s };
+                            let ang = if is_mirror_arc { a_c + s / r_letter } else { a_c - s / r_letter };
+                            let da = 0.01;
+                            let r_m = superellipse_radius(hx, hy, ang - da);
+                            let r_p = superellipse_radius(hx, hy, ang + da);
+                            let tan_loc = unit([
+                                r_p * (ang + da).cos() - r_m * (ang - da).cos(),
+                                r_p * (ang + da).sin() - r_m * (ang - da).sin(),
+                                0.0,
+                            ]);
+                            let mut n_out = unit([tan_loc[1], -tan_loc[0], 0.0]);
+                            if n_out[0] * ang.cos() + n_out[1] * ang.sin() < 0.0 {
+                                n_out = scale(n_out, -1.0);
+                            }
+                            let (ux, uy) = if is_mirror_arc { (tan_loc, scale(n_out, -1.0)) } else { (scale(tan_loc, -1.0), n_out) };
+                            // Seal-style: the letter reversed left to right.
+                            let ux = if reversed { scale(ux, -1.0) } else { ux };
+                            let r_out = superellipse_radius(hx, hy, ang);
+                            let r_in = superellipse_radius(ihx, ihy, ang);
+                            let rm = 0.5 * (r_out + r_in) + 0.5 * (aw_t_bot - aw_t_top);
+                            let (cx, cy) = (rm * ang.cos(), rm * ang.sin());
+                            let letter: Vec<Vec<[f64; 2]>> = g
+                                .iter()
+                                .map(|c| {
+                                    // Reversed letters run their outlines backwards so they keep
+                                    // their turning sense.
+                                    let pts: Vec<[f64; 2]> = if reversed { c.iter().rev().copied().collect() } else { c.clone() };
+                                    pts.iter()
+                                        .map(|&[gx, gy]| {
+                                            let lx = (gx - gm) * sc;
+                                            let ly = (gy - tcy) * sc;
+                                            [cx + ux[0] * lx + uy[0] * ly, cy + ux[1] * lx + uy[1] * ly]
+                                        })
+                                        .collect()
+                                })
+                                .collect();
+                            for &pt in letter.iter().flatten() {
+                                let (d_o, d_i) = inside(pt);
+                                worst = worst.max(aw_t_top.min(0.1) - d_o).max(aw_t_bot.min(0.1) - d_i);
+                            }
+                            placed_letters.push(letter);
+                        }
+                    }
+                    if worst <= 1e-4 {
+                        break;
+                    }
+                    sc *= 0.9;
+                    if _try == 7 {
+                        return Err("text extends outside the block surface — reduce margins or widen band".into());
+                    }
+                }
+
+                // The block's top under each letter.
+                let mut letter_z: Vec<(f64, f64)> = Vec::with_capacity(placed_letters.len());
+                for letter in &placed_letters {
+                    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+                    for &[lx, ly] in letter.iter().flatten() {
+                        let Some(sz) = mesh_top_z_at(&top_local, lx, ly) else {
+                            return Err("text extends outside the block surface — reduce margins or widen band".into());
+                        };
+                        lo = lo.min(sz);
+                        hi = hi.max(sz);
+                    }
+                    letter_z.push((lo, hi));
+                }
+                let min_surf_z = letter_z.iter().map(|z| z.0).fold(f64::INFINITY, f64::min);
+                if aw_text_h < 0.0 {
+                    let max_engrave = (((min_surf_z - 0.25).max(0.0)) * 100.0).floor() / 100.0;
+                    if max_engrave <= 0.05 || aw_text_h.abs() > max_engrave + 1e-6 {
+                        return Err(format!(
+                            "engraving depth ({} mm) exceeds local surface thickness ({} mm)",
+                            fmt(aw_text_h.abs()),
+                            fmt(max_engrave)
+                        ));
+                    }
+                }
+
+                let enter = matches!(e.input, Input::Enter);
+                for (letter, &(zlo, zhi)) in placed_letters.iter().zip(&letter_z) {
+                    // Raised: from just under the top to Text Height above it (flat top).
+                    // Engraved: from Text Height below the top to just above it (a cutter).
+                    let (z0, z1) = if aw_text_h > 0.0 { (zlo - 0.10, zhi + aw_text_h) } else { (zlo + aw_text_h, zhi + 0.10) };
+                    let z_curve = if aw_text_h > 0.0 { z1 } else { zhi };
+                    let place = |p: [f64; 2]| frame.point([p[0], p[1], z_curve]);
+                    let curves: Vec<om9_addon_geom::exact::Nc> = letter.iter().map(|c| bezier_chain(c, &place)).collect();
+                    if !enter {
+                        out.extend(curves.iter().map(|c| c.to_geo()));
+                        continue;
+                    }
+                    let made = om9_surfaces::extruded(&curves, scale(frame.z, z0 - z_curve), scale(frame.z, z1 - z_curve), true);
+                    if made.is_empty() {
+                        return Err("this font gives no closed letter outlines".into());
+                    }
+                    for g in made {
+                        out.push(if aw_text_h > 0.0 { g } else { on_cutting_layer(g) });
+                    }
+                }
+            }
+
+            // The top is an OM9 solid through its stacked rings (the mesh stays as display).
+            let top_solid = award_body(&top_draped, n_ring, &frame, top.geo("Award top", None, None))
+                .ok_or("award top surfaces")?;
+            let mut geo = vec![top_solid];
             geo.extend(out);
-            Ok((geo, format!("{} × {} mm top", fmt(x), fmt(y))))
+            Ok((geo, format!("{} × {} mm top ({mode}){extra_note}", fmt(x), fmt(y))))
         },
     )
     .with_union(e, solids_union(e))
+}
+
+/// The award top as an OM9 solid: the local ring stack (`top` from [`mesh::ring_stack`]:
+/// an end point, the rings top to bottom, an end point) carried by `frame`. An end ring that
+/// is not flat (the starburst's rays, a bottom draped onto the signet) is closed by one more
+/// flat ring, so both ends cap with planar faces.
+fn award_body(top: &Mesh, sides: usize, frame: &Frame, display: Geo) -> Option<Geo> {
+    let count = top.vertices.len().checked_sub(2)? / sides.max(1);
+    if sides < 3 || count < 2 {
+        return None;
+    }
+    let mut rings: Vec<Vec<Vec3>> =
+        (0..count).map(|k| top.vertices[1 + k * sides..1 + (k + 1) * sides].to_vec()).collect();
+    let flat = |r: &Vec<Vec3>| {
+        let (lo, hi) = r.iter().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p[2]), b.max(p[2])));
+        hi - lo < 1e-6
+    };
+    if !flat(&rings[0]) {
+        // Close round the top point (the starburst apex) with a small flat ring.
+        let apex = top.vertices[0];
+        let small: Vec<Vec3> =
+            rings[0].iter().map(|p| { let q = add(apex, scale(sub(*p, apex), 0.04)); [q[0], q[1], apex[2]] }).collect();
+        rings.insert(0, small);
+    }
+    if !flat(&rings[count - 1 + usize::from(rings.len() > count)]) {
+        // A draped bottom (on a ring) closes like the display: in towards its centre point,
+        // ending on a small flat ring there.
+        let last = rings.last()?.clone();
+        let bottom = *top.vertices.last()?;
+        rings.push(last.iter().map(|p| { let q = add(bottom, scale(sub(*p, bottom), 0.04)); [q[0], q[1], bottom[2]] }).collect());
+    }
+    let placed: Vec<Vec<Vec3>> = rings.iter().map(|r| r.iter().map(|p| frame.point(*p)).collect()).collect();
+    body::pipe(&placed, false, true, display)
 }
 
 /// Award top: union with the selected signet when asked.
@@ -533,31 +2809,22 @@ impl WithUnion for Reply {
         else {
             return self;
         };
-        let Some(Geo::Mesh {
-            vertices,
-            triangles,
-            ..
-        }) = self.create.first().cloned()
-        else {
+        if matches!(self.create.first(), Some(Geo::Brep { .. })) {
+            // OM9 solids are joined by OM9's own Boolean, exactly.
+            self.messages.push(
+                "Award top: the top is a solid — join it to the ring with Solid > Boolean Union".into(),
+            );
+            if e.text("aw_mode", "") == "text" {
+                self.messages.push("Award top: raised text kept as separate closed solid for clean casting".into());
+            }
             return self;
-        };
-        let m = ring.mesh.as_ref().unwrap();
-        let joined = csg::boolean(
-            &Mesh {
-                vertices: m.vertices.clone(),
-                triangles: m.triangles.clone(),
-            },
-            &Mesh {
-                vertices,
-                triangles,
-            },
-            Op::Union,
+        }
+        // A mesh top is never merged into the ring as a remeshed (voxel) body: the ring and
+        // the top stay as they are, joined by Solid > Boolean Union.
+        let _ = ring;
+        self.messages.push(
+            "Award top: kept as a separate object — join it to the ring with Solid > Boolean Union".into(),
         );
-        self.create.remove(0);
-        self.replace.push(Replacement {
-            id: ring.id.clone(),
-            geo: joined.geo("Award ring", None, None),
-        });
         self
     }
 }
@@ -575,110 +2842,230 @@ pub fn text_along(
     flip: bool,
 ) -> Vec<Vec<Vec3>> {
     let w = height * 0.65;
-    let mut s = start;
+    let step = w + height * spacing;
+    let closed = path_closed(path);
+    let len = path.length();
+    let chars: Vec<char> = text.chars().collect();
+    let total_w = if chars.is_empty() {
+        0.0
+    } else {
+        chars.len() as f64 * w + (chars.len() - 1) as f64 * (height * spacing)
+    };
     let mut out = Vec::new();
-    for ch in text.chars() {
-        if s > path.length() + 1e-9 && !path_closed(path) {
+    for (idx, ch) in chars.iter().enumerate() {
+        let s_raw = if flip {
+            start + total_w - (idx as f64 * step + w * 0.5)
+        } else {
+            start + idx as f64 * step + w * 0.5
+        };
+        if !closed && (s_raw - w * 0.5 < -1e-6 || s_raw + w * 0.5 > len + 1e-6) {
             break;
         }
-        let f = path.frame(s + w / 2.0, up);
-        // Letters stand on the curve: x along, the letter's up is the frame's z (out of the
-        // curve), the face looks along the frame's y.
-        let (ux, uy) = (f.x, if flip { scale(f.z, -1.0) } else { f.z });
-        for stroke in shapes::glyph(ch) {
-            out.push(
-                stroke
-                    .iter()
-                    .map(|p| {
-                        add(
-                            f.origin,
-                            add(scale(ux, (p[0] - 0.5) * w), scale(uy, p[1] * height)),
-                        )
-                    })
-                    .collect(),
-            );
+        let s = if closed { s_raw.rem_euclid(len.max(1e-9)) } else { s_raw.clamp(0.0, len) };
+        let f = path.frame(s, up);
+        let ux = if flip { scale(f.x, -1.0) } else { f.x };
+        let uy = f.z;
+        if let Some(strokes) = glyph_vi(*ch) {
+            for stroke in strokes {
+                out.push(
+                    stroke
+                        .iter()
+                        .map(|p| {
+                            add(
+                                f.origin,
+                                add(scale(ux, (p[0] - 0.5) * w), scale(uy, p[1] * height)),
+                            )
+                        })
+                        .collect(),
+                );
+            }
         }
-        s += w + height * spacing;
     }
     out
 }
 
-fn path_closed(_p: &Path) -> bool {
-    false
+fn path_closed(p: &Path) -> bool {
+    p.length() > 1e-6 && dist(p.at(0.0), p.at(p.length())) < 1e-4
 }
 
+/// Matrix 9 Text on Curve ('ClayEmbossTextOnCurve', addendum p88-91): the letters of an
+/// installed font (Windows TrueType / OpenType, read like Solid > Text) laid along the curve.
+/// Each letter keeps its exact outline (cubic curves) and is turned to the curve where it
+/// stands. Extrusion 0 makes the outline curves; above 0 each letter is a solid extruded that
+/// far (Both Sides: centred on the curve). Alignment Left / Center / Right / Justify, Orientation
+/// Top / Center / Bottom of the letters on the curve, Angle about the curve, Mirror per letter,
+/// Text Height (capitals), Text Spacing, Start and End along the curve.
 fn text_on_curve(e: &Event) -> Reply {
-    let text = e.text("toc_text", "OM9").to_owned();
-    let h = e.number("toc_height", 2.0);
-    let spacing = e.number("toc_spacing", 20.0) / 100.0;
-    let start = e.number("toc_start", 0.0);
-    let solid = e.flag("toc_solid", true);
-    let stroke = e.number("toc_stroke", 0.0);
+    let font_other = e.text("toc_font_other", "").trim().to_owned();
+    let spec = om9_solid::text::Spec {
+        text: e.text("toc_text", "OM9").replace("\\n", " "),
+        font: if font_other.is_empty() { installed_font(e.text("toc_font", "Arial")) } else { font_other },
+        bold: e.flag("toc_bold", false),
+        italic: e.flag("toc_italic", false),
+        height: e.number("toc_height", 2.0).clamp(0.1, 100.0),
+        spacing: e.number("toc_spacing", 0.2).clamp(-5.0, 50.0),
+        small_caps: None,
+    };
+    let depth = e.number("toc_depth", 0.5).clamp(0.0, 50.0);
+    let both = e.flag("toc_both_sides", false);
+    let angle = e.number("toc_roll", 0.0).clamp(-180.0, 180.0).to_radians();
+    let align = e.text("toc_align", "left").to_owned();
+    let orient = e.text("toc_valign", "bottom").to_owned();
+    let mirror_lr = e.flag("toc_mirror_lr", false);
+    let mirror_tb = e.flag("toc_mirror_tb", false);
+    let start = e.number("toc_start", 0.0).clamp(0.0, 1.0e4);
+    let end_pos = e.number("toc_end", 0.0).clamp(0.0, 1.0e4);
     let flip = e.flag("toc_flip", false);
-    let facing = e.text("toc_facing", "cplane").to_owned();
     built(e, "Text on Curve", "select a curve, Enter", || {
         let c = curves(e).into_iter().next().ok_or("select a curve")?;
         let path = Path::new(&c.points, c.closed).ok_or("curve")?;
-        let up = if facing == "outward" {
-            None
-        } else {
-            Some(e.plane.normal())
-        };
-        // Along the CPlane the letters lie flat: their up is across the curve in the plane.
-        let strokes = if facing == "outward" {
-            text_along(&path, &text, h, spacing, start, None, flip)
-        } else {
-            let flat_up = |s: f64| {
-                let f = path.frame(s, up);
-                f.y
-            };
-            let w = h * 0.65;
-            let mut s = start;
-            let mut out = Vec::new();
-            for ch in text.chars() {
-                let f = path.frame(s + w / 2.0, up);
-                let uy = if flip {
-                    scale(flat_up(s + w / 2.0), -1.0)
-                } else {
-                    flat_up(s + w / 2.0)
-                };
-                for st in shapes::glyph(ch) {
-                    out.push(
-                        st.iter()
-                            .map(|p| {
-                                add(
-                                    f.origin,
-                                    add(scale(f.x, (p[0] - 0.5) * w), scale(uy, p[1] * h)),
-                                )
-                            })
-                            .collect(),
-                    );
-                }
-                s += w + h * spacing;
-            }
-            out
-        };
-        if strokes.is_empty() {
-            return Err("no letters to draw (A–Z, 0–9, - . & ♥)".into());
+        let len = path.length();
+        if len < 1e-3 {
+            return Err("the selected curve is too short".into());
         }
-        let r = if stroke > 0.0 { stroke / 2.0 } else { h * 0.07 };
-        let out: Vec<Geo> = if solid {
-            strokes
+        if end_pos > 1e-6 && end_pos <= start {
+            return Err(format!("End ({} mm) must be past Start ({} mm)", fmt(end_pos), fmt(start)));
+        }
+        let stop = if end_pos > 1e-6 { end_pos.min(len) } else { len };
+        let avail = stop - start;
+        if avail <= 1e-6 {
+            return Err("Start is past the end of the curve".into());
+        }
+        let glyphs = om9_solid::text::layout(&spec)?;
+        // Each letter's span along the line (its outline's x extent).
+        let spans: Vec<[f64; 2]> = glyphs
+            .iter()
+            .map(|g| {
+                let xs = g.iter().flatten().map(|p| p[0]);
+                [xs.clone().fold(f64::MAX, f64::min), xs.fold(f64::MIN, f64::max)]
+            })
+            .collect();
+        let first = spans.iter().map(|s| s[0]).fold(f64::MAX, f64::min);
+        let total = spans.iter().map(|s| s[1]).fold(f64::MIN, f64::max) - first;
+        // Where each letter's centre goes along the curve.
+        let centres: Vec<f64> = if align == "justify" && glyphs.len() > 1 {
+            let widths: f64 = spans.iter().map(|s| s[1] - s[0]).sum();
+            let gap = (avail - widths) / (glyphs.len() - 1) as f64;
+            if gap < 0.0 {
+                return Err(format!("the text ({} mm) is longer than the curve ({} mm)", fmt(total), fmt(avail)));
+            }
+            let mut s = start;
+            spans
                 .iter()
-                .filter_map(|s| mesh::pipe(s, false, r, 10).map(|m| m.geo("Text", None, None)))
-                .collect()
-        } else {
-            strokes
-                .into_iter()
-                .map(|p| Geo::Polyline {
-                    points: p,
-                    closed: false,
+                .map(|sp| {
+                    let w = sp[1] - sp[0];
+                    let c = s + w / 2.0;
+                    s += w + gap;
+                    c
                 })
                 .collect()
+        } else {
+            if total > avail + 1e-6 {
+                return Err(format!(
+                    "the text ({} mm) is longer than the curve ({} mm): shorten it or lower Text Height",
+                    fmt(total),
+                    fmt(avail)
+                ));
+            }
+            let lead = match align.as_str() {
+                "center" | "middle" => (avail - total) / 2.0,
+                "right" => avail - total,
+                _ => 0.0,
+            };
+            spans.iter().map(|sp| start + lead + (sp[0] + sp[1]) / 2.0 - first).collect()
         };
-        let n = text.chars().filter(|c| !c.is_whitespace()).count();
-        Ok((out, format!("\"{text}\": {n} letters {} mm", fmt(h))))
+        let h = spec.height;
+        let lift = match orient.as_str() {
+            "top" => -h,
+            "center" | "middle" => -h / 2.0,
+            _ => 0.0,
+        };
+        let n = unit(e.plane.normal());
+        let (sa, ca) = angle.sin_cos();
+        let mut curves_out: Vec<Vec<om9_addon_geom::exact::Nc>> = Vec::new();
+        for (g, (sp, &s_mid)) in glyphs.iter().zip(spans.iter().zip(&centres)) {
+            let s = if flip { start + stop - s_mid } else { s_mid };
+            let s = if c.closed { s.rem_euclid(len) } else { s.clamp(0.0, len) };
+            let f = path.frame(s, Some(n));
+            let tx = if flip { scale(f.x, -1.0) } else { f.x };
+            let up0 = unit(cross(n, tx));
+            // Angle turns the letter about the curve (0: in the CPlane, 90: standing up).
+            let up = add(scale(up0, ca), scale(n, sa));
+            let cx = (sp[0] + sp[1]) / 2.0;
+            let place = |p: [f64; 2]| -> Vec3 {
+                let x = if mirror_lr { cx - p[0] } else { p[0] - cx };
+                let y = if mirror_tb { h - p[1] } else { p[1] } + lift;
+                add(f.origin, add(scale(tx, x), scale(up, y)))
+            };
+            curves_out.push(g.iter().map(|contour| bezier_chain(contour, &place)).collect());
+        }
+        let mut out = Vec::new();
+        for (i, letter) in curves_out.iter().enumerate() {
+            if depth <= 1e-9 {
+                out.extend(letter.iter().map(|c| c.to_geo()));
+                continue;
+            }
+            // The letter's own normal (its plane turned by Angle).
+            let s_mid = centres[i];
+            let s = if flip { start + stop - s_mid } else { s_mid };
+            let s = if c.closed { s.rem_euclid(len) } else { s.clamp(0.0, len) };
+            let f = path.frame(s, Some(n));
+            let tx = if flip { scale(f.x, -1.0) } else { f.x };
+            let up0 = unit(cross(n, tx));
+            let ln = sub(scale(n, ca), scale(up0, sa));
+            let (lo, hi) = if both { (scale(ln, -depth / 2.0), scale(ln, depth / 2.0)) } else { ([0.0; 3], scale(ln, depth)) };
+            let solids = om9_surfaces::extruded(letter, lo, hi, true);
+            if solids.is_empty() {
+                return Err(format!("this font gives no closed outline for letter {} (try Extrusion 0)", i + 1));
+            }
+            out.extend(solids);
+        }
+        if out.is_empty() {
+            return Err("no letters to make".into());
+        }
+        let what = if depth <= 1e-9 { "outline curves".to_owned() } else { format!("solids {} mm", fmt(depth)) };
+        Ok((
+            out,
+            format!(
+                "\"{}\" in {}{}{}, {} mm high, {} letters as {what}",
+                spec.text,
+                spec.font,
+                if spec.bold { " Bold" } else { "" },
+                if spec.italic { " Italic" } else { "" },
+                fmt(h),
+                glyphs.len()
+            ),
+        ))
     })
+}
+
+/// A closed cubic Bézier chain `[p0, c1, c2, p1, …]` placed by `place` (an affine map, so the
+/// curve keeps its exact shape) as one cubic NURBS curve.
+/// A solid put on the "Cutting" layer (its display mesh carries the layer).
+fn on_cutting_layer(g: Geo) -> Geo {
+    match g {
+        Geo::Brep { faces, solid, display } => Geo::Brep {
+            faces,
+            solid,
+            display: display.map(|d| Box::new(on_cutting_layer(*d))),
+        },
+        Geo::Mesh { layer: _, vertices, triangles, name, meta } => Geo::Mesh { vertices, triangles, name, meta, layer: Some("Cutting".into()) },
+        other => other,
+    }
+}
+
+fn bezier_chain(contour: &[[f64; 2]], place: &dyn Fn([f64; 2]) -> Vec3) -> om9_addon_geom::exact::Nc {
+    let segs = (contour.len() - 1) / 3;
+    let mut knots = vec![0.0; 4];
+    for k in 1..segs {
+        knots.extend([k as f64 / segs as f64; 3]);
+    }
+    knots.extend([1.0; 4]);
+    let points = contour[..segs * 3 + 1].iter().map(|p| {
+        let q = place(*p);
+        [q[0], q[1], q[2], 1.0]
+    });
+    om9_addon_geom::exact::Nc { degree: 3, points: points.collect(), knots }
 }
 
 // ---- Rope, jump ring -------------------------------------------------------------------------
@@ -702,18 +3089,64 @@ pub fn rope_strands(
     if closed {
         turns = turns.round().max(1.0);
     }
-    let n = (len * steps_per_mm).ceil().max(16.0) as usize;
+    let n = ((len * steps_per_mm).max(turns * 24.0))
+        .ceil()
+        .clamp(16.0, 20_000.0) as usize;
+    // Rotation-minimising (parallel-transport) frames along the path:
+    // `up` only seeds the initial frame at s = 0, so vertical arcs & Ring Rails never flip 180°.
+    let t0 = p.tangent(0.0);
+    let mut z_init = sub(up, scale(t0, dot(up, t0)));
+    if norm(z_init) < 1e-6 {
+        let fb = if t0[0].abs() < 0.9 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        z_init = sub(fb, scale(t0, dot(fb, t0)));
+    }
+    let z0 = unit(z_init);
+    let y0 = cross(z0, t0);
+    let mut frames: Vec<(Vec3, Vec3, Vec3)> = Vec::with_capacity(n + 1);
+    let mut z_cur = z0;
+    let mut t_prev = t0;
+    for i in 0..=n {
+        let s = len * i as f64 / n as f64;
+        let orig = p.at(s);
+        let t_vec = p.tangent(s);
+        if i > 0 {
+            // Carry the frame by the smallest rotation taking the previous tangent onto the new
+            // one (Rodrigues). Plain projection breaks at sharp corners: when `z` ends up parallel
+            // to the new tangent it collapses to zero (90° fold) or flips by π (150° fold).
+            z_cur = rotate_min(z_cur, t_prev, t_vec);
+            let z_proj = sub(z_cur, scale(t_vec, dot(z_cur, t_vec)));
+            if norm(z_proj) > 1e-9 {
+                z_cur = unit(z_proj);
+            }
+        }
+        if norm(t_vec) > 1e-9 {
+            t_prev = t_vec;
+        }
+        let y_cur = cross(z_cur, t_vec);
+        frames.push((orig, y_cur, z_cur));
+    }
+    let twist_fix = if closed {
+        let z_end = frames[n].2;
+        dot(z_end, y0).atan2(dot(z_end, z0))
+    } else {
+        0.0
+    };
+    let out_len = if closed { n } else { n + 1 };
     (0..count)
         .map(|k| {
             let phase = TAU * k as f64 / count as f64;
-            (0..if closed { n } else { n + 1 })
+            (0..out_len)
                 .map(|i| {
-                    let s = len * i as f64 / n as f64;
-                    let f = p.frame(s, Some(up));
-                    let a = phase + TAU * turns * s / len;
+                    let (orig, fy, fz) = frames[i];
+                    let u = i as f64 / n as f64;
+                    let a = phase + (TAU * turns + twist_fix) * u;
                     add(
-                        f.origin,
-                        add(scale(f.y, radius * a.cos()), scale(f.z, radius * a.sin())),
+                        orig,
+                        add(scale(fy, radius * a.cos()), scale(fz, radius * a.sin())),
                     )
                 })
                 .collect()
@@ -721,86 +3154,497 @@ pub fn rope_strands(
         .collect()
 }
 
+/// Rotate `v` by the smallest rotation that takes unit vector `from` onto unit vector `to`.
+fn rotate_min(v: Vec3, from: Vec3, to: Vec3) -> Vec3 {
+    // A zero tangent (exact back-track, duplicate points) has no direction: keep the frame.
+    if norm(from) < 1e-9 || norm(to) < 1e-9 {
+        return v;
+    }
+    let axis = cross(from, to);
+    let sn = norm(axis);
+    let cs = dot(from, to);
+    if sn < 1e-12 {
+        if cs > 0.0 {
+            return v;
+        }
+        // 180° reversal: turn about any axis perpendicular to `from`.
+        let fb = if from[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+        let k = unit(sub(fb, scale(from, dot(fb, from))));
+        return sub(scale(k, 2.0 * dot(k, v)), v);
+    }
+    let k = scale(axis, 1.0 / sn);
+    let ang = sn.atan2(cs);
+    add(
+        add(scale(v, ang.cos()), scale(cross(k, v), ang.sin())),
+        scale(k, dot(k, v) * (1.0 - ang.cos())),
+    )
+}
+
+/// Closed circular pipe along a closed polyline, with the frame twist left over after one loop
+/// spread evenly over all rings, so the last ring meets the first without a twisted seam
+/// (`mesh::pipe(closed = true)` leaves that twist in the closing band, which self-intersects).
+fn closed_pipe_mesh(path: &[Vec3], r: f64, sides: usize) -> Option<Mesh> {
+    let count = path.len();
+    let n = sides.max(3);
+    if count < 3 {
+        return None;
+    }
+    let tan = |i: usize| unit(sub(path[(i + 1) % count], path[(i + count - 1) % count]));
+    let t0 = tan(0);
+    let seed = if t0[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
+    let x0 = unit(sub(seed, scale(t0, dot(seed, t0))));
+    let mut xs = Vec::with_capacity(count);
+    let (mut x, mut tp) = (x0, t0);
+    for i in 0..count {
+        let t = tan(i);
+        x = rotate_min(x, tp, t);
+        x = unit(sub(x, scale(t, dot(x, t))));
+        tp = t;
+        xs.push(x);
+    }
+    // Carry the last frame back onto the first tangent and measure the leftover twist.
+    let x_end = rotate_min(x, tp, t0);
+    let x_end = unit(sub(x_end, scale(t0, dot(x_end, t0))));
+    let phi = dot(cross(x_end, x0), t0).atan2(dot(x_end, x0));
+    let mut m = Mesh::default();
+    for (i, &p) in path.iter().enumerate() {
+        let t = tan(i);
+        let a0 = phi * i as f64 / count as f64;
+        let yi = cross(t, xs[i]);
+        let xr = add(scale(xs[i], a0.cos()), scale(yi, a0.sin()));
+        let yr = cross(t, xr);
+        for j in 0..n {
+            let a = TAU * j as f64 / n as f64;
+            m.vertices.push(add(p, add(scale(xr, r * a.cos()), scale(yr, r * a.sin()))));
+        }
+    }
+    let at = |k: usize, j: usize| ((k % count) * n + j % n) as u32;
+    for k in 0..count {
+        for j in 0..n {
+            m.triangles.push([at(k, j), at(k, j + 1), at(k + 1, j + 1)]);
+            m.triangles.push([at(k, j), at(k + 1, j + 1), at(k + 1, j)]);
+        }
+    }
+    if m.volume() < 0.0 {
+        for t in &mut m.triangles {
+            t.swap(1, 2);
+        }
+    }
+    Some(m)
+}
+
+/// Strand rings with hemispherical ends: rings shrinking round each end of `path` (radius
+/// `r`), stopping short of the pole so the last ring is capped flat (a tiny planar face).
+fn domed_ends(rings: &[Vec<Vec3>], path: &[Vec3], r: f64) -> Vec<Vec<Vec3>> {
+    let n = path.len();
+    let lat = [22.5_f64, 45.0, 67.5, 84.0];
+    let dome = |ring: &Vec<Vec3>, centre: Vec3, out: Vec3| -> Vec<Vec<Vec3>> {
+        lat.iter()
+            .map(|deg| {
+                let (s, c) = deg.to_radians().sin_cos();
+                ring.iter().map(|p| add(add(centre, scale(sub(*p, centre), c)), scale(out, r * s))).collect()
+            })
+            .collect()
+    };
+    let t0 = unit(sub(path[0], path[1.min(n - 1)]));
+    let t1 = unit(sub(path[n - 1], path[n.saturating_sub(2)]));
+    let mut out: Vec<Vec<Vec3>> = dome(&rings[0], path[0], t0).into_iter().rev().collect();
+    out.extend(rings.iter().cloned());
+    out.extend(dome(&rings[rings.len() - 1], path[n - 1], t1));
+    out
+}
+
+/// Open-ended pipe without end caps (for Rope `Cap = none`), or with hemispherical end caps (`round_caps = true`).
+fn open_pipe_mesh(pts: &[Vec3], radius: f64, sides: usize, round_caps: bool) -> Option<Mesh> {
+    let n = pts.len();
+    if n < 2 {
+        return None;
+    }
+    let mut vertices = Vec::with_capacity(n * sides + if round_caps { 2 * 6 * sides + 2 } else { 0 });
+    let mut triangles = Vec::with_capacity((n - 1) * sides * 2 + if round_caps { 2 * 6 * sides * 2 } else { 0 });
+    let mut frames = Vec::with_capacity(n);
+    let mut xr = [0.0; 3];
+    for i in 0..n {
+        let t = unit(sub(pts[(i + 1).min(n - 1)], pts[i.saturating_sub(1)]));
+        if i == 0 {
+            xr = Frame::new(pts[0], t, [0.0, 0.0, 1.0]).x;
+        }
+        xr = unit(sub(xr, scale(t, dot(xr, t))));
+        let f = Frame { origin: pts[i], x: t, y: xr, z: cross(t, xr) };
+        frames.push(f);
+        for j in 0..sides {
+            let a = TAU * j as f64 / sides as f64;
+            vertices.push(add(
+                pts[i],
+                add(scale(f.y, radius * a.cos()), scale(f.z, radius * a.sin())),
+            ));
+        }
+    }
+    for i in 0..(n - 1) {
+        let r0 = (i * sides) as u32;
+        let r1 = ((i + 1) * sides) as u32;
+        for j in 0..sides {
+            let jn = ((j + 1) % sides) as u32;
+            let j0 = j as u32;
+            triangles.push([r0 + j0, r0 + jn, r1 + jn]);
+            triangles.push([r0 + j0, r1 + jn, r1 + j0]);
+        }
+    }
+    if round_caps {
+        let lat = 6usize;
+        let f0 = frames[0];
+        let mut prev_ring = 0u32;
+        for ri in 1..lat {
+            let phi = (PI * 0.5) * ri as f64 / lat as f64;
+            let rr = radius * phi.cos();
+            let zz = -radius * phi.sin();
+            let cur_ring = vertices.len() as u32;
+            for j in 0..sides {
+                let a = TAU * j as f64 / sides as f64;
+                vertices.push(add(
+                    add(pts[0], scale(f0.x, zz)),
+                    add(scale(f0.y, rr * a.cos()), scale(f0.z, rr * a.sin())),
+                ));
+            }
+            for j in 0..sides {
+                let jn = ((j + 1) % sides) as u32;
+                let j0 = j as u32;
+                triangles.push([prev_ring + j0, cur_ring + jn, prev_ring + jn]);
+                triangles.push([prev_ring + j0, cur_ring + j0, cur_ring + jn]);
+            }
+            prev_ring = cur_ring;
+        }
+        let pole0 = vertices.len() as u32;
+        vertices.push(add(pts[0], scale(f0.x, -radius)));
+        for j in 0..sides {
+            let jn = ((j + 1) % sides) as u32;
+            triangles.push([prev_ring + j as u32, pole0, prev_ring + jn]);
+        }
+        let fn_ = frames[n - 1];
+        let mut prev_ring = ((n - 1) * sides) as u32;
+        for ri in 1..lat {
+            let phi = (PI * 0.5) * ri as f64 / lat as f64;
+            let rr = radius * phi.cos();
+            let zz = radius * phi.sin();
+            let cur_ring = vertices.len() as u32;
+            for j in 0..sides {
+                let a = TAU * j as f64 / sides as f64;
+                vertices.push(add(
+                    add(pts[n - 1], scale(fn_.x, zz)),
+                    add(scale(fn_.y, rr * a.cos()), scale(fn_.z, rr * a.sin())),
+                ));
+            }
+            for j in 0..sides {
+                let jn = ((j + 1) % sides) as u32;
+                let j0 = j as u32;
+                triangles.push([prev_ring + j0, prev_ring + jn, cur_ring + jn]);
+                triangles.push([prev_ring + j0, cur_ring + jn, cur_ring + j0]);
+            }
+            prev_ring = cur_ring;
+        }
+        let pole1 = vertices.len() as u32;
+        vertices.push(add(pts[n - 1], scale(fn_.x, radius)));
+        for j in 0..sides {
+            let jn = ((j + 1) % sides) as u32;
+            triangles.push([prev_ring + j as u32, prev_ring + jn, pole1]);
+        }
+        return Some(outward(shapes::weld(&Mesh { vertices, triangles }, 1e-6)));
+    }
+    Some(Mesh { vertices, triangles })
+}
+
 fn rope(e: &Event) -> Reply {
-    let count = e.number("rope_strands", 3.0).round().clamp(2.0, 12.0) as usize;
-    let wire = e.number("rope_wire", 0.6);
-    let pitch = e.number("rope_pitch", 3.0);
+    let count = e.number("rope_strands", 3.0).round().clamp(1.0, 6.0) as usize;
+    let wire = e.number("rope_wire", 0.6).clamp(0.1, 5.0);
+    let pitch_in = e.number("rope_pitch", 3.0).clamp(0.3, 30.0);
+    let twists_in = e.number("rope_twists", 0.0).max(0.0);
+    let spacing_in = e.number("rope_spacing", 0.0).max(0.0);
+    let cap_mode = e.text("rope_cap", "flat").to_owned();
     let r_ring = ring_radius(e, "rope");
     built(
         e,
         "Rope",
         "select a curve (or Enter for a ring of the size set)",
         || {
+            let rail_info = ring_rail_of(e)?;
+            let radius = if count == 1 {
+                spacing_in
+            } else if spacing_in > 0.0 {
+                spacing_in
+            } else {
+                wire * 0.5 / (PI / count as f64).sin().max(0.3) * 0.95
+            };
+            let mut notes = String::new();
+            if count >= 2 && spacing_in > 0.0 && 2.0 * radius * (PI / count as f64).sin() < wire * 0.90 {
+                notes.push_str(" (Thread Spacing too small — threads overlap)");
+            }
             let (path, closed, up) = match curves(e).first() {
                 Some(c) => (c.points.clone(), c.closed, e.plane.normal()),
                 None => (
                     (0..256)
-                        .map(|k| on_rail(r_ring + wire * 1.5, TAU * k as f64 / 256.0).0)
+                        .map(|k| on_rail(r_ring + radius + wire / 2.0, TAU * k as f64 / 256.0).0)
                         .collect(),
                     true,
                     AXIS,
                 ),
             };
-            let radius = wire * 0.5 / (PI / count as f64).sin().max(0.3) * 0.95;
-            let strands = rope_strands(&path, closed, count, radius, pitch, up, 6.0);
+            let path_len = Path::new(&path, closed).map(|p| p.length()).unwrap_or(1.0);
+            let eff_pitch = if twists_in > 1e-4 {
+                let raw_p = path_len / twists_in;
+                if raw_p < 0.30 {
+                    notes.push_str(" (Twists limited to pitch 0.3 mm)");
+                    0.30
+                } else {
+                    raw_p
+                }
+            } else {
+                pitch_in
+            };
+            if let Some(ref rr) = rail_info {
+                notes.push_str(&format!(" (following Ring Rail Ø{} mm)", fmt(rr.diameter)));
+            }
+            let strands = rope_strands(&path, closed, count, radius, eff_pitch, up, 6.0);
             let out: Vec<Geo> = strands
                 .iter()
                 .filter_map(|s| {
-                    mesh::pipe(s, closed, wire / 2.0, 12).map(|m| m.geo("Rope strand", None, None))
+                    // OM9 bodies through the strand's rings (12 per station, ring-major).
+                    let k = s.len();
+                    if !closed && cap_mode == "none" {
+                        open_pipe_mesh(s, wire / 2.0, 12, false)
+                            .and_then(|m| ring_body(m, 0, 12, k, false, false, "Rope strand"))
+                    } else if !closed && cap_mode == "round" {
+                        let rings = open_pipe_mesh(s, wire / 2.0, 12, false)
+                            .map(|m| (0..k).map(|i| m.vertices[i * 12..(i + 1) * 12].to_vec()).collect::<Vec<_>>());
+                        let shown = open_pipe_mesh(s, wire / 2.0, 12, true);
+                        match (rings, shown) {
+                            (Some(r), Some(m)) => body::pipe_with(&domed_ends(&r, s, wire / 2.0), false, true, body::KINK_DEG, false, m.geo("Rope strand", None, None)),
+                            _ => None,
+                        }
+                    } else if closed {
+                        closed_pipe_mesh(s, wire / 2.0, 12).and_then(|m| ring_body(m, 0, 12, k, true, true, "Rope strand"))
+                    } else {
+                        mesh::pipe(s, closed, wire / 2.0, 12).and_then(|m| ring_body(m, 0, 12, k, false, true, "Rope strand"))
+                    }
                 })
                 .collect();
             let n = out.len();
-            Ok((out, format!("{n} strands {} mm", fmt(wire))))
+            Ok((out, format!("{n} strands {} mm{notes}", fmt(wire))))
         },
     )
 }
 
 fn jump_ring(e: &Event) -> Reply {
-    let d = e.number("jr_diameter", 5.0);
-    let ratio = e.number("jr_ratio", 100.0) / 100.0;
-    let wire = e.number("jr_wire", 0.8);
-    let width = e.number("jr_width", 0.8);
+    let d_in = e.number("jr_diameter", 5.0).clamp(0.5, 50.0);
+    let ratio = e.number("jr_ratio", 100.0).clamp(20.0, 300.0) / 100.0;
+    let rail_w = e.number("jr_rail_width", 0.0).clamp(0.0, 20.0);
+    let rail_h = e.number("jr_rail_height", 0.0).clamp(0.0, 20.0);
+    let shape_d = e.number("jr_shape_depth", 0.0).clamp(0.0, 20.0);
+    let shape_w = e.number("jr_shape_width", 0.0).clamp(0.0, 20.0);
+    let wire = if shape_d > 0.0 {
+        shape_d
+    } else {
+        e.number("jr_wire", 0.8)
+    }
+    .clamp(0.1, 20.0);
+    let width = if shape_w > 0.0 {
+        shape_w
+    } else {
+        e.number("jr_width", 0.8)
+    }
+    .clamp(0.1, 20.0);
     let inside = e.text("jr_shape", "inside") == "inside";
     let section = e.text("jr_profile", "round").to_owned();
+    let gap = e.number("jr_gap", 0.0).max(0.0);
+
     built(
         e,
-        "Jump Ring",
-        "adjust in the builder, Enter to create",
+        "Jump Ring Builder",
+        "adjust in the builder (or select Rail/Shape profiles), Enter to create",
         || {
-            // The rail through the wire's middle: the size is the inside (or outside) diameter.
-            let (a, b) = if inside {
-                ((d + wire) / 2.0, (d * ratio + wire) / 2.0)
+            let mut closed_sel: Vec<&Selected> =
+                curves(e).into_iter().filter(|c| c.closed).collect();
+            closed_sel.sort_by(|u, v| {
+                dist(v.bbox[0], v.bbox[1]).total_cmp(&dist(u.bbox[0], u.bbox[1]))
+            });
+            let (custom_rail, custom_shape) = match closed_sel.len() {
+                0 => (None, None),
+                1 => {
+                    let span = dist(closed_sel[0].bbox[0], closed_sel[0].bbox[1]);
+                    if span > wire * 2.5 {
+                        (Some(closed_sel[0]), None)
+                    } else {
+                        (None, Some(closed_sel[0]))
+                    }
+                }
+                _ => (Some(closed_sel[0]), Some(closed_sel[1])),
+            };
+
+            let mut rail_center = [0.0f64; 2];
+            let (d_x, d_y) = if let Some(cr) = custom_rail {
+                let mut lo = [f64::MAX; 2];
+                let mut hi = [f64::MIN; 2];
+                for &p in &cr.points {
+                    let l = e.plane.local(p);
+                    lo[0] = lo[0].min(l[0]);
+                    hi[0] = hi[0].max(l[0]);
+                    lo[1] = lo[1].min(l[1]);
+                    hi[1] = hi[1].max(l[1]);
+                }
+                // C: Build jump ring at the selected rail's actual location
+                rail_center = [(lo[0] + hi[0]) * 0.5, (lo[1] + hi[1]) * 0.5];
+                let real_w = (hi[0] - lo[0]).max(0.5);
+                let real_h = (hi[1] - lo[1]).max(0.5);
+                (
+                    if rail_w > 0.0 { rail_w } else { real_w },
+                    if rail_h > 0.0 { rail_h } else { real_h },
+                )
             } else {
-                ((d - wire) / 2.0, (d * ratio - wire) / 2.0)
+                (
+                    if rail_w > 0.0 { rail_w } else { d_in },
+                    if rail_h > 0.0 { rail_h } else { d_in * ratio },
+                )
             };
-            let rail: Vec<Vec3> = (0..96)
-                .map(|k| {
-                    let t = TAU * k as f64 / 96.0;
-                    e.plane.at(a * t.cos(), b * t.sin(), 0.0)
-                })
-                .collect();
-            let sec: Vec<[f64; 2]> = match section.as_str() {
-                "square" => vec![
-                    [width / 2.0, -wire / 2.0],
-                    [width / 2.0, wire / 2.0],
-                    [-width / 2.0, wire / 2.0],
-                    [-width / 2.0, -wire / 2.0],
-                ],
-                _ => (0..16)
+
+            if !inside && d_x.min(d_y) <= 2.0 * wire {
+                return Err(format!(
+                    "the outside size must be more than two wires ({} mm)",
+                    fmt(2.0 * wire)
+                ));
+            }
+            let (a, b) = if inside {
+                ((d_x + wire) / 2.0, (d_y + wire) / 2.0)
+            } else {
+                ((d_x - wire) / 2.0, (d_y - wire) / 2.0)
+            };
+            let n = 128usize;
+
+            // Build closed CCW 2D centerline around (0, 0) starting at +X
+            let mut closed_2d: Vec<[f64; 2]> = if let Some(cr) = custom_rail {
+                let norm_r = curve_to_profile_2d(cr, e, a * 2.0, b * 2.0, n).unwrap_or_default();
+                let mut centered: Vec<[f64; 2]> =
+                    norm_r.into_iter().map(|[px, py]| [px, py - b]).collect();
+                if let Some((start_idx, _)) = centered
+                    .iter()
+                    .enumerate()
+                    .min_by(|(_, p), (_, q)| p[1].atan2(p[0]).abs().total_cmp(&q[1].atan2(q[0]).abs()))
+                {
+                    centered.rotate_left(start_idx);
+                }
+                centered
+            } else {
+                (0..n)
                     .map(|k| {
-                        let t = TAU * k as f64 / 16.0;
-                        [wire / 2.0 * t.cos(), width / 2.0 * t.sin()]
+                        let t = TAU * k as f64 / n as f64;
+                        [a * t.cos(), b * t.sin()]
                     })
-                    .collect(),
+                    .collect()
             };
-            let m = mesh::sweep(&rail, true, e.plane.normal(), &sec).ok_or("jump ring")?;
+
+            // A11: Refuse tight ovals whose minimum curvature radius < wire/2 (prevents Ratio 20% 84 SI!)
+            let min_rho = min_curvature_radius_2d(&closed_2d, true);
+            if min_rho <= wire * 0.52 {
+                return Err(format!(
+                    "wire thickness ({} mm) is too large for the tightest ring bend (radius {} mm) — increase Ratio/Diameter or reduce Wire",
+                    fmt(wire),
+                    fmt(min_rho)
+                ));
+            }
+
+            let open = gap > 1e-4;
+            let rail: Vec<Vec3> = if open {
+                // A10: Exact binary search on actual swept end-cap inner edge distance (`run_frame` tangent),
+                // with `max_trim = total * 0.25` (true diameter maximum, fixes gap 2 false refusal).
+                let path_pts: Vec<Vec3> = closed_2d.iter().map(|&[x, y]| [x, y, 0.0]).collect();
+                let p_obj = Path::new(&path_pts, true).ok_or("jump rail")?;
+                let total = p_obj.length();
+                let sweep_inner_gap = |trim: f64| -> f64 {
+                    let step_s = (total - 2.0 * trim) / n as f64;
+                    let p0 = p_obj.at(trim);
+                    let p1 = p_obj.at((trim + step_s).min(total));
+                    let pn_1 = p_obj.at((total - trim - step_s).max(0.0));
+                    let pn = p_obj.at(total - trim);
+                    let (t0x, t0y) = (p1[0] - p0[0], p1[1] - p0[1]);
+                    let l0 = t0x.hypot(t0y).max(1e-9);
+                    let in0 = [p0[0] - t0y / l0 * wire * 0.5, p0[1] + t0x / l0 * wire * 0.5];
+                    let (tnx, tny) = (pn[0] - pn_1[0], pn[1] - pn_1[1]);
+                    let ln = tnx.hypot(tny).max(1e-9);
+                    let inn = [pn[0] - tny / ln * wire * 0.5, pn[1] + tnx / ln * wire * 0.5];
+                    (in0[0] - inn[0]).hypot(in0[1] - inn[1])
+                };
+                let max_trim = total * 0.25;
+                let max_gap = sweep_inner_gap(max_trim);
+                if gap > max_gap + 1e-3 {
+                    return Err(format!(
+                        "gap ({} mm) is larger than the ring allows (at most {} mm)",
+                        fmt(gap),
+                        fmt(max_gap)
+                    ));
+                }
+                let (mut lo, mut hi) = (0.0, max_trim);
+                for _ in 0..40 {
+                    let mid = 0.5 * (lo + hi);
+                    if sweep_inner_gap(mid) < gap {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let trim_arc = 0.5 * (lo + hi);
+                (0..=n)
+                    .map(|k| {
+                        let s = trim_arc + (total - 2.0 * trim_arc) * k as f64 / n as f64;
+                        let q = p_obj.at(s);
+                        e.plane.at(q[0] + rail_center[0], q[1] + rail_center[1], 0.0)
+                    })
+                    .collect()
+            } else {
+                closed_2d
+                    .drain(..)
+                    .map(|[px, py]| e.plane.at(px + rail_center[0], py + rail_center[1], 0.0))
+                    .collect()
+            };
+
+            let sec: Vec<[f64; 2]> = if let Some(cs) = custom_shape {
+                curve_to_profile_2d(cs, e, wire, width, 16)
+                    .map(|pts| pts.into_iter().map(|[qx, qy]| [qx, qy - width * 0.5]).collect())
+                    .unwrap_or_else(|| {
+                        vec![
+                            [wire / 2.0, -width / 2.0],
+                            [wire / 2.0, width / 2.0],
+                            [-wire / 2.0, width / 2.0],
+                            [-wire / 2.0, -width / 2.0],
+                        ]
+                    })
+            } else {
+                match section.as_str() {
+                    "square" => vec![
+                        [wire / 2.0, -width / 2.0],
+                        [wire / 2.0, width / 2.0],
+                        [-wire / 2.0, width / 2.0],
+                        [-wire / 2.0, -width / 2.0],
+                    ],
+                    _ => (0..16)
+                        .map(|k| {
+                            let t = TAU * k as f64 / 16.0;
+                            [wire / 2.0 * t.cos(), width / 2.0 * t.sin()]
+                        })
+                        .collect(),
+                }
+            };
+            let m = outward(mesh::sweep(&rail, !open, e.plane.normal(), &sec).ok_or("jump ring")?);
+            // An OM9 solid through the swept rings (a closed loop, or an open one with a cap
+            // point at each end).
+            let solid = ring_body(m, usize::from(open), sec.len(), rail.len(), !open, true, "Jump ring")
+                .ok_or("jump ring surfaces")?;
             Ok((
-                vec![m.geo("Jump ring", None, None)],
+                vec![solid],
                 format!(
-                    "{} mm {}, wire {}",
-                    fmt(d),
+                    "{} × {} mm {}, wire {} × {}",
+                    fmt(d_x),
+                    fmt(d_y),
                     if inside { "inside" } else { "outside" },
-                    fmt(wire)
+                    fmt(wire),
+                    fmt(width)
                 ),
             ))
         },
@@ -812,15 +3656,22 @@ fn jump_ring(e: &Event) -> Reply {
 /// Over/under heights along a planar path (CPlane local xy): at each crossing the first pass
 /// goes over, the second under, alternating along the path (a woven knot).
 pub fn weave(points: &[[f64; 2]], closed: bool, pass: f64, reach: f64) -> Vec<f64> {
+    weave_counted(points, closed, pass, reach).0
+}
+
+fn weave_counted(points: &[[f64; 2]], closed: bool, pass: f64, reach: f64) -> (Vec<f64>, usize) {
     let n = points.len();
+    if n < 3 {
+        return (vec![0.0; n], 0);
+    }
     let seg = |i: usize| (points[i], points[(i + 1) % n]);
     let m = if closed { n } else { n - 1 };
-    // Crossings as (arc length along the path, i, j, param on i).
     let mut s_at = vec![0.0; n + 1];
-    for i in 0..n {
+    for i in 0..m {
         let (a, b) = seg(i);
-        s_at[i + 1] = s_at[i] + ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+        s_at[i + 1] = s_at[i] + (b[0] - a[0]).hypot(b[1] - a[1]);
     }
+    let total = s_at[m].max(1e-9);
     let mut hits: Vec<f64> = Vec::new();
     let mut seen: Vec<[f64; 2]> = Vec::new();
     for i in 0..m {
@@ -838,11 +3689,10 @@ pub fn weave(points: &[[f64; 2]], closed: bool, pass: f64, reach: f64) -> Vec<f6
             let u = ((r[0] - p[0]) * (q[1] - p[1]) - (r[1] - p[1]) * (q[0] - p[0])) / d;
             let eps = 1e-9;
             if (-eps..=1.0 + eps).contains(&t) && (-eps..=1.0 + eps).contains(&u) {
-                // A crossing exactly on a vertex is met by two segments: count it once.
                 let x = [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
                 if seen
                     .iter()
-                    .any(|y: &[f64; 2]| (y[0] - x[0]).hypot(y[1] - x[1]) < 1e-7)
+                    .any(|y: &[f64; 2]| (y[0] - x[0]).hypot(y[1] - x[1]) < 1e-6)
                 {
                     continue;
                 }
@@ -852,53 +3702,267 @@ pub fn weave(points: &[[f64; 2]], closed: bool, pass: f64, reach: f64) -> Vec<f6
             }
         }
     }
+    let crossings = seen.len();
+    if hits.is_empty() {
+        return (vec![0.0; n], 0);
+    }
     hits.sort_by(f64::total_cmp);
-    // Alternate over / under in the order the path meets the crossings.
+    // Cap effective bump reach below half the minimum gap between consecutive crossing events
+    // so adjacent +pass/2 and -pass/2 bumps NEVER cancel each other out on dense knots (e.g. 6x2).
+    let mut min_gap = total;
+    for k in 0..hits.len() {
+        let g = if k + 1 < hits.len() {
+            hits[k + 1] - hits[k]
+        } else if closed {
+            (hits[0] + total) - hits[k]
+        } else {
+            total
+        };
+        if g > 1e-6 {
+            min_gap = min_gap.min(g);
+        }
+    }
+    let eff_reach = reach.min(min_gap * 0.48).max(1e-4);
     let bumps: Vec<(f64, f64)> = hits
         .iter()
         .enumerate()
         .map(|(k, &s)| (s, if k % 2 == 0 { 1.0 } else { -1.0 }))
         .collect();
-    (0..n)
+    let zs = (0..n)
         .map(|i| {
             let s = s_at[i];
             bumps
                 .iter()
                 .map(|&(c, sign)| {
-                    let d = (s - c).abs();
-                    if d < reach {
-                        sign * pass / 2.0 * (0.5 + 0.5 * (PI * d / reach).cos())
+                    let raw_d = (s - c).abs();
+                    let d = if closed { raw_d.min(total - raw_d) } else { raw_d };
+                    if d < eff_reach {
+                        sign * pass / 2.0 * (0.5 + 0.5 * (PI * d / eff_reach).cos())
                     } else {
                         0.0
                     }
                 })
                 .sum()
         })
-        .collect()
+        .collect();
+    (zs, crossings)
 }
 
-fn knot_from(
+/// Minimum 2D radius of curvature along a polyline (used to detect tight folds before offsetting).
+fn min_curvature_radius_2d(pts: &[[f64; 2]], closed: bool) -> f64 {
+    let n = pts.len();
+    if n < 3 {
+        return f64::INFINITY;
+    }
+    let start = if closed { 0 } else { 1 };
+    let end = if closed { n } else { n - 1 };
+    let mut min_rho = f64::INFINITY;
+    for i in start..end {
+        let a = pts[(i + n - 1) % n];
+        let b = pts[i];
+        let c = pts[(i + 1) % n];
+        let ab = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let bc = (c[0] - b[0]).hypot(c[1] - b[1]);
+        let ca = (c[0] - a[0]).hypot(c[1] - a[1]);
+        let a2 = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs();
+        if a2 > 1e-12 {
+            min_rho = min_rho.min((ab * bc * ca) / (2.0 * a2));
+        }
+    }
+    min_rho
+}
+
+/// Find exact crossings along a 2D polyline and compute strictly alternating piecewise-smoothstep
+/// Z heights holding flat (`±eff_pass/2`) across every crossing span so `dz == eff_pass`!
+fn weave_strict_w(
+    pts: &[[f64; 2]],
+    closed: bool,
+    eff_pass: f64,
+    extra_over: f64,
+    band_w: f64,
+) -> (Vec<f64>, usize, f64) {
+    let n = pts.len();
+    if n < 3 {
+        return (vec![0.0; n], 0, 0.0);
+    }
+    let m = if closed { n } else { n - 1 };
+    let mut s_at = vec![0.0; n + 1];
+    for i in 0..m {
+        let a = pts[i];
+        let b = pts[(i + 1) % n];
+        s_at[i + 1] = s_at[i] + (b[0] - a[0]).hypot(b[1] - a[1]);
+    }
+    let total = s_at[m].max(1e-9);
+    let mut events: Vec<(f64, usize, f64)> = Vec::new();
+    let mut seen: Vec<[f64; 2]> = Vec::new();
+    for i in 0..m {
+        let a = pts[i];
+        let b = pts[(i + 1) % n];
+        for j in i + 2..m {
+            if closed && i == 0 && j == m - 1 {
+                continue;
+            }
+            let c = pts[j];
+            let d = pts[(j + 1) % n];
+            let den = (b[0] - a[0]) * (d[1] - c[1]) - (b[1] - a[1]) * (d[0] - c[0]);
+            if den.abs() < 1e-12 {
+                continue;
+            }
+            let t = ((c[0] - a[0]) * (d[1] - c[1]) - (c[1] - a[1]) * (d[0] - c[0])) / den;
+            let u = ((c[0] - a[0]) * (b[1] - a[1]) - (c[1] - a[1]) * (b[0] - a[0])) / den;
+            let eps = 1e-9;
+            if (-eps..=1.0 + eps).contains(&t) && (-eps..=1.0 + eps).contains(&u) {
+                let x = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                if seen
+                    .iter()
+                    .any(|y: &[f64; 2]| (y[0] - x[0]).hypot(y[1] - x[1]) < 1e-5)
+                {
+                    continue;
+                }
+                let cid = seen.len();
+                seen.push(x);
+                let l1 = (b[0] - a[0]).hypot(b[1] - a[1]).max(1e-12);
+                let l2 = (d[0] - c[0]).hypot(d[1] - c[1]).max(1e-12);
+                let sn = (den.abs() / (l1 * l2)).clamp(1e-3, 1.0);
+                let cs = (1.0 - sn * sn).max(0.0).sqrt();
+                let hold = if band_w > 0.0 { 0.5 * band_w * (1.0 + cs) / sn + 0.05 } else { 0.0 };
+                events.push((s_at[i] + t * (s_at[i + 1] - s_at[i]), cid, hold));
+                events.push((s_at[j] + u * (s_at[j + 1] - s_at[j]), cid, hold));
+            }
+        }
+    }
+    let crossings = seen.len();
+    if events.is_empty() {
+        return (vec![0.0; n], 0, 0.0);
+    }
+    events.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let m_ev = events.len();
+    let mut worst = 0.0f64;
+    // Assign alternating signs; if any crossing gets same parity on an open curve, flip second pass
+    let mut signs: Vec<f64> = (0..m_ev)
+        .map(|k| if k % 2 == 0 { 1.0 } else { -1.0 })
+        .collect();
+    let mut first_idx = vec![None::<usize>; crossings];
+    for (idx, &(_, cid, _)) in events.iter().enumerate() {
+        if let Some(prev) = first_idx[cid] {
+            if signs[prev] * signs[idx] > 0.0 {
+                signs[idx] = -signs[prev];
+            }
+        } else {
+            first_idx[cid] = Some(idx);
+        }
+    }
+    let z_of = |sign: f64| -> f64 {
+        if sign > 0.0 {
+            eff_pass * 0.5 + extra_over
+        } else {
+            -eff_pass * 0.5
+        }
+    };
+    let zs = (0..n)
+        .map(|i| {
+            let sv = s_at[i];
+            if closed {
+                let pos = events.partition_point(|ev| ev.0 <= sv);
+                let k0 = (pos + m_ev - 1) % m_ev;
+                let k1 = pos % m_ev;
+                let s0 = events[k0].0;
+                let s1 = events[k1].0;
+                let span = (s1 - s0).rem_euclid(total).max(1e-9);
+                let u = (sv - s0).rem_euclid(total) / span;
+                let h0 = (events[k0].2 / span).max(0.30).min(0.45);
+                let h1 = (events[k1].2 / span).max(0.30).min(0.45);
+                let u_ramp = ((u - h0) / (1.0 - h0 - h1).max(1e-6)).clamp(0.0, 1.0);
+                let z0 = z_of(signs[k0]);
+                let z1 = z_of(signs[k1]);
+                z0 + (z1 - z0) * smoothstep(u_ramp)
+            } else {
+                let pos = events.partition_point(|ev| ev.0 <= sv);
+                if pos == 0 {
+                    let s1 = events[0].0;
+                    let d = (s1 - sv).max(0.0);
+                    let r = (s1 * 0.8).max(0.5);
+                    z_of(signs[0]) * smoothstep(1.0 - (d / r).min(1.0))
+                } else if pos >= m_ev {
+                    let s0 = events[m_ev - 1].0;
+                    let d = (sv - s0).max(0.0);
+                    let r = ((total - s0) * 0.8).max(0.5);
+                    z_of(signs[m_ev - 1]) * smoothstep(1.0 - (d / r).min(1.0))
+                } else {
+                    let k0 = pos - 1;
+                    let k1 = pos;
+                    let span = (events[k1].0 - events[k0].0).max(1e-9);
+                    let u = ((sv - events[k0].0) / span).clamp(0.0, 1.0);
+                    let h0 = (events[k0].2 / span).max(0.30).min(0.45);
+                    let h1 = (events[k1].2 / span).max(0.30).min(0.45);
+                    let u_ramp = ((u - h0) / (1.0 - h0 - h1).max(1e-6)).clamp(0.0, 1.0);
+                    let z0 = z_of(signs[k0]);
+                    let z1 = z_of(signs[k1]);
+                    z0 + (z1 - z0) * smoothstep(u_ramp)
+                }
+            }
+        })
+        .collect();
+    for k in 0..m_ev {
+        let k1 = (k + 1) % m_ev;
+        if !closed && k1 == 0 {
+            break;
+        }
+        let span = (events[k1].0 - events[k].0).rem_euclid(total).max(1e-9);
+        worst = worst.max((events[k].2 + events[k1].2) / span);
+    }
+    (zs, crossings, worst)
+}
+
+/// Sweep a 2D knot polyline with precomputed vertical weave heights `zs`, keeping the section
+/// strictly upright along `e.plane.normal()` so vertical clearance never tilts into crossings!
+fn sweep_knot_with_zs(
     e: &Event,
-    flat: Vec<[f64; 2]>,
+    flat: &[[f64; 2]],
+    zs: &[f64],
     closed: bool,
     width: f64,
-    height: f64,
-    pass: f64,
+    base_h: f64,
+    cross_h: f64,
+    cap_h: f64,
+    cross_cap_h: f64,
+    half_pass: f64,
 ) -> Option<Mesh> {
-    let reach = width * 2.5;
-    let z = weave(&flat, closed, pass, reach);
-    let path: Vec<Vec3> = flat
-        .iter()
-        .zip(&z)
-        .map(|(p, h)| e.plane.at(p[0], p[1], *h))
+    let n = flat.len();
+    if n < 2 || zs.len() != n {
+        return None;
+    }
+    let w = width.max(0.06);
+    let hw = w * 0.5;
+    let hp = half_pass.max(1e-6);
+    let rings: Vec<Vec<Vec3>> = (0..n)
+        .map(|i| {
+            let prev = if i > 0 { flat[i - 1] } else if closed { flat[n - 1] } else { flat[0] };
+            let next = if i + 1 < n { flat[i + 1] } else if closed { flat[0] } else { flat[n - 1] };
+            let (tx, ty) = (next[0] - prev[0], next[1] - prev[1]);
+            let l = tx.hypot(ty).max(1e-9);
+            let (sx, sy) = (-ty / l, tx / l);
+            let frac = (zs[i].abs() / hp).clamp(0.0, 1.0);
+            let h = (base_h + (cross_h - base_h) * frac).max(0.06);
+            let cap = (cap_h + (cross_cap_h - cap_h) * frac).max(0.0);
+            let hh = h * 0.5;
+            let sec = [
+                [hw, -hh],
+                [hw, hh],
+                [hw * 0.5, hh + cap * 0.72],
+                [0.0, hh + cap],
+                [-hw * 0.5, hh + cap * 0.72],
+                [-hw, hh],
+                [-hw, -hh],
+            ];
+            sec.iter()
+                .map(|&[qx, qy]| {
+                    e.plane.at(flat[i][0] + sx * qx, flat[i][1] + sy * qx, zs[i] + qy)
+                })
+                .collect()
+        })
         .collect();
-    let sec = vec![
-        [width / 2.0, -height / 2.0],
-        [width / 2.0, height / 2.0],
-        [-width / 2.0, height / 2.0],
-        [-width / 2.0, -height / 2.0],
-    ];
-    mesh::sweep(&path, closed, e.plane.normal(), &sec)
+    mesh::loft_rings(&rings, closed).map(outward)
 }
 
 fn resample_flat(p: &[[f64; 2]], closed: bool, step: f64) -> Vec<[f64; 2]> {
@@ -906,7 +3970,7 @@ fn resample_flat(p: &[[f64; 2]], closed: bool, step: f64) -> Vec<[f64; 2]> {
     let Some(path) = Path::new(&pts, closed) else {
         return p.to_vec();
     };
-    let n = (path.length() / step).ceil().max(8.0) as usize;
+    let n = (path.length() / step.max(0.05)).ceil().clamp(16.0, 800.0) as usize;
     (0..if closed { n } else { n + 1 })
         .map(|k| {
             let q = path.at(path.length() * k as f64 / n as f64);
@@ -915,17 +3979,226 @@ fn resample_flat(p: &[[f64; 2]], closed: bool, step: f64) -> Vec<[f64; 2]> {
         .collect()
 }
 
+/// Uniformly resample a 2D polyline by arc length so tangents and section frames never fold (A2).
+fn resample_uniform_2d(pts: &[[f64; 2]], closed: bool, step: f64) -> Vec<[f64; 2]> {
+    let n = pts.len();
+    if n < 3 {
+        return pts.to_vec();
+    }
+    let m = if closed { n } else { n - 1 };
+    let mut acc = vec![0.0; m + 1];
+    for i in 0..m {
+        let a = pts[i];
+        let b = pts[(i + 1) % n];
+        acc[i + 1] = acc[i] + (b[0] - a[0]).hypot(b[1] - a[1]);
+    }
+    let total = acc[m];
+    if total < 1e-9 {
+        return pts.to_vec();
+    }
+    let cnt = ((total / step.max(0.05)).ceil() as usize).clamp(24, 4800);
+    let k_max = if closed { cnt } else { cnt + 1 };
+    let mut out = Vec::with_capacity(k_max);
+    let mut idx = 0usize;
+    for k in 0..k_max {
+        let target = total * k as f64 / cnt as f64;
+        while idx + 1 < m && acc[idx + 1] < target {
+            idx += 1;
+        }
+        let seg = (acc[idx + 1] - acc[idx]).max(1e-12);
+        let u = ((target - acc[idx]) / seg).clamp(0.0, 1.0);
+        let a = pts[idx];
+        let b = pts[(idx + 1) % n];
+        out.push([a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u]);
+    }
+    out
+}
+
+/// A4: Compute crossing weave heights on the centerline first (guaranteeing the two parallel
+/// ribbons of Freeform Knot ALWAYS share the exact same over/under sign at every crossing!)
+/// and hold Z flat across `(w + sp) / (2 * sin θ) + 0.6 * w` around each crossing.
+fn weave_parallel_ribbons(
+    center: &[[f64; 2]],
+    strands: &[Vec<[f64; 2]>],
+    closed: bool,
+    eff_pass: f64,
+    extra_over: f64,
+    ribbon_band_w: f64,
+    end_hold_mm: f64,
+) -> (Vec<Vec<f64>>, usize) {
+    let n_c = center.len();
+    if n_c < 3 {
+        return (strands.iter().map(|p| vec![0.0; p.len()]).collect(), 0);
+    }
+    let m_c = if closed { n_c } else { n_c - 1 };
+    let mut s_c = vec![0.0; n_c + 1];
+    for i in 0..m_c {
+        let a = center[i];
+        let b = center[(i + 1) % n_c];
+        s_c[i + 1] = s_c[i] + (b[0] - a[0]).hypot(b[1] - a[1]);
+    }
+    let total_c = s_c[m_c].max(1e-9);
+
+    // Find all self-intersections on the centerline: (s_val, cid, sin_theta)
+    let mut events_c: Vec<(f64, usize, f64)> = Vec::new();
+    let mut seen: Vec<[f64; 2]> = Vec::new();
+    for i in 0..m_c {
+        let a = center[i];
+        let b = center[(i + 1) % n_c];
+        let v1 = [b[0] - a[0], b[1] - a[1]];
+        let l1 = v1[0].hypot(v1[1]).max(1e-12);
+        for j in i + 2..m_c {
+            if closed && i == 0 && j == m_c - 1 {
+                continue;
+            }
+            let c = center[j];
+            let d = center[(j + 1) % n_c];
+            let v2 = [d[0] - c[0], d[1] - c[1]];
+            let den = v1[0] * v2[1] - v1[1] * v2[0];
+            if den.abs() < 1e-12 {
+                continue;
+            }
+            let t = ((c[0] - a[0]) * v2[1] - (c[1] - a[1]) * v2[0]) / den;
+            let u = ((c[0] - a[0]) * v1[1] - (c[1] - a[1]) * v1[0]) / den;
+            let eps = 1e-9;
+            if (-eps..=1.0 + eps).contains(&t) && (-eps..=1.0 + eps).contains(&u) {
+                let x = [a[0] + v1[0] * t, a[1] + v1[1] * t];
+                if seen
+                    .iter()
+                    .any(|y: &[f64; 2]| (y[0] - x[0]).hypot(y[1] - x[1]) < 1e-5)
+                {
+                    continue;
+                }
+                let l2 = v2[0].hypot(v2[1]).max(1e-12);
+                let sin_th = (den.abs() / (l1 * l2)).clamp(0.18, 1.0);
+                let cid = seen.len();
+                seen.push(x);
+                events_c.push((s_c[i] + t * (s_c[i + 1] - s_c[i]), cid, sin_th));
+                events_c.push((s_c[j] + u * (s_c[j + 1] - s_c[j]), cid, sin_th));
+            }
+        }
+    }
+
+    let crossings = seen.len();
+    if events_c.is_empty() {
+        return (strands.iter().map(|p| vec![0.0; p.len()]).collect(), 0);
+    }
+    events_c.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let m_ev = events_c.len();
+    let mut signs: Vec<f64> = (0..m_ev)
+        .map(|k| if k % 2 == 0 { 1.0 } else { -1.0 })
+        .collect();
+    let mut first_idx = vec![None::<usize>; crossings];
+    for (idx, &(_, cid, _)) in events_c.iter().enumerate() {
+        if let Some(prev) = first_idx[cid] {
+            if signs[prev] * signs[idx] > 0.0 {
+                signs[idx] = -signs[prev];
+            }
+        } else {
+            first_idx[cid] = Some(idx);
+        }
+    }
+
+    let z_of = |sign: f64| -> f64 {
+        if sign > 0.0 {
+            eff_pass * 0.5 + extra_over
+        } else {
+            -eff_pass * 0.5
+        }
+    };
+
+    // Map each strand's vertex arc length proportionally onto `0..total_c` so both ribbons
+    // stay 100% synchronized across every crossing!
+    let mut out_zs = Vec::with_capacity(strands.len());
+    for pts in strands {
+        let n = pts.len();
+        let m = if closed { n } else { n.saturating_sub(1) };
+        let mut s_str = vec![0.0; n + 1];
+        for i in 0..m {
+            let a = pts[i];
+            let b = pts[(i + 1) % n];
+            s_str[i + 1] = s_str[i] + (b[0] - a[0]).hypot(b[1] - a[1]);
+        }
+        let total_s = s_str[m].max(1e-9);
+        let zs: Vec<f64> = (0..n)
+            .map(|i| {
+                let sv = (s_str[i] / total_s) * total_c;
+                if closed {
+                    let pos = events_c.partition_point(|ev| ev.0 <= sv);
+                    let k0 = (pos + m_ev - 1) % m_ev;
+                    let k1 = pos % m_ev;
+                    let (s0, _, sin0) = events_c[k0];
+                    let (s1, _, sin1) = events_c[k1];
+                    let span = (s1 - s0).rem_euclid(total_c).max(1e-9);
+                    let hold0 = ((ribbon_band_w * 0.55) / sin0).min(span * 0.42).max(span * 0.28);
+                    let hold1 = ((ribbon_band_w * 0.55) / sin1).min(span * 0.42).max(span * 0.28);
+                    let d = (sv - s0).rem_euclid(total_c);
+                    let z0 = z_of(signs[k0]);
+                    let z1 = z_of(signs[k1]);
+                    if d <= hold0 {
+                        z0
+                    } else if d >= span - hold1 {
+                        z1
+                    } else {
+                        let u_r = ((d - hold0) / (span - hold0 - hold1).max(1e-6)).clamp(0.0, 1.0);
+                        z0 + (z1 - z0) * smoothstep(u_r)
+                    }
+                } else {
+                    let pos = events_c.partition_point(|ev| ev.0 <= sv);
+                    if pos == 0 {
+                        let d = (events_c[0].0 - sv - end_hold_mm).max(0.0);
+                        let ramp = (events_c[0].0 - end_hold_mm).max(0.5);
+                        z_of(signs[0]) * smoothstep(1.0 - (d / ramp).min(1.0))
+                    } else if pos >= m_ev {
+                        let d = (sv - events_c[m_ev - 1].0 - end_hold_mm).max(0.0);
+                        let ramp = (total_c - events_c[m_ev - 1].0 - end_hold_mm).max(0.5);
+                        z_of(signs[m_ev - 1]) * smoothstep(1.0 - (d / ramp).min(1.0))
+                    } else {
+                        let k0 = pos - 1;
+                        let k1 = pos;
+                        let (s0, _, sin0) = events_c[k0];
+                        let (s1, _, sin1) = events_c[k1];
+                        let span = (s1 - s0).max(1e-9);
+                        let hold0 = ((ribbon_band_w * 0.55) / sin0).min(span * 0.42).max(span * 0.28);
+                        let hold1 = ((ribbon_band_w * 0.55) / sin1).min(span * 0.42).max(span * 0.28);
+                        let d = (sv - s0).max(0.0);
+                        let z0 = z_of(signs[k0]);
+                        let z1 = z_of(signs[k1]);
+                        if d <= hold0 {
+                            z0
+                        } else if d >= span - hold1 {
+                            z1
+                        } else {
+                            let u_r = ((d - hold0) / (span - hold0 - hold1).max(1e-6)).clamp(0.0, 1.0);
+                            z0 + (z1 - z0) * smoothstep(u_r)
+                        }
+                    }
+                }
+            })
+            .collect();
+        out_zs.push(zs);
+    }
+    (out_zs, crossings)
+}
+
 fn freeform_knot(e: &Event) -> Reply {
-    let width = e.number("ffk_width", 1.0);
-    let height = e.number("ffk_height", 0.8);
-    let pass = e.number("ffk_pass", 1.0);
+    let width = e.number("ffk_width", 1.0).clamp(0.0, 22.0);
+    let spacing = e.number("ffk_spacing", 0.0).clamp(0.0, 25.0);
+    let height = e.number("ffk_height", 0.8).clamp(0.0, 5.0);
+    let height_knot = e.number("ffk_height_at_knot", 0.8).clamp(0.0, 5.0);
+    // MT9 Book 2 p.129 + ES 2159: Center Height at Knot is the over/under separation distance
+    // at crossovers and must be strictly greater than Profile Height at Knot.
+    let center_h = e.number("ffk_center_height", 1.0).clamp(0.0, 4.0);
     built(
         e,
-        "Freeform Knot",
+        "Freeform Knot Builder",
         "select a curve that crosses itself (drawn in the Top view), Enter",
         || {
             let c = curves(e).into_iter().next().ok_or("select a curve")?;
-            let flat: Vec<[f64; 2]> = c
+            if center_h <= height_knot + 1e-6 {
+                return Err("The Center Distance must be greater than the Over/Under Height.".into());
+            }
+            let raw_flat: Vec<[f64; 2]> = c
                 .points
                 .iter()
                 .map(|&p| {
@@ -933,69 +4206,489 @@ fn freeform_knot(e: &Event) -> Reply {
                     [l[0], l[1]]
                 })
                 .collect();
-            let flat = resample_flat(&flat, c.closed, width / 3.0);
-            let m = knot_from(e, flat, c.closed, width, height, pass).ok_or("knot")?;
+            let eff_w = width.max(0.12);
+            // MT9 Book 2 p.129: Profile Spacing sets the step between cross-sections along the curve
+            // (always 1 single knot mesh, never 2 parallel strands!).
+            let mut ffk_notes = String::new();
+            if width < 0.12 - 1e-4 {
+                ffk_notes.push_str(" (Profile Width raised to 0.12 mm)");
+            }
+            let step = if spacing > 0.05 {
+                spacing
+            } else {
+                (eff_w / 3.0).max(0.15)
+            };
+            let raw_pts3: Vec<Vec3> = raw_flat.iter().map(|q| [q[0], q[1], 0.0]).collect();
+            let total_len = Path::new(&raw_pts3, c.closed).map(|p| p.length()).unwrap_or(0.0);
+            let max_eff_step = total_len / 16.0;
+            if spacing > 0.05 && max_eff_step > 0.05 && spacing > max_eff_step + 1e-3 {
+                ffk_notes.push_str(&format!(" (Profile Spacing limited to {} mm)", fmt(max_eff_step)));
+            }
+            let flat = resample_flat(&raw_flat, c.closed, step);
+            let min_rho = min_curvature_radius_2d(&flat, c.closed);
+
+            let half_need = eff_w * 0.5;
+            if half_need >= min_rho * 0.88 {
+                return Err(format!(
+                    "Profile Width ({} mm) is too wide for the tightest curve bend (radius {} mm)",
+                    fmt(eff_w),
+                    fmt(min_rho)
+                ));
+            }
+
+            let eff_h = height.max(0.1);
+            if height < 0.1 - 1e-4 {
+                ffk_notes.push_str(" (Profile Height raised to 0.1 mm)");
+            }
+            let max_sec_h = eff_h.max(height_knot).max(0.1);
+            let eff_pass = center_h.max(max_sec_h + 0.20);
+            if eff_pass > center_h + 1e-6 {
+                ffk_notes.push_str(&format!(
+                    " (Center Height raised to {} mm to clear the profile)",
+                    fmt(eff_pass)
+                ));
+            }
+            let ribbon_band_w = eff_w;
+            let end_hold = ribbon_band_w * 1.1;
+
+            if !c.closed && flat.len() >= 4 {
+                let nf = flat.len();
+                let mut s_f = vec![0.0; nf];
+                for i in 0..(nf - 1) {
+                    s_f[i + 1] = s_f[i] + (flat[i + 1][0] - flat[i][0]).hypot(flat[i + 1][1] - flat[i][1]);
+                }
+                let need_clr = ribbon_band_w + 0.1;
+                let arc_skip = 2.0 * ribbon_band_w;
+                for &end_idx in &[0usize, nf - 1] {
+                    let ep = flat[end_idx];
+                    let se = s_f[end_idx];
+                    let mut d_min = f64::MAX;
+                    for j in 0..nf {
+                        if (s_f[j] - se).abs() > arc_skip {
+                            let d = (flat[j][0] - ep[0]).hypot(flat[j][1] - ep[1]);
+                            if d < d_min {
+                                d_min = d;
+                            }
+                        }
+                    }
+                    if d_min < need_clr {
+                        return Err(format!(
+                            "open curve end stops {} mm from another pass (need at least {} mm clearance for width/spacing)",
+                            fmt((d_min * 100.0).floor() / 100.0),
+                            fmt((need_clr * 100.0).ceil() / 100.0)
+                        ));
+                    }
+                }
+            }
+
+            let strands = vec![flat.clone()];
+            let (zs_list, crossings) = weave_parallel_ribbons(
+                &flat,
+                &strands,
+                c.closed,
+                eff_pass,
+                0.0,
+                ribbon_band_w,
+                end_hold,
+            );
+            if crossings == 0 {
+                return Err(
+                    "the selected curve has no self-intersections (draw a curve that crosses itself)"
+                        .into(),
+                );
+            }
+            let base_mesh = sweep_knot_with_zs(
+                e,
+                &strands[0],
+                &zs_list[0],
+                c.closed,
+                eff_w,
+                height.max(0.1),
+                height_knot.max(0.1),
+                0.0,
+                0.0,
+                eff_pass * 0.5,
+            )
+            .ok_or("knot")?;
+            if matches!(e.input, Input::Enter) && has_self_intersection(&base_mesh) {
+                return Err(format!(
+                    "freeform knot self-intersects for width {} mm — reduce Width or adjust curve",
+                    fmt(eff_w)
+                ));
+            }
+            let k = strands[0].len();
+            let solid = ring_body_kink(base_mesh, usize::from(!c.closed), 7, k, c.closed, true, 180.0, false, "Knot").ok_or("knot surfaces")?;
             Ok((
-                vec![m.geo("Knot", None, None)],
-                format!("knot {} × {} mm", fmt(width), fmt(height)),
+                vec![solid],
+                format!(
+                    "knot {} × {} mm ({crossings} crossings){ffk_notes}",
+                    fmt(eff_w),
+                    fmt(eff_h)
+                ),
             ))
         },
     )
 }
 
-/// A Lissajous knot path (CPlane xy): `p` × `q` lobes, `size_x` × `size_y`.
+/// A non-retracing Lissajous knot path (CPlane xy): `p` × `q` lobes, `size_x` × `size_y`.
 pub fn lissajous(p: f64, q: f64, size_x: f64, size_y: f64, n: usize) -> Vec<[f64; 2]> {
+    let pi_int = p.round() as u64;
+    let qi_int = q.round() as u64;
+    let phi = if pi_int % 2 == 1 && qi_int % 2 == 1 {
+        PI / (2.0 * p.max(1.0))
+    } else {
+        0.0
+    };
     (0..n)
         .map(|k| {
             let t = TAU * k as f64 / n as f64;
             [
                 size_x / 2.0 * (p * t).sin(),
-                size_y / 2.0 * (q * t + PI / (2.0 * q.max(1.0))).sin(),
+                size_y / 2.0 * (q * t + phi).sin(),
             ]
         })
         .collect()
 }
 
+fn tri_bounce(u: f64, len: f64) -> f64 {
+    let v = u.rem_euclid(2.0 * len);
+    if v <= len { v } else { 2.0 * len - v }
+}
+
+/// A2 & A3: Uniformly resampled circular-arc Celtic billiard-grid knot with wall-skew
+/// CornerAngle (-45..135°) and CornerScale (0..2), preserving exact SizeX × SizeY with 0 SI.
+fn billiard_celtic_path(
+    p: usize,
+    q: usize,
+    sx: f64,
+    sy: f64,
+    corner_scale: f64,
+    corner_angle_deg: f64,
+    step: f64,
+) -> Vec<[f64; 2]> {
+    let period = (2 * p * q) as f64;
+    let mut bs: Vec<f64> = Vec::with_capacity(2 * p + 2 * q);
+    for k in 0..(2 * q) {
+        bs.push(((k * p) as f64).rem_euclid(period));
+    }
+    for m in 0..(2 * p) {
+        bs.push(((m * q) as f64 - 0.5).rem_euclid(period));
+    }
+    bs.sort_by(f64::total_cmp);
+    bs.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+
+    let raw_pts: Vec<[f64; 2]> = bs
+        .iter()
+        .map(|&s| {
+            let gx = tri_bounce(s, p as f64) / p as f64 - 0.5;
+            let gy = tri_bounce(s + 0.5, q as f64) / q as f64 - 0.5;
+            [gx * sx, gy * sy]
+        })
+        .collect();
+    let nb = raw_pts.len();
+
+    let cs_c = corner_scale.clamp(0.0, 2.0);
+    let trim_s = 0.25 + 0.055 * cs_c;
+    let t_ang = corner_angle_deg.clamp(-45.0, 135.0);
+    let wall_skew = if t_ang >= 0.0 {
+        (t_ang / 135.0) * 0.22
+    } else {
+        (t_ang / 45.0) * 0.14
+    };
+    let dx = sx / p as f64;
+    let dy = sy / q as f64;
+    let shifted: Vec<[f64; 2]> = raw_pts
+        .into_iter()
+        .map(|[rx, ry]| {
+            let on_x = (rx.abs() - sx * 0.5).abs() < 1e-6;
+            let on_y = (ry.abs() - sy * 0.5).abs() < 1e-6;
+            let mut nx = rx;
+            let mut ny = ry;
+            if on_x && !on_y {
+                let sgn = if rx > 0.0 { 1.0 } else { -1.0 };
+                ny = (ry + sgn * wall_skew * dy).clamp(-sy * 0.5 + 0.1 * dy, sy * 0.5 - 0.1 * dy);
+                nx = rx * (0.93 + 0.07 * cs_c);
+            } else if on_y && !on_x {
+                let sgn = if ry > 0.0 { 1.0 } else { -1.0 };
+                nx = (rx - sgn * wall_skew * dx).clamp(-sx * 0.5 + 0.1 * dx, sx * 0.5 - 0.1 * dx);
+                ny = ry * (0.93 + 0.07 * cs_c);
+            }
+            [nx, ny]
+        })
+        .collect();
+
+    let mut c_in = Vec::with_capacity(nb);
+    let mut c_out = Vec::with_capacity(nb);
+    for i in 0..nb {
+        let p_prev = shifted[(i + nb - 1) % nb];
+        let p_curr = shifted[i];
+        let p_next = shifted[(i + 1) % nb];
+        let d_prev = (bs[i] - bs[(i + nb - 1) % nb]).rem_euclid(period);
+        let d_next = (bs[(i + 1) % nb] - bs[i]).rem_euclid(period);
+        let t_prev = (trim_s / d_prev.max(1e-6)).min(0.46);
+        let t_next = (trim_s / d_next.max(1e-6)).min(0.46);
+        c_in.push([
+            p_curr[0] + (p_prev[0] - p_curr[0]) * t_prev,
+            p_curr[1] + (p_prev[1] - p_curr[1]) * t_prev,
+        ]);
+        c_out.push([
+            p_curr[0] + (p_next[0] - p_curr[0]) * t_next,
+            p_curr[1] + (p_next[1] - p_curr[1]) * t_next,
+        ]);
+    }
+
+    let mut dense: Vec<[f64; 2]> = Vec::new();
+    for i in 0..nb {
+        let a = c_in[i];
+        let p_curr = shifted[i];
+        let b = c_out[i];
+        let va = [a[0] - p_curr[0], a[1] - p_curr[1]];
+        let vb = [b[0] - p_curr[0], b[1] - p_curr[1]];
+        let la = va[0].hypot(va[1]);
+        let lb = vb[0].hypot(vb[1]);
+        let arm = la.min(lb);
+        if arm > 1e-6 {
+            let ua = [va[0] / la, va[1] / la];
+            let ub = [vb[0] / lb, vb[1] / lb];
+            let bx = ua[0] + ub[0];
+            let by = ua[1] + ub[1];
+            let bl = bx.hypot(by);
+            if bl > 1e-6 {
+                let bis = [bx / bl, by / bl];
+                let cos_a = (ua[0] * bis[0] + ua[1] * bis[1]).clamp(-0.9998, 0.9998);
+                let sin_a = (1.0 - cos_a * cos_a).max(1e-9).sqrt();
+                let dist_c = arm / cos_a.max(1e-4);
+                let rad = arm * sin_a / cos_a.max(1e-4);
+                let cx = p_curr[0] + bis[0] * dist_c;
+                let cy = p_curr[1] + bis[1] * dist_c;
+                let ta = [p_curr[0] + ua[0] * arm, p_curr[1] + ua[1] * arm];
+                let tb = [p_curr[0] + ub[0] * arm, p_curr[1] + ub[1] * arm];
+                let ang0 = (ta[1] - cy).atan2(ta[0] - cx);
+                let ang1 = (tb[1] - cy).atan2(tb[0] - cx);
+                let da = (ang1 - ang0 + PI).rem_euclid(TAU) - PI;
+                if la > arm + 1e-6 {
+                    dense.push(a);
+                }
+                for j in 0..16 {
+                    let u = j as f64 / 16.0;
+                    let ang = ang0 + da * u;
+                    dense.push([cx + rad * ang.cos(), cy + rad * ang.sin()]);
+                }
+                dense.push(tb);
+                if lb > arm + 1e-6 {
+                    dense.push(b);
+                }
+            } else {
+                dense.push(a);
+                dense.push(b);
+            }
+        } else {
+            dense.push(a);
+            dense.push(b);
+        }
+    }
+
+    let (mut x0, mut x1, mut y0, mut y1) = (f64::MAX, f64::MIN, f64::MAX, f64::MIN);
+    for &[x, y] in &dense {
+        x0 = x0.min(x);
+        x1 = x1.max(x);
+        y0 = y0.min(y);
+        y1 = y1.max(y);
+    }
+    let cx = 0.5 * (x0 + x1);
+    let cy = 0.5 * (y0 + y1);
+    let scx = sx / (x1 - x0).max(1e-6);
+    let scy = sy / (y1 - y0).max(1e-6);
+    let normed: Vec<[f64; 2]> = dense
+        .into_iter()
+        .map(|[x, y]| [(x - cx) * scx, (y - cy) * scy])
+        .collect();
+    resample_uniform_2d(&normed, true, step)
+}
+
 fn grid_knot(e: &Event) -> Reply {
-    let cols = e.number("knot_columns", 3.0).round().clamp(1.0, 12.0);
-    let rows = e.number("knot_rows", 2.0).round().clamp(1.0, 12.0);
-    let sx = e.number("knot_size_x", 15.0);
-    let sy = e.number("knot_size_y", 10.0);
-    let width = e.number("knot_width", 1.0);
-    let height = e.number("knot_height", 0.8);
-    let pass = e.number("knot_pass", 1.0);
+    let cols = e.number("knot_columns", 3.0).round().clamp(1.0, 12.0) as usize;
+    let rows = e.number("knot_rows", 2.0).round().clamp(1.0, 12.0) as usize;
+    let sx = e.number("knot_size_x", 15.0).clamp(2.0, 100.0);
+    let sy = e.number("knot_size_y", 10.0).clamp(2.0, 100.0);
+    let width = e.number("knot_width", 0.8).clamp(0.0, 1.5);
+    let height = e.number("knot_height", 0.8).clamp(0.0, 3.0);
+    let cross_h = e.number("knot_crossover_height", 0.8).clamp(0.0, 2.0);
+    let cap_h = e.number("knot_cap_height", 0.2).clamp(0.0, 1.0);
+    let cross_cap_h = e.number("knot_crossover_cap_height", 0.2).clamp(0.0, 1.0);
+    let pass = e.number("knot_pass", 1.0).clamp(0.0, 3.0);
+    let corner_ang = e.number("knot_corner_angle", 0.0).clamp(-45.0, 135.0);
+    let corner_scale_raw = e.number("knot_corner_scale", 1.0).clamp(0.0, 2.0);
+    let corner_scale = corner_scale_raw.max(0.5);
+    let center_at_origin = e.flag("knot_center", true);
+    let req_w = width.max(0.08);
     let flow = Flow::new("Knot Builder")
         .no_selection()
         .point("Center of the knot");
-    let make = |c: Vec3| -> Option<Mesh> {
-        // Coprime lobes make one closed strand.
-        let (mut p, q) = (cols + 1.0, rows);
-        if gcd(p as u64, q as u64) != 1 {
-            p += 1.0;
+    let make = |c: Vec3, w_scale: f64| -> Result<(Mesh, Option<f64>, Option<f64>, f64), String> {
+        let target_w = (req_w * w_scale).max(0.08);
+        let q = rows;
+        let mut p = 1usize;
+        let mut found = 0usize;
+        while found < cols {
+            p += 1;
+            if gcd(p as u64, q as u64) == 1 {
+                found += 1;
+            }
         }
-        let flat: Vec<[f64; 2]> = lissajous(p, q, sx, sy, 720)
+        let sx_in = (sx - target_w).max(0.5);
+        let sy_in = (sy - target_w).max(0.5);
+        let dx = sx_in / p as f64;
+        let dy = sy_in / q as f64;
+        let s_perp = (dx * dy) / dx.hypot(dy);
+        let sin_th = (2.0 * dx * dy) / (dx * dx + dy * dy).max(1e-9);
+        let d_cross = 0.5 * dx.hypot(dy);
+        let approx_len = (2 * p * q) as f64 * dx.hypot(dy);
+        let step = (dx.min(dy) / 5.0)
+            .clamp(0.14, 0.24)
+            .max(approx_len / 4800.0);
+
+        let strand_max_w = (s_perp * 0.72).min(d_cross * sin_th * 0.80);
+        if target_w > strand_max_w + 1e-4 {
+            return Err(format!(
+                "knot is too dense for width {} mm (max safe width {} mm) — reduce Rows/Columns or increase SizeX/SizeY",
+                fmt(req_w),
+                fmt(strand_max_w.max(0.0))
+            ));
+        }
+
+        let l = e.plane.local(c);
+        let mut cs_eff = corner_scale;
+        let mut cs_raised_to: Option<f64> = None;
+        let mut flat: Vec<[f64; 2]> = billiard_celtic_path(p, q, sx_in, sy_in, cs_eff, corner_ang, step)
             .into_iter()
-            .map(|v| {
-                let l = e.plane.local(c);
-                [v[0] + l[0], v[1] + l[1]]
-            })
+            .map(|[x, y]| [x + l[0], y + l[1]])
             .collect();
-        knot_from(e, flat, true, width, height, pass)
+        let mut min_rho = min_curvature_radius_2d(&flat, true);
+        if target_w > min_rho * 1.9 + 1e-4 && cs_eff < 2.0 {
+            for cand in [1.0_f64, 1.35, 1.7, 2.0] {
+                if cand <= cs_eff + 1e-4 {
+                    continue;
+                }
+                let f_try: Vec<[f64; 2]> = billiard_celtic_path(p, q, sx_in, sy_in, cand, corner_ang, step)
+                    .into_iter()
+                    .map(|[x, y]| [x + l[0], y + l[1]])
+                    .collect();
+                let r_try = min_curvature_radius_2d(&f_try, true);
+                if r_try > min_rho {
+                    flat = f_try;
+                    min_rho = r_try;
+                    cs_eff = cand;
+                    cs_raised_to = Some(cand);
+                }
+                if target_w <= min_rho * 1.9 + 1e-4 {
+                    break;
+                }
+            }
+        }
+        let eff_w = if target_w > min_rho * 1.9 + 1e-4 {
+            (min_rho * 1.88).max(0.08)
+        } else {
+            target_w
+        };
+
+        let max_sec_h = height.max(cross_h).max(0.08) + cap_h.max(cross_cap_h);
+        let min_pass = max_sec_h + 0.15;
+        let (eff_pass, pass_raised) = if pass < min_pass - 1e-4 {
+            (min_pass, Some(min_pass))
+        } else {
+            (pass, None)
+        };
+        let (zs, _, _worst) = weave_strict_w(&flat, true, eff_pass, 0.0, eff_w);
+        let m = sweep_knot_with_zs(
+            e,
+            &flat,
+            &zs,
+            true,
+            eff_w,
+            height.max(0.08),
+            cross_h.max(0.08),
+            cap_h,
+            cross_cap_h,
+            eff_pass * 0.5,
+        )
+        .ok_or_else(|| "knot".to_owned())?;
+        Ok((m, pass_raised, cs_raised_to, eff_w))
     };
+    let commit_at = |pt: Vec3| -> Result<Reply, String> {
+        let mut last_err: Option<String> = None;
+        let mut built_ok: Option<(Mesh, Option<f64>, Option<f64>, f64, bool)> = None;
+        for k in 0..=12i32 {
+            let w_scale = 0.95_f64.powi(k);
+            match make(pt, w_scale) {
+                Ok((m, pass_raised, cs_raised_to, eff_w)) => {
+                    if !has_self_intersection(&m) {
+                        built_ok = Some((m, pass_raised, cs_raised_to, eff_w, k > 0));
+                        break;
+                    }
+                    last_err = Some(format!(
+                        "knot self-intersects for width {} mm — reduce Width, Rows/Columns, or Corner Scale, or increase SizeX/SizeY",
+                        fmt(req_w)
+                    ));
+                }
+                Err(why) => {
+                    if last_err.is_none() {
+                        last_err = Some(why);
+                    }
+                }
+            }
+        }
+        let (m, pass_raised, cs_raised_to, eff_w, overlap_backoff) = built_ok.ok_or_else(|| {
+            last_err.unwrap_or_else(|| {
+                format!(
+                    "knot self-intersects for width {} mm — reduce Width, Rows/Columns, or Corner Scale, or increase SizeX/SizeY",
+                    fmt(req_w)
+                )
+            })
+        })?;
+        let mut note = String::new();
+        if width < 0.08 - 1e-4 {
+            note.push_str(" (Knot Width raised to 0.08 mm)");
+        } else if overlap_backoff && eff_w < req_w - 1e-3 {
+            note.push_str(&format!(" (Knot Width reduced to {} mm to avoid strand overlap)", fmt(eff_w)));
+        } else if eff_w < req_w - 1e-3 {
+            note.push_str(&format!(" (Knot Width reduced to {} mm to fit tight corners)", fmt(eff_w)));
+        }
+        if let Some(cs_v) = cs_raised_to {
+            note.push_str(&format!(" (Corner Scale raised to {} to fit width)", fmt(cs_v)));
+        } else if corner_scale_raw < 0.5 - 1e-4 {
+            note.push_str(" (Corner Scale raised to 0.5)");
+        }
+        if let Some(p_min) = pass_raised {
+            note.push_str(&format!(" (Pass raised to {} mm to clear wire height)", fmt(p_min)));
+        }
+        let stations = m.vertices.len() / 7;
+        let solid = ring_body_kink(m, 0, 7, stations, true, true, 180.0, false, "Knot").ok_or("knot surfaces")?;
+        Ok(Reply::finish(vec![solid]).say(format!(
+            "Knot Builder: {} × {} mm, width {} mm{note}",
+            fmt(sx),
+            fmt(sy),
+            fmt(eff_w)
+        )))
+    };
+    // MT9: Pressing Enter without picking a center point places the knot at CPlane origin (Center Knot).
+    if matches!(e.input, Input::Enter) && center_at_origin {
+        return match commit_at(e.plane.origin) {
+            Ok(r) => r,
+            Err(why) => Reply::ask("Knot Builder: Center of the knot", e.state.clone())
+                .refuse(format!("Knot Builder: {why}")),
+        };
+    }
     flow.step(
         e,
         &|_, h| Show {
-            geo: h.and_then(make).map(|m| m.wire()).unwrap_or_default(),
+            geo: h
+                .and_then(|pt| make(pt, 1.0).ok())
+                .map(|(m, _, _, _)| m.wire())
+                .unwrap_or_default(),
             ..Default::default()
         },
-        &|c| {
-            let m = make(c.p(0).unwrap()).ok_or("knot")?;
-            Ok(Reply::finish(vec![m.geo("Knot", None, None)]).say(format!(
-                "Knot Builder: {} × {} mm",
-                fmt(sx),
-                fmt(sy)
-            )))
-        },
+        &|c| commit_at(c.p(0).unwrap()),
     )
 }
 
@@ -1080,16 +4773,38 @@ fn transform_selection(e: &Event, label: &str, mats: Vec<[f64; 16]>) -> Reply {
 }
 
 fn pattern(e: &Event) -> Reply {
-    let nx = e.number("pat_x_repeat", 3.0).round().clamp(1.0, 50.0) as usize;
-    let ny = e.number("pat_y_repeat", 3.0).round().clamp(1.0, 50.0) as usize;
-    let size = e.number("pat_size", 5.0);
+    let nx = e.number("pat_x_repeat", 3.0).round().clamp(1.0, 20.0) as usize;
+    let ny = e.number("pat_y_repeat", 3.0).round().clamp(1.0, 20.0) as usize;
+    let size = e.number("pat_size", 5.0).clamp(0.2, 100.0);
+    let x_scale = e.number("pat_x_scale", 1.0).clamp(0.1, 20.0);
+    let y_scale = e.number("pat_y_scale", 1.0).clamp(0.1, 20.0);
     let mirror_tile = e.flag("pat_mirror", true);
-    // keep_original = false with several matrices: the first replaces, the rest are copies.
-    let mats = pattern_matrices(e, size, nx, ny, mirror_tile);
+    let has_scale = (x_scale - 1.0).abs() > 1e-6 || (y_scale - 1.0).abs() > 1e-6;
+    if nx == 1 && ny == 1 && !mirror_tile && !has_scale {
+        let r = Reply::ask(
+            "Pattern Builder: increase X/Y Repeat or enable Mirror (1×1 without Mirror makes no copies)",
+            json!({}),
+        )
+        .want(Want::Objects);
+        return r.refuse("Pattern Builder: 1×1 without Mirror produces no copies");
+    }
+    let scale_mat = scale_about(e.plane.origin, &e.plane, [x_scale, y_scale, 1.0]);
+    let mut mats = pattern_matrices(e, size, nx, ny, mirror_tile);
+    if has_scale {
+        for m in &mut mats {
+            *m = compose(&scale_mat, m);
+        }
+    }
     let mut r = transform_selection(e, "Pattern Builder", mats);
     if let Some(op) = r.transform.as_mut() {
-        op.keep_original = true;
-        op.matrices.remove(0);
+        if !has_scale {
+            op.keep_original = true;
+            op.matrices.remove(0);
+        } else {
+            // B18: Remove unscaled original so scaled 3x3x8 gives exact 72 objects (not 73)
+            op.keep_original = true;
+            r.delete = e.selection.iter().map(|s| s.id.clone()).collect();
+        }
     }
     r
 }
@@ -1128,177 +4843,111 @@ pub fn nautilus_matrices(
 }
 
 fn nautilus(e: &Event) -> Reply {
-    let count = e.number("nau_amount", 24.0).round().clamp(2.0, 400.0) as usize;
-    let turns = e.number("nau_length", 2.0);
+    let amount = e.number("nau_amount", 0.5).clamp(0.0, 2.0);
+    let count = if e.settings.contains_key("nau_count") {
+        e.number("nau_count", 24.0).round().clamp(2.0, 400.0) as usize
+    } else if e.number("nau_amount", 0.5) > 2.0 {
+        e.number("nau_amount", 24.0).round().clamp(2.0, 400.0) as usize
+    } else {
+        24usize
+    };
+    let turns_raw = e.number("nau_length", 2.0);
     let start = e.number("nau_rotation", 0.0).to_radians();
     let shrink = e.number("nau_shrink", 92.0) / 100.0;
     let radius = e.number("nau_radius", 10.0);
     let flip = e.flag("nau_flip", false);
+
+    if e.selection.is_empty() {
+        let r = Reply::ask(
+            "Nautilus Builder: Select closed curve (or objects to copy), Enter",
+            json!({}),
+        )
+        .want(Want::Objects);
+        return if matches!(e.input, Input::Enter) {
+            r.refuse("Nautilus Builder: Select closed curve (or objects to copy)")
+        } else {
+            r
+        };
+    }
+    if turns_raw <= 1e-6 {
+        return Reply::ask("Nautilus Builder: Select options, Enter to create", json!({}))
+            .want(Want::Objects)
+            .refuse("Nautilus Builder: Length must be at least 1");
+    }
+    let turns = turns_raw.clamp(0.1, 50.0);
+
+    if e.selection.len() == 1 {
+        let s = &e.selection[0];
+        if s.kind == "curve" && s.closed && s.points.len() >= 8 {
+            let (c, ux, uy, r_mean, is_circ) = if let Some(Geo::Circle { center, x, y, radius: rr }) = s.exact {
+                (center, unit(x), unit(y), rr, rr > 1e-6)
+            } else {
+                let (perim, c) = curve_perimeter_and_centroid(&s.points);
+                let rm = perim / TAU;
+                let (mut r_min, mut r_max) = (f64::MAX, 0.0f64);
+                for &p in &s.points {
+                    let d = dist(p, c);
+                    r_min = r_min.min(d);
+                    r_max = r_max.max(d);
+                }
+                let (ax, ay) = if let Some((_, nn)) = shapes::loop_plane(&s.points) {
+                    if dot(nn, unit(e.plane.normal())).abs() < 0.9998 {
+                        let f = Frame::new(c, nn, sub(s.points[0], c));
+                        (f.x, f.y)
+                    } else {
+                        (unit(e.plane.x), unit(e.plane.y))
+                    }
+                } else {
+                    (unit(e.plane.x), unit(e.plane.y))
+                };
+                (c, ax, ay, rm, r_min > 1e-6 && r_max / r_min < 1.05)
+            };
+            if is_circ {
+                let steps = ((turns * 36.0).ceil() as usize).clamp(36, 7200);
+                let total_a = TAU * turns;
+                let pts: Vec<Vec3> = (0..=steps)
+                    .map(|k| {
+                        let u = k as f64 / steps as f64;
+                        let a = start + if flip { -total_a * u } else { total_a * u };
+                        let r_cur = r_mean * (1.0 + amount * turns * u);
+                        add(c, add(scale(ux, r_cur * a.cos()), scale(uy, r_cur * a.sin())))
+                    })
+                    .collect();
+                let geo = vec![Geo::Polyline { points: pts, closed: false }];
+                let msg = format!(
+                    "Nautilus Builder: {} turns spiral from Ø{} mm circle",
+                    fmt(turns),
+                    fmt(2.0 * r_mean)
+                );
+                return if matches!(e.input, Input::Enter) {
+                    Reply::finish(geo).say(msg)
+                } else {
+                    Reply::ask("Nautilus Builder: Select options, Enter to create", json!({}))
+                        .want(Want::Objects)
+                        .preview(geo)
+                };
+            }
+        }
+    }
+
     let mats = nautilus_matrices(e, count, turns, start, shrink, radius, flip);
     let mut r = transform_selection(e, "Nautilus Builder", mats);
     if let Some(op) = r.transform.as_mut() {
         op.keep_original = true;
+    }
+    if r.done && TAU * turns / (count.max(1) as f64) > PI {
+        r.messages.push(
+            "Too few copies for this many turns — raise the copy count".into(),
+        );
     }
     r
 }
 
 // ---- Mill work -------------------------------------------------------------------------------
 
-/// A V-groove cutter along a segment: a triangular prism `width` wide, `depth` deep, its edge
-/// down along `-up`.
-fn v_groove(a: Vec3, b: Vec3, up: Vec3, width: f64, depth: f64) -> Option<Mesh> {
-    let sec = vec![
-        [0.0, -depth],
-        [width / 2.0, depth * 0.2],
-        [-width / 2.0, depth * 0.2],
-    ];
-    mesh::sweep(&[a, b], false, up, &sec)
-}
 
-fn mill_work(e: &Event) -> Reply {
-    let across = e.command == MILL_WORK_C;
-    let label = if across {
-        "Mill Work Across"
-    } else {
-        "Mill Work"
-    };
-    let shape = e.text("mw_shape", "bead").to_owned();
-    let size = e.number("mw_size", 0.5);
-    let gap = e.number("mw_spacing", 0.1);
-    let depth = e.number("mw_depth", 0.25);
-    built(e, label, "select curves on the metal's edge, Enter", || {
-        let cs = curves(e);
-        if cs.is_empty() {
-            return Err("select a curve".into());
-        }
-        let up = e.plane.normal();
-        let mut out = Vec::new();
-        for c in cs {
-            let path = Path::new(&c.points, c.closed).ok_or("curve")?;
-            let len = path.length();
-            let pitch = size + gap;
-            let n = if c.closed {
-                (len / pitch).floor() as usize
-            } else {
-                ((len - size) / pitch).floor() as usize + 1
-            };
-            for k in 0..n {
-                let s = if c.closed {
-                    len * k as f64 / n as f64
-                } else {
-                    size / 2.0 + k as f64 * pitch
-                };
-                let f = path.frame(s, Some(up));
-                let m = if across {
-                    // Knurl: a short cylinder across the curve.
-                    let a = add(f.origin, scale(f.y, -size * 1.5));
-                    let b = add(f.origin, scale(f.y, size * 1.5));
-                    mesh::pipe(&[a, b], false, size / 2.0, 12)
-                } else if shape == "v" {
-                    v_groove(
-                        add(f.origin, scale(f.y, -size)),
-                        add(f.origin, scale(f.y, size)),
-                        up,
-                        size,
-                        depth,
-                    )
-                } else {
-                    Some(mesh::sphere(size / 2.0, 12).placed(&Frame::new(
-                        add(f.origin, scale(f.z, size / 2.0 - depth)),
-                        f.z,
-                        f.x,
-                    )))
-                };
-                if let Some(m) = m {
-                    out.push(m.geo("Mill cutter", None, Some("Cutting")));
-                }
-            }
-        }
-        let n = out.len();
-        Ok((out, format!("{n} cutters {} mm", fmt(size))))
-    })
-}
 
-fn mill_area(e: &Event) -> Reply {
-    let spacing = e.number("mla_spacing", 0.4);
-    let width = e.number("mla_width", 0.3);
-    let depth = e.number("mla_depth", 0.15);
-    let angle = e.number("mla_angle", 45.0).to_radians();
-    let cross_hatch = e.flag("mla_cross", true);
-    built(
-        e,
-        "Mill Area",
-        "select a closed curve around the area, Enter",
-        || {
-            let c = curves(e)
-                .into_iter()
-                .find(|c| c.closed)
-                .ok_or("select a closed curve")?;
-            let flat: Vec<[f64; 2]> = c
-                .points
-                .iter()
-                .map(|&p| {
-                    let l = e.plane.local(p);
-                    [l[0], l[1]]
-                })
-                .collect();
-            let z0 =
-                c.points.iter().map(|&p| e.plane.local(p)[2]).sum::<f64>() / c.points.len() as f64;
-            let mut out = Vec::new();
-            let dirs: Vec<f64> = if cross_hatch {
-                vec![angle, angle + PI / 2.0]
-            } else {
-                vec![angle]
-            };
-            let up = e.plane.normal();
-            for a in dirs {
-                let (d, n) = ([a.cos(), a.sin()], [-a.sin(), a.cos()]);
-                let proj: Vec<f64> = flat.iter().map(|p| p[0] * n[0] + p[1] * n[1]).collect();
-                let (lo, hi) = (
-                    proj.iter().cloned().fold(f64::MAX, f64::min),
-                    proj.iter().cloned().fold(f64::MIN, f64::max),
-                );
-                let mut off = lo + spacing / 2.0;
-                while off < hi {
-                    // Clip the hatch line to the outline (even-odd pairs of crossings).
-                    let mut ts: Vec<f64> = Vec::new();
-                    let k = flat.len();
-                    for i in 0..k {
-                        let (p, q) = (flat[i], flat[(i + 1) % k]);
-                        let (hp, hq) = (
-                            p[0] * n[0] + p[1] * n[1] - off,
-                            q[0] * n[0] + q[1] * n[1] - off,
-                        );
-                        if (hp > 0.0) != (hq > 0.0) {
-                            let t = hp / (hp - hq);
-                            let x = [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
-                            ts.push(x[0] * d[0] + x[1] * d[1]);
-                        }
-                    }
-                    ts.sort_by(f64::total_cmp);
-                    for pair in ts.chunks(2) {
-                        if let [t0, t1] = pair {
-                            let pa = [d[0] * t0 + n[0] * off, d[1] * t0 + n[1] * off];
-                            let pb = [d[0] * t1 + n[0] * off, d[1] * t1 + n[1] * off];
-                            if let Some(m) = v_groove(
-                                e.plane.at(pa[0], pa[1], z0),
-                                e.plane.at(pb[0], pb[1], z0),
-                                up,
-                                width,
-                                depth,
-                            ) {
-                                out.push(m.geo("Mill cutter", None, Some("Cutting")));
-                            }
-                        }
-                    }
-                    off += spacing;
-                }
-            }
-            let n = out.len();
-            Ok((out, format!("{n} groove cutters")))
-        },
-    )
-}
+
 
 /// For tests.
 pub fn mesh_of(g: &Geo) -> Mesh {
@@ -1311,6 +4960,8 @@ pub fn mesh_of(g: &Geo) -> Mesh {
             vertices: vertices.clone(),
             triangles: triangles.clone(),
         },
+        // A solid's display mesh (what a build without the B-Rep kernel shows).
+        Geo::Brep { display: Some(d), .. } => mesh_of(d),
         _ => Mesh::default(),
     }
 }

@@ -36,7 +36,60 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     ]
 }
 
+/// A new add-on command on an OM9 menu page: shown while its add-on is enabled, with the
+/// icon the add-on ships (an SVG inside its package).
+#[derive(Debug, Clone)]
+pub struct AddonMenuCommand {
+    pub code: String,
+    pub label: String,
+    /// The OM9 menu page (`Builder`, `SubD` …).
+    pub menu: &'static str,
+    pub svg: std::sync::Arc<[u8]>,
+}
+
+/// The OM9 menu page of an add-on command's manifest `group`.
+fn menu_page(group: &str) -> Option<&'static str> {
+    const PAGES: [&str; 12] = [
+        "Curve", "Surface", "Solid", "Transform", "SubD", "Art", "Builder", "Tools", "Gems",
+        "Setting", "Cutters", "Render",
+    ];
+    let g = group.trim();
+    match g.to_ascii_lowercase().as_str() {
+        "clayoo" | "tsclay" => Some("SubD"),
+        "settings" => Some("Setting"),
+        "gem" => Some("Gems"),
+        "cutter" => Some("Cutters"),
+        _ => PAGES.iter().copied().find(|p| p.eq_ignore_ascii_case(g)),
+    }
+}
+
 impl Controller {
+    /// New add-on commands (`new = true` with an `icon`) for an OM9 menu page, in manifest
+    /// order of their add-on. A command OM9 already draws an icon for is left out.
+    pub fn addon_menu_commands(&self, menu: &str) -> impl Iterator<Item = &AddonMenuCommand> {
+        self.addon_menu.iter().filter(move |c| c.menu == menu)
+    }
+    fn refresh_addon_menu(&mut self) {
+        let commands = match self.addons.as_ref().map(|h| h.lock()) {
+            Some(Ok(host)) => host.menu_commands(),
+            _ => Vec::new(),
+        };
+        let mut menu = Vec::new();
+        for c in commands {
+            let Some(page) = menu_page(&c.group) else { continue };
+            if crate::icons::icon_for_command(&c.code).is_some() {
+                continue;
+            }
+            // Icons are small SVGs; a missing or oversized file leaves the command typed only.
+            match std::fs::metadata(&c.icon) {
+                Ok(m) if m.len() <= 256 * 1024 => {}
+                _ => continue,
+            }
+            let Ok(bytes) = std::fs::read(&c.icon) else { continue };
+            menu.push(AddonMenuCommand { code: c.code, label: c.label, menu: page, svg: bytes.into() });
+        }
+        self.addon_menu = menu;
+    }
     /// Attach the add-on host and the feature rows used to resolve typed command names.
     pub fn attach_addons(&mut self, host: SharedHost, features: &[FeatureName<'_>]) {
         self.addons = Some(host);
@@ -50,6 +103,7 @@ impl Controller {
             self.addon_names = std::mem::take(&mut previous.addon_names);
             self.addon_typed = std::mem::take(&mut previous.addon_typed);
             self.addon_typeable = std::mem::take(&mut previous.addon_typeable);
+            self.addon_menu = std::mem::take(&mut previous.addon_menu);
             self.tr = std::mem::take(&mut previous.tr);
         }
         self.addon_messages
@@ -112,6 +166,7 @@ impl Controller {
             }
             _ => Vec::new(),
         };
+        self.refresh_addon_menu();
         // A builder whose command is no longer provided (add-on disabled) closes.
         if let Some(b) = &self.addon_builder
             && !self.addon_names.contains_key(&b.code.to_ascii_lowercase())

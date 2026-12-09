@@ -220,6 +220,17 @@ pub struct CommandInfo {
     pub settings: Vec<(SettingSpec, SettingValue)>,
 }
 
+/// A new add-on command OM9 puts on a menu page ([`Host::menu_commands`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MenuCommand {
+    pub code: String,
+    pub label: String,
+    /// The manifest `group`: the menu it belongs to (`Builder`, `Clayoo` = SubD …).
+    pub group: String,
+    /// The command's icon file (SVG) inside the installed package.
+    pub icon: PathBuf,
+}
+
 #[derive(Debug, Clone)]
 pub struct AddonRow {
     pub id: String,
@@ -1317,6 +1328,29 @@ impl Host {
                 (code.clone(), owner.clone(), label)
             })
             .collect()
+    }
+
+    /// Bound new commands (`new = true`) that bring their own icon: (code, label, menu group,
+    /// icon file inside the installed package). OM9 shows them on the menu of their group while
+    /// the add-on is enabled; they disappear with it.
+    pub fn menu_commands(&self) -> Vec<MenuCommand> {
+        let mut out = Vec::new();
+        for (code, owner) in &self.bindings {
+            let Some(inst) = self.installed.get(owner) else { continue };
+            let Some(manifest) = inst.manifest.as_ref() else { continue };
+            let Some(c) = manifest.commands.iter().find(|c| &c.id == code) else { continue };
+            let (Some(icon), Some(group)) = (c.icon.as_ref(), c.group.as_ref()) else { continue };
+            if !c.is_new {
+                continue;
+            }
+            out.push(MenuCommand {
+                code: code.clone(),
+                label: c.label.clone(),
+                group: group.clone(),
+                icon: inst.dir.join(icon),
+            });
+        }
+        out
     }
 
     /// Chạy một lệnh: host điền mã lệnh và settings hiệu lực của add-on sở hữu,

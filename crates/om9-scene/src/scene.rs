@@ -653,6 +653,15 @@ impl PreparedBrepBuffers {
     /// Sample source-derived NURBS wires using the ordinary curve display
     /// policy, including every interior knot. The returned temporary is owned
     /// by the caller and must stay charged until it is dropped.
+    /// Points [`Self::sample_interior_curves`] keeps for one interior curve.
+    pub fn interior_curve_samples(curve: &Curve) -> usize {
+        let Curve::Nurbs(n) = curve else { return 0 };
+        let discontinuous = n.knots.windows(2).any(|pair|
+            pair[0] == pair[1] && pair[0] > n.domain[0] && pair[0] < n.domain[1]);
+        let steps = if n.degree == 1 && !n.periodic && !n.reversed && n.seam.is_none() && !discontinuous { 1 }
+            else { nurbs_display_segments(n) };
+        steps.saturating_add(1).saturating_add(n.knots.len())
+    }
     pub fn sample_interior_curves(curves: &[Curve], limits: &Limits,
         mut admit: impl FnMut(u64,u64)->Result<()>) -> Result<(Vec<Vec<Point3>>,u64)> {
         // Each non-periodic degree-one NURBS span is exactly straight, even

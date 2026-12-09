@@ -1,4 +1,4 @@
-# Jump Ring
+# Jump Ring Builder
 
 Khoen (jump ring) tròn / oval, dây tròn hoặc vuông.
 
@@ -18,9 +18,14 @@ Khoen (jump ring) tròn / oval, dây tròn hoặc vuông.
 
 | Dòng lệnh | Ý nghĩa | Mặc định | Khoảng |
 |---|---|---|---|
-| `Diameter=` | Đường kính | 5 | 0.5 … 50 |
-| `Ratio=` | Tỉ lệ oval | 100 | 20 … 300 |
-| `Wire=` | Dày dây | 0.8 | 0.1 … 5 |
-| `Width=` | Rộng dây | 0.8 | 0.1 … 5 |
-| `Shape=` | Kích thước là | inside | inside, outside |
-| `Profile=` | Tiết diện dây | round | round, square |
+| `RailProfileHeight=` | Rail Profile Height | 0 | 0 … 20 |
+| `RailProfileWidth=` | Rail Profile Width | 0 | 0 … 20 |
+| `ShapeProfileDepth=` | Shape Profile Depth | 0 | 0 … 20 |
+| `ShapeProfileWidth=` | Shape Profile Width | 0 | 0 … 20 |
+| `Diameter=` | Diameter | 5 | 0.5 … 50 |
+| `Ratio=` | Oval Ratio | 100 | 30 … 300 |
+| `Wire=` | Wire Thickness | 0.8 | 0.1 … 5 |
+| `Width=` | Wire Width | 0.8 | 0.1 … 5 |
+| `Gap=` | Gap | 0 | 0 … 5 |
+| `Shape=` | Size Reference | inside | inside, outside |
+| `Profile=` | Wire Profile | round | round, square |

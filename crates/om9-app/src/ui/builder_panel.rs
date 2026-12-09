@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! The add-on builder in the BUILDERS area below the Project Manager, and its viewport preview.
 //!
-//! The layout follows the Matrix builder idea (thumbnail on top, parameters below, one slider
-//! for the parameter being tuned) but every parameter stays visible as a draggable/typable
-//! field, so no parameter is hidden behind an icon. The same values are on the command line
-//! (`Size=1.5 …`); both edit the one builder state owned by the controller.
+//! The layout follows a Matrix builder: the name and picture, the Input it is built on (Ring
+//! Rail size), the Options list (toggles, choices, typed text), the Editing Dimensions (one
+//! row per dimension, each typable) with one full-width slider for the dimension picked, and
+//! Enter / Esc / Reset. The same values are on the command line (`TopWidth=12 …`); both edit
+//! the one builder state owned by the controller.
 use super::MatrixApp;
 use super::chrome::PANEL_INK;
 use crate::session::{AddonBuilder, display_value};
@@ -499,96 +500,112 @@ impl MatrixApp {
         }
         let mut changes: Vec<(String, SettingValue)> = Vec::new();
         let (mut accept, mut cancel, mut reset) = (false, false, false);
+        // Matrix builder layout (Matrix 8 Book 1 ch. 5, Book 2 ch. 25): the builder's name, its
+        // Input (what it is built on), the Options list (toggles, styles, Reset), the Editing
+        // Dimensions (one row per dimension) with one slider below for the dimension picked,
+        // and Enter / Esc to end it.
         ui.label(RichText::new(&b.label).strong().color(PANEL_INK))
             .on_hover_text(format!("Add-on: {}", b.addon_name));
         self.builder_thumbnail(ui, &b);
         if matches!(b.code.as_str(), "BuilderRingRail" | "TopIconRingRail") { self.ring_rail_shape_ui(ui); }
-        // Accept / Cancel stay at the top so they are visible however short the column is.
+        let value_of = |k: &str| {
+            b.value(k).cloned().or_else(|| b.specs.iter().find(|s| s.key == k).map(|s| s.default.clone()))
+        };
+        let is_input = |s: &SettingSpec| matches!(s.option.as_str(), "SizeSystem" | "RingSize" | "Size" | "Region")
+            && (s.key.ends_with("size_system") || s.key.ends_with("ring_size"));
+        let inputs: Vec<&SettingSpec> = b.specs.iter().filter(|s| is_input(s)).collect();
+        let options: Vec<&SettingSpec> =
+            b.specs.iter().filter(|s| !is_input(s) && numeric_range(s).is_none()).collect();
+        let dimensions: Vec<&SettingSpec> =
+            b.specs.iter().filter(|s| !is_input(s) && numeric_range(s).is_some()).collect();
+        // Enter / Esc / Reset stay at the top, visible however short the column is.
         ui.horizontal_wrapped(|ui| {
             let can = b.preview.count > 0;
             accept = ui
-                .add_enabled(can, egui::Button::new(RichText::new("✔ Đặt").strong()))
-                .on_hover_text("Tạo đá như bản xem trước (Enter)")
-                .on_disabled_hover_text("Chọn đường cong để có bản xem trước")
+                .add_enabled(can, egui::Button::new(RichText::new("✔ Enter").strong()))
+                .on_hover_text("Create the result shown in the viewports (Enter)")
+                .on_disabled_hover_text("Nothing to create yet: see the message above")
                 .clicked();
-            cancel = ui
-                .button("✖ Huỷ")
-                .on_hover_text("Đóng builder (Esc)")
-                .clicked();
-            reset = ui
-                .button("↺")
-                .on_hover_text("Về thông số gốc của add-on")
-                .clicked();
+            cancel = ui.button("✖ Esc").on_hover_text("Close the builder without creating anything (Esc)").clicked();
+            reset = ui.button("↺ Reset").on_hover_text("Return the builder to its default settings").clicked();
         });
+        // Status line: what Enter makes for these values, or why it cannot.
         match &b.preview.error {
-            Some(e) => {
-                ui.colored_label(WARN, RichText::new(e).small());
-            }
-            None => {
-                let summary = b.preview.messages.join("\n");
-                ui.label(RichText::new(summary).small());
-            }
+            Some(e) => { ui.colored_label(WARN, RichText::new(e).small()); }
+            None => { ui.label(RichText::new(b.preview.messages.join("\n")).small()); }
         }
-        ui.separator();
-        let focus = self.builder_ui.focus.clone().or_else(|| {
-            b.specs
-                .iter()
-                .find(|s| numeric_range(s).is_some())
-                .map(|s| s.key.clone())
-        });
-        egui::Grid::new(("builder-params", &b.code))
-            .num_columns(2)
-            .spacing([4., 2.])
-            .show(ui, |ui| {
-                for spec in &b.specs {
-                    let value = b.value(&spec.key).unwrap_or(&spec.default).clone();
-                    // Greyed out while it means nothing (Fillet radius with Create=Curves).
-                    let enabled = spec.enabled(|k| {
-                        b.value(k)
-                            .cloned()
-                            .or_else(|| b.specs.iter().find(|s| s.key == k).map(|s| s.default.clone()))
-                    });
-                    let selected = focus.as_deref() == Some(spec.key.as_str());
-                    let label = ui
-                        .add_enabled(enabled, egui::Button::selectable(selected, RichText::new(&spec.label).small()))
-                        .on_hover_text(format!(
-                            "{}{}  ·  CMD: {}=…",
-                            spec.label,
-                            spec.description
-                                .as_deref()
-                                .map(|d| format!(" — {d}"))
-                                .unwrap_or_default(),
-                            spec.option
-                        ));
-                    if label.clicked() && numeric_range(spec).is_some() {
-                        self.builder_ui.focus = Some(spec.key.clone());
-                    }
-                    if let Some(change) = ui.add_enabled_ui(enabled, |ui| param_widget(ui, &b, spec, &value)).inner {
-                        if numeric_range(spec).is_some() {
-                            self.builder_ui.focus = Some(spec.key.clone());
-                        }
-                        changes.push((spec.key.clone(), change));
-                    }
-                    ui.end_row();
+        let mut row = |ui: &mut egui::Ui, spec: &SettingSpec, changes: &mut Vec<(String, SettingValue)>| {
+            let value = value_of(&spec.key).unwrap_or_else(|| spec.default.clone());
+            let enabled = spec.enabled(|k| value_of(k));
+            ui.add_enabled(enabled, egui::Label::new(RichText::new(&spec.label).small()))
+                .on_hover_text(spec_hover(spec));
+            if let Some(change) = ui.add_enabled_ui(enabled, |ui| param_widget(ui, &b, spec, &value)).inner {
+                changes.push((spec.key.clone(), change));
+            }
+            ui.end_row();
+        };
+        if !inputs.is_empty() {
+            section(ui, "Input", |ui| {
+                ui.label(RichText::new("Ring Rail: select one before starting, or set the size here").small().weak());
+                egui::Grid::new(("builder-input", &b.code)).num_columns(2).spacing([4., 2.]).show(ui, |ui| {
+                    for spec in &inputs { row(ui, spec, &mut changes); }
+                });
+            });
+        }
+        // Matrix's Gem Picker: the cut as OM9 gem pictures, the sizes of OM9's gem library on a
+        // dial around the stone (click = that size, Shift+click = add it), its carats and size.
+        let cut_spec = b.specs.iter().find(|s| s.key.ends_with("_cut") && matches!(s.kind, Kind::Enum { .. }));
+        let sizes_spec = b.specs.iter().find(|s| s.key.ends_with("_sizes") && matches!(s.kind, Kind::Str { .. }));
+        if let (Some(cs), Some(ss)) = (cut_spec, sizes_spec) {
+            let cut = match value_of(&cs.key) { Some(SettingValue::Str(c)) => c, _ => "round".into() };
+            let sizes = match value_of(&ss.key) { Some(SettingValue::Str(c)) => c, _ => String::new() };
+            section(ui, "Gem Picker", |ui| {
+                if let Some((k, v)) = gem_picker_ui(ui, &b.code, cs, &cut, &ss.key, &sizes) {
+                    changes.push((k, v));
                 }
             });
-        // One slider for the parameter being tuned, full width (Matrix-style quick tuning).
-        if let Some(spec) = focus
-            .as_deref()
-            .and_then(|k| b.specs.iter().find(|s| s.key == k))
-            && let Some((lo, hi, step, _)) = numeric_range(spec)
-        {
-            let mut v = as_f64(b.value(&spec.key).unwrap_or(&spec.default));
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&spec.option).small());
-                ui.spacing_mut().slider_width = (ui.available_width() - 8.).max(60.);
-                let r = ui.add(
-                    egui::Slider::new(&mut v, lo..=hi)
-                        .step_by(step)
-                        .show_value(false),
-                );
-                if r.changed() {
-                    changes.push((spec.key.clone(), number_value(spec, v)));
+        }
+        let options: Vec<&SettingSpec> = options.into_iter()
+            .filter(|s| !(s.key.ends_with("_cut") && sizes_spec.is_some() && cut_spec.is_some_and(|c| c.key == s.key)))
+            .collect();
+        if !options.is_empty() {
+            section(ui, "Options", |ui| {
+                egui::Grid::new(("builder-options", &b.code)).num_columns(2).spacing([4., 2.]).show(ui, |ui| {
+                    for spec in &options { row(ui, spec, &mut changes); }
+                });
+            });
+        }
+        let focus = self.builder_ui.focus.clone()
+            .filter(|k| dimensions.iter().any(|s| &s.key == k))
+            .or_else(|| dimensions.first().map(|s| s.key.clone()));
+        if !dimensions.is_empty() {
+            section(ui, "Editing Dimensions", |ui| {
+                egui::Grid::new(("builder-dims", &b.code)).num_columns(2).spacing([4., 1.]).show(ui, |ui| {
+                    for spec in &dimensions {
+                        let value = value_of(&spec.key).unwrap_or_else(|| spec.default.clone());
+                        let enabled = spec.enabled(|k| value_of(k));
+                        let selected = focus.as_deref() == Some(spec.key.as_str());
+                        let pick = ui
+                            .add_enabled(enabled, egui::Button::selectable(selected, RichText::new(&spec.label).small()))
+                            .on_hover_text(spec_hover(spec));
+                        if pick.clicked() { self.builder_ui.focus = Some(spec.key.clone()); }
+                        if let Some(change) = ui.add_enabled_ui(enabled, |ui| param_widget(ui, &b, spec, &value)).inner {
+                            self.builder_ui.focus = Some(spec.key.clone());
+                            changes.push((spec.key.clone(), change));
+                        }
+                        ui.end_row();
+                    }
+                });
+                // One slider, full width, for the dimension picked above.
+                if let Some(spec) = focus.as_deref().and_then(|k| dimensions.iter().find(|s| s.key == k))
+                    && let Some((lo, hi, step, _)) = numeric_range(spec)
+                {
+                    let mut v = as_f64(b.value(&spec.key).unwrap_or(&spec.default));
+                    ui.add_space(2.);
+                    ui.label(RichText::new(format!("{}  {}", spec.label, display_value(spec, &number_value(spec, v)))).small().strong());
+                    ui.spacing_mut().slider_width = (ui.available_width() - 8.).max(60.);
+                    let r = ui.add(egui::Slider::new(&mut v, lo..=hi).step_by(step).show_value(false));
+                    if r.changed() { changes.push((spec.key.clone(), number_value(spec, v))); }
                 }
             });
         }
@@ -701,6 +718,27 @@ impl MatrixApp {
     }
 }
 
+/// A titled group of the builder (Input, Options, Editing Dimensions).
+fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(3.);
+    egui::Frame::group(ui.style())
+        .inner_margin(egui::Margin::same(4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(title).small().strong().color(Color32::from_rgb(240, 200, 90)));
+            body(ui);
+        });
+}
+
+fn spec_hover(spec: &SettingSpec) -> String {
+    format!(
+        "{}{}  ·  CMD: {}=…",
+        spec.label,
+        spec.description.as_deref().map(|d| format!(" — {d}")).unwrap_or_default(),
+        spec.option
+    )
+}
+
 /// A row's editor. Returns the new value when the user changed it.
 fn param_widget(
     ui: &mut egui::Ui,
@@ -728,6 +766,12 @@ fn param_widget(
                 });
             (&chosen != current).then_some(SettingValue::Str(chosen))
         }
+        (Kind::Str { max_len }, SettingValue::Str(current)) => {
+            // Typed text (Raised Band, Award and Text on Curve letters).
+            let mut text = current.clone();
+            let r = ui.add(egui::TextEdit::singleline(&mut text).char_limit((*max_len).max(1)).desired_width(110.));
+            (r.changed() && &text != current).then_some(SettingValue::Str(text))
+        }
         _ => {
             let (lo, hi, step, unit) = numeric_range(spec)?;
             let mut v = as_f64(value);
@@ -754,19 +798,17 @@ fn number_value(spec: &SettingSpec, v: f64) -> SettingValue {
 fn paint_layout_sketch(painter: &egui::Painter, rect: Rect, b: &AddonBuilder) {
     let num = |key: &str| b.value(key).map(as_f64);
     let (Some(d), gap) = (num("diameter"), num("spacing").unwrap_or(0.0)) else {
-        // Not a gem layout: show the option summary instead.
-        let text = b
-            .tokens()
-            .into_iter()
-            .take(3)
-            .map(|(_, t)| t)
-            .collect::<Vec<_>>()
-            .join("\n");
+        // Not a gem layout: the preview is in the viewports; say how many objects Enter makes.
+        let text = match b.preview.count {
+            0 => "No preview yet".to_owned(),
+            1 => "Preview: 1 object".to_owned(),
+            n => format!("Preview: {n} objects"),
+        };
         painter.text(
-            rect.left_top(),
-            egui::Align2::LEFT_TOP,
+            rect.left_center(),
+            egui::Align2::LEFT_CENTER,
             text,
-            egui::FontId::proportional(10.),
+            egui::FontId::proportional(11.),
             PANEL_INK,
         );
         return;
@@ -826,4 +868,117 @@ fn paint_layout_sketch(painter: &egui::Painter, rect: Rect, b: &AddonBuilder) {
 fn trim(v: f64) -> String {
     let t = format!("{v:.2}");
     t.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
+/// OM9's gem (shape, cut) for a builder cut name.
+fn builder_gem(cut: &str) -> (om9_core::gem::GemShape, om9_core::gem::GemCut) {
+    use om9_core::gem::{GemCut as C, GemShape as S};
+    match cut {
+        "oval" => (S::Oval, C::Diamond),
+        "princess" => (S::Princess, C::Diamond),
+        "cushion" => (S::CushionSquare, C::Diamond),
+        "emerald" => (S::Emerald, C::Diamond),
+        "asscher" => (S::EmeraldSquare, C::Diamond),
+        "baguette" => (S::Baguette, C::Diamond),
+        "marquise" => (S::Marquise, C::Diamond),
+        "pear" => (S::Pear, C::Diamond),
+        "heart" => (S::Heart, C::Diamond),
+        "trillion" => (S::Trillion, C::Diamond),
+        "radiant" => (S::RadiantSquare, C::Diamond),
+        "cabochon_round" => (S::Round, C::Cabochon),
+        "cabochon_oval" => (S::Oval, C::Cabochon),
+        _ => (S::Round, C::Diamond),
+    }
+}
+
+/// The Gem Picker of a builder with a cut and a size list. Returns the setting it changed.
+fn gem_picker_ui(
+    ui: &mut egui::Ui,
+    code: &str,
+    cut_spec: &SettingSpec,
+    cut: &str,
+    sizes_key: &str,
+    sizes: &str,
+) -> Option<(String, SettingValue)> {
+    let library = crate::session::gem::gem_library();
+    let mut out = None;
+    let Kind::Enum { choices } = &cut_spec.kind else { return None };
+    // Cut type: ◀ name ▶ and the cuts as pictures.
+    let at = choices.iter().position(|c| c == cut).unwrap_or(0);
+    let label = |i: usize| cut_spec.choice_labels.get(i).cloned().unwrap_or_else(|| choices[i].clone());
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Cut Type").small());
+        if ui.small_button("◀").clicked() {
+            out = Some((cut_spec.key.clone(), SettingValue::Str(choices[(at + choices.len() - 1) % choices.len()].clone())));
+        }
+        ui.label(RichText::new(label(at)).small().strong());
+        if ui.small_button("▶").clicked() {
+            out = Some((cut_spec.key.clone(), SettingValue::Str(choices[(at + 1) % choices.len()].clone())));
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(2.);
+        for (i, c) in choices.iter().enumerate() {
+            let (shape, gcut) = builder_gem(c);
+            let Some(asset) = library.asset(shape, gcut) else { continue };
+            let Some(size) = asset.sizes.iter().min_by(|a, b| (a.span_mm() - 2.0).abs().total_cmp(&(b.span_mm() - 2.0).abs())) else { continue };
+            let Ok(spec) = asset.spec_for(size) else { continue };
+            let r = super::gem::select_gem_thumbnail(ui, &spec, 26., i == at).on_hover_text(label(i));
+            if r.clicked() { out = Some((cut_spec.key.clone(), SettingValue::Str(c.clone()))); }
+        }
+    });
+    // The size dial: the library's sizes up to 4.5 mm span around the stone.
+    let (shape, gcut) = builder_gem(cut);
+    let Some(asset) = library.asset(shape, gcut) else {
+        ui.label(RichText::new("OM9 has no gem of this cut").small().weak());
+        return out;
+    };
+    let current: Vec<f64> = sizes.split([',', ';', ' ']).filter_map(|t| t.trim().parse().ok()).collect();
+    let mut ladder: Vec<_> = asset.sizes.iter().copied().filter(|g| g.span_mm() <= 4.5 + 1e-9).collect();
+    ladder.dedup_by(|a, b| (a.span_mm() - b.span_mm()).abs() < 1e-6);
+    if ladder.len() > 32 {
+        let step = ladder.len().div_ceil(32);
+        ladder = ladder.into_iter().step_by(step).collect();
+    }
+    let side = ui.available_width().clamp(150., 230.);
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+    let painter = ui.painter_at(rect);
+    let c = rect.center();
+    let radius = side * 0.40;
+    let first = current.first().copied().unwrap_or(1.5);
+    let chosen = asset.sizes.iter().min_by(|a, b| (a.span_mm() - first).abs().total_cmp(&(b.span_mm() - first).abs())).copied();
+    if let Some(Ok(spec)) = chosen.map(|g| asset.spec_for(&g)) {
+        painter.circle_stroke(c, side * 0.22, Stroke::new(3., Color32::from_rgb(150, 160, 230)));
+        let ct = super::gem::estimate_carats(&spec);
+        painter.text(c - Vec2::new(0., side * 0.08), egui::Align2::CENTER_CENTER, format!("{ct:.3} ct"),
+            egui::FontId::proportional(13.), PANEL_INK);
+        let dims = if (spec.length_mm - spec.width_mm).abs() < 1e-6 { format!("{:.2} D", spec.width_mm) }
+            else { format!("{:.2} × {:.2}", spec.length_mm, spec.width_mm) };
+        painter.text(c + Vec2::new(0., side * 0.05), egui::Align2::CENTER_CENTER, dims, egui::FontId::proportional(11.), PANEL_INK);
+    }
+    let n = ladder.len().max(1);
+    for (i, g) in ladder.iter().enumerate() {
+        // From 7 o'clock clockwise round to 5 o'clock, like Matrix's dial.
+        let t = i as f32 / (n.max(2) - 1) as f32;
+        let a = std::f32::consts::PI * (2. / 3. + t * 5. / 3.);
+        let p = c + Vec2::new(a.cos(), a.sin()) * radius;
+        let span = g.span_mm();
+        let on = current.iter().any(|v| (v - span).abs() < 1e-3);
+        let dot = 3. + 5. * (span / 4.5) as f32;
+        let r = ui.interact(Rect::from_center_size(p, Vec2::splat(dot * 2. + 4.)), ui.id().with((code, "gem-size", i)), Sense::click());
+        let col = if on { Color32::from_rgb(110, 130, 230) } else if r.hovered() { Color32::from_gray(200) } else { Color32::from_gray(150) };
+        painter.circle(p, dot, if on { col } else { Color32::TRANSPARENT }, Stroke::new(1.2, col));
+        let lp = c + Vec2::new(a.cos(), a.sin()) * (radius + dot + 9.);
+        let text = format!("{}", (span * 100.).round() / 100.);
+        painter.text(lp, egui::Align2::CENTER_CENTER, &text, egui::FontId::proportional(9.),
+            if on { Color32::from_rgb(240, 200, 90) } else { PANEL_INK });
+        let tip = if (g.length_mm - g.width_mm).abs() < 1e-6 { format!("{:.2} mm", span) } else { format!("{:.2} × {:.2} mm", g.length_mm, g.width_mm) };
+        let r = r.on_hover_text(format!("{tip}  (Shift+click: add to the list)"));
+        if r.clicked() {
+            let shift = ui.input(|i| i.modifiers.shift);
+            let v = if shift && !sizes.trim().is_empty() { format!("{}, {}", sizes.trim(), text) } else { text };
+            out = Some((sizes_key.to_owned(), SettingValue::Str(v)));
+        }
+    }
+    out
 }

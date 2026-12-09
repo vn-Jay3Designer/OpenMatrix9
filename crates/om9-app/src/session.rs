@@ -4952,7 +4952,7 @@ mod tspline_faces;
 mod tspline_edges;
 pub(crate) mod tspline_manipulator;
 pub use addon_session::AddonSession;
-mod addon_command;
+pub mod addon_command;
 pub use addon_command::IconTarget;
 pub use addon_builder::{AddonBuilder, BuilderPreview, display_value};
 pub(crate) mod display_state;
@@ -5668,6 +5668,9 @@ pub struct Controller {
     /// Names an enabled add-on's commands are typed by (code and aliases, catalog menu codes
     /// left out), for the command-line suggestions.
     addon_typeable: Vec<String>,
+    /// New add-on commands with their own icon, shown on their menu page (see
+    /// `Controller::addon_menu_commands`).
+    addon_menu: Vec<crate::session::addon_command::AddonMenuCommand>,
     /// The open builder of an add-on command, if any.
     addon_builder: Option<addon_builder::AddonBuilder>,
     /// The running interactive add-on command (Polyline, Move, Gem Cutter …), if any.
@@ -6169,6 +6172,7 @@ impl Controller {
             addon_messages: Vec::new(),
             addon_typed: Default::default(),
             addon_typeable: Vec::new(),
+            addon_menu: Vec::new(),
             addon_builder: None,
             addon_session: None,
             addon_last: None,

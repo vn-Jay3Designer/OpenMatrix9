@@ -19,7 +19,9 @@ Lặp vật thể (vẽ trong tam giác gốc) thành ô vuông đối xứng r�
 
 | Dòng lệnh | Ý nghĩa | Mặc định | Khoảng |
 |---|---|---|---|
-| `XRepeat=` | Lặp X | 3 | 1 … 50 |
-| `YRepeat=` | Lặp Y | 3 | 1 … 50 |
-| `TileSize=` | Nửa cỡ ô | 5 | 0.2 … 100 |
-| `Mirror=` | Đối xứng thành ô vuông | Yes |  |
+| `XRepeat=` | X Repeat | 3 | 1 … 20 |
+| `YRepeat=` | Y Repeat | 3 | 1 … 20 |
+| `TileSize=` | Tile Size | 5 | 0.2 … 100 |
+| `Mirror=` | Mirror Tile | Yes |  |
+| `XScale=` | X Scale | 1 | 0.1 … 20 |
+| `YScale=` | Y Scale | 1 | 0.1 … 20 |
