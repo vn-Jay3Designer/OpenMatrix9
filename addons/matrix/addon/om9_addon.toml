@@ -3,7 +3,7 @@
 # tools/ci/build-addons-windows.ps1 fills @ENTRY@/@PLATFORM@.
 schema_version = "1.0.0"
 id = "om9_matrix"
-version = "0.9.14"
+version = "0.9.15"
 name = "OM9 Matrix"
 tagline = "Lệnh kiểu Matrix 9 cho 11 menu: Curve, Surface, SubD, Gems …"
 maintainer = "OpenMatrix9 contributors"
@@ -3081,73 +3081,73 @@ steps = ["Chọn vật SubD (lồng).", "Axis trong bảng BUILDERS.", "Enter."]
 id = "TSClayBox"
 new = true
 group = "Clayoo"
-label = "SubD Box"
+label = "Clayoo Box"
 handler = "om9_addon_session"
 interactive = true
 builder = true
 aliases = ["ClayooPrimitivesBox", "tsBox", "ClayBox"]
-summary = "Hộp SubD."
-steps = ["Bấm hai góc đáy.", "Gõ chiều cao."]
+summary = "Hộp Clayoo (lồng tứ giác) như Matrix 9: Size X/Y/Z, Segments X/Y/Z trong bảng, xem trước bản mịn kèm lồng."
+steps = ["Bảng hiện ngay khi gọi lệnh: chỉnh kích thước và số đoạn (độ phân giải lưới), xem trước trên màn hình.", "Bấm một điểm để đặt vị trí (Position) trên CPlane.", "OK / Enter để tạo, Cancel / Esc để huỷ."]
 
 [[commands]]
 id = "TSClaySphere"
 new = true
 group = "Clayoo"
-label = "SubD Sphere"
+label = "Clayoo Sphere"
 handler = "om9_addon_session"
 interactive = true
 builder = true
 aliases = ["ClayooPrimitivesSphere", "tsSphere", "ClaySphere"]
-summary = "Cầu SubD."
-steps = ["Bấm tâm.", "Gõ bán kính."]
+summary = "Cầu Clayoo: Radius, Sides, Segments Z; kiểu Quad (lồng dạng hộp, mọi mặt 4 cạnh) hoặc Polygonal."
+steps = ["Bảng hiện ngay khi gọi lệnh: chỉnh kích thước và số đoạn (độ phân giải lưới), xem trước trên màn hình.", "Bấm một điểm để đặt vị trí (Position) trên CPlane.", "OK / Enter để tạo, Cancel / Esc để huỷ."]
 
 [[commands]]
 id = "TSClayCylinder"
 new = true
 group = "Clayoo"
-label = "SubD Cylinder"
+label = "Clayoo Cylinder"
 handler = "om9_addon_session"
 interactive = true
 builder = true
 aliases = ["ClayooPrimitivesCylinder", "tsCylinder", "ClayCylinder"]
-summary = "Trụ SubD."
-steps = ["Bấm tâm đáy.", "Gõ bán kính, chiều cao."]
+summary = "Trụ Clayoo: Radius, Height, Sides, Segments Z, nắp trên/dưới Polygonal, Ngon hoặc None."
+steps = ["Bảng hiện ngay khi gọi lệnh: chỉnh kích thước và số đoạn (độ phân giải lưới), xem trước trên màn hình.", "Bấm một điểm để đặt vị trí (Position) trên CPlane.", "OK / Enter để tạo, Cancel / Esc để huỷ."]
 
 [[commands]]
 id = "TSClayCone"
 new = true
 group = "Clayoo"
-label = "SubD Cone"
+label = "Clayoo Cone"
 handler = "om9_addon_session"
 interactive = true
 builder = true
 aliases = ["ClayooPrimitivesCone", "tsCone", "ClayCone"]
-summary = "Nón SubD."
-steps = ["Bấm tâm đáy.", "Gõ bán kính, chiều cao."]
+summary = "Nón Clayoo: Radius, Top Radius (> 0 là nón cụt), Height, Sides, Segments, nắp."
+steps = ["Bảng hiện ngay khi gọi lệnh: chỉnh kích thước và số đoạn (độ phân giải lưới), xem trước trên màn hình.", "Bấm một điểm để đặt vị trí (Position) trên CPlane.", "OK / Enter để tạo, Cancel / Esc để huỷ."]
 
 [[commands]]
 id = "TSClayTorus"
 new = true
 group = "Clayoo"
-label = "SubD Torus"
+label = "Clayoo Torus"
 handler = "om9_addon_session"
 interactive = true
 builder = true
 aliases = ["ClayooPrimitivesTorus", "tsTorus", "ClayTorus"]
-summary = "Xuyến SubD."
-steps = ["Bấm tâm.", "Gõ bán kính lớn, bán kính ống."]
+summary = "Xuyến Clayoo: Radius, Tube Radius, Sides, Segments."
+steps = ["Bảng hiện ngay khi gọi lệnh: chỉnh kích thước và số đoạn (độ phân giải lưới), xem trước trên màn hình.", "Bấm một điểm để đặt vị trí (Position) trên CPlane.", "OK / Enter để tạo, Cancel / Esc để huỷ."]
 
 [[commands]]
 id = "TSClayPlane"
 new = true
 group = "Clayoo"
-label = "SubD Plane"
+label = "Clayoo Plane"
 handler = "om9_addon_session"
 interactive = true
 builder = true
 aliases = ["ClayooPrimitivesPlane", "tsPlane", "ClayPlane"]
-summary = "Mặt phẳng SubD."
-steps = ["Bấm hai góc."]
+summary = "Mặt phẳng Clayoo: Size X/Y, Segments X/Y."
+steps = ["Bảng hiện ngay khi gọi lệnh: chỉnh kích thước và số đoạn (độ phân giải lưới), xem trước trên màn hình.", "Bấm một điểm để đặt vị trí (Position) trên CPlane.", "OK / Enter để tạo, Cancel / Esc để huỷ."]
 
 [[commands]]
 id = "TSClaySweep1Rail"
@@ -3759,17 +3759,8 @@ label = "Mức làm mịn khi tạo (0 = lồng)"
 default = 0
 min = 0
 max = 4
-commands = ["TSClayPipe", "TSClayBox", "TSClaySphere", "TSClayCylinder", "TSClayCone", "TSClayTorus", "TSClayPlane", "TSClaySweep1Rail", "TSClaySweep2Rails", "TSClayLoft", "TSClayRevolve", "TSClayFromCurve", "TSClayFrom2Curves", "TSClayFromSurface", "TSClayFromTSplines", "TSClayFromMesh", "TSClayLibrary", "TSClayHub"]
-
-[[settings]]
-key = "sd_faces"
-type = "int"
-option = "Faces"
-label = "Số mặt mỗi cạnh"
-default = 2
-min = 1
-max = 32
-commands = ["TSClayBox", "TSClaySphere", "TSClayCylinder", "TSClayCone", "TSClayPlane", "TSClayHub"]
+commands = ["TSClayPipe", "TSClaySweep1Rail", "TSClaySweep2Rails", "TSClayLoft", "TSClayRevolve", "TSClayFromCurve", "TSClayFrom2Curves", "TSClayFromSurface", "TSClayFromTSplines", "TSClayFromMesh", "TSClayLibrary", "TSClayHub"]
+enabled_when = "hub_tool=pipe|loft|revolve|from_curve|from_surface|from_mesh"
 
 [[settings]]
 key = "sd_sides"
@@ -3779,7 +3770,8 @@ label = "Số cạnh vòng"
 default = 8
 min = 3
 max = 64
-commands = ["TSClayCylinder", "TSClayCone", "TSClayTorus", "TSClayPipe", "TSClayRevolve", "TSClayHub"]
+commands = ["TSClayPipe", "TSClayRevolve", "TSClayHub"]
+enabled_when = "hub_tool=pipe|revolve"
 
 [[settings]]
 key = "sd_stations"
@@ -3906,6 +3898,364 @@ option = "Smooth"
 label = "Đường mượt"
 default = true
 commands = ["TSClayCreateIsocurves"]
+
+[[settings]]
+key = "cbx_size_x"
+type = "length"
+option = "SizeX"
+label = "Size X"
+default = 10.0
+min = 0.1
+max = 1000.0
+step = 0.1
+commands = ["TSClayBox", "TSClayHub"]
+enabled_when = "hub_tool=box"
+
+[[settings]]
+key = "cbx_size_y"
+type = "length"
+option = "SizeY"
+label = "Size Y"
+default = 10.0
+min = 0.1
+max = 1000.0
+step = 0.1
+commands = ["TSClayBox", "TSClayHub"]
+enabled_when = "hub_tool=box"
+
+[[settings]]
+key = "cbx_size_z"
+type = "length"
+option = "SizeZ"
+label = "Size Z"
+default = 10.0
+min = 0.1
+max = 1000.0
+step = 0.1
+commands = ["TSClayBox", "TSClayHub"]
+enabled_when = "hub_tool=box"
+
+[[settings]]
+key = "cbx_seg_x"
+type = "int"
+option = "SegmentsX"
+label = "Segments X"
+description = "Số mặt dọc trục X (độ phân giải lưới)."
+default = 2
+min = 1
+max = 32
+commands = ["TSClayBox", "TSClayHub"]
+enabled_when = "hub_tool=box"
+
+[[settings]]
+key = "cbx_seg_y"
+type = "int"
+option = "SegmentsY"
+label = "Segments Y"
+default = 2
+min = 1
+max = 32
+commands = ["TSClayBox", "TSClayHub"]
+enabled_when = "hub_tool=box"
+
+[[settings]]
+key = "cbx_seg_z"
+type = "int"
+option = "SegmentsZ"
+label = "Segments Z"
+default = 2
+min = 1
+max = 32
+commands = ["TSClayBox", "TSClayHub"]
+enabled_when = "hub_tool=box"
+
+[[settings]]
+key = "cpl_size_x"
+type = "length"
+option = "SizeX"
+label = "Size X"
+default = 10.0
+min = 0.1
+max = 1000.0
+step = 0.1
+commands = ["TSClayPlane", "TSClayHub"]
+enabled_when = "hub_tool=plane"
+
+[[settings]]
+key = "cpl_size_y"
+type = "length"
+option = "SizeY"
+label = "Size Y"
+default = 10.0
+min = 0.1
+max = 1000.0
+step = 0.1
+commands = ["TSClayPlane", "TSClayHub"]
+enabled_when = "hub_tool=plane"
+
+[[settings]]
+key = "cpl_seg_x"
+type = "int"
+option = "SegmentsX"
+label = "Segments X"
+default = 2
+min = 1
+max = 64
+commands = ["TSClayPlane", "TSClayHub"]
+enabled_when = "hub_tool=plane"
+
+[[settings]]
+key = "cpl_seg_y"
+type = "int"
+option = "SegmentsY"
+label = "Segments Y"
+default = 2
+min = 1
+max = 64
+commands = ["TSClayPlane", "TSClayHub"]
+enabled_when = "hub_tool=plane"
+
+[[settings]]
+key = "csp_mode"
+type = "enum"
+option = "Mode"
+label = "Sphere Mode"
+description = "Quad: lồng dạng hộp, mọi mặt 4 cạnh (Segments Z theo Sides). Polygonal: các vòng, mặt 3 cạnh ở hai cực."
+choices = ["quad", "polygonal"]
+choice_labels = ["Quad", "Polygonal"]
+default = "quad"
+commands = ["TSClaySphere", "TSClayHub"]
+enabled_when = "hub_tool=sphere"
+
+[[settings]]
+key = "csp_radius"
+type = "length"
+option = "Radius"
+label = "Radius"
+default = 5.0
+min = 0.05
+max = 500.0
+step = 0.05
+commands = ["TSClaySphere", "TSClayHub"]
+enabled_when = "hub_tool=sphere"
+
+[[settings]]
+key = "csp_sides"
+type = "int"
+option = "Sides"
+label = "Sides"
+default = 8
+min = 4
+max = 64
+commands = ["TSClaySphere", "TSClayHub"]
+enabled_when = "hub_tool=sphere"
+
+[[settings]]
+key = "csp_seg_z"
+type = "int"
+option = "SegmentsZ"
+label = "Segments Z"
+default = 4
+min = 2
+max = 64
+commands = ["TSClaySphere", "TSClayHub"]
+enabled_when = "hub_tool=sphere"
+
+[[settings]]
+key = "ccy_radius"
+type = "length"
+option = "Radius"
+label = "Radius"
+default = 3.0
+min = 0.05
+max = 500.0
+step = 0.05
+commands = ["TSClayCylinder", "TSClayHub"]
+enabled_when = "hub_tool=cylinder"
+
+[[settings]]
+key = "ccy_height"
+type = "length"
+option = "Height"
+label = "Height"
+default = 6.0
+min = 0.05
+max = 1000.0
+step = 0.05
+commands = ["TSClayCylinder", "TSClayHub"]
+enabled_when = "hub_tool=cylinder"
+
+[[settings]]
+key = "ccy_sides"
+type = "int"
+option = "Sides"
+label = "Sides"
+default = 8
+min = 3
+max = 64
+commands = ["TSClayCylinder", "TSClayHub"]
+enabled_when = "hub_tool=cylinder"
+
+[[settings]]
+key = "ccy_seg_z"
+type = "int"
+option = "Segments"
+label = "Segments Z"
+default = 2
+min = 1
+max = 64
+commands = ["TSClayCylinder", "TSClayHub"]
+enabled_when = "hub_tool=cylinder"
+
+[[settings]]
+key = "ccy_top_cap"
+type = "enum"
+option = "TopCap"
+label = "Top Cap"
+choices = ["polygonal", "ngon", "none"]
+choice_labels = ["Polygonal", "Ngon", "None"]
+default = "polygonal"
+commands = ["TSClayCylinder", "TSClayHub"]
+enabled_when = "hub_tool=cylinder"
+
+[[settings]]
+key = "ccy_bottom_cap"
+type = "enum"
+option = "BottomCap"
+label = "Bottom Cap"
+choices = ["polygonal", "ngon", "none"]
+choice_labels = ["Polygonal", "Ngon", "None"]
+default = "polygonal"
+commands = ["TSClayCylinder", "TSClayHub"]
+enabled_when = "hub_tool=cylinder"
+
+[[settings]]
+key = "ccn_radius"
+type = "length"
+option = "Radius"
+label = "Radius"
+default = 3.0
+min = 0.05
+max = 500.0
+step = 0.05
+commands = ["TSClayCone", "TSClayHub"]
+enabled_when = "hub_tool=cone"
+
+[[settings]]
+key = "ccn_top_radius"
+type = "length"
+option = "TopRadius"
+label = "Top Radius"
+description = "Lớn hơn 0: nón cụt (Truncated Clay Cone)."
+default = 0.0
+min = 0.0
+max = 500.0
+step = 0.05
+commands = ["TSClayCone", "TSClayHub"]
+enabled_when = "hub_tool=cone"
+
+[[settings]]
+key = "ccn_height"
+type = "length"
+option = "Height"
+label = "Height"
+default = 6.0
+min = 0.05
+max = 1000.0
+step = 0.05
+commands = ["TSClayCone", "TSClayHub"]
+enabled_when = "hub_tool=cone"
+
+[[settings]]
+key = "ccn_sides"
+type = "int"
+option = "Sides"
+label = "Sides"
+default = 8
+min = 3
+max = 64
+commands = ["TSClayCone", "TSClayHub"]
+enabled_when = "hub_tool=cone"
+
+[[settings]]
+key = "ccn_seg_z"
+type = "int"
+option = "Segments"
+label = "Segments"
+default = 2
+min = 1
+max = 64
+commands = ["TSClayCone", "TSClayHub"]
+enabled_when = "hub_tool=cone"
+
+[[settings]]
+key = "ccn_bottom_cap"
+type = "enum"
+option = "BottomCap"
+label = "Bottom Cap"
+choices = ["polygonal", "ngon", "none"]
+choice_labels = ["Polygonal", "Ngon", "None"]
+default = "polygonal"
+commands = ["TSClayCone", "TSClayHub"]
+enabled_when = "hub_tool=cone"
+
+[[settings]]
+key = "ccn_top_cap"
+type = "enum"
+option = "TopCap"
+label = "Top Cap"
+description = "Chỉ dùng khi Top Radius > 0."
+choices = ["polygonal", "ngon", "none"]
+choice_labels = ["Polygonal", "Ngon", "None"]
+default = "polygonal"
+commands = ["TSClayCone", "TSClayHub"]
+enabled_when = "hub_tool=cone"
+
+[[settings]]
+key = "cto_radius"
+type = "length"
+option = "Radius"
+label = "Radius"
+default = 8.0
+min = 0.05
+max = 500.0
+step = 0.05
+commands = ["TSClayTorus", "TSClayHub"]
+enabled_when = "hub_tool=torus"
+
+[[settings]]
+key = "cto_tube_radius"
+type = "length"
+option = "TubeRadius"
+label = "Tube Radius"
+default = 1.5
+min = 0.05
+max = 200.0
+step = 0.05
+commands = ["TSClayTorus", "TSClayHub"]
+enabled_when = "hub_tool=torus"
+
+[[settings]]
+key = "cto_sides"
+type = "int"
+option = "Sides"
+label = "Sides"
+default = 16
+min = 3
+max = 128
+commands = ["TSClayTorus", "TSClayHub"]
+enabled_when = "hub_tool=torus"
+
+[[settings]]
+key = "cto_seg"
+type = "int"
+option = "Segments"
+label = "Segments"
+default = 8
+min = 3
+max = 64
+commands = ["TSClayTorus", "TSClayHub"]
+enabled_when = "hub_tool=torus"
 
 [[settings]]
 key = "clr_size"

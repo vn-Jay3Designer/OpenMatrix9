@@ -103,10 +103,22 @@ impl AddonBuilder {
     pub fn value(&self, key: &str) -> Option<&SettingValue> {
         self.values.get(key)
     }
+    /// Whether a setting applies with the current values (`enabled_when`).
+    pub fn active(&self, spec: &SettingSpec) -> bool {
+        spec.enabled(|k| {
+            self.values.get(k).cloned().or_else(|| self.specs.iter().find(|s| s.key == k).map(|s| s.default.clone()))
+        })
+    }
+    /// Settings of another tool of the same command (`enabled_when = "hub_tool=…"`): left out
+    /// of the panel and the command line while that tool is not picked.
+    pub fn hidden(&self, spec: &SettingSpec) -> bool {
+        spec.enabled_when.as_ref().is_some_and(|(k, _)| k == "hub_tool") && !self.active(spec)
+    }
     /// `Size=1.5`, `Layout=Dàn đều` … in declaration order.
     pub fn tokens(&self) -> Vec<(String, String)> {
         self.specs
             .iter()
+            .filter(|s| !self.hidden(s))
             .map(|s| {
                 let v = self.values.get(&s.key).unwrap_or(&s.default);
                 (
@@ -126,6 +138,7 @@ impl AddonBuilder {
         if let Some(s) = self
             .specs
             .iter()
+            .filter(|s| !self.hidden(s))
             .find(|s| s.option.to_lowercase() == n || s.key == n || s.label.to_lowercase() == n)
         {
             return Some(s);
@@ -133,6 +146,7 @@ impl AddonBuilder {
         let mut hits = self
             .specs
             .iter()
+            .filter(|s| !self.hidden(s))
             .filter(|s| s.option.to_lowercase().starts_with(&n));
         match (hits.next(), hits.next()) {
             (Some(s), None) => Some(s),

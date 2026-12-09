@@ -111,6 +111,33 @@ impl Controller {
         Ok(())
     }
 
+    /// The Clayoo HUD shows while TSClay cages or their parts are selected.
+    pub(crate) fn clay_hud_visible(&self) -> bool {
+        self.whole_cages_selected() || self.tspline_component_kind().is_some()
+    }
+
+    /// The HUD's current gumball mode and selection mode (Object when it has none yet).
+    pub(crate) fn clay_hud_state(&self) -> (om9_scene::gumball_view::Mode, om9_scene::scene::PickKind) {
+        match self.cage_manipulator {
+            Some((doc, mode, kind)) if doc == self.document => (mode, kind),
+            _ => (
+                om9_scene::gumball_view::Mode::Move,
+                self.tspline_component_kind().unwrap_or(om9_scene::scene::PickKind::Object),
+            ),
+        }
+    }
+
+    /// A HUD button or hot key (Matrix 9 Clayoo: A/S/D/F selection modes, W/E/R gumballs):
+    /// the gumball on the selection in that mode, clicks picking that kind of part.
+    pub(crate) fn clay_hud_set(
+        &mut self,
+        mode: Option<om9_scene::gumball_view::Mode>,
+        kind: Option<om9_scene::scene::PickKind>,
+    ) -> Result<()> {
+        let (m, k) = self.clay_hud_state();
+        self.start_cage_manipulator(mode.unwrap_or(m), kind.unwrap_or(k))
+    }
+
     pub(crate) fn cage_manipulator_mode(&self) -> Option<om9_scene::gumball_view::Mode> {
         let (doc, mode, kind) = self.cage_manipulator?;
         if doc != self.document {

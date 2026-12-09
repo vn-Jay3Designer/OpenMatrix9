@@ -1,6 +1,6 @@
-# SubD Plane
+# Clayoo Plane
 
-Mặt phẳng SubD.
+Mặt phẳng Clayoo: Size X/Y, Segments X/Y.
 
 - **Mã lệnh:** `TSClayPlane`
 - **Vị trí:** menu TSClay, ô số 26
@@ -9,12 +9,16 @@ Mặt phẳng SubD.
 
 ## Cách dùng
 
-1. Bấm hai góc.
+1. Bảng hiện ngay khi gọi lệnh: chỉnh kích thước và số đoạn (độ phân giải lưới), xem trước trên màn hình.
+2. Bấm một điểm để đặt vị trí (Position) trên CPlane.
+3. OK / Enter để tạo, Cancel / Esc để huỷ.
 
 ## Tuỳ chọn (lệnh phụ)
 
 
 | Dòng lệnh | Ý nghĩa | Mặc định | Khoảng |
 |---|---|---|---|
-| `Levels=` | Mức làm mịn khi tạo (0 = lồng) | 0 | 0 … 4 |
-| `Faces=` | Số mặt mỗi cạnh | 2 | 1 … 32 |
+| `SizeX=` | Size X | 10 | 0.1 … 1000 |
+| `SizeY=` | Size Y | 10 | 0.1 … 1000 |
+| `SegmentsX=` | Segments X | 2 | 1 … 64 |
+| `SegmentsY=` | Segments Y | 2 | 1 … 64 |

@@ -1,6 +1,6 @@
-# SubD Box
+# Clayoo Box
 
-Hộp SubD.
+Hộp Clayoo (lồng tứ giác) như Matrix 9: Size X/Y/Z, Segments X/Y/Z trong bảng, xem trước bản mịn kèm lồng.
 
 - **Mã lệnh:** `TSClayBox`
 - **Vị trí:** menu TSClay, ô số 21
@@ -9,13 +9,18 @@ Hộp SubD.
 
 ## Cách dùng
 
-1. Bấm hai góc đáy.
-2. Gõ chiều cao.
+1. Bảng hiện ngay khi gọi lệnh: chỉnh kích thước và số đoạn (độ phân giải lưới), xem trước trên màn hình.
+2. Bấm một điểm để đặt vị trí (Position) trên CPlane.
+3. OK / Enter để tạo, Cancel / Esc để huỷ.
 
 ## Tuỳ chọn (lệnh phụ)
 
 
 | Dòng lệnh | Ý nghĩa | Mặc định | Khoảng |
 |---|---|---|---|
-| `Levels=` | Mức làm mịn khi tạo (0 = lồng) | 0 | 0 … 4 |
-| `Faces=` | Số mặt mỗi cạnh | 2 | 1 … 32 |
+| `SizeX=` | Size X | 10 | 0.1 … 1000 |
+| `SizeY=` | Size Y | 10 | 0.1 … 1000 |
+| `SizeZ=` | Size Z | 10 | 0.1 … 1000 |
+| `SegmentsX=` | Segments X | 2 | 1 … 32 |
+| `SegmentsY=` | Segments Y | 2 | 1 … 32 |
+| `SegmentsZ=` | Segments Z | 2 | 1 … 32 |

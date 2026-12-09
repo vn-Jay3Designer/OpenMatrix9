@@ -71,47 +71,49 @@ fn cube(id: &str) -> (Selected, Poly) {
 
 #[test]
 fn primitives_make_closed_cages_and_smooth_shapes() {
-    let r = run(
-        BOX,
-        vec![],
-        json!({"sd_faces": 2}),
-        vec![pt([0.0; 3]), pt([4.0, 4.0, 0.0]), num(4.0)],
-    );
-    let m = mesh_of(&r.create[0]);
-    assert!(
-        m.is_closed() && (m.volume() - 64.0).abs() < 1e-9,
-        "{}",
-        m.volume()
-    );
-    let r = run(
-        SPHERE,
-        vec![],
-        json!({"sd_faces": 2, "sd_levels": 3}),
-        vec![pt([0.0; 3]), num(5.0)],
-    );
-    let m = mesh_of(&r.create[0]);
-    assert!(m.is_closed());
-    let rr: Vec<f64> = m.vertices.iter().map(|v| norm(*v)).collect();
-    assert!(
-        rr.iter().cloned().fold(f64::MAX, f64::min) > 3.5,
-        "smoothed sphere stays round"
-    );
-    for (cmd, inputs) in [
-        (CYLINDER, vec![pt([0.0; 3]), num(2.0), num(5.0)]),
-        (CONE, vec![pt([0.0; 3]), num(2.0), num(5.0)]),
-        (TORUS, vec![pt([0.0; 3]), num(8.0), num(2.0)]),
+    // Matrix 9 Clayoo primitives: the panel opens at once; Enter makes the cage it shows.
+    let r = run(BOX, vec![], json!({"cbx_size_x": 4.0, "cbx_size_y": 4.0, "cbx_size_z": 4.0}), vec![Input::Enter]);
+    let c = cage_of(&r.create[0]);
+    assert_eq!(c.faces.len(), 24, "2×2×2 segments");
+    assert!(c.faces.iter().all(|f| f.len() == 4), "a box cage has quads only");
+    let m = c.to_mesh();
+    assert!(m.is_closed() && (m.volume() - 64.0).abs() < 1e-9, "{}", m.volume());
+    let r = run(BOX, vec![], json!({"cbx_seg_x": 4, "cbx_seg_y": 3, "cbx_seg_z": 1}), vec![Input::Enter]);
+    assert_eq!(cage_of(&r.create[0]).faces.len(), 2 * (4 * 3 + 4 * 1 + 3 * 1));
+    // A click moves it (Position).
+    let r = run(BOX, vec![], json!({}), vec![pt([20.0, 0.0, 0.0]), Input::Enter]);
+    let c = cage_of(&r.create[0]);
+    let cx = c.verts.iter().map(|v| v[0]).sum::<f64>() / c.verts.len() as f64;
+    assert!((cx - 20.0).abs() < 1e-9, "{cx}");
+    let r = run(SPHERE, vec![], json!({"csp_radius": 5.0}), vec![Input::Enter]);
+    let c = cage_of(&r.create[0]);
+    assert!(c.faces.iter().all(|f| f.len() == 4), "quad sphere");
+    assert!(c.to_mesh().is_closed());
+    let r = run(SPHERE, vec![], json!({"csp_mode": "polygonal", "csp_sides": 8, "csp_seg_z": 4, om9_addon_abi::session::HOST_CAGES: true}), vec![Input::Enter]);
+    let c = cage_of(&r.create[0]);
+    assert_eq!(c.faces.iter().filter(|f| f.len() == 3).count(), 16, "three-sided faces at the poles");
+    assert!(c.to_mesh().is_closed());
+    for (cmd, set, closed) in [
+        (CYLINDER, json!({}), true),
+        (CYLINDER, json!({"ccy_top_cap": "ngon", "ccy_bottom_cap": "ngon"}), true),
+        (CYLINDER, json!({"ccy_top_cap": "none"}), false),
+        (CONE, json!({}), true),
+        (CONE, json!({"ccn_top_radius": 1.0}), true),
+        (TORUS, json!({}), true),
     ] {
-        let r = run(cmd, vec![], json!({"sd_levels": 2}), inputs);
-        let m = mesh_of(&r.create[0]);
-        assert!(m.is_closed() && m.volume() > 0.0, "{cmd}: {}", m.volume());
+        let r = run(cmd, vec![], set.clone(), vec![Input::Enter]);
+        let c = cage_of(&r.create[0]);
+        let m = c.to_mesh();
+        assert_eq!(m.is_closed(), closed, "{cmd} {set}");
+        if closed {
+            assert!(m.volume() > 0.0, "{cmd} {set}: outward");
+        }
     }
-    let r = run(
-        PLANE,
-        vec![],
-        json!({}),
-        vec![pt([0.0; 3]), pt([3.0, 3.0, 0.0])],
-    );
-    assert!(!mesh_of(&r.create[0]).triangles.is_empty());
+    // Cylinder with polygonal caps (8 sides): quads only.
+    let r = run(CYLINDER, vec![], json!({}), vec![Input::Enter]);
+    assert!(cage_of(&r.create[0]).faces.iter().all(|f| f.len() == 4));
+    let r = run(PLANE, vec![], json!({"cpl_seg_x": 3, "cpl_seg_y": 2}), vec![Input::Enter]);
+    assert_eq!(cage_of(&r.create[0]).faces.len(), 6);
 }
 
 #[test]
@@ -822,8 +824,8 @@ fn edit_points_moves_one_cage_point_and_keeps_the_smooth_view() {
 #[test]
 fn hub_runs_the_picked_tool_and_restarts_when_the_tool_changes() {
     // Sphere from the hub: same cage as the Sphere command itself.
-    let r = run(HUB, vec![], json!({"hub_tool": "sphere"}), vec![pt([0.0, 0.0, 0.0]), num(4.0)]);
-    let direct = run(SPHERE, vec![], json!({}), vec![pt([0.0, 0.0, 0.0]), num(4.0)]);
+    let r = run(HUB, vec![], json!({"hub_tool": "sphere", "csp_radius": 4.0}), vec![Input::Enter]);
+    let direct = run(SPHERE, vec![], json!({"csp_radius": 4.0}), vec![Input::Enter]);
     assert_eq!(r.create, direct.create);
     assert!(r.notes.iter().any(|(_, t)| t.contains("Sphere")), "{:?}", r.notes);
     // Thicken a plate from the hub.
@@ -834,11 +836,10 @@ fn hub_runs_the_picked_tool_and_restarts_when_the_tool_changes() {
     // Changing the tool while a step is pending starts the new tool from its first prompt.
     let mut e = event(HUB, Input::Start, vec![], json!({"hub_tool": "box"}));
     let r = SubD::step(&e).unwrap();
-    let box_prompt = r.prompt.clone();
+    let _box_prompt = r.prompt.clone();
     e.state = r.state.clone();
     e.input = pt([0.0, 0.0, 0.0]);
     let r = SubD::step(&e).unwrap();
-    assert_ne!(r.prompt, box_prompt, "box took its first corner");
     e.state = r.state.clone();
     e.settings = serde_json::from_value(json!({"hub_tool": "sphere"})).unwrap();
     e.input = pt([1.0, 1.0, 0.0]);
@@ -863,14 +864,14 @@ fn cage_obj(id: &str, g: &Geo) -> Selected {
 fn on_an_om9_that_keeps_cages_the_cage_stays_quads_with_its_creases() {
     let host = json!({ om9_addon_abi::session::HOST_CAGES: true });
     // Box: a cage of quads, not triangle pairs.
-    let r = run(BOX, vec![], host.clone(), vec![pt([0.0, 0.0, 0.0]), pt([4.0, 4.0, 0.0]), num(4.0)]);
+    let r = run(BOX, vec![], json!({ om9_addon_abi::session::HOST_CAGES: true, "cbx_size_z": 4.0 }), vec![Input::Enter]);
     let g = r.create[0].clone();
     let Geo::Cage { faces, smooth, sharpness: sh, .. } = &g else { panic!("{g:?}") };
     assert!(faces.iter().all(|f| f.len() == 4), "{faces:?}");
     assert_eq!(faces.len(), 24, "2 × 2 quads on each of 6 sides");
     assert!(*smooth && sh.is_none(), "OM9 shows a new cage smooth, the cage stays editable");
     // Levels > 0 at creation: the same cage, shown smooth (still editable).
-    let r = run(BOX, vec![], json!({ om9_addon_abi::session::HOST_CAGES: true, "sd_levels": 2 }), vec![pt([0.0, 0.0, 0.0]), pt([4.0, 4.0, 0.0]), num(4.0)]);
+    let r = run(BOX, vec![], json!({ om9_addon_abi::session::HOST_CAGES: true, "sd_levels": 2 }), vec![Input::Enter]);
     assert!(matches!(&r.create[0], Geo::Cage { smooth: true, faces, .. } if faces.len() == 24));
     // A crease is saved with the object, and comes back from OM9's copy after a restart.
     let s = cage_obj("kc", &g);
@@ -900,7 +901,7 @@ fn on_an_om9_that_keeps_cages_the_cage_stays_quads_with_its_creases() {
     let r = run(SMOOTH_TOGGLE, vec![cage_obj("kc", &boxed)], host.clone(), vec![]);
     assert!(matches!(&r.replace[0].geo, Geo::Cage { smooth: true, .. }));
     // An older OM9 (no flag) still gets triangles.
-    let r = run(BOX, vec![], json!({}), vec![pt([0.0, 0.0, 0.0]), pt([4.0, 4.0, 0.0]), num(4.0)]);
+    let r = run(BOX, vec![], json!({}), vec![Input::Enter]);
     assert!(matches!(&r.create[0], Geo::Mesh { .. }));
 }
 

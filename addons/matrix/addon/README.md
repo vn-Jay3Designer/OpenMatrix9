@@ -219,12 +219,12 @@ Tổng cộng: 350 lệnh.
 | `TSClayMatch` | [Match](commands/SubD/TSClayMatch.md) | — |
 | `TSClayWeld` | [Weld](commands/SubD/TSClayWeld.md) | — |
 | `TSClaySymmetry` | [Symmetry](commands/SubD/TSClaySymmetry.md) | — |
-| `TSClayBox` | [SubD Box](commands/SubD/TSClayBox.md) | — |
-| `TSClaySphere` | [SubD Sphere](commands/SubD/TSClaySphere.md) | — |
-| `TSClayCylinder` | [SubD Cylinder](commands/SubD/TSClayCylinder.md) | — |
-| `TSClayCone` | [SubD Cone](commands/SubD/TSClayCone.md) | — |
-| `TSClayTorus` | [SubD Torus](commands/SubD/TSClayTorus.md) | — |
-| `TSClayPlane` | [SubD Plane](commands/SubD/TSClayPlane.md) | — |
+| `TSClayBox` | [Clayoo Box](commands/SubD/TSClayBox.md) | — |
+| `TSClaySphere` | [Clayoo Sphere](commands/SubD/TSClaySphere.md) | — |
+| `TSClayCylinder` | [Clayoo Cylinder](commands/SubD/TSClayCylinder.md) | — |
+| `TSClayCone` | [Clayoo Cone](commands/SubD/TSClayCone.md) | — |
+| `TSClayTorus` | [Clayoo Torus](commands/SubD/TSClayTorus.md) | — |
+| `TSClayPlane` | [Clayoo Plane](commands/SubD/TSClayPlane.md) | — |
 | `TSClaySweep1Rail` | [SubD Sweep 1 Rail](commands/SubD/TSClaySweep1Rail.md) | — |
 | `TSClaySweep2Rails` | [SubD Sweep 2 Rails](commands/SubD/TSClaySweep2Rails.md) | — |
 | `TSClayLoft` | [SubD Loft](commands/SubD/TSClayLoft.md) | — |

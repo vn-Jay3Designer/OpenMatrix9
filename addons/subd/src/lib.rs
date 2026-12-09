@@ -190,7 +190,7 @@ impl Interactive for SubD {
 fn step_command(e: &Event) -> Result<Reply, String> {
     {
         Ok(match e.command.as_str() {
-            BOX | SPHERE | CYLINDER | CONE | TORUS | PLANE => primitive(e),
+            BOX | SPHERE | CYLINDER | CONE | TORUS | PLANE => clay_primitives::clay_primitive(e),
             PIPE => pipe(e),
             SWEEP1 | SWEEP2 | LOFT => from_surface_command(e),
             REVOLVE => revolve(e),
@@ -702,10 +702,6 @@ fn plane_frame(e: &Event, at: Vec3) -> Frame {
 
 // ---- primitives ------------------------------------------------------------------------------
 
-fn faces_n(e: &Event) -> usize {
-    e.number("sd_faces", 2.0).round().clamp(1.0, 32.0) as usize
-}
-
 /// A cylinder or cone cage: `sides` around, `rows` up, n-gon caps (a point tip when `top` ≈ 0).
 pub fn cylinder_cage(f: &Frame, r: f64, top: f64, h: f64, sides: usize, rows: usize) -> Poly {
     let mut rings: Vec<Vec<Vec3>> = (0..=rows)
@@ -763,142 +759,6 @@ pub fn sphere_cage(f: &Frame, r: f64, n: usize) -> Poly {
         *v = f.point(scale(unit(*v), r));
     }
     c
-}
-
-fn primitive(e: &Event) -> Reply {
-    let cmd = e.command.as_str();
-    let n = faces_n(e);
-    let sides = e.number("sd_sides", 8.0).round().clamp(3.0, 64.0) as usize;
-    let (label, flow) = match cmd {
-        BOX => (
-            "SubD Box",
-            Flow::new("SubD Box")
-                .no_selection()
-                .point("First corner of the base")
-                .point("Opposite corner")
-                .number("Height", 5.0),
-        ),
-        SPHERE => (
-            "SubD Sphere",
-            Flow::new("SubD Sphere")
-                .no_selection()
-                .point("Center")
-                .number("Radius", 5.0),
-        ),
-        CYLINDER => (
-            "SubD Cylinder",
-            Flow::new("SubD Cylinder")
-                .no_selection()
-                .point("Center of the base")
-                .number("Radius", 3.0)
-                .number("Height", 6.0),
-        ),
-        CONE => (
-            "SubD Cone",
-            Flow::new("SubD Cone")
-                .no_selection()
-                .point("Center of the base")
-                .number("Radius", 3.0)
-                .number("Height", 6.0),
-        ),
-        TORUS => (
-            "SubD Torus",
-            Flow::new("SubD Torus")
-                .no_selection()
-                .point("Center")
-                .number("Radius to the tube's center", 8.0)
-                .number("Tube radius", 1.5),
-        ),
-        _ => (
-            "SubD Plane",
-            Flow::new("SubD Plane")
-                .no_selection()
-                .point("First corner")
-                .point("Opposite corner"),
-        ),
-    };
-    let make = |c: &Collected| -> Option<Poly> {
-        let p0 = c.p(0)?;
-        let f = plane_frame(e, p0);
-        Some(match cmd {
-            BOX => {
-                let (a, b) = (e.plane.local(p0), e.plane.local(c.p(1)?));
-                let h = c.n(0).unwrap_or(5.0);
-                let mut cg = subd::box_cage(
-                    [a[0].min(b[0]), a[1].min(b[1]), 0.0],
-                    [a[0].max(b[0]), a[1].max(b[1]), h.abs().max(1e-3)],
-                    [n, n, n],
-                );
-                for v in &mut cg.verts {
-                    *v = e.plane.at(v[0], v[1], a[2] + v[2]);
-                }
-                cg
-            }
-            SPHERE => sphere_cage(&f, c.n(0)?, n),
-            CYLINDER => cylinder_cage(&f, c.n(0)?, c.n(0)?, c.n(1)?, sides, n),
-            CONE => cylinder_cage(&f, c.n(0)?, 0.0, c.n(1)?, sides, n),
-            TORUS => torus_cage(&f, c.n(0)?, c.n(1)?, sides * 2, sides),
-            _ => {
-                let (a, b) = (e.plane.local(p0), e.plane.local(c.p(1)?));
-                let rows: Vec<Vec<Vec3>> = (0..=n)
-                    .map(|i| {
-                        (0..=n)
-                            .map(|j| {
-                                e.plane.at(
-                                    a[0] + (b[0] - a[0]) * i as f64 / n as f64,
-                                    a[1] + (b[1] - a[1]) * j as f64 / n as f64,
-                                    a[2],
-                                )
-                            })
-                            .collect()
-                    })
-                    .collect();
-                subd::grid(&rows, false, false)
-            }
-        })
-    };
-    let lv = levels(e);
-    flow.step(
-        e,
-        &|c, h| {
-            let mut c2 = c.clone();
-            if let Some(h) = h {
-                // Preview with the cursor as the next point or radius.
-                if c2.p(0).is_some() && matches!(cmd, BOX | PLANE) && c2.p(1).is_none() {
-                    c2.answers.push(om9_addon_geom::cmd::Answer::Point(h));
-                }
-            }
-            Show {
-                geo: make(&c2).map(|p| wire(&p)).unwrap_or_default(),
-                ..Default::default()
-            }
-        },
-        &|c| {
-            let p = make(c).ok_or("missing input")?;
-            Ok(
-                Reply::finish(vec![out_geo(&p, lv, label, &BTreeSet::new())]).say(format!(
-                    "{label}: {} cage faces{}",
-                    p.faces.len(),
-                    if lv > 0 {
-                        format!(", smoothed {lv}×")
-                    } else {
-                        String::new()
-                    }
-                )),
-            )
-        },
-    )
-    .with_label(label)
-}
-
-trait WithLabel {
-    fn with_label(self, label: &str) -> Self;
-}
-
-impl WithLabel for Reply {
-    fn with_label(self, _label: &str) -> Self {
-        self
-    }
 }
 
 // ---- from curves and surfaces ----------------------------------------------------------------
@@ -2463,6 +2323,7 @@ pub fn cage_of(g: &Geo) -> Poly {
 
 mod tsclay;
 pub mod clay_rings;
+pub mod clay_primitives;
 use tsclay::{
     crease, edit_points, extrude_curve, hub, flatten, insert_point, make_uniform, merge, remove_creases, slide,
     smooth_toggle, thicken, unweld, weight,

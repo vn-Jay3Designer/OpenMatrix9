@@ -2804,9 +2804,8 @@ fn f6_factory_clay_box_and_cmd_macro_build_the_same_mesh() {
         } else {
             app.controller.submit(script).unwrap();
         }
-        app.controller.session_point([0., 0., 0.]).unwrap();
-        app.controller.session_point([4., 4., 0.]).unwrap();
-        app.controller.submit("4").unwrap();
+        // Matrix 9 Clay Box: its panel opens with the command, Enter adds it.
+        app.controller.submit("").unwrap();
         let Geometry::Mesh(mesh) = &app
             .controller
             .document()
@@ -2865,9 +2864,11 @@ fn subd_face_selection_survives_the_document() {
     let mut c = Controller::new(Document::new("subd"), Limits::default()).unwrap();
     c.attach_addons(host(&tmp), &names);
     c.run_addon_command("TSClayBox").unwrap();
-    c.session_point([0.0, 0.0, 0.0]).unwrap();
-    c.session_point([4.0, 4.0, 0.0]).unwrap();
-    c.submit("4").unwrap();
+    for (k, v) in [("cbx_size_x", 4.0), ("cbx_size_y", 4.0), ("cbx_size_z", 4.0)] {
+        c.set_builder_value(k, om9_addons::settings::SettingValue::Float(v)).unwrap();
+    }
+    c.session_point([2.0, 2.0, 0.0]).unwrap();
+    c.submit("").unwrap();
     assert!(c.addon_session().is_none(), "{}", c.prompt_text());
     let cube = *c.document().entities.keys().next().unwrap();
     let tris = |c: &Controller| match &c.document().entities[&cube].geometry {
@@ -4237,10 +4238,14 @@ fn tsclay_hub_runs_the_tool_picked_in_its_panel() {
     c.refresh_builder_preview();
     c.refresh_addon_session();
     let prompt = c.prompt_text();
-    assert!(prompt.contains("First corner"), "{prompt}");
-    c.session_point([0.0, 0.0, 0.0]).unwrap();
-    c.session_point([4.0, 4.0, 0.0]).unwrap();
-    c.submit("3").unwrap();
+    assert!(prompt.contains("TSClay Box"), "{prompt}");
+    // The box's own values are in the hub's panel (and on its command line) now.
+    let b = c.addon_builder().unwrap();
+    assert!(b.specs.iter().any(|s| s.key == "cbx_size_x" && !b.hidden(s)));
+    assert!(b.specs.iter().any(|s| s.key == "csp_radius" && b.hidden(s)), "the sphere's values stay out");
+    c.submit("SizeZ=3").unwrap();
+    c.session_point([2.0, 2.0, 0.0]).unwrap();
+    c.submit("").unwrap();
     let cages: Vec<_> = c.document().entities.values().filter(|e| matches!(e.geometry, Geometry::Mesh(_))).collect();
     assert_eq!(cages.len(), 1, "{}", c.prompt_text());
     fs::remove_dir_all(&tmp).ok();
@@ -4262,8 +4267,7 @@ fn tsclay_hub_panel_picture() {
     om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"text": "TSClayHub"}), serde_json::json!({"key": "Enter"})]).unwrap();
     app.controller.set_builder_value("hub_tool", V::Str("sphere".into())).unwrap();
     app.controller.refresh_builder_preview();
-    app.controller.session_point([0.0, 0.0, 0.0]).unwrap();
-    app.controller.submit("4").unwrap();
+    app.controller.submit("").unwrap();
     app.controller.zoom_extents(1.5).unwrap();
     app.focus_command_editor();
     let r = om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"text": "TSClayHub"}), serde_json::json!({"key": "Enter"})]).unwrap();
@@ -4271,6 +4275,62 @@ fn tsclay_hub_panel_picture() {
     let out = Path::new(&dir).join("tsclay-hub.png");
     om9_app::ui_replay::screenshot(&mut app, size, 1.0, 60, &out).unwrap();
     eprintln!("history:\n{}", app.transcript.history());
+    fs::remove_dir_all(&tmp).ok();
+}
+
+/// Matrix 9 Clayoo primitives and the SubD HUD: the panel opens with the command (sizes and
+/// segments), Enter adds the cage, selecting it shows the HUD, hot key D picks faces.
+#[test]
+fn tsclay_primitive_panel_and_hud() {
+    use om9_addons::settings::SettingValue as V;
+    let tmp = std::env::temp_dir().join(format!("om9-prim-shot-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let mut app = om9_app::ui::MatrixApp::new(Document::new("prims")).unwrap();
+    app.controller.attach_addons(host_lang(&tmp, "vi"), &names);
+    let size = [1400.0f32, 900.0];
+    for view in app.controller.workspace.views.values_mut() {
+        view.mode = om9_scene::workspace::DisplayMode::Shaded;
+    }
+    let dir = std::env::var_os("OM9_SHOT_DIR");
+    let shot = |app: &mut om9_app::ui::MatrixApp, name: &str| {
+        if let Some(d) = &dir {
+            om9_app::ui_replay::screenshot(app, size, 1.0, 30, &Path::new(d).join(name)).unwrap();
+        }
+    };
+    for (code, set) in [
+        ("TSClayBox", vec![("cbx_seg_x", V::Int(3)), ("cbx_seg_y", V::Int(3)), ("cbx_seg_z", V::Int(2))]),
+        ("TSClayCylinder", vec![("ccy_sides", V::Int(12)), ("ccy_seg_z", V::Int(3))]),
+    ] {
+        app.focus_command_editor();
+        om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"text": code}), serde_json::json!({"key": "Enter"})]).unwrap();
+        let b = app.controller.addon_builder().expect("the panel opens with the command");
+        assert_eq!(b.code, code);
+        for (k, v) in set {
+            app.controller.set_builder_value(k, v).unwrap();
+        }
+        app.controller.refresh_builder_preview();
+        app.controller.refresh_addon_session();
+        let _ = app.controller.zoom_extents(1.6);
+        shot(&mut app, &format!("{code}-panel.png"));
+        let before = app.controller.document().entities.len();
+        app.controller.accept_addon_builder().unwrap();
+        assert_eq!(app.controller.document().entities.len(), before + 1, "{code}");
+    }
+    let ids: Vec<_> = app.controller.document().entities.keys().copied().collect();
+    for id in &ids {
+        let e = &app.controller.document().entities[id];
+        assert!(om9_core::model::is_tspline_box_cage(e), "a TSClay cage, not a triangle mesh");
+        let Geometry::Mesh(m) = &e.geometry else { panic!() };
+        assert!(m.faces.iter().all(|f| f.len() == 4), "quads only");
+    }
+    app.controller.select_objects(&ids[..1]).unwrap();
+    let _ = app.controller.zoom_extents(1.4);
+    shot(&mut app, "tsclay-hud.png");
+    app.set_clay_hotkeys(true);
+    om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"key": "D"})]).unwrap();
+    shot(&mut app, "tsclay-hud-faces.png");
     fs::remove_dir_all(&tmp).ok();
 }
 
@@ -4286,12 +4346,14 @@ fn tsclay_smooth_cage_picture() {
     app.controller.attach_addons(host_lang(&tmp, "vi"), &names);
     let c = &mut app.controller;
     c.submit("TSClaySphere").unwrap();
-    c.session_point([0.0, 0.0, 0.0]).unwrap();
-    c.submit("4").unwrap();
+    c.set_builder_value("csp_radius", om9_addons::settings::SettingValue::Float(4.0)).unwrap();
+    c.submit("").unwrap();
     c.submit("TSClayBox").unwrap();
-    c.session_point([8.0, -4.0, -4.0]).unwrap();
-    c.session_point([16.0, 4.0, -4.0]).unwrap();
-    c.submit("8").unwrap();
+    for (k, v) in [("cbx_size_x", 8.0), ("cbx_size_y", 8.0), ("cbx_size_z", 8.0)] {
+        c.set_builder_value(k, om9_addons::settings::SettingValue::Float(v)).unwrap();
+    }
+    c.session_point([12.0, 0.0, -4.0]).unwrap();
+    c.submit("").unwrap();
     for (id, e) in c.document().entities.clone() {
         let payload = &e.extension(om9_core::model::TSPLINE_BOX_CAGE_SLOT).expect("a cage").payload;
         eprintln!("{id:?}: {payload}");
@@ -4327,9 +4389,11 @@ fn tsclay_cage_is_an_om9_tspline_cage_the_manipulator_takes() {
     let mut c = Controller::new(Document::with_template_tolerance("tsclay cage"), Limits::default()).unwrap();
     c.attach_addons(host(&tmp), &names);
     c.submit("TSClayBox").unwrap();
-    c.session_point([0.0, 0.0, 0.0]).unwrap();
-    c.session_point([4.0, 4.0, 0.0]).unwrap();
-    c.submit("4").unwrap();
+    for (k, v) in [("cbx_size_x", 4.0), ("cbx_size_y", 4.0), ("cbx_size_z", 4.0)] {
+        c.set_builder_value(k, om9_addons::settings::SettingValue::Float(v)).unwrap();
+    }
+    c.session_point([2.0, 2.0, 0.0]).unwrap();
+    c.submit("").unwrap();
     let (id, entity) = c.document().entities.iter().next().map(|(i, e)| (*i, e.clone())).expect("a cage");
     assert!(om9_core::model::is_tspline_box_cage(&entity), "{:?}", entity.extensions.keys().collect::<Vec<_>>());
     let Geometry::Mesh(mesh) = &entity.geometry else { panic!() };
@@ -4403,9 +4467,11 @@ fn tsclay_commands_use_om9_tspline_selection() {
     let mut c = Controller::new(Document::with_template_tolerance("tsclay sub"), Limits::default()).unwrap();
     c.attach_addons(host(&tmp), &names);
     c.submit("TSClayBox").unwrap();
-    c.session_point([0.0, 0.0, 0.0]).unwrap();
-    c.session_point([4.0, 4.0, 0.0]).unwrap();
-    c.submit("4").unwrap();
+    for (k, v) in [("cbx_size_x", 4.0), ("cbx_size_y", 4.0), ("cbx_size_z", 4.0)] {
+        c.set_builder_value(k, om9_addons::settings::SettingValue::Float(v)).unwrap();
+    }
+    c.session_point([2.0, 2.0, 0.0]).unwrap();
+    c.submit("").unwrap();
     let id = *c.document().entities.keys().next().unwrap();
     let faces = |c: &Controller| match &c.document().entities[&id].geometry {
         Geometry::Mesh(m) => m.faces.clone(),
@@ -4464,9 +4530,11 @@ fn tsclay_edit_item_is_the_om9_tspline_manipulator() {
     let mut c = Controller::new(Document::with_template_tolerance("tsclay edit"), Limits::default()).unwrap();
     c.attach_addons(host(&tmp), &names);
     c.submit("TSClayBox").unwrap();
-    c.session_point([0.0, 0.0, 0.0]).unwrap();
-    c.session_point([4.0, 4.0, 0.0]).unwrap();
-    c.submit("4").unwrap();
+    for (k, v) in [("cbx_size_x", 4.0), ("cbx_size_y", 4.0), ("cbx_size_z", 4.0)] {
+        c.set_builder_value(k, om9_addons::settings::SettingValue::Float(v)).unwrap();
+    }
+    c.session_point([2.0, 2.0, 0.0]).unwrap();
+    c.submit("").unwrap();
     let id = *c.document().entities.keys().next().unwrap();
     c.select_objects(&[id]).unwrap();
     c.select_subobject(id, Subelement::MeshVertex(0)).unwrap();
@@ -4489,9 +4557,11 @@ fn tsclay_face_manipulator_picture() {
     app.controller.attach_addons(host_lang(&tmp, "vi"), &names);
     let c = &mut app.controller;
     c.submit("TSClayBox").unwrap();
-    c.session_point([0.0, 0.0, 0.0]).unwrap();
-    c.session_point([4.0, 4.0, 0.0]).unwrap();
-    c.submit("4").unwrap();
+    for (k, v) in [("cbx_size_x", 4.0), ("cbx_size_y", 4.0), ("cbx_size_z", 4.0)] {
+        c.set_builder_value(k, om9_addons::settings::SettingValue::Float(v)).unwrap();
+    }
+    c.session_point([2.0, 2.0, 0.0]).unwrap();
+    c.submit("").unwrap();
     let id = *c.document().entities.keys().next().unwrap();
     let top = {
         let Geometry::Mesh(m) = &c.document().entities[&id].geometry else { panic!() };

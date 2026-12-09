@@ -1,6 +1,6 @@
-# SubD Torus
+# Clayoo Torus
 
-Xuyến SubD.
+Xuyến Clayoo: Radius, Tube Radius, Sides, Segments.
 
 - **Mã lệnh:** `TSClayTorus`
 - **Vị trí:** menu TSClay, ô số 25
@@ -9,13 +9,16 @@ Xuyến SubD.
 
 ## Cách dùng
 
-1. Bấm tâm.
-2. Gõ bán kính lớn, bán kính ống.
+1. Bảng hiện ngay khi gọi lệnh: chỉnh kích thước và số đoạn (độ phân giải lưới), xem trước trên màn hình.
+2. Bấm một điểm để đặt vị trí (Position) trên CPlane.
+3. OK / Enter để tạo, Cancel / Esc để huỷ.
 
 ## Tuỳ chọn (lệnh phụ)
 
 
 | Dòng lệnh | Ý nghĩa | Mặc định | Khoảng |
 |---|---|---|---|
-| `Levels=` | Mức làm mịn khi tạo (0 = lồng) | 0 | 0 … 4 |
-| `Sides=` | Số cạnh vòng | 8 | 3 … 64 |
+| `Radius=` | Radius | 8 | 0.05 … 500 |
+| `TubeRadius=` | Tube Radius | 1.5 | 0.05 … 200 |
+| `Sides=` | Sides | 16 | 3 … 128 |
+| `Segments=` | Segments | 8 | 3 … 64 |

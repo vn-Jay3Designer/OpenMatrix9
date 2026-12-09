@@ -494,7 +494,10 @@ impl MatrixApp {
         let Some(b) = self.controller.addon_builder().cloned() else {
             return false;
         };
-        if matches!(b.code.as_str(), "TSClayRing" | "TSClaySignetRing") {
+        if matches!(
+            b.code.as_str(),
+            "TSClayRing" | "TSClaySignetRing" | "TSClayBox" | "TSClayPlane" | "TSClaySphere" | "TSClayCylinder" | "TSClayCone" | "TSClayTorus" | "TSClayHub"
+        ) {
             self.clayoo_panel_ui(ui, &b);
             return true;
         }
@@ -643,7 +646,7 @@ impl MatrixApp {
             .num_columns(3)
             .spacing([6., 4.])
             .show(ui, |ui| {
-                for spec in &b.specs {
+                for spec in b.specs.iter().filter(|s| !b.hidden(s)) {
                     let value = b.value(&spec.key).unwrap_or(&spec.default).clone();
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(RichText::new(&spec.label).color(PANEL_INK)).on_hover_text(format!(
