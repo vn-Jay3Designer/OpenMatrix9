@@ -159,8 +159,10 @@ impl Controller {
 
     pub(crate) fn cage_component_mode(&self) -> Option<om9_scene::scene::PickKind> {
         let (doc, _, kind) = self.cage_manipulator?;
+        // Parts mode with no part picked yet: the gumball moves the whole cage.
         (doc == self.document
             && kind != om9_scene::scene::PickKind::Object
+            && !self.subselection().is_empty()
             && self.cage_manipulator_mode().is_some())
         .then_some(kind)
     }
@@ -232,7 +234,7 @@ impl Controller {
                 }
             }
         }
-        Some(std::array::from_fn(|i| lo[i] * 0.5 + hi[i] * 0.5))
+        lo.iter().chain(&hi).all(|v| v.is_finite()).then(|| std::array::from_fn(|i| lo[i] * 0.5 + hi[i] * 0.5))
     }
 
     pub fn cage_preview_edges(&self) -> &[[Vec3; 2]] {

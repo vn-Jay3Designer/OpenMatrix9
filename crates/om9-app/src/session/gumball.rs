@@ -210,8 +210,10 @@ impl Controller {
             cache.centre
         } else {
             drop(cached);
-            let centre = if components.is_some() {
-                self.cage_component_center()
+            // Parts mode with no part picked yet: the gumball stays on the whole cage.
+            let parts = if components.is_some() { self.cage_component_center() } else { None };
+            let centre = if parts.is_some() {
+                parts
             } else {
                 let (mut min, mut max) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
                 let mut found = false;

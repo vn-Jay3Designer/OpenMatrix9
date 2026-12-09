@@ -4330,7 +4330,18 @@ fn tsclay_primitive_panel_and_hud() {
     shot(&mut app, "tsclay-hud.png");
     app.set_clay_hotkeys(true);
     om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"key": "D"})]).unwrap();
+    // Faces mode with nothing picked yet: the gumball stays on the whole cage.
+    assert!(app.controller.gumball_pivot().is_some(), "the gumball shows on the cage");
     shot(&mut app, "tsclay-hud-faces.png");
+    // A click on the cage picks the face under it and the gumball moves to that face.
+    let active = app.controller.workspace.active;
+    let c = app.view_rects[&active].center();
+    let whole = app.controller.gumball_pivot().unwrap().origin;
+    om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"click": [c.x - 70.0, c.y + 50.0]}), serde_json::json!({"wait": 2})]).unwrap();
+    assert!(!app.controller.subselection().is_empty(), "a face is picked");
+    let part = app.controller.gumball_pivot().unwrap().origin;
+    assert!(whole != part, "the gumball moved to the face: {whole:?} {part:?}");
+    shot(&mut app, "tsclay-face-picked.png");
     fs::remove_dir_all(&tmp).ok();
 }
 
