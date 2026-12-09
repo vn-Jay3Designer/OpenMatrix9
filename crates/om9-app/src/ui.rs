@@ -3196,10 +3196,6 @@ impl MatrixApp {
         &self,
         view: ViewId,
     ) -> Vec<(om9_core::gumball::Handle, egui::Pos2)> {
-        let cage_mode = self.controller.cage_manipulator_mode();
-        if cage_mode.is_some_and(|m| m != om9_scene::gumball_view::Mode::Scale) {
-            return Vec::new();
-        }
         let Some(frame) = self.controller.gumball_pivot() else {
             return Vec::new();
         };
@@ -3221,11 +3217,7 @@ impl MatrixApp {
         };
         let size = (world_per_pixel(&camera, viewport) * 90.0).max(1e-6);
         use om9_scene::gumball_view::{GumballView, Mode};
-        let gumball = if cage_mode.is_some() {
-            GumballView::tspline(frame, Mode::Scale, size)
-        } else {
-            GumballView::with_size(frame, Mode::Scale, size)
-        };
+        let gumball = GumballView::with_size(frame, Mode::Scale, size);
         gumball
             .visible_segments(&camera, viewport)
             .into_iter()
@@ -5872,7 +5864,7 @@ impl MatrixApp {
     fn clay_hud(&mut self, ctx: &egui::Context) {
         use egui::RichText;
         use om9_scene::{gumball_view::Mode, scene::PickKind};
-        if self.viewport_menu_owns_frame || self.controller.is_running() || !self.controller.clay_hud_visible() {
+        if self.f6_open || self.viewport_menu_owns_frame || self.controller.is_running() || !self.controller.clay_hud_visible() {
             return;
         }
         let mut pick: (Option<Mode>, Option<PickKind>) = (None, None);
@@ -7129,8 +7121,14 @@ impl MatrixApp {
                     && let Some(frame)=self.controller.gumball_pivot() {
                     use om9_core::gumball::Handle;
                     let size=(world_per_pixel(&view.camera,viewport)*90.).max(1e-6);
-                    let widget=om9_scene::gumball_view::GumballView::tspline(frame,mode,size);
-                    if let Ok(Some((_,handle)))=widget.nearest_in_view(&view.camera,viewport,[f64::from(pos.x),f64::from(pos.y)],8.) {
+                    use om9_scene::gumball_view::{GumballView,Mode};
+                    let point=[f64::from(pos.x),f64::from(pos.y)];
+                    let mut modes=[Mode::Move,Mode::Rotate,Mode::Scale];
+                    match mode {Mode::Rotate=>modes.swap(0,1),Mode::Scale=>modes.swap(0,2),Mode::Move=>{}}
+                    let nearest=modes.into_iter().filter_map(|m|GumballView::with_size(frame,m,size)
+                        .nearest_in_view(&view.camera,viewport,point,8.).ok().flatten())
+                        .min_by(|a,b|a.0.total_cmp(&b.0));
+                    if let Some((_,handle))=nearest {
                         if response.double_clicked() && let Handle::MoveAxis(axis)|Handle::Rotate(axis)|Handle::Scale(axis)=handle {
                             let result=self.controller.start_cage_handle_entry(axis);
                             if result.is_ok() {self.append_running_prompt(); self.focus_cmd=true;}
@@ -8872,11 +8870,9 @@ impl MatrixApp {
         };
         // Roughly ninety pixels of handle, independent of zoom and of the projection.
         let size = (world_per_pixel(&view.camera, viewport) * 90.0).max(1e-6);
-        let views = if let Some(mode) = cage_mode {
-            vec![GumballView::tspline(frame, mode, size)]
-        } else {
-            // The ordinary Matrix gumball combines all handles. Its preferred
-            // mode wins ties when two handles project to the same position.
+        // Cages use the same combined Matrix 9 gumball as objects: arrows, arcs and
+        // boxes all show at once, and the HUD mode only breaks ties.
+        let views: Vec<GumballView> = {
             let mut modes = [Mode::Move, Mode::Rotate, Mode::Scale];
             match primary {
                 Mode::Rotate => modes.swap(0, 1),
@@ -8954,10 +8950,7 @@ impl MatrixApp {
                         // Dotted leader crossing the pivot to a hollow box on the far side, as drawn in the
                         // Matrix 8 manual.
                         let box_rect = Rect::from_center_size(tip, egui::vec2(8., 8.));
-                        if cage_mode.is_some() {
-                            painter.line_segment([start, tip], Stroke::new(1., tint));
-                            painter.rect_filled(box_rect, 0., tint);
-                        } else {
+                        {
                             for [a, b] in dashed_line(start, tip, 4., 4.) {
                                 painter.line_segment([a, b], Stroke::new(1., tint));
                             }
@@ -8968,10 +8961,6 @@ impl MatrixApp {
                         // The "4" icon of the manual: a small grid standing for the two-axis plane, drawn in
                         // the colours of the two axes it moves along ("the two axises are indicated by their
                         // color").
-                        if cage_mode.is_some() {
-                            painter.circle_filled(points[0], 4.5, Color32::GRAY);
-                            continue;
-                        }
                         let (first, second) = plane_colours(plane);
                         let icon = Rect::from_center_size(points[0], egui::vec2(9.0, 9.0));
                         painter.rect_stroke(
@@ -9000,8 +8989,7 @@ impl MatrixApp {
             }
         }
         // The centre of the gumball, as in the manual.
-        if cage_mode != Some(Mode::Rotate)
-            && let Ok(Some(centre)) = active_centre(&views, &view.camera, viewport) {
+        if let Ok(Some(centre)) = active_centre(&views, &view.camera, viewport) {
             // "5 = Free Move Origin": a hollow square on the pivot with a dot inside.
             let origin = Rect::from_center_size(centre, egui::vec2(7.0, 7.0));
             let fill = if cage_mode.is_some() { Color32::from_rgb(32, 174, 176) } else { Color32::from_rgb(30, 30, 30) };

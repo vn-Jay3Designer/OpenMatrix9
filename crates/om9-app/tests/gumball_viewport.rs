@@ -706,10 +706,8 @@ fn tspline_object_f6_and_cmd_activate_only_the_requested_handles_and_transform_t
             frames(&mut app, &ctx, 2);
             let view = ViewId::LookingDown;
             let size = handle_size(&app, view);
-            assert_eq!(
-                app.gumball_scale_boxes(view).is_empty(),
-                mode != Mode::Scale
-            );
+            // One combined Matrix 9 gumball: the scale boxes show in every mode.
+            assert!(!app.gumball_scale_boxes(view).is_empty());
             let r = size * 0.6;
             let a = std::f64::consts::FRAC_1_SQRT_2 * r;
             let (from, to, expected) = match mode {
@@ -719,15 +717,15 @@ fn tspline_object_f6_and_cmd_activate_only_the_requested_handles_and_transform_t
                     [8. + 0.4 * size, 0., 0.],
                 ),
                 Mode::Rotate => (
-                    [a, a, 0.],
-                    [0., r, 0.],
+                    [-a, -a, 0.],
+                    [0., -r, 0.],
                     [
                         8. * std::f64::consts::FRAC_1_SQRT_2,
                         8. * std::f64::consts::FRAC_1_SQRT_2,
                         0.,
                     ],
                 ),
-                Mode::Scale => ([size, 0., 0.], [size * 1.3, 0., 0.], [8. * 1.3, 0., 0.]),
+                Mode::Scale => ([-size, 0., 0.], [-size * 1.3, 0., 0.], [8. * 1.3, 0., 0.]),
             };
             let start = screen_point(&app, view, from);
             let end = screen_point(&app, view, to);
@@ -748,41 +746,6 @@ fn tspline_object_f6_and_cmd_activate_only_the_requested_handles_and_transform_t
         }
     }
 
-    for uniform in [false, true] {
-        app.controller.select_objects(&[id]).unwrap();
-        app.controller
-            .submit("-_tsManip _Enabled=_On _Manipulator=_Scale _SelectionMode=_Object _Enter")
-            .unwrap();
-        frames(&mut app, &ctx, 2);
-        let view = ViewId::LookingDown;
-        let size = handle_size(&app, view);
-        let (start, end, factor, z) = if uniform {
-            let p = screen_point(&app, view, [0.; 3]);
-            (p, p + Vec2::new(45., 0.), 2f64.sqrt(), 3. * 2f64.sqrt())
-        } else {
-            (
-                screen_point(&app, view, [0.32 * size, 0.32 * size, 0.]),
-                screen_point(&app, view, [0.48 * size, 0.48 * size, 0.]),
-                1.5,
-                3.,
-            )
-        };
-        drag(&mut app, &ctx, Modifiers::NONE, start, end);
-        let actual = app.controller.document().entities[&id]
-            .placement
-            .point([8., 6., 3.])
-            .unwrap();
-        assert!(
-            actual
-                .iter()
-                .zip([8. * factor, 6. * factor, z])
-                .all(|(v, w)| (v - w).abs() < 0.05),
-            "uniform={uniform} {actual:?}"
-        );
-        assert_eq!(app.controller.coordinator().undo_len(), 2);
-        app.controller.undo().unwrap();
-        assert_eq!(app.controller.document(), &original);
-    }
 }
 
 #[test]
