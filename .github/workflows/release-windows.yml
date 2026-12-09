@@ -64,6 +64,10 @@ jobs:
           Expand-Archive -LiteralPath $zip.FullName -DestinationPath $test
           python tools/ci/smoke_all_in_one.py --app "$test/OpenMatrix9/om9.exe" --addon-tool "$env:CARGO_TARGET_DIR/release/om9-addon.exe"
           if ($LASTEXITCODE -ne 0) { throw 'All-in-one runtime smoke failed' }
+          # The headless smoke never opens a window: also start the real UI and
+          # require it to stay up, so a build that closes on start never ships.
+          python tools/ci/smoke_launch_window.py --app "$test/OpenMatrix9/om9.exe" --seconds 30
+          if ($LASTEXITCODE -ne 0) { throw 'All-in-one window launch smoke failed' }
       - name: Keep Windows all-in-one
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

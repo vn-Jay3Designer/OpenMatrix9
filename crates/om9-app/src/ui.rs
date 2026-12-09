@@ -10963,10 +10963,16 @@ fn launch_with(mut app: MatrixApp, config: &crate::startup::AppConfig) -> Result
                 .as_ref()
                 .ok_or_else(|| std::io::Error::other("A hardware GPU adapter is required"))?;
             let info = state.adapter.get_info();
-            app.adapter = crate::startup::gpu_adapter_identity(Some((
-                &format!("{info:?}"),
-                info.device_type,
-            )))?;
+            // Only the packaged launch smoke test on GPU-less build machines may
+            // accept a software adapter; users always need a hardware GPU.
+            app.adapter = if std::env::var("OM9_SMOKE_SOFTWARE_GPU").is_ok_and(|v| v.trim() == "1") {
+                format!("{info:?}")
+            } else {
+                crate::startup::gpu_adapter_identity(Some((
+                    &format!("{info:?}"),
+                    info.device_type,
+                )))?
+            };
             app.gpu_state = Some(state.clone());
             if let Some(log) = app.interaction_log.as_mut() {
                 log.record(serde_json::json!({"event":"presentation_policy","remote_session":remote_session,"present_mode":format!("{:?}",surface.present_mode)}));

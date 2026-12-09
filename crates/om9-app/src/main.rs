@@ -333,6 +333,31 @@ fn displays_a_window(args: &[std::ffi::OsString]) -> bool {
             Some("--ui" | "--ui-audit")
         )
 }
+/// A panic inside the window loop of a console-less executable would otherwise
+/// close the app without a word: keep the default stderr output, write the
+/// panic and its location as the startup receipt and show the native dialog.
+fn install_crash_report() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default_hook(info);
+        let message = info
+            .payload()
+            .downcast_ref::<&str>()
+            .map(|text| (*text).to_owned())
+            .or_else(|| info.payload().downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "unknown panic".into());
+        let location = info
+            .location()
+            .map(|at| format!(" at {}:{}", at.file(), at.line()))
+            .unwrap_or_default();
+        let failure = om9_app::startup::StartupFailure::new(
+            om9_app::startup::StartupStage::Renderer,
+            &format!("crashed: {message}{location}"),
+        );
+        let _ = failure.report();
+        let _ = om9_app::ui::report_startup_failure(&failure);
+    }));
+}
 fn main() {
     // Explicit replay bootstrap barrier: the owning harness arms ETW before any swapchain exists.
     // This runs before the UI/event loop; normal application startup never waits for stdin.
@@ -346,6 +371,9 @@ fn main() {
     }
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let ui_mode = displays_a_window(&args);
+    if ui_mode {
+        install_crash_report();
+    }
     if let Err(failure) = run() {
         // A console-less executable must not exit silently: keep the stderr line,
         // write the owned receipt next to the application layout and, only for a
