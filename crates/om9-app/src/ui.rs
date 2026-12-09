@@ -23,6 +23,7 @@ mod channel_cutters;
 mod addons_window;
 mod builder_panel;
 pub mod clay_toolbar;
+pub mod clay_handles;
 mod ring_rail_library;
 mod ring_rail_toolbar;
 mod session_dialog;
@@ -498,6 +499,7 @@ pub struct MatrixApp {
     /// Matrix 9 Clayoo hot keys (SubD > HUD > Hot Keys): A/S/D/F, W/E/R, Tab.
     clay_hotkeys: bool,
     clay_toolbar: clay_toolbar::ClayToolbar,
+    clay_grab: Option<clay_handles::ClayGrab>,
     advanced_layers: bool,
     layer_rects: BTreeMap<(u8, LayerControl), Rect>,
     layer_action_rects: BTreeMap<&'static str, Rect>,
@@ -1234,6 +1236,7 @@ impl MatrixApp {
             view_rects: BTreeMap::new(),
             clay_hotkeys: false,
             clay_toolbar: Default::default(),
+            clay_grab: None,
             advanced_layers: false,
             layer_rects: BTreeMap::new(),
             layer_action_rects: BTreeMap::new(),
@@ -6160,7 +6163,9 @@ impl MatrixApp {
         if self.builder_ui.rail_toolbar.is_none() || !self.controller.ring_rail_is_open() {
             self.builder_handles_ui(ui, &response, &view, viewport, rect);
         }
-        if published_scene_current && cage_paint.is_none() {
+        // TSClay primitive handles (red arrows, yellow disc) own the drag they start.
+        let clay_handle_drag = self.clay_handles_ui(ui, &response, &view, viewport, rect);
+        if published_scene_current && cage_paint.is_none() && !clay_handle_drag {
             self.selection_band(ui, &response, &view, viewport, rect);
         } else if self.band_view == Some(id) {
             self.band_start = None;

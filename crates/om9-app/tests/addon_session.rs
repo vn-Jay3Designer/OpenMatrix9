@@ -4386,6 +4386,69 @@ fn tsclay_primitive_panel_and_hud() {
     fs::remove_dir_all(&tmp).ok();
 }
 
+/// TSClay primitive handles in the view: the red X arrow drags Size X, the yellow disc drags
+/// the position on the CPlane, a double-click on an arrow puts its option on the command line.
+#[test]
+fn tsclay_primitive_view_handles() {
+    use om9_addons::settings::SettingValue as V;
+    let tmp = std::env::temp_dir().join(format!("om9-clay-handles-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let mut app = om9_app::ui::MatrixApp::new(Document::new("clay handles")).unwrap();
+    app.controller.attach_addons(host_lang(&tmp, "vi"), &names);
+    let size = [1400.0f32, 900.0];
+    app.focus_command_editor();
+    om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"text": "TSClayBox"}), serde_json::json!({"key": "Enter"})]).unwrap();
+    let view = om9_scene::workspace::ViewId::Perspective;
+    app.controller.workspace.active = view;
+    let _ = app.controller.zoom_extents(3.0);
+    om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"wait": 3})]).unwrap();
+    let screen = |app: &om9_app::ui::MatrixApp, p: [f64; 3]| {
+        let r = app.view_rects[&view];
+        let vp = om9_scene::camera::Viewport { origin: [r.min.x as f64, r.min.y as f64], size: [r.width() as f64, r.height() as f64] };
+        let q = app.controller.workspace.views[&view].camera.project(p, vp).unwrap().unwrap();
+        [q.screen[0] as f32, q.screen[1] as f32]
+    };
+    let (at, _, handles) = app.clay_primitive_handles().expect("box handles");
+    assert_eq!(handles.iter().map(|h| h.key.as_str()).collect::<Vec<_>>(), ["cbx_size_x", "cbx_size_y", "cbx_size_z"]);
+    let x = handles[0].clone();
+    let base = screen(&app, x.anchor);
+    let ahead = screen(&app, [x.anchor[0] + 1.0, x.anchor[1], x.anchor[2]]);
+    let (dx, dy) = (ahead[0] - base[0], ahead[1] - base[1]);
+    let len = (dx * dx + dy * dy).sqrt();
+    let u = [dx / len, dy / len];
+    let grab = [base[0] + u[0] * 25.0, base[1] + u[1] * 25.0];
+    let to = [grab[0] + u[0] * 60.0, grab[1] + u[1] * 60.0];
+    if let Some(d) = std::env::var_os("OM9_SHOT_DIR") {
+        om9_app::ui_replay::screenshot(&mut app, size, 1.0, 20, &Path::new(&d).join("tsclay-box-handles.png")).unwrap();
+        om9_app::ui_replay::release_offscreen_gpu(&mut app);
+    }
+    let before = app.controller.addon_builder().unwrap().values["cbx_size_x"].clone();
+    om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"drag": {"from": grab, "to": to, "steps": 8}}), serde_json::json!({"wait": 2})]).unwrap();
+    let after = app.controller.addon_builder().unwrap().values["cbx_size_x"].clone();
+    let (V::Float(a), V::Float(b)) = (before, after) else { panic!() };
+    // 60 px along the arrow is 60 / len mm on one side, twice that on the size.
+    let expected = a + 2.0 * 60.0 / len as f64;
+    assert!((b - expected).abs() < 0.15 * (expected - a).abs().max(1.0), "size x {a} -> {b}, expected about {expected}");
+    // The yellow disc moves the box on the CPlane.
+    let c = screen(&app, at);
+    om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"drag": {"from": c, "to": [c[0] + 50.0, c[1] + 10.0], "steps": 6}}), serde_json::json!({"wait": 2})]).unwrap();
+    let (moved, _, _) = app.clay_primitive_handles().unwrap();
+    assert!((moved[0] - at[0]).abs() + (moved[1] - at[1]).abs() > 0.5 && moved[2].abs() < 1e-6, "{at:?} -> {moved:?}");
+    // Double-click on the X arrow: type the exact value.
+    let (_, _, handles) = app.clay_primitive_handles().unwrap();
+    let base = screen(&app, handles[0].anchor);
+    let ahead = screen(&app, [handles[0].anchor[0] + 1.0, handles[0].anchor[1], handles[0].anchor[2]]);
+    let (dx, dy) = (ahead[0] - base[0], ahead[1] - base[1]);
+    let len = (dx * dx + dy * dy).sqrt();
+    let on = [base[0] + dx / len * 20.0, base[1] + dy / len * 20.0];
+    om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"click": on}), serde_json::json!({"click": on})]).unwrap();
+    let option = app.controller.addon_builder().unwrap().specs.iter().find(|s| s.key == "cbx_size_x").unwrap().option.clone();
+    assert!(app.transcript.draft().starts_with(&format!("{option}=")), "{:?}", app.transcript.draft());
+    fs::remove_dir_all(&tmp).ok();
+}
+
 /// Live part drag on a smooth TSClay box: the top face pulled up, the smooth surface and the
 /// whole cage follow before the mouse is released (the stored object is left out meanwhile).
 #[test]
