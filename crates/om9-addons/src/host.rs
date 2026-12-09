@@ -558,7 +558,23 @@ impl Host {
                     dir: dir.clone(),
                     shadows: Vec::new(),
                 };
-                if let Some(prev) = found.remove(&dname) {
+                if let Some(mut prev) = found.remove(&dname) {
+                    // A copy the user installed long ago must not hide the newer one that
+                    // ships with OM9: its library was built for another app and can take the
+                    // app down at start. The newer system copy wins; the old one is listed.
+                    let older_user_copy = prev.repo == RepoKind::System
+                        && inst.repo == RepoKind::User
+                        && matches!((&prev.manifest, &inst.manifest), (Some(system), Some(user)) if system.version > user.version);
+                    if older_user_copy {
+                        self.log.push(format!(
+                            "{dname}: bản trong máy ({}) cũ hơn bản đi kèm OM9 ({}), dùng bản đi kèm",
+                            inst.manifest.as_ref().map(|m| m.version.to_string()).unwrap_or_default(),
+                            prev.manifest.as_ref().map(|m| m.version.to_string()).unwrap_or_default(),
+                        ));
+                        prev.shadows.push((inst.repo, inst.dir));
+                        found.insert(dname, prev);
+                        continue;
+                    }
                     inst.shadows = prev.shadows;
                     inst.shadows.push((prev.repo, prev.dir));
                 }
