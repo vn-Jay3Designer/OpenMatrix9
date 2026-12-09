@@ -631,7 +631,11 @@ pub(crate) fn principal_axes(points: &[[f64; 3]]) -> Option<Frame> {
         let k = (0..3).max_by(|&i, &j| d[i].abs().total_cmp(&d[j].abs())).unwrap_or(0);
         if d[k] < 0.0 { [-d[0], -d[1], -d[2]] } else { d }
     };
-    axes_from(tidy(column(order[0])), tidy(column(order[1])))
+    // X and Z keep their world-ish sense; Y follows so the frame stays right-handed.
+    let x = tidy(column(order[0]));
+    let z = tidy(column(order[2]));
+    let y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+    axes_from(x, y)
 }
 
 #[cfg(test)]

@@ -932,3 +932,57 @@ fn cage_component_gestures_edit_only_unique_source_vertices_in_world_space() {
     app.controller.undo().unwrap();
     assert_eq!(app.controller.document(), &doc);
 }
+
+/// Dragging cage points must stay interactive on a dense cage: each pointer frame of a
+/// gumball drag on 25 picked points of a 40 × 40 cage is timed (debug build budget).
+#[test]
+fn cage_point_drag_frames_stay_fast_on_a_dense_cage() {
+    use om9_app::f6::catalog::Mode as F6Mode;
+    use om9_scene::scene::Subelement::MeshVertex;
+    let ctx = egui::Context::default();
+    let mut app = MatrixApp::new(Document::with_template_tolerance("dense cage drag")).unwrap();
+    for cmd in ["tsPlane", "XFaces=40", "YFaces=40"] {
+        app.controller.submit(cmd).unwrap();
+    }
+    app.controller.session_point([0.; 3]).unwrap();
+    app.controller.session_point([40., 40., 0.]).unwrap();
+    let id = *app.controller.selected().first().unwrap();
+    app.f6_mode = F6Mode::TSplines;
+    app.controller.workspace.active = ViewId::LookingDown;
+    let _ = app.controller.zoom_extents(1.2);
+    frames(&mut app, &ctx, 3);
+    for v in (0..5).flat_map(|r| (0..5).map(move |c| 41 * (18 + r) + 18 + c)) {
+        app.controller.toggle_subobject(id, MeshVertex(v)).unwrap();
+    }
+    let script = "-_tsManip _Enabled=_On _Manipulator=_Translate _SelectionMode=_Vertex _Enter";
+    app.controller.submit(script).unwrap();
+    frames(&mut app, &ctx, 2);
+    let view = ViewId::LookingDown;
+    let pivot = app.controller.gumball_pivot().expect("gumball on the points").origin;
+    let size = handle_size(&app, view);
+    let start = screen_point(&app, view, [pivot[0] + size * 0.85, pivot[1], pivot[2]]);
+    let before = app.controller.document().clone();
+    let idle = std::time::Instant::now();
+    for step in 1..=10 {
+        events_with(&mut app, &ctx, Modifiers::NONE, vec![Event::PointerMoved(start - Vec2::new(0.0, 40.0 + step as f32))]);
+    }
+    let idle = idle.elapsed().as_secs_f64() * 100.0;
+    println!("idle pointer frame: {idle:.1} ms");
+    events_with(&mut app, &ctx, Modifiers::NONE, vec![Event::PointerMoved(start)]);
+    events_with(&mut app, &ctx, Modifiers::NONE, vec![Event::PointerButton {
+        pos: start, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE }]);
+    let steps = 30;
+    let t0 = std::time::Instant::now();
+    for step in 1..=steps {
+        events_with(&mut app, &ctx, Modifiers::NONE, vec![Event::PointerMoved(start + Vec2::new(step as f32 * 2.0, 0.0))]);
+    }
+    let per_frame = t0.elapsed().as_secs_f64() * 1000.0 / steps as f64;
+    let t1 = std::time::Instant::now();
+    events_with(&mut app, &ctx, Modifiers::NONE, vec![Event::PointerButton {
+        pos: start + Vec2::new(steps as f32 * 2.0, 0.0), button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }]);
+    frames(&mut app, &ctx, 1);
+    let release = t1.elapsed().as_secs_f64() * 1000.0;
+    println!("dense cage drag: {per_frame:.1} ms per pointer frame, {release:.1} ms to commit");
+    assert_ne!(app.controller.document(), &before, "the points moved");
+    assert!(per_frame < 250.0, "{per_frame} ms per frame");
+}
