@@ -265,6 +265,11 @@ impl Controller {
                 .gumball_custom_axes
                 .and_then(|(x, y)| axes_from(x, y))
                 .unwrap_or_else(Frame::world),
+            GumballAlignment::Normal => self
+                .cage_normal_axes()
+                .or_else(|| self.shape_axes())
+                .unwrap_or_else(Frame::world),
+            GumballAlignment::View => view_frame(self).unwrap_or_else(Frame::world),
         };
         Some(Frame {
             origin,
@@ -321,6 +326,17 @@ impl Controller {
     /// Chooses between world axes and the first selected object's axes.
     pub fn set_gumball_alignment(&mut self, alignment: GumballAlignment) {
         self.gumball_alignment = alignment;
+    }
+
+    /// Blender's pivot point for picked cage parts; Individual is the Multiple Gumball.
+    pub fn set_gumball_pivot_mode(&mut self, pivot: GumballPivot) {
+        self.gumball_pivot_mode = pivot;
+        *self.gumball_bounds_cache.borrow_mut() = None;
+        self.preview_revision = self.preview_revision.saturating_add(1);
+    }
+
+    pub fn gumball_pivot_mode(&self) -> GumballPivot {
+        self.gumball_pivot_mode
     }
 
     /// The alignment in use.
@@ -509,6 +525,25 @@ pub enum GumballAlignment {
     Shape,
     /// Axes the user picked with TSClayGumballAxis.
     Custom,
+    /// Z along the picked parts' surface normal (faces, or the faces around picked
+    /// edges / points), X along their longest spread: Blender's "Normal".
+    Normal,
+    /// The active view's screen axes: X right, Y up, Z toward the viewer.
+    View,
+}
+
+/// What the gumball turns and scales about on picked cage parts (Blender's pivot point).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum GumballPivot {
+    /// The middle of the parts' bounding box.
+    #[default]
+    Bounds,
+    /// The average of the picked points.
+    Median,
+    /// The part picked last.
+    Active,
+    /// Each picked part about its own middle (Multiple Gumball, Blender's Individual Origins).
+    Individual,
 }
 
 /// The active view's construction-plane axes, normalised, with `z = x cross y`. The cplane origin is not used
@@ -526,6 +561,23 @@ fn cplane_frame(controller: &Controller) -> Frame {
         y: plane.y,
         z: normal,
     }
+}
+
+/// The active view's screen axes: X right, Y up, Z toward the eye.
+fn view_frame(controller: &Controller) -> Option<Frame> {
+    let camera = &controller.workspace.views.get(&controller.workspace.active)?.camera;
+    let back = [
+        camera.eye[0] - camera.target[0],
+        camera.eye[1] - camera.target[1],
+        camera.eye[2] - camera.target[2],
+    ];
+    let up = camera.up;
+    let right = [
+        up[1] * back[2] - up[2] * back[1],
+        up[2] * back[0] - up[0] * back[2],
+        up[0] * back[1] - up[1] * back[0],
+    ];
+    axes_from(right, up)
 }
 
 /// The axes of the first selected object's placement, normalised, falling back to the world when the

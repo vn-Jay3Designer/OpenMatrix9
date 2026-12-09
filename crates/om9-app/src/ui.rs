@@ -6147,6 +6147,7 @@ impl MatrixApp {
             self.selection_frame(ui, id, &view, viewport, rect);
             self.object_info_label(ui, &view, viewport, rect);
             self.subselection_overlay(ui, &view, viewport, rect);
+            self.clay_points_on_surface_overlay(ui, &view, viewport, rect);
             self.top11_grip_overlay(ui, &view, viewport, rect);
             if cage_paint.is_none()
                 && !self.builder_owns_viewport_handles()
@@ -7914,6 +7915,13 @@ impl MatrixApp {
                             return;
                         }
                         clear_grips = !shift && !ctrl;
+                    }
+                    {
+                        // Points on Surface: the cage point whose surface spot is under the pointer.
+                        let (shift, ctrl) = ctrl_or_command(ui);
+                        if self.clay_points_on_surface_click(pos, &view, viewport, shift, ctrl) {
+                            return;
+                        }
                     }
                     let mut pick_failure = None;
                     let candidates = self.controller.scene().and_then(|scene| {

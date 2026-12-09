@@ -992,3 +992,56 @@ fn cage_point_drag_frames_stay_fast_on_a_dense_cage() {
     assert!(app.controller.display_hidden_sources().is_none());
     assert!(per_frame < 250.0, "{per_frame} ms per frame");
 }
+
+/// Multiple Gumball (Blender's Individual Origins): each picked face scales about its own
+/// middle; Normal axes follow the faces; Points on Surface gives one spot per cage point.
+#[test]
+fn cage_parts_individual_pivot_normal_axes_and_surface_points() {
+    use om9_app::session::gumball::{GumballAlignment, GumballPivot};
+    use om9_core::geometry::Transform;
+    use om9_scene::scene::Subelement::MeshFace;
+    let mut app = MatrixApp::new(Document::with_template_tolerance("individual pivot")).unwrap();
+    for cmd in ["tsPlane", "XFaces=4", "YFaces=1"] {
+        app.controller.submit(cmd).unwrap();
+    }
+    app.controller.session_point([0.; 3]).unwrap();
+    app.controller.session_point([40., 10., 0.]).unwrap();
+    let id = *app.controller.selected().first().unwrap();
+    let om9_core::geometry::Geometry::Mesh(mesh) = &app.controller.document().entities[&id].geometry else { panic!("cage") };
+    let vertex_count = mesh.vertices.len();
+    let x_of = |f: u32| mesh.faces[f as usize].iter().map(|v| mesh.vertices[*v as usize][0]).fold(f64::INFINITY, f64::min);
+    let mut faces: Vec<u32> = (0..mesh.faces.len() as u32).collect();
+    faces.sort_by(|a, b| x_of(*a).total_cmp(&x_of(*b)));
+    let (first, last) = (faces[0], *faces.last().unwrap());
+    app.controller.submit("-_tsManip _Enabled=_On _Manipulator=_Scale _SelectionMode=_Face _Enter").unwrap();
+    app.controller.toggle_subobject(id, MeshFace(first)).unwrap();
+    app.controller.toggle_subobject(id, MeshFace(last)).unwrap();
+    let scaled_min_x = |app: &mut MatrixApp| {
+        let c = app.controller.gumball_pivot().unwrap().origin;
+        let delta = Transform::translation(c)
+            .compose(Transform::scale([2.0, 2.0, 2.0]).unwrap()).unwrap()
+            .compose(Transform::translation([-c[0], -c[1], -c[2]])).unwrap();
+        app.controller.preview_gumball(delta).unwrap();
+        let min = app.controller.cage_preview_edges().iter().flatten().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+        app.controller.clear_gumball_preview();
+        min
+    };
+    assert_eq!(app.controller.gumball_pivot_mode(), GumballPivot::Bounds);
+    let together = scaled_min_x(&mut app);
+    assert!((together + 20.0).abs() < 1e-6, "about the middle of both faces: {together}");
+    app.controller.set_gumball_pivot_mode(GumballPivot::Individual);
+    let apart = scaled_min_x(&mut app);
+    assert!((apart + 5.0).abs() < 1e-6, "each face about its own middle: {apart}");
+    app.controller.set_gumball_pivot_mode(GumballPivot::Active);
+    let active = app.controller.gumball_pivot().unwrap().origin;
+    assert!((active[0] - 35.0).abs() < 1e-6, "the face picked last: {active:?}");
+    app.controller.set_gumball_alignment(GumballAlignment::Normal);
+    let frame = app.controller.gumball_pivot().unwrap();
+    assert!(frame.z[2].abs() > 0.999, "Z along the faces' normal: {frame:?}");
+    assert!(frame.x[0].abs() > 0.999, "X along the picked faces' spread: {frame:?}");
+    app.controller.set_gumball_alignment(GumballAlignment::View);
+    assert!(app.controller.gumball_pivot().is_some());
+    let surface = app.controller.cage_surface_points();
+    assert_eq!(surface.len(), 1);
+    assert_eq!(surface[0].1.len(), vertex_count, "one surface spot per cage point");
+}

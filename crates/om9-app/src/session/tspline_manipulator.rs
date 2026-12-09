@@ -281,23 +281,185 @@ impl Controller {
         Ok(owners)
     }
 
-    pub(super) fn cage_component_center(&self) -> Option<[f64; 3]> {
-        let mut lo = [f64::INFINITY; 3];
-        let mut hi = [f64::NEG_INFINITY; 3];
-        for (id, selected) in self.cage_vertex_indices().ok()? {
-            let e = &self.document().entities[&id];
-            let Geometry::Mesh(mesh) = &e.geometry else {
-                return None;
+    /// The picked parts one by one, in pick order: each part's cage and its points.
+    fn cage_pick_groups(&self) -> Result<Vec<(ObjectId, Vec<u32>)>> {
+        self.cage_vertex_indices()?;
+        let mut groups = Vec::new();
+        for pick in self.subselection() {
+            let Geometry::Mesh(mesh) = &self.document().entities[&pick.root].geometry else {
+                return Err(Error::Invalid("T-Spline cage"));
             };
-            for v in selected {
-                let p = e.placement.point(mesh.vertices[v as usize]).ok()?;
+            let vertices = match pick.subset {
+                Subelement::MeshVertex(v) => vec![v],
+                Subelement::MeshEdge { a, b } => vec![a, b],
+                Subelement::MeshFace(f) => mesh.faces[f as usize].clone(),
+                _ => return Err(Error::Invalid("T-Spline component")),
+            };
+            groups.push((pick.root, vertices));
+        }
+        Ok(groups)
+    }
+
+    fn world_points(&self, id: ObjectId, vertices: &[u32]) -> Vec<[f64; 3]> {
+        let e = &self.document().entities[&id];
+        let Geometry::Mesh(mesh) = &e.geometry else { return Vec::new() };
+        vertices
+            .iter()
+            .filter_map(|v| mesh.vertices.get(*v as usize))
+            .filter_map(|p| e.placement.point(*p).ok())
+            .collect()
+    }
+
+    /// The gumball's place on the picked parts for the chosen pivot.
+    pub(super) fn cage_component_center(&self) -> Option<[f64; 3]> {
+        use super::gumball::GumballPivot;
+        let bounds = |points: &[[f64; 3]]| {
+            let mut lo = [f64::INFINITY; 3];
+            let mut hi = [f64::NEG_INFINITY; 3];
+            for p in points {
                 for i in 0..3 {
                     lo[i] = lo[i].min(p[i]);
                     hi[i] = hi[i].max(p[i]);
                 }
             }
+            lo.iter().chain(&hi).all(|v| v.is_finite()).then(|| std::array::from_fn(|i| lo[i] * 0.5 + hi[i] * 0.5))
+        };
+        match self.gumball_pivot_mode {
+            GumballPivot::Median => {
+                let points = self.cage_component_points();
+                (!points.is_empty()).then(|| {
+                    let n = points.len() as f64;
+                    std::array::from_fn(|i| points.iter().map(|p| p[i]).sum::<f64>() / n)
+                })
+            }
+            GumballPivot::Active => {
+                let groups = self.cage_pick_groups().ok()?;
+                let (id, vertices) = groups.last()?;
+                bounds(&self.world_points(*id, vertices))
+            }
+            GumballPivot::Bounds | GumballPivot::Individual => bounds(&self.cage_component_points()),
         }
-        lo.iter().chain(&hi).all(|v| v.is_finite()).then(|| std::array::from_fn(|i| lo[i] * 0.5 + hi[i] * 0.5))
+    }
+
+    /// With the Multiple Gumball each picked point turns and scales about its own part's
+    /// middle: the offset from the gumball to that middle, per cage and point. A point
+    /// shared by two parts follows the part picked first.
+    fn cage_individual_offsets(&self) -> Option<BTreeMap<(ObjectId, u32), [f64; 3]>> {
+        if self.gumball_pivot_mode != super::gumball::GumballPivot::Individual {
+            return None;
+        }
+        let origin = self.gumball_pivot()?.origin;
+        let mut out = BTreeMap::new();
+        for (id, vertices) in self.cage_pick_groups().ok()? {
+            let points = self.world_points(id, &vertices);
+            if points.is_empty() {
+                continue;
+            }
+            let mut lo = [f64::INFINITY; 3];
+            let mut hi = [f64::NEG_INFINITY; 3];
+            for p in &points {
+                for i in 0..3 {
+                    lo[i] = lo[i].min(p[i]);
+                    hi[i] = hi[i].max(p[i]);
+                }
+            }
+            let offset = std::array::from_fn(|i| lo[i] * 0.5 + hi[i] * 0.5 - origin[i]);
+            for v in vertices {
+                out.entry((id, v)).or_insert(offset);
+            }
+        }
+        Some(out)
+    }
+
+    /// Z along the picked parts' normal, X along their longest spread.
+    pub(super) fn cage_normal_axes(&self) -> Option<om9_core::gumball::Frame> {
+        if self.cage_component_mode().is_none() {
+            return None;
+        }
+        let groups = self.cage_pick_groups().ok()?;
+        let mut normal = [0.0f64; 3];
+        for pick in self.subselection() {
+            let e = &self.document().entities[&pick.root];
+            let Geometry::Mesh(mesh) = &e.geometry else { continue };
+            let touches = |face: &Vec<u32>| match pick.subset {
+                Subelement::MeshFace(_) => false,
+                Subelement::MeshVertex(v) => face.contains(&v),
+                Subelement::MeshEdge { a, b } => face.contains(&a) && face.contains(&b),
+                _ => false,
+            };
+            let faces: Vec<&Vec<u32>> = match pick.subset {
+                Subelement::MeshFace(f) => mesh.faces.get(f as usize).into_iter().collect(),
+                _ => mesh.faces.iter().filter(|f| touches(f)).collect(),
+            };
+            for face in faces {
+                let pts: Vec<[f64; 3]> = face
+                    .iter()
+                    .filter_map(|v| mesh.vertices.get(*v as usize))
+                    .filter_map(|p| e.placement.point(*p).ok())
+                    .collect();
+                for i in 0..pts.len() {
+                    let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                    normal[0] += (a[1] - b[1]) * (a[2] + b[2]);
+                    normal[1] += (a[2] - b[2]) * (a[0] + b[0]);
+                    normal[2] += (a[0] - b[0]) * (a[1] + b[1]);
+                }
+            }
+        }
+        let length = (normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2]).sqrt();
+        if !(length > 1e-12) {
+            return None;
+        }
+        let z = normal.map(|v| v / length);
+        let points: Vec<[f64; 3]> = groups.iter().flat_map(|(id, v)| self.world_points(*id, v)).collect();
+        let spread = super::gumball::principal_axes(&points).map(|f| f.x);
+        let flat = |d: [f64; 3]| {
+            let k = d[0] * z[0] + d[1] * z[1] + d[2] * z[2];
+            let v = [d[0] - k * z[0], d[1] - k * z[1], d[2] - k * z[2]];
+            ((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() > 1e-6).then_some(v)
+        };
+        let x = spread
+            .and_then(flat)
+            .or_else(|| flat([1.0, 0.0, 0.0]))
+            .or_else(|| flat([0.0, 1.0, 0.0]))?;
+        let y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+        super::gumball::axes_from(x, y)
+    }
+
+    /// Points on Surface: for each cage being edited (the selection, or the cages of the
+    /// picked parts), where each cage point lands on its smooth surface, in world space and
+    /// in cage point order. Box-mode cages give their own points.
+    pub fn cage_surface_points(&self) -> Vec<(ObjectId, std::sync::Arc<Vec<[f64; 3]>>)> {
+        let mut ids: BTreeSet<ObjectId> = self.selected().iter().copied().collect();
+        ids.extend(self.subselection().iter().map(|p| p.root));
+        let mut cache = self.cage_surface_cache.borrow_mut();
+        let mut out = Vec::new();
+        for id in ids {
+            let Some(e) = self.document().entities.get(&id) else { continue };
+            if !om9_core::model::is_tspline_box_cage(e) {
+                continue;
+            }
+            let Ok(stamp) = self.document().stamp(id) else { continue };
+            if let Some((_, _, points)) = cache.iter().find(|(i, s, _)| *i == id && *s == stamp) {
+                out.push((id, points.clone()));
+                continue;
+            }
+            let Geometry::Mesh(mesh) = &e.geometry else { continue };
+            let n = mesh.vertices.len();
+            let local = e
+                .extension(om9_core::model::TSPLINE_BOX_CAGE_SLOT)
+                .and_then(|ext| super::addon_session::cage_smooth_view(mesh, &ext.payload))
+                .map(|(fine, _)| fine)
+                .filter(|fine| fine.len() >= n)
+                .map(|fine| fine[..n].to_vec())
+                .unwrap_or_else(|| mesh.vertices.clone());
+            let world: Vec<[f64; 3]> = local.iter().map(|p| e.placement.point(*p).unwrap_or(*p)).collect();
+            let points = std::sync::Arc::new(world);
+            cache.retain(|(i, _, _)| *i != id);
+            cache.push((id, stamp, points.clone()));
+            out.push((id, points));
+        }
+        cache.truncate(16);
+        out
     }
 
     /// World points of the picked cage parts.
@@ -331,6 +493,7 @@ impl Controller {
         let mut lines = Vec::new();
         let mut tris = Vec::new();
         let mut owners = Vec::new();
+        let offsets = self.cage_individual_offsets();
         for (id, selected) in self.cage_vertex_indices()? {
             let entity = &self.document().entities[&id];
             let Geometry::Mesh(mesh) = &entity.geometry else {
@@ -341,7 +504,7 @@ impl Controller {
             let mut moved = mesh.clone();
             for &v in &selected {
                 let Some(p) = moved.vertices.get_mut(v as usize) else { continue };
-                *p = inverse.point(delta.point(entity.placement.point(*p)?)?)?;
+                *p = inverse.point(moved_point(delta, entity.placement.point(*p)?, offsets.as_ref().and_then(|o| o.get(&(id, v))))?)?;
             }
             let world = |p: Vec3| entity.placement.point(p);
             let edges = moved.faces.iter()
@@ -436,6 +599,7 @@ impl Controller {
         name: &str,
     ) -> Result<()> {
         let mut mutations = Vec::new();
+        let offsets = self.cage_individual_offsets();
         for (id, selected) in self.cage_vertex_indices()? {
             let entity = &self.document().entities[&id];
             let Geometry::Mesh(source) = &entity.geometry else {
@@ -447,7 +611,7 @@ impl Controller {
             for v in selected {
                 let point = &mut mesh.vertices[v as usize];
                 let world = entity.placement.point(*point)?;
-                let moved = delta.point(world)?;
+                let moved = moved_point(delta, world, offsets.as_ref().and_then(|o| o.get(&(id, v))))?;
                 if moved != world {
                     *point = inverse.point(moved)?;
                     changed = true;
@@ -615,5 +779,21 @@ impl Controller {
             *active = mode;
         }
         Ok(())
+    }
+}
+
+/// A point under the gumball's transform; with an offset (Multiple Gumball) the
+/// transform acts about that part's own middle instead of the gumball's.
+fn moved_point(
+    delta: om9_core::geometry::Transform,
+    world: [f64; 3],
+    offset: Option<&[f64; 3]>,
+) -> Result<[f64; 3]> {
+    match offset {
+        None => delta.point(world),
+        Some(o) => {
+            let p = delta.point([world[0] - o[0], world[1] - o[1], world[2] - o[2]])?;
+            Ok([p[0] + o[0], p[1] + o[1], p[2] + o[2]])
+        }
     }
 }

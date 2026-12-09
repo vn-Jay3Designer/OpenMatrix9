@@ -5,7 +5,8 @@
 //! the user drags it, and docks under the views or upright beside them when dropped near
 //! that edge (or with its dock button).
 use super::MatrixApp;
-use crate::session::gumball::GumballAlignment;
+use crate::session::gumball::{GumballAlignment, GumballPivot};
+use om9_addon_geom::subd::selection::Operation;
 use eframe::egui::{self, Color32, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2};
 use om9_scene::{gumball_view::Mode, scene::PickKind};
 
@@ -25,6 +26,8 @@ pub struct ClayToolbar {
     /// Hub on: the selection modes, gumball and hot keys work. Off: only this switch shows.
     pub hub_on: bool,
     pub dock: ClayDock,
+    /// Points on Surface: cage points shown and picked where they sit on the smooth surface.
+    pub points_on_surface: bool,
     /// The floating position chosen by dragging, if any.
     floating_at: Option<Pos2>,
 }
@@ -34,7 +37,11 @@ enum Icon {
     Hub,
     Pick(PickKind),
     Gumball(Mode),
-    Axes,
+    Align(GumballAlignment),
+    PickAxes,
+    Pivot(GumballPivot),
+    Select(Operation),
+    PointsOnSurface,
     SmoothBox,
     HotKeys,
     Prim(&'static str),
@@ -115,11 +122,133 @@ fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, on: bool) {
                 painter.line_segment([p(-0.1, 0.1), p(0.9, -0.9)], ink);
             }
         },
-        Icon::Axes => {
+        Icon::Align(alignment) => {
+            let red = Stroke::new(1.8, Color32::from_rgb(220, 60, 60));
+            let green = Stroke::new(1.8, Color32::from_rgb(60, 190, 80));
+            let blue = Stroke::new(1.8, Color32::from_rgb(70, 110, 235));
+            let o = p(-0.75, 0.75);
+            // Each choice draws its triad its own way, with its letter in the corner.
+            let (x, y, z) = match alignment {
+                GumballAlignment::World => (p(0.3, 0.75), p(-0.75, -0.3), p(-0.05, 0.05)),
+                GumballAlignment::Object => (p(0.15, 0.25), p(-0.35, -0.45), p(-0.95, 0.15)),
+                GumballAlignment::Normal => (p(0.2, 0.75), p(-0.3, 0.35), p(-0.75, -0.6)),
+                GumballAlignment::View => (p(0.3, 0.75), p(-0.75, -0.3), o),
+                GumballAlignment::CPlane => (p(0.3, 0.75), p(-0.3, 0.2), p(-0.75, -0.3)),
+                GumballAlignment::Shape => (p(0.35, 0.45), p(-0.95, 0.05), p(-0.45, -0.25)),
+                GumballAlignment::Custom => (p(0.25, 0.5), p(-0.5, -0.25), p(-0.95, 0.35)),
+            };
+            if alignment == GumballAlignment::Normal {
+                painter.add(egui::Shape::convex_polygon(vec![p(-1.0, 1.0), p(0.5, 1.0), p(0.0, 0.45), p(-1.0, 0.45)], Color32::from_rgb(70, 80, 92), Stroke::NONE));
+            }
+            if alignment == GumballAlignment::View {
+                painter.circle_stroke(o, 3.0, blue);
+            } else {
+                painter.line_segment([o, z], blue);
+            }
+            painter.line_segment([o, x], red);
+            painter.line_segment([o, y], green);
+            let letter = match alignment {
+                GumballAlignment::World => "W",
+                GumballAlignment::Object => "O",
+                GumballAlignment::Normal => "N",
+                GumballAlignment::View => "V",
+                GumballAlignment::CPlane => "C",
+                GumballAlignment::Shape => "S",
+                GumballAlignment::Custom => "U",
+            };
+            painter.text(p(0.75, -0.75), egui::Align2::CENTER_CENTER, letter, egui::FontId::proportional(10.0), if on { HOT } else { INK });
+        }
+        Icon::PickAxes => {
             let o = p(-0.7, 0.7);
-            painter.line_segment([o, p(1.0, 0.7)], Stroke::new(2.0, Color32::from_rgb(220, 60, 60)));
-            painter.line_segment([o, p(-0.7, -1.0)], Stroke::new(2.0, Color32::from_rgb(60, 190, 80)));
-            painter.line_segment([o, p(0.4, -0.3)], Stroke::new(2.0, Color32::from_rgb(70, 110, 235)));
+            painter.line_segment([o, p(0.6, 0.7)], Stroke::new(1.8, Color32::from_rgb(220, 60, 60)));
+            painter.line_segment([o, p(-0.7, -0.6)], Stroke::new(1.8, Color32::from_rgb(60, 190, 80)));
+            painter.circle_filled(p(0.6, 0.7), 2.5, HOT);
+            painter.circle_filled(p(-0.7, -0.6), 2.5, HOT);
+            // A pointer arrow: the axes are clicked in the view.
+            let t = p(0.35, -0.85);
+            painter.add(egui::Shape::convex_polygon(vec![t, t + Vec2::new(0.0, 9.0), t + Vec2::new(6.0, 6.0)], INK, Stroke::NONE));
+        }
+        Icon::Pivot(pivot) => {
+            let dot = |q: Pos2, filled: bool| {
+                if filled {
+                    painter.circle_filled(q, 2.2, INK);
+                } else {
+                    painter.circle_stroke(q, 2.2, faint);
+                }
+            };
+            match pivot {
+                GumballPivot::Bounds => {
+                    painter.rect_stroke(square, 0.0, faint, egui::StrokeKind::Middle);
+                    for q in [p(-1.0, -1.0), p(1.0, -1.0), p(-1.0, 1.0), p(1.0, 1.0)] {
+                        dot(q, false);
+                    }
+                    painter.circle_filled(c, 3.0, HOT);
+                }
+                GumballPivot::Median => {
+                    for q in [p(-0.9, 0.6), p(0.8, 0.9), p(0.4, -0.9), p(-0.5, -0.4)] {
+                        dot(q, true);
+                    }
+                    painter.circle_filled(p(-0.05, 0.05), 3.0, HOT);
+                }
+                GumballPivot::Active => {
+                    for q in [p(-0.9, 0.6), p(0.8, 0.9), p(-0.5, -0.4)] {
+                        dot(q, true);
+                    }
+                    painter.circle_stroke(p(0.5, -0.6), 4.0, Stroke::new(1.6, HOT));
+                    painter.circle_filled(p(0.5, -0.6), 2.0, HOT);
+                }
+                GumballPivot::Individual => {
+                    for q in [p(-0.6, -0.5), p(0.6, -0.5), p(0.0, 0.6)] {
+                        painter.circle_stroke(q, 4.0, faint);
+                        painter.circle_filled(q, 2.0, HOT);
+                    }
+                }
+            }
+        }
+        Icon::Select(operation) => {
+            let hot1 = Stroke::new(2.0, HOT);
+            match operation {
+                Operation::Loop => {
+                    painter.add(egui::Shape::ellipse_stroke(c, Vec2::new(r * 1.05, r * 0.55), hot1));
+                    painter.line_segment([p(-0.5, -1.0), p(-0.5, 1.0)], faint);
+                    painter.line_segment([p(0.5, -1.0), p(0.5, 1.0)], faint);
+                }
+                Operation::Ring => {
+                    painter.add(egui::Shape::ellipse_stroke(c, Vec2::new(r * 1.05, r * 0.55), faint));
+                    for x in [-0.75f32, -0.25, 0.25, 0.75] {
+                        let h = 0.55 * (1.0 - x * x).sqrt();
+                        painter.line_segment([p(x, -h - 0.35), p(x, h + 0.35)], hot1);
+                    }
+                }
+                Operation::Grow | Operation::Shrink => {
+                    painter.rect_filled(Rect::from_center_size(c, Vec2::splat(r * 0.7)), 0.0, HOT);
+                    let out = operation == Operation::Grow;
+                    for (dx, dy) in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                        let (a, b) = if out { (0.5, 1.05) } else { (1.05, 0.55) };
+                        let tip = p(dx * b, dy * b);
+                        painter.line_segment([p(dx * a, dy * a), tip], ink);
+                        let side = Vec2::new(-dy, dx) * 2.5;
+                        let back = Vec2::new(dx, dy) * if out { 3.0 } else { -3.0 };
+                        painter.add(egui::Shape::convex_polygon(vec![tip, tip - back + side, tip - back - side], INK, Stroke::NONE));
+                    }
+                }
+                Operation::Step(_) => {}
+            }
+        }
+        Icon::PointsOnSurface => {
+            let points: Vec<Pos2> = (0..=20)
+                .map(|i| {
+                    let t = i as f32 / 20.0;
+                    p(-1.0 + 2.0 * t, 0.5 - 1.1 * (std::f32::consts::PI * t).sin())
+                })
+                .collect();
+            painter.add(egui::Shape::line(points, ink));
+            for (x, y) in [(-1.0f32, 1.0f32), (0.0, -1.1), (1.0, 1.0)] {
+                painter.circle_stroke(p(x, y), 2.0, faint);
+            }
+            for t in [0.15f32, 0.5, 0.85] {
+                painter.circle_filled(p(-1.0 + 2.0 * t, 0.5 - 1.1 * (std::f32::consts::PI * t).sin()), 2.6, if on { HOT } else { INK });
+            }
         }
         Icon::SmoothBox => {
             painter.rect_stroke(square, 0.0, if on { faint } else { ink }, egui::StrokeKind::Middle);
@@ -208,6 +337,10 @@ struct Clicks {
     hotkeys: bool,
     axes: Option<GumballAlignment>,
     pick_axes: bool,
+    pivot: Option<GumballPivot>,
+    multiple: bool,
+    select: Option<Operation>,
+    points_on_surface: bool,
     command: Option<&'static str>,
     dock: bool,
     close: bool,
@@ -263,6 +396,9 @@ impl MatrixApp {
                 clicks.mode = Some(mode);
             }
         }
+        if take(Key::T, "t") {
+            clicks.multiple = true;
+        }
     }
 
     pub(super) fn clay_toolbar_ui(&mut self, ctx: &egui::Context) {
@@ -280,11 +416,14 @@ impl MatrixApp {
         }
         let (mode, kind) = self.controller.clay_hud_state();
         let alignment = self.controller.gumball_alignment();
+        let pivot = self.controller.gumball_pivot_mode();
+        let points_on_surface = self.clay_toolbar.points_on_surface;
+        let parts = self.controller.cage_component_mode().is_some();
         let hotkeys = self.clay_hotkeys;
         let hub_on = self.clay_toolbar.hub_on;
         let dock = self.clay_toolbar.dock;
         let vertical = matches!(dock, ClayDock::Left | ClayDock::Right);
-        let body = |ui: &mut egui::Ui, clicks: &mut Clicks| {
+        let row_one = |ui: &mut egui::Ui, clicks: &mut Clicks| {
             let g = icon_button(ui, Icon::Grip, false, false, "Kéo để dời bảng; thả sát mép dưới / trái / phải vùng view để kẹp vào");
             if g.dragged() {
                 clicks.grip_drag = ui.input(|i| i.pointer.latest_pos());
@@ -321,40 +460,25 @@ impl MatrixApp {
                         }
                     }
                 });
-                let axes = icon_button(ui, Icon::Axes, alignment != GumballAlignment::World, false, "Trục gumball");
-                egui::Popup::menu(&axes).show(|ui| {
-                    for (a, label) in [
-                        (GumballAlignment::World, "World – trục thế giới"),
-                        (GumballAlignment::CPlane, "CPlane – mặt phẳng dựng"),
-                        (GumballAlignment::Object, "Object – trục của vật"),
-                        (GumballAlignment::Shape, "Shape – theo khối, cạnh dài nhất là trục X"),
-                        (GumballAlignment::Custom, "Custom – trục đã bấm chọn"),
+                ui.separator();
+                ui.add_enabled_ui(ready && parts, |ui| {
+                    for (op, tip) in [
+                        (Operation::Loop, "Chọn vòng (Loop) theo phần đang chọn"),
+                        (Operation::Ring, "Chọn vành (Ring) theo cạnh đang chọn"),
+                        (Operation::Grow, "Nới vùng chọn (Grow)"),
+                        (Operation::Shrink, "Thu vùng chọn (Shrink)"),
                     ] {
-                        if ui.selectable_label(alignment == a, label).clicked() {
-                            clicks.axes = Some(a);
+                        if icon_button(ui, Icon::Select(op), false, false, tip).clicked() {
+                            clicks.select = Some(op);
                         }
-                    }
-                    ui.separator();
-                    if ui.button("Bấm chọn trục… (X, rồi Y; Z tự tính)").clicked() {
-                        clicks.pick_axes = true;
                     }
                 });
                 ui.separator();
                 if icon_button(ui, Icon::SmoothBox, false, false, "Bản mịn / lồng (Tab)").clicked() {
                     clicks.smooth = true;
                 }
-                ui.separator();
-                for (code, prim, tip) in [
-                    ("TSClayBox", "box", "Hộp"),
-                    ("TSClaySphere", "sphere", "Cầu"),
-                    ("TSClayCylinder", "cylinder", "Trụ"),
-                    ("TSClayCone", "cone", "Nón"),
-                    ("TSClayTorus", "torus", "Xuyến"),
-                    ("TSClayPlane", "plane", "Mặt phẳng"),
-                ] {
-                    if icon_button(ui, Icon::Prim(prim), false, false, tip).clicked() {
-                        clicks.command = Some(code);
-                    }
+                if icon_button(ui, Icon::PointsOnSurface, points_on_surface, points_on_surface, "Points on Surface: hiện và chọn điểm lồng ngay trên bề mặt mịn").clicked() {
+                    clicks.points_on_surface = true;
                 }
                 ui.separator();
                 if icon_button(ui, Icon::HotKeys, hotkeys, hotkeys, "Phím tắt Clayoo: A S D F, W E R, Tab. Giữ phím ` để gõ lệnh.").clicked() {
@@ -367,6 +491,51 @@ impl MatrixApp {
             }
             if icon_button(ui, Icon::Close, false, false, "Đóng bảng TSClay (gọi lại bằng TSClayHub)").clicked() {
                 clicks.close = true;
+            }
+        };
+        // The second row: axes and pivot (Blender), then the primitives.
+        let row_two = |ui: &mut egui::Ui, clicks: &mut Clicks| {
+            // Blender's Transform Orientation, one icon each, right in the Hub.
+            for (a, tip) in [
+                (GumballAlignment::World, "Trục World (Global): trục thế giới"),
+                (GumballAlignment::Object, "Trục Object (Local): trục của vật"),
+                (GumballAlignment::Normal, "Trục Normal: Z theo pháp tuyến của mặt / cạnh / điểm đang chọn"),
+                (GumballAlignment::View, "Trục View: theo màn hình (X phải, Y lên, Z hướng về mắt)"),
+                (GumballAlignment::CPlane, "Trục CPlane: mặt phẳng dựng của view"),
+                (GumballAlignment::Shape, "Trục Shape: theo khối, cạnh dài nhất là X"),
+                (GumballAlignment::Custom, "Trục Custom: trục đã bấm chọn"),
+            ] {
+                if icon_button(ui, Icon::Align(a), alignment == a, alignment == a, tip).clicked() {
+                    clicks.axes = Some(a);
+                }
+            }
+            if icon_button(ui, Icon::PickAxes, false, false, "Bấm chọn trục Custom trong view: điểm X, rồi điểm Y; Z tự tính").clicked() {
+                clicks.pick_axes = true;
+            }
+            ui.separator();
+            // Blender's Pivot Point; Individual is the Multiple Gumball (T).
+            for (v, tip) in [
+                (GumballPivot::Bounds, "Tâm: giữa khung bao phần đang chọn"),
+                (GumballPivot::Median, "Tâm: trung bình các điểm đang chọn (Median)"),
+                (GumballPivot::Active, "Tâm: phần chọn sau cùng (Active)"),
+                (GumballPivot::Individual, "Multiple Gumball (T): mỗi phần xoay / co giãn quanh tâm riêng của nó"),
+            ] {
+                if icon_button(ui, Icon::Pivot(v), pivot == v, false, tip).clicked() {
+                    clicks.pivot = Some(v);
+                }
+            }
+                ui.separator();
+            for (code, prim, tip) in [
+                ("TSClayBox", "box", "Hộp"),
+                ("TSClaySphere", "sphere", "Cầu"),
+                ("TSClayCylinder", "cylinder", "Trụ"),
+                ("TSClayCone", "cone", "Nón"),
+                ("TSClayTorus", "torus", "Xuyến"),
+                ("TSClayPlane", "plane", "Mặt phẳng"),
+            ] {
+                if icon_button(ui, Icon::Prim(prim), false, false, tip).clicked() {
+                    clicks.command = Some(code);
+                }
             }
         };
         let frame = egui::Frame::new()
@@ -384,10 +553,28 @@ impl MatrixApp {
         };
         let shown = area.show(ctx, |ui| {
             frame.show(ui, |ui| {
+                // Two rows under the views, two columns beside them.
                 if vertical {
-                    ui.vertical(|ui| body(ui, &mut clicks));
+                    ui.horizontal_top(|ui| {
+                        // Narrow columns: a separator would otherwise take the whole width.
+                        ui.vertical(|ui| {
+                            ui.set_max_width(SIZE + 2.0);
+                            row_one(ui, &mut clicks)
+                        });
+                        if hub_on {
+                            ui.vertical(|ui| {
+                                ui.set_max_width(SIZE + 2.0);
+                                row_two(ui, &mut clicks)
+                            });
+                        }
+                    });
                 } else {
-                    ui.horizontal(|ui| body(ui, &mut clicks));
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| row_one(ui, &mut clicks));
+                        if hub_on {
+                            ui.horizontal(|ui| row_two(ui, &mut clicks));
+                        }
+                    });
                 }
             });
         });
@@ -436,6 +623,19 @@ impl MatrixApp {
         }
         if let Some(a) = clicks.axes {
             self.controller.set_gumball_alignment(a);
+        }
+        if clicks.multiple {
+            clicks.pivot = Some(if pivot == GumballPivot::Individual { GumballPivot::Bounds } else { GumballPivot::Individual });
+        }
+        if let Some(v) = clicks.pivot {
+            self.controller.set_gumball_pivot_mode(v);
+        }
+        if clicks.points_on_surface {
+            self.clay_toolbar.points_on_surface = !points_on_surface;
+        }
+        if let Some(op) = clicks.select {
+            let result = self.controller.select_cage_components(op);
+            self.feedback(result);
         }
         if clicks.pick_axes {
             let result = self.controller.submit(crate::session::tspline_manipulator::GUMBALL_AXIS);

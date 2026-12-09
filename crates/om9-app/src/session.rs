@@ -5340,7 +5340,11 @@ pub struct Controller {
     gumball_alignment: crate::session::gumball::GumballAlignment,
     /// Axes picked by TSClayGumballAxis (x, y); z follows as x × y.
     gumball_custom_axes: Option<([f64; 3], [f64; 3])>,
+    /// Where the gumball sits on picked cage parts and what rotate / scale turn about (Blender's pivot).
+    gumball_pivot_mode: crate::session::gumball::GumballPivot,
     gumball_bounds_cache: std::cell::RefCell<Option<crate::session::gumball::BoundsCache>>,
+    /// Points on Surface: each selected cage's points on its smooth surface, kept per cage stamp.
+    cage_surface_cache: std::cell::RefCell<Vec<(om9_core::identity::ObjectId, om9_core::identity::SourceStamp, std::sync::Arc<Vec<[f64; 3]>>)>>,
     /// Snappy drag uses the active object-snap candidate; Smooth (default) uses
     /// the raw pointer ray. Stored as a session setting, not a widget cache.
     gumball_snappy: bool,
@@ -5908,7 +5912,9 @@ impl Controller {
             gumball_origin: None,
             gumball_alignment: crate::session::gumball::GumballAlignment::World,
             gumball_custom_axes: None,
+            gumball_pivot_mode: crate::session::gumball::GumballPivot::Bounds,
             gumball_bounds_cache: std::cell::RefCell::new(None),
+            cage_surface_cache: std::cell::RefCell::new(Vec::new()),
             gumball_snappy: false,
             gumball_drag_strength: 1.0,
             top11_pending: None,

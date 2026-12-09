@@ -291,3 +291,99 @@ impl MatrixApp {
         self.controller.set_builder_value(key, SettingValue::Float(next))
     }
 }
+
+impl MatrixApp {
+    /// Points on Surface is on and the Hub picks cage points.
+    fn clay_points_on_surface_active(&self) -> bool {
+        self.clay_toolbar.points_on_surface
+            && self.clay_toolbar.hub_on
+            && self.controller.addon_session().is_none()
+            && self.controller.cage_pick_kind() == Some(om9_scene::scene::PickKind::Vertex)
+    }
+
+    /// Draws every cage point where it sits on the smooth surface (picked ones yellow),
+    /// with a faint tie back to the cage point, as T-Splines' Points on Surface.
+    pub(super) fn clay_points_on_surface_overlay(
+        &self,
+        ui: &egui::Ui,
+        view: &om9_scene::workspace::ViewState,
+        viewport: Viewport,
+        rect: Rect,
+    ) {
+        if !self.clay_points_on_surface_active() || !self.controller.cage_preview_edges().is_empty() {
+            return;
+        }
+        let painter = ui.painter().with_clip_rect(rect);
+        let project = |p: [f64; 3]| {
+            view.camera
+                .project(p, viewport)
+                .ok()
+                .flatten()
+                .map(|q| Pos2::new(q.screen[0] as f32, q.screen[1] as f32))
+        };
+        let picked: std::collections::BTreeSet<(om9_core::identity::ObjectId, u32)> = self
+            .controller
+            .subselection()
+            .iter()
+            .filter_map(|p| match p.subset {
+                om9_scene::scene::Subelement::MeshVertex(v) => Some((p.root, v)),
+                _ => None,
+            })
+            .collect();
+        let tie = Stroke::new(1.0, Color32::from_rgba_unmultiplied(200, 200, 210, 70));
+        for (id, points) in self.controller.cage_surface_points() {
+            let Some(entity) = self.controller.document().entities.get(&id) else { continue };
+            let om9_core::geometry::Geometry::Mesh(mesh) = &entity.geometry else { continue };
+            for (v, surface) in points.iter().enumerate() {
+                let Some(at) = project(*surface) else { continue };
+                if let Some(cage) = mesh.vertices.get(v).and_then(|p| entity.placement.point(*p).ok()).and_then(project) {
+                    painter.line_segment([cage, at], tie);
+                }
+                if picked.contains(&(id, v as u32)) {
+                    painter.circle_filled(at, 4.5, Color32::from_rgb(255, 210, 40));
+                } else {
+                    painter.circle_filled(at, 3.2, Color32::from_rgb(235, 238, 242));
+                    painter.circle_stroke(at, 3.2, Stroke::new(1.0, Color32::from_rgb(40, 44, 50)));
+                }
+            }
+        }
+    }
+
+    /// A click near a surface point picks that cage point (Shift adds, Ctrl removes).
+    /// Returns true when the click was taken.
+    pub(super) fn clay_points_on_surface_click(
+        &mut self,
+        pos: Pos2,
+        view: &om9_scene::workspace::ViewState,
+        viewport: Viewport,
+        shift: bool,
+        ctrl: bool,
+    ) -> bool {
+        if !self.clay_points_on_surface_active() {
+            return false;
+        }
+        let mut best: Option<(f32, om9_core::identity::ObjectId, u32)> = None;
+        for (id, points) in self.controller.cage_surface_points() {
+            for (v, surface) in points.iter().enumerate() {
+                let Some(q) = view.camera.project(*surface, viewport).ok().flatten() else { continue };
+                let d = Pos2::new(q.screen[0] as f32, q.screen[1] as f32).distance(pos);
+                if d <= 9.0 && best.is_none_or(|(b, _, _)| d < b) {
+                    best = Some((d, id, v as u32));
+                }
+            }
+        }
+        let Some((_, id, v)) = best else { return false };
+        let subset = om9_scene::scene::Subelement::MeshVertex(v);
+        if !shift && !ctrl {
+            self.controller.clear_subselection();
+        }
+        let result = if ctrl {
+            let present = self.controller.subselection().iter().any(|p| p.root == id && p.subset == subset);
+            if present { self.controller.toggle_subobject(id, subset) } else { Ok(()) }
+        } else {
+            self.controller.select_subobject(id, subset)
+        };
+        self.feedback(result);
+        true
+    }
+}
