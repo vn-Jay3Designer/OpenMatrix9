@@ -22,7 +22,70 @@ pub(crate) fn numeric_axis(code: &str) -> Option<Axis> {
     }
 }
 
+/// Picks the gumball axes: a point for X (Enter = the longest side) and a
+/// point for Y (Enter = the next side); Z follows.
+pub(crate) const GUMBALL_AXIS: &str = "TSClayGumballAxis";
+
 impl Controller {
+    pub(super) fn start_gumball_axis(&mut self) -> Result<()> {
+        if self.gumball_pivot().is_none() {
+            return Err(Error::Invalid("Select something to aim the gumball at"));
+        }
+        self.start_interactive_session(GUMBALL_AXIS, "Gumball Axis", "om9".into(), false, false)
+    }
+
+    pub(super) fn gumball_axis_step(&self, event: &Event, k: f64) -> Result<Reply> {
+        let guard = serde_json::json!([self.document, self.selection_revision(), self.sub_revision()]);
+        let mut points: Vec<[f64; 3]> = if event.input == Input::Start {
+            Vec::new()
+        } else {
+            if event.state.get("guard") != Some(&guard) {
+                return Err(Error::Stale("gumball axis selection changed"));
+            }
+            serde_json::from_value(event.state.get("points").cloned().unwrap_or_default()).unwrap_or_default()
+        };
+        let done = match &event.input {
+            Input::Point { point } if point.iter().all(|v| v.is_finite()) => {
+                points.push(point.map(|v| v / k));
+                points.len() >= 2
+            }
+            Input::Enter => true,
+            Input::Start | Input::Hover { .. } | Input::Selection => false,
+            _ => return Err(Error::Invalid("Pick a point for the gumball axis")),
+        };
+        let prompt = if points.is_empty() {
+            "Point for the X axis (Enter = longest side)"
+        } else {
+            "Point for the Y axis (Enter = automatic)"
+        };
+        Ok(Reply {
+            prompt: prompt.into(),
+            state: serde_json::json!({"guard": guard, "points": points}),
+            want: Want::Point,
+            done,
+            ..Default::default()
+        })
+    }
+
+    pub(super) fn commit_gumball_axis(&mut self, reply: &Reply) -> Result<()> {
+        let points: Vec<[f64; 3]> = serde_json::from_value(reply.state.get("points").cloned().unwrap_or_default())
+            .map_err(|_| Error::Invalid("gumball axis points"))?;
+        let frame = self.gumball_pivot().ok_or(Error::Missing("gumball"))?;
+        let shape = self.shape_axes().unwrap_or(frame);
+        let o = frame.origin;
+        let towards = |p: [f64; 3]| [p[0] - o[0], p[1] - o[1], p[2] - o[2]];
+        let x = points.first().map(|p| towards(*p)).unwrap_or(shape.x);
+        let y = match points.get(1) {
+            Some(p) => towards(*p),
+            // Y follows the next shape side, or any side square to a picked X.
+            None => {
+                let candidates = [shape.y, shape.z, shape.x, [0., 0., 1.], [0., 1., 0.], [1., 0., 0.]];
+                candidates.into_iter().find(|c| super::gumball::axes_from(x, *c).is_some()).unwrap_or(shape.y)
+            }
+        };
+        self.set_gumball_custom_axes(x, y)
+    }
+
     pub(super) fn start_cage_pivot(&mut self) -> Result<()> {
         if !self.cage_object_manipulator_ready() {
             return Err(Error::Invalid("Select a T-Spline cage or its components"));
@@ -151,7 +214,7 @@ impl Controller {
         active.then_some(mode)
     }
 
-    pub(crate) fn cage_pick_kind(&self) -> Option<om9_scene::scene::PickKind> {
+    pub fn cage_pick_kind(&self) -> Option<om9_scene::scene::PickKind> {
         self.cage_manipulator.and_then(|(doc, _, kind)| {
             (doc == self.document && kind != om9_scene::scene::PickKind::Object).then_some(kind)
         })
@@ -235,6 +298,18 @@ impl Controller {
             }
         }
         lo.iter().chain(&hi).all(|v| v.is_finite()).then(|| std::array::from_fn(|i| lo[i] * 0.5 + hi[i] * 0.5))
+    }
+
+    /// World points of the picked cage parts.
+    pub(super) fn cage_component_points(&self) -> Vec<[f64; 3]> {
+        let mut out = Vec::new();
+        let Ok(parts) = self.cage_vertex_indices() else { return out };
+        for (id, selected) in parts {
+            let e = &self.document().entities[&id];
+            let Geometry::Mesh(mesh) = &e.geometry else { continue };
+            out.extend(selected.into_iter().filter_map(|v| mesh.vertices.get(v as usize)).filter_map(|p| e.placement.point(*p).ok()));
+        }
+        out
     }
 
     pub fn cage_preview_edges(&self) -> &[[Vec3; 2]] {

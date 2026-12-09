@@ -22,6 +22,7 @@ use om9_scene::{
 mod channel_cutters;
 mod addons_window;
 mod builder_panel;
+pub mod clay_toolbar;
 mod ring_rail_library;
 mod ring_rail_toolbar;
 mod session_dialog;
@@ -496,6 +497,7 @@ pub struct MatrixApp {
     pub view_rects: BTreeMap<ViewId, Rect>,
     /// Matrix 9 Clayoo hot keys (SubD > HUD > Hot Keys): A/S/D/F, W/E/R, Tab.
     clay_hotkeys: bool,
+    clay_toolbar: clay_toolbar::ClayToolbar,
     advanced_layers: bool,
     layer_rects: BTreeMap<(u8, LayerControl), Rect>,
     layer_action_rects: BTreeMap<&'static str, Rect>,
@@ -1231,6 +1233,7 @@ impl MatrixApp {
             cmd_ime_composing: false,
             view_rects: BTreeMap::new(),
             clay_hotkeys: false,
+            clay_toolbar: Default::default(),
             advanced_layers: false,
             layer_rects: BTreeMap::new(),
             layer_action_rects: BTreeMap::new(),
@@ -5196,7 +5199,7 @@ impl MatrixApp {
             let result = self.controller.submit("TSClaySmoothToggle");
             self.feedback(result);
         }
-        self.clay_hud(&ctx);
+        self.clay_toolbar_ui(&ctx);
         self.file_f6_rects.clear();
         self.sync_tools(&ctx);
         if !self.tool_host.reveal.is_empty() { ctx.request_discard("measure newly opened panels"); }
@@ -5854,99 +5857,6 @@ impl MatrixApp {
     /// Turns the Clayoo hot keys on or off (the HUD's Hot Keys box).
     pub fn set_clay_hotkeys(&mut self, on: bool) {
         self.clay_hotkeys = on;
-    }
-
-    /// Matrix 9's SubD HUD (M9 addendum pp. 8–13) over the active view while TSClay cages or
-    /// their parts are selected: selection modes Vertices / Edges / Faces / Object, gumball
-    /// Move / Rotate / Scale, Smooth / Box view and the Hot Keys toggle. With hot keys on,
-    /// A S D F pick the selection mode, W E R the gumball and Tab the view mode (hold ` to
-    /// type a command instead).
-    fn clay_hud(&mut self, ctx: &egui::Context) {
-        use egui::RichText;
-        use om9_scene::{gumball_view::Mode, scene::PickKind};
-        if self.f6_open || self.viewport_menu_owns_frame || self.controller.is_running() || !self.controller.clay_hud_visible() {
-            return;
-        }
-        let mut pick: (Option<Mode>, Option<PickKind>) = (None, None);
-        let mut toggle_view = false;
-        if self.clay_hotkeys
-            && !egui::Popup::is_any_open(ctx)
-            && !ctx.input(|i| i.key_down(Key::Backtick))
-        {
-            // A hot key is intercepted: its letter does not reach the command line.
-            let take = |key: Key, letter: &str| {
-                ctx.input_mut(|i| {
-                    let hit = i.consume_key(Modifiers::NONE, key);
-                    if hit {
-                        i.events.retain(|e| !matches!(e, egui::Event::Text(t) if t.eq_ignore_ascii_case(letter)));
-                    }
-                    hit
-                })
-            };
-            for (key, letter, kind) in [(Key::A, "a", PickKind::Vertex), (Key::S, "s", PickKind::Edge), (Key::D, "d", PickKind::Face), (Key::F, "f", PickKind::Object)] {
-                if take(key, letter) {
-                    pick.1 = Some(kind);
-                }
-            }
-            for (key, letter, mode) in [(Key::W, "w", Mode::Move), (Key::E, "e", Mode::Rotate), (Key::R, "r", Mode::Scale)] {
-                if take(key, letter) {
-                    pick.0 = Some(mode);
-                }
-            }
-        }
-        let Some(rect) = self.view_rects.get(&self.controller.workspace.active).copied() else { return };
-        let (mode, kind) = self.controller.clay_hud_state();
-        let mut hotkeys = self.clay_hotkeys;
-        egui::Area::new(egui::Id::new("clay-hud"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(rect.left_top() + egui::vec2(6., 24.))
-            .show(ctx, |ui| {
-                egui::Frame::new()
-                    .fill(egui::Color32::from_rgba_unmultiplied(20, 30, 24, 220))
-                    .stroke(egui::Stroke::new(1., egui::Color32::from_rgb(70, 110, 85)))
-                    .corner_radius(3.)
-                    .inner_margin(egui::Margin::same(4))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new("SubD").small().strong());
-                            for (label, tip, k) in [
-                                ("Vertices", "Chọn điểm (A)", PickKind::Vertex),
-                                ("Edges", "Chọn cạnh (S)", PickKind::Edge),
-                                ("Faces", "Chọn mặt (D)", PickKind::Face),
-                                ("Object", "Chọn cả vật (F)", PickKind::Object),
-                            ] {
-                                if ui.selectable_label(kind == k, RichText::new(label).small()).on_hover_text(tip).clicked() {
-                                    pick.1 = Some(k);
-                                }
-                            }
-                            ui.separator();
-                            for (label, tip, m) in [
-                                ("Move", "Gumball dời (W)", Mode::Move),
-                                ("Rotate", "Gumball xoay (E)", Mode::Rotate),
-                                ("Scale", "Gumball co giãn (R)", Mode::Scale),
-                            ] {
-                                if ui.selectable_label(mode == m, RichText::new(label).small()).on_hover_text(tip).clicked() {
-                                    pick.0 = Some(m);
-                                }
-                            }
-                            ui.separator();
-                            if ui.button(RichText::new("Smooth / Box").small()).on_hover_text("Bản mịn / lồng (Tab)").clicked() {
-                                toggle_view = true;
-                            }
-                            ui.checkbox(&mut hotkeys, RichText::new("Hot Keys").small())
-                                .on_hover_text("Bật phím tắt Clayoo: A S D F, W E R, Tab. Giữ phím ` để gõ lệnh.");
-                        });
-                    });
-            });
-        self.clay_hotkeys = hotkeys;
-        if pick.0.is_some() || pick.1.is_some() {
-            let result = self.controller.clay_hud_set(pick.0, pick.1);
-            self.feedback(result);
-        }
-        if toggle_view {
-            let result = self.controller.submit("TSClaySmoothToggle");
-            self.feedback(result);
-        }
     }
 
     fn viewport_ui(&mut self, ui: &mut egui::Ui, id: ViewId, rect: Rect, response: egui::Response) {
@@ -8049,6 +7959,18 @@ impl MatrixApp {
                             })
                     });
                     if let Some(error)=pick_failure {self.feedback(Err(error));return;}
+                    // Editing cage parts (TSClay Hub): the selected cage under the pointer wins, as
+                    // in Clayoo; no "which object?" list over overlapping objects.
+                    let mut candidates = candidates;
+                    if self.controller.cage_pick_kind().is_some() && self.controller.addon_session().is_none()
+                        && let Some(list) = candidates.as_mut()
+                        && let Some(at) = list.iter().position(|id| self.controller.selected().contains(id)
+                            && self.controller.document().entities.get(id).is_some_and(om9_core::model::is_tspline_box_cage))
+                    {
+                        let keep = list[at];
+                        list.clear();
+                        list.push(keep);
+                    }
                     if clear_grips {
                         self.selected_grips.clear();
                         self.controller.select_grips(&[], crate::session::GripPick::Replace);

@@ -1732,6 +1732,7 @@ impl Controller {
         }
         let extract_edges = session.extract_edges.clone();
         let ts_pivot = session.code == "tsManipSetPivot" && session.owner == "om9";
+        let gumball_axis = session.code == super::tspline_manipulator::GUMBALL_AXIS && session.owner == "om9";
         let ts_axis = super::tspline_manipulator::numeric_axis(&session.code).filter(|_| session.owner == "om9");
         let mesh_groups = mesh_op.is_some_and(|op| op != super::mesh_boolean::MeshBoolean::Union);
         let capture_boolean_sources = (session.code == "BuilderBooleanBuilder" || mesh_groups)
@@ -1808,7 +1809,7 @@ impl Controller {
             worker_roots.iter().any(|id| !objects.iter().any(|object| object.get(0).and_then(Value::as_str) == Some(id.to_string().as_str()))));
         let selection = if mesh_op.is_some() && matches!(input, Input::Enter) {
             self.selected_ordered().into_iter().map(|id| Selected { id: id.to_string(), ..Default::default() }).collect()
-        } else if worker || mesh_op.is_some() || reduce || extrude_point || extrude_lines || from_lines || split_curves || outline || ts_plane || ts_pivot || extract_edges.is_some() || pick_edges || ts_axis.is_some() {
+        } else if worker || mesh_op.is_some() || reduce || extrude_point || extrude_lines || from_lines || split_curves || outline || ts_plane || ts_pivot || gumball_axis || extract_edges.is_some() || pick_edges || ts_axis.is_some() {
             Vec::new()
         } else {
             self.session_selection(k, session.mesh_data, session.brep_data, session.code == "BuilderBooleanBuilder")?
@@ -1840,6 +1841,8 @@ impl Controller {
             self.cage_number_step(axis, &event)?
         } else if ts_pivot {
             self.cage_pivot_step(&event)?
+        } else if gumball_axis {
+            self.gumball_axis_step(&event, k)?
         } else if ts_plane {
             super::tspline_faces::plane_step(&event, self.coordinator.limits())?
         } else if outline {
@@ -1947,6 +1950,9 @@ impl Controller {
             } else if ts_axis.is_some() {
                 self.commit_cage_number(&reply)?;
                 0
+            } else if gumball_axis {
+                self.commit_gumball_axis(&reply)?;
+                0
             } else if ts_pivot {
                 let Input::Point { point }=event.input else {return Err(Error::Missing("pivot point"))};
                 self.set_cage_pivot(point.map(|v|v/k))?;
@@ -1975,7 +1981,7 @@ impl Controller {
                 self.events.emit(
                     crate::command_events::EventKind::Finished,
                     &code,
-                    &if split_curves { reply.messages.last().cloned().unwrap_or_default() } else if ts_axis.is_some() { "Manipulator applied".into() } else if ts_pivot { "Pivot placed".into() } else if replacing_ring { if before_revision == self.document().revision { "Ring Rail unchanged".into() } else { "Ring Rail replaced".into() } } else { format!("created {created} objects") },
+                    &if split_curves { reply.messages.last().cloned().unwrap_or_default() } else if ts_axis.is_some() { "Manipulator applied".into() } else if ts_pivot { "Pivot placed".into() } else if gumball_axis { "Gumball axes set".into() } else if replacing_ring { if before_revision == self.document().revision { "Ring Rail unchanged".into() } else { "Ring Rail replaced".into() } } else { format!("created {created} objects") },
                     Some(crate::command_events::EventOutcome::Committed),
                 );
             }
@@ -2058,6 +2064,8 @@ impl Controller {
             self.extract_cage_edges(true)?;
         } else if code == "tsManipSetPivot" {
             self.start_cage_pivot()?;
+        } else if code == super::tspline_manipulator::GUMBALL_AXIS {
+            self.start_gumball_axis()?;
         } else if code == "tsPlane" {
             self.start_tspline_plane()?;
         } else if code == super::extrude_point::CODE {
@@ -2241,7 +2249,7 @@ impl Controller {
         // Coordinates and numbers belong to the session; another command name closes it.
         let k = self.document().page_unit.factor();
         let plane = self.input_plane();
-        let cage_coordinates = session.owner == "om9" && matches!(session.code.as_str(), "tsPlane" | "tsManipSetPivot" | super::tspline_edges::OFFSET | super::extrude_lines::CODE | super::extrude_lines::tapered::CODE | super::extrude_point::CODE);
+        let cage_coordinates = session.owner == "om9" && matches!(session.code.as_str(), "tsPlane" | "tsManipSetPivot" | super::tspline_manipulator::GUMBALL_AXIS | super::tspline_edges::OFFSET | super::extrude_lines::CODE | super::extrude_lines::tapered::CODE | super::extrude_point::CODE);
         let coordinate_unit = if cage_coordinates { 1.0 } else { k };
         let last = session.last_point.map(|p| mm(p, coordinate_unit));
         let splane = s::Plane {

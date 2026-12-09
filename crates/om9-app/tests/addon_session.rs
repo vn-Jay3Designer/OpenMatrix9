@@ -4334,14 +4334,41 @@ fn tsclay_primitive_panel_and_hud() {
     assert!(app.controller.gumball_pivot().is_some(), "the gumball shows on the cage");
     shot(&mut app, "tsclay-hud-faces.png");
     // A click on the cage picks the face under it and the gumball moves to that face.
-    let active = app.controller.workspace.active;
+    // Top view, between the X arrow and the plane disc: the gumball has no handle there.
+    let active = om9_scene::workspace::ViewId::LookingDown;
+    app.controller.workspace.active = active;
+    let _ = app.controller.zoom_extents(1.4);
+    om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"wait": 2})]).unwrap();
     let c = app.view_rects[&active].center();
     let whole = app.controller.gumball_pivot().unwrap().origin;
-    om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"click": [c.x - 70.0, c.y + 50.0]}), serde_json::json!({"wait": 2})]).unwrap();
+    om9_app::ui_replay::release_offscreen_gpu(&mut app);
+    om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"click": [c.x + 35.0, c.y + 35.0]}), serde_json::json!({"wait": 2})]).unwrap();
     assert!(!app.controller.subselection().is_empty(), "a face is picked");
     let part = app.controller.gumball_pivot().unwrap().origin;
     assert!(whole != part, "the gumball moved to the face: {whole:?} {part:?}");
     shot(&mut app, "tsclay-face-picked.png");
+    // The TSClay toolbar opened with the first TSClay command, Hub on; it docks under the views.
+    let bar = app.clay_toolbar();
+    assert!(bar.open && bar.hub_on, "{bar:?}");
+    app.set_clay_toolbar(true, true, om9_app::ui::clay_toolbar::ClayDock::Bottom);
+    shot(&mut app, "tsclay-toolbar-bottom.png");
+    app.set_clay_toolbar(true, true, om9_app::ui::clay_toolbar::ClayDock::Left);
+    shot(&mut app, "tsclay-toolbar-left.png");
+    // Shape axes: the box is 3 × 3 × 2 segments of a cube; the cylinder is taller than wide.
+    app.controller.clear_subselection();
+    app.controller.select_objects(&ids[1..2]).unwrap();
+    app.controller.set_gumball_alignment(om9_app::session::GumballAlignment::Shape);
+    let f = app.controller.gumball_pivot().unwrap();
+    assert!(f.x.iter().chain(&f.y).chain(&f.z).all(|v| v.is_finite()));
+    // Custom axes picked with two clicks: X towards +Y, Y towards +X, Z follows (−Z).
+    app.controller.submit("TSClayGumballAxis").unwrap();
+    let o = f.origin;
+    app.controller.session_point([o[0], o[1] + 5.0, o[2]]).unwrap();
+    app.controller.session_point([o[0] + 5.0, o[1], o[2]]).unwrap();
+    assert!(!app.controller.is_running());
+    assert_eq!(app.controller.gumball_alignment(), om9_app::session::GumballAlignment::Custom);
+    let g = app.controller.gumball_pivot().unwrap();
+    assert!((g.x[1] - 1.0).abs() < 1e-9 && (g.y[0] - 1.0).abs() < 1e-9 && (g.z[2] + 1.0).abs() < 1e-9, "{g:?}");
     fs::remove_dir_all(&tmp).ok();
 }
 

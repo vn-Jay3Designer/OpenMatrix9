@@ -5338,6 +5338,8 @@ pub struct Controller {
     /// Gumball placement: an explicit origin (relocate) and the alignment of its axes.
     gumball_origin: Option<om9_core::geometry::Point3>,
     gumball_alignment: crate::session::gumball::GumballAlignment,
+    /// Axes picked by TSClayGumballAxis (x, y); z follows as x × y.
+    gumball_custom_axes: Option<([f64; 3], [f64; 3])>,
     gumball_bounds_cache: std::cell::RefCell<Option<crate::session::gumball::BoundsCache>>,
     /// Snappy drag uses the active object-snap candidate; Smooth (default) uses
     /// the raw pointer ray. Stored as a session setting, not a widget cache.
@@ -5901,6 +5903,7 @@ impl Controller {
             project: false,
             gumball_origin: None,
             gumball_alignment: crate::session::gumball::GumballAlignment::World,
+            gumball_custom_axes: None,
             gumball_bounds_cache: std::cell::RefCell::new(None),
             gumball_snappy: false,
             gumball_drag_strength: 1.0,

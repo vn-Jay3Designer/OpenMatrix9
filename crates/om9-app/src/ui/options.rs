@@ -295,6 +295,8 @@ impl MatrixApp {
                         (GumballAlignment::World, "World"),
                         (GumballAlignment::Object, "Object"),
                         (GumballAlignment::CPlane, "CPlane"),
+                        (GumballAlignment::Shape, "Shape"),
+                        (GumballAlignment::Custom, "Custom"),
                     ] {
                         ui.selectable_value(
                             &mut draft.gumball_settings.alignment,

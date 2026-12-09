@@ -1,0 +1,459 @@
+// SPDX-License-Identifier: LGPL-2.1-or-later
+//! The TSClay toolbar: a T-Splines style strip of icons that TSClayHub (or any TSClay
+//! command) opens. It holds the Hub on/off switch, the selection modes (vertex, edge, face,
+//! object), the gumball handles and axes, Smooth / Box and the primitives. It floats where
+//! the user drags it, and docks under the views or upright beside them when dropped near
+//! that edge (or with its dock button).
+use super::MatrixApp;
+use crate::session::gumball::GumballAlignment;
+use eframe::egui::{self, Color32, Key, Modifiers, Pos2, Rect, Sense, Stroke, Vec2};
+use om9_scene::{gumball_view::Mode, scene::PickKind};
+
+/// Where the toolbar sits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ClayDock {
+    #[default]
+    Floating,
+    Bottom,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ClayToolbar {
+    pub open: bool,
+    /// Hub on: the selection modes, gumball and hot keys work. Off: only this switch shows.
+    pub hub_on: bool,
+    pub dock: ClayDock,
+    /// The floating position chosen by dragging, if any.
+    floating_at: Option<Pos2>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Icon {
+    Hub,
+    Pick(PickKind),
+    Gumball(Mode),
+    Axes,
+    SmoothBox,
+    HotKeys,
+    Prim(&'static str),
+    Dock,
+    Close,
+    Grip,
+}
+
+const SIZE: f32 = 26.0;
+const INK: Color32 = Color32::from_rgb(205, 210, 215);
+const FAINT: Color32 = Color32::from_rgb(110, 118, 125);
+const HOT: Color32 = Color32::from_rgb(255, 196, 40);
+
+fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, on: bool) {
+    let c = rect.center();
+    let r = rect.width() * 0.32;
+    let ink = Stroke::new(1.4, INK);
+    let faint = Stroke::new(1.0, FAINT);
+    let hot = Stroke::new(2.4, HOT);
+    let square = Rect::from_center_size(c, Vec2::splat(r * 2.0));
+    let p = |x: f32, y: f32| Pos2::new(c.x + x * r, c.y + y * r);
+    match icon {
+        Icon::Hub => {
+            let colour = if on { Color32::from_rgb(70, 210, 110) } else { FAINT };
+            let s = Stroke::new(2.0, colour);
+            let points: Vec<Pos2> = (0..=28)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (-0.3 + 1.6 * i as f32 / 28.0) - std::f32::consts::FRAC_PI_2 + std::f32::consts::PI;
+                    Pos2::new(c.x + r * a.cos(), c.y - r * a.sin())
+                })
+                .collect();
+            painter.add(egui::Shape::line(points, s));
+            painter.line_segment([p(0.0, -1.15), p(0.0, -0.1)], s);
+        }
+        Icon::Pick(kind) => {
+            painter.rect_stroke(square, 0.0, faint, egui::StrokeKind::Middle);
+            painter.line_segment([p(0.0, -1.0), p(0.0, 1.0)], faint);
+            painter.line_segment([p(-1.0, 0.0), p(1.0, 0.0)], faint);
+            match kind {
+                PickKind::Vertex => {
+                    painter.circle_filled(p(0.0, 0.0), 3.2, HOT);
+                }
+                PickKind::Edge => {
+                    painter.line_segment([p(0.0, -1.0), p(0.0, 0.0)], hot);
+                }
+                PickKind::Face => {
+                    painter.rect_filled(Rect::from_two_pos(p(0.0, -1.0), p(1.0, 0.0)), 0.0, HOT);
+                }
+                _ => {
+                    painter.rect_stroke(square, 0.0, hot, egui::StrokeKind::Middle);
+                }
+            }
+        }
+        Icon::Gumball(mode) => match mode {
+            Mode::Move => {
+                for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                    let tip = p(dx * 1.1, dy * 1.1);
+                    painter.line_segment([c, tip], ink);
+                    let side = Vec2::new(-dy, dx) * 3.0;
+                    let back = Vec2::new(dx, dy) * 4.0;
+                    painter.add(egui::Shape::convex_polygon(vec![tip, tip - back + side, tip - back - side], INK, Stroke::NONE));
+                }
+            }
+            Mode::Rotate => {
+                let points: Vec<Pos2> = (0..=24)
+                    .map(|i| {
+                        let a = 0.3 + 5.2 * i as f32 / 24.0;
+                        Pos2::new(c.x + r * a.cos(), c.y - r * a.sin())
+                    })
+                    .collect();
+                let tip = *points.last().expect("arc");
+                painter.add(egui::Shape::line(points, ink));
+                painter.add(egui::Shape::convex_polygon(vec![tip + Vec2::new(4.0, -1.0), tip + Vec2::new(-1.0, -4.0), tip + Vec2::new(-1.0, 3.0)], INK, Stroke::NONE));
+            }
+            Mode::Scale => {
+                painter.rect_stroke(square, 0.0, ink, egui::StrokeKind::Middle);
+                painter.rect_filled(Rect::from_two_pos(p(-1.0, 1.0), p(-0.2, 0.2)), 0.0, INK);
+                painter.line_segment([p(-0.1, 0.1), p(0.9, -0.9)], ink);
+            }
+        },
+        Icon::Axes => {
+            let o = p(-0.7, 0.7);
+            painter.line_segment([o, p(1.0, 0.7)], Stroke::new(2.0, Color32::from_rgb(220, 60, 60)));
+            painter.line_segment([o, p(-0.7, -1.0)], Stroke::new(2.0, Color32::from_rgb(60, 190, 80)));
+            painter.line_segment([o, p(0.4, -0.3)], Stroke::new(2.0, Color32::from_rgb(70, 110, 235)));
+        }
+        Icon::SmoothBox => {
+            painter.rect_stroke(square, 0.0, if on { faint } else { ink }, egui::StrokeKind::Middle);
+            painter.circle_stroke(c, r * 0.9, if on { ink } else { faint });
+        }
+        Icon::HotKeys => {
+            painter.rect_stroke(square, 2.0, if on { Stroke::new(1.6, HOT) } else { ink }, egui::StrokeKind::Middle);
+            painter.text(c, egui::Align2::CENTER_CENTER, "A", egui::FontId::proportional(11.0), if on { HOT } else { INK });
+        }
+        Icon::Prim(kind) => match kind {
+            "box" => {
+                let f = Rect::from_two_pos(p(-1.0, -0.5), p(0.5, 1.0));
+                painter.rect_stroke(f, 0.0, ink, egui::StrokeKind::Middle);
+                painter.line_segment([p(-1.0, -0.5), p(-0.5, -1.0)], ink);
+                painter.line_segment([p(0.5, -0.5), p(1.0, -1.0)], ink);
+                painter.line_segment([p(0.5, 1.0), p(1.0, 0.5)], ink);
+                painter.line_segment([p(-0.5, -1.0), p(1.0, -1.0)], ink);
+                painter.line_segment([p(1.0, -1.0), p(1.0, 0.5)], ink);
+            }
+            "sphere" => {
+                painter.circle_stroke(c, r, ink);
+                painter.add(egui::Shape::ellipse_stroke(c, Vec2::new(r, r * 0.35), faint));
+            }
+            "cylinder" => {
+                painter.add(egui::Shape::ellipse_stroke(p(0.0, -0.75), Vec2::new(r * 0.8, r * 0.28), ink));
+                painter.add(egui::Shape::ellipse_stroke(p(0.0, 0.75), Vec2::new(r * 0.8, r * 0.28), ink));
+                painter.line_segment([p(-0.8, -0.75), p(-0.8, 0.75)], ink);
+                painter.line_segment([p(0.8, -0.75), p(0.8, 0.75)], ink);
+            }
+            "cone" => {
+                painter.add(egui::Shape::ellipse_stroke(p(0.0, 0.75), Vec2::new(r * 0.85, r * 0.28), ink));
+                painter.line_segment([p(-0.85, 0.75), p(0.0, -1.0)], ink);
+                painter.line_segment([p(0.85, 0.75), p(0.0, -1.0)], ink);
+            }
+            "torus" => {
+                painter.add(egui::Shape::ellipse_stroke(c, Vec2::new(r * 1.1, r * 0.6), ink));
+                painter.add(egui::Shape::ellipse_stroke(c, Vec2::new(r * 0.45, r * 0.2), ink));
+            }
+            _ => {
+                let q = [p(-1.0, 0.6), p(0.4, 0.6), p(1.0, -0.6), p(-0.4, -0.6)];
+                painter.add(egui::Shape::closed_line(q.to_vec(), ink));
+                painter.line_segment([p(-0.3, 0.6), p(0.3, -0.6)], faint);
+                painter.line_segment([p(-0.7, 0.0), p(0.7, 0.0)], faint);
+            }
+        },
+        Icon::Dock => {
+            painter.rect_stroke(square, 1.0, ink, egui::StrokeKind::Middle);
+            painter.rect_filled(Rect::from_two_pos(p(-1.0, 0.45), p(1.0, 1.0)), 0.0, INK);
+        }
+        Icon::Close => {
+            painter.line_segment([p(-0.6, -0.6), p(0.6, 0.6)], ink);
+            painter.line_segment([p(0.6, -0.6), p(-0.6, 0.6)], ink);
+        }
+        Icon::Grip => {
+            for y in [-0.6, 0.0, 0.6] {
+                for x in [-0.25, 0.25] {
+                    painter.circle_filled(p(x, y), 1.4, FAINT);
+                }
+            }
+        }
+    }
+}
+
+fn icon_button(ui: &mut egui::Ui, icon: Icon, selected: bool, on: bool, tip: &str) -> egui::Response {
+    let sense = if icon == Icon::Grip { Sense::click_and_drag() } else { Sense::click() };
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(SIZE), sense);
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if selected {
+            painter.rect_filled(rect.shrink(1.0), 3.0, Color32::from_rgb(60, 82, 110));
+            painter.rect_stroke(rect.shrink(1.0), 3.0, Stroke::new(1.0, Color32::from_rgb(120, 160, 210)), egui::StrokeKind::Inside);
+        } else if response.hovered() {
+            painter.rect_filled(rect.shrink(1.0), 3.0, Color32::from_rgb(52, 58, 64));
+        }
+        paint(painter, rect, icon, on);
+    }
+    response.on_hover_text(tip)
+}
+
+#[derive(Default)]
+struct Clicks {
+    pick: Option<PickKind>,
+    mode: Option<Mode>,
+    hub: bool,
+    smooth: bool,
+    hotkeys: bool,
+    axes: Option<GumballAlignment>,
+    pick_axes: bool,
+    command: Option<&'static str>,
+    dock: bool,
+    close: bool,
+    grip_drag: Option<Pos2>,
+    grip_released: bool,
+}
+
+impl MatrixApp {
+    /// The toolbar's state, for tests.
+    pub fn clay_toolbar(&self) -> ClayToolbar {
+        self.clay_toolbar
+    }
+
+    pub fn set_clay_toolbar(&mut self, open: bool, hub_on: bool, dock: ClayDock) {
+        self.clay_toolbar.open = open;
+        self.clay_toolbar.hub_on = hub_on;
+        self.clay_toolbar.dock = dock;
+    }
+
+    /// A TSClay command opens the toolbar with the Hub on.
+    fn clay_toolbar_follow_commands(&mut self) {
+        let code = self.controller.addon_session().map(|s| s.code.as_str());
+        if code.is_some_and(|c| c.starts_with("TSClay") && c != crate::session::tspline_manipulator::GUMBALL_AXIS)
+            && !self.clay_toolbar.open
+        {
+            self.clay_toolbar.open = true;
+            self.clay_toolbar.hub_on = true;
+        }
+    }
+
+    /// Matrix 9 Clayoo hot keys while the Hub is on: A S D F pick vertices / edges / faces /
+    /// object, W E R the preferred gumball handle (hold ` to type a command instead).
+    fn clay_hotkeys_input(&self, ctx: &egui::Context, clicks: &mut Clicks) {
+        if !self.clay_hotkeys || egui::Popup::is_any_open(ctx) || ctx.input(|i| i.key_down(Key::Backtick)) {
+            return;
+        }
+        let take = |key: Key, letter: &str| {
+            ctx.input_mut(|i| {
+                let hit = i.consume_key(Modifiers::NONE, key);
+                if hit {
+                    i.events.retain(|e| !matches!(e, egui::Event::Text(t) if t.eq_ignore_ascii_case(letter)));
+                }
+                hit
+            })
+        };
+        for (key, letter, kind) in [(Key::A, "a", PickKind::Vertex), (Key::S, "s", PickKind::Edge), (Key::D, "d", PickKind::Face), (Key::F, "f", PickKind::Object)] {
+            if take(key, letter) {
+                clicks.pick = Some(kind);
+            }
+        }
+        for (key, letter, mode) in [(Key::W, "w", Mode::Move), (Key::E, "e", Mode::Rotate), (Key::R, "r", Mode::Scale)] {
+            if take(key, letter) {
+                clicks.mode = Some(mode);
+            }
+        }
+    }
+
+    pub(super) fn clay_toolbar_ui(&mut self, ctx: &egui::Context) {
+        self.clay_toolbar_follow_commands();
+        if !self.clay_toolbar.open || self.f6_open || self.viewport_menu_owns_frame {
+            return;
+        }
+        let views = self.view_rects.values().copied().reduce(|a, b| a.union(b));
+        let Some(views) = views else { return };
+        let running = self.controller.is_running();
+        let ready = self.clay_toolbar.hub_on && !running && self.controller.clay_hud_visible();
+        let mut clicks = Clicks::default();
+        if ready {
+            self.clay_hotkeys_input(ctx, &mut clicks);
+        }
+        let (mode, kind) = self.controller.clay_hud_state();
+        let alignment = self.controller.gumball_alignment();
+        let hotkeys = self.clay_hotkeys;
+        let hub_on = self.clay_toolbar.hub_on;
+        let dock = self.clay_toolbar.dock;
+        let vertical = matches!(dock, ClayDock::Left | ClayDock::Right);
+        let body = |ui: &mut egui::Ui, clicks: &mut Clicks| {
+            let g = icon_button(ui, Icon::Grip, false, false, "Kéo để dời bảng; thả sát mép dưới / trái / phải vùng view để kẹp vào");
+            if g.dragged() {
+                clicks.grip_drag = ui.input(|i| i.pointer.latest_pos());
+            }
+            if g.drag_stopped() {
+                clicks.grip_released = true;
+            }
+            if icon_button(ui, Icon::Hub, hub_on, hub_on, if hub_on { "Tắt Hub TSClay" } else { "Bật Hub TSClay" }).clicked() {
+                clicks.hub = true;
+            }
+            if hub_on {
+                ui.separator();
+                ui.add_enabled_ui(ready, |ui| {
+                    for (k, tip) in [
+                        (PickKind::Vertex, "Chọn điểm (A)"),
+                        (PickKind::Edge, "Chọn cạnh (S)"),
+                        (PickKind::Face, "Chọn mặt (D)"),
+                        (PickKind::Object, "Chọn cả vật (F)"),
+                    ] {
+                        if icon_button(ui, Icon::Pick(k), ready && kind == k, false, tip).clicked() {
+                            clicks.pick = Some(k);
+                        }
+                    }
+                });
+                ui.separator();
+                ui.add_enabled_ui(ready, |ui| {
+                    for (m, tip) in [
+                        (Mode::Move, "Gumball: ưu tiên mũi tên dời (W). Dời, xoay, co giãn luôn hiện cùng lúc."),
+                        (Mode::Rotate, "Gumball: ưu tiên vòng xoay (E)"),
+                        (Mode::Scale, "Gumball: ưu tiên ô co giãn (R)"),
+                    ] {
+                        if icon_button(ui, Icon::Gumball(m), ready && mode == m, false, tip).clicked() {
+                            clicks.mode = Some(m);
+                        }
+                    }
+                });
+                let axes = icon_button(ui, Icon::Axes, alignment != GumballAlignment::World, false, "Trục gumball");
+                egui::Popup::menu(&axes).show(|ui| {
+                    for (a, label) in [
+                        (GumballAlignment::World, "World – trục thế giới"),
+                        (GumballAlignment::CPlane, "CPlane – mặt phẳng dựng"),
+                        (GumballAlignment::Object, "Object – trục của vật"),
+                        (GumballAlignment::Shape, "Shape – theo khối, cạnh dài nhất là trục X"),
+                        (GumballAlignment::Custom, "Custom – trục đã bấm chọn"),
+                    ] {
+                        if ui.selectable_label(alignment == a, label).clicked() {
+                            clicks.axes = Some(a);
+                        }
+                    }
+                    ui.separator();
+                    if ui.button("Bấm chọn trục… (X, rồi Y; Z tự tính)").clicked() {
+                        clicks.pick_axes = true;
+                    }
+                });
+                ui.separator();
+                if icon_button(ui, Icon::SmoothBox, false, false, "Bản mịn / lồng (Tab)").clicked() {
+                    clicks.smooth = true;
+                }
+                ui.separator();
+                for (code, prim, tip) in [
+                    ("TSClayBox", "box", "Hộp"),
+                    ("TSClaySphere", "sphere", "Cầu"),
+                    ("TSClayCylinder", "cylinder", "Trụ"),
+                    ("TSClayCone", "cone", "Nón"),
+                    ("TSClayTorus", "torus", "Xuyến"),
+                    ("TSClayPlane", "plane", "Mặt phẳng"),
+                ] {
+                    if icon_button(ui, Icon::Prim(prim), false, false, tip).clicked() {
+                        clicks.command = Some(code);
+                    }
+                }
+                ui.separator();
+                if icon_button(ui, Icon::HotKeys, hotkeys, hotkeys, "Phím tắt Clayoo: A S D F, W E R, Tab. Giữ phím ` để gõ lệnh.").clicked() {
+                    clicks.hotkeys = true;
+                }
+            }
+            ui.separator();
+            if icon_button(ui, Icon::Dock, dock != ClayDock::Floating, false, "Kẹp bảng: nổi → dưới view → dọc trái → dọc phải").clicked() {
+                clicks.dock = true;
+            }
+            if icon_button(ui, Icon::Close, false, false, "Đóng bảng TSClay (gọi lại bằng TSClayHub)").clicked() {
+                clicks.close = true;
+            }
+        };
+        let frame = egui::Frame::new()
+            .fill(Color32::from_rgba_unmultiplied(34, 38, 43, 240))
+            .stroke(Stroke::new(1.0, Color32::from_rgb(78, 86, 94)))
+            .corner_radius(3.0)
+            .inner_margin(egui::Margin::same(3));
+        let id = egui::Id::new("tsclay-toolbar");
+        let area = egui::Area::new(id).order(egui::Order::Foreground).movable(false);
+        let area = match dock {
+            ClayDock::Floating => area.current_pos(self.clay_toolbar.floating_at.unwrap_or(views.left_top() + Vec2::new(6.0, 24.0))),
+            ClayDock::Bottom => area.pivot(egui::Align2::LEFT_BOTTOM).current_pos(views.left_bottom() + Vec2::new(2.0, -2.0)),
+            ClayDock::Left => area.current_pos(views.left_top() + Vec2::new(2.0, 2.0)),
+            ClayDock::Right => area.pivot(egui::Align2::RIGHT_TOP).current_pos(views.right_top() + Vec2::new(-2.0, 2.0)),
+        };
+        let shown = area.show(ctx, |ui| {
+            frame.show(ui, |ui| {
+                if vertical {
+                    ui.vertical(|ui| body(ui, &mut clicks));
+                } else {
+                    ui.horizontal(|ui| body(ui, &mut clicks));
+                }
+            });
+        });
+        let size = shown.response.rect.size();
+        if let Some(pointer) = clicks.grip_drag {
+            // The grip sits at the strip's start: keep it under the pointer.
+            self.clay_toolbar.dock = ClayDock::Floating;
+            self.clay_toolbar.floating_at = Some(pointer - Vec2::splat(SIZE * 0.5 + 3.0));
+        }
+        if clicks.grip_released {
+            let r = shown.response.rect;
+            const SNAP: f32 = 28.0;
+            self.clay_toolbar.dock = if (r.bottom() - views.bottom()).abs() < SNAP {
+                ClayDock::Bottom
+            } else if (r.left() - views.left()).abs() < SNAP {
+                ClayDock::Left
+            } else if (r.right() - views.right()).abs() < SNAP {
+                ClayDock::Right
+            } else {
+                ClayDock::Floating
+            };
+        }
+        let _ = size;
+        if clicks.dock {
+            self.clay_toolbar.dock = match dock {
+                ClayDock::Floating => ClayDock::Bottom,
+                ClayDock::Bottom => ClayDock::Left,
+                ClayDock::Left => ClayDock::Right,
+                ClayDock::Right => ClayDock::Floating,
+            };
+        }
+        if clicks.close {
+            self.clay_toolbar.open = false;
+        }
+        if clicks.hub {
+            self.clay_toolbar.hub_on = !hub_on;
+            if hub_on {
+                self.controller.clear_cage_manipulator();
+            } else if self.controller.clay_hud_visible() && !running {
+                let result = self.controller.clay_hud_set(None, None);
+                self.feedback(result);
+            }
+        }
+        if clicks.hotkeys {
+            self.clay_hotkeys = !hotkeys;
+        }
+        if let Some(a) = clicks.axes {
+            self.controller.set_gumball_alignment(a);
+        }
+        if clicks.pick_axes {
+            let result = self.controller.submit(crate::session::tspline_manipulator::GUMBALL_AXIS);
+            self.feedback(result);
+        }
+        if ready && (clicks.pick.is_some() || clicks.mode.is_some()) {
+            let result = self.controller.clay_hud_set(clicks.mode, clicks.pick);
+            self.feedback(result);
+        }
+        if clicks.smooth {
+            let result = self.controller.submit("TSClaySmoothToggle");
+            self.feedback(result);
+        }
+        if let Some(code) = clicks.command {
+            if !running {
+                let result = self.controller.submit(code);
+                self.feedback(result);
+            }
+        }
+    }
+}

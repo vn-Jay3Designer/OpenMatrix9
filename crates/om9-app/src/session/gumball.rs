@@ -260,6 +260,11 @@ impl Controller {
             GumballAlignment::Object => {
                 object_frame(self, &scene.objects).unwrap_or_else(Frame::world)
             }
+            GumballAlignment::Shape => self.shape_axes().unwrap_or_else(Frame::world),
+            GumballAlignment::Custom => self
+                .gumball_custom_axes
+                .and_then(|(x, y)| axes_from(x, y))
+                .unwrap_or_else(Frame::world),
         };
         Some(Frame {
             origin,
@@ -267,6 +272,40 @@ impl Controller {
             y: axes.y,
             z: axes.z,
         })
+    }
+
+    /// The selection's principal axes, longest first.
+    pub fn shape_axes(&self) -> Option<Frame> {
+        use om9_scene::scene::RenderBuffers;
+        let scene = self.scene.as_ref()?;
+        let mut points = Vec::new();
+        let parts = self.cage_component_mode().is_some() && !self.subselection().is_empty();
+        if parts {
+            points = self.cage_component_points();
+        }
+        if points.len() < 2 {
+            points.clear();
+            for object in &scene.objects {
+                if !self.selection.contains(&object.root) || !object.visible {
+                    continue;
+                }
+                let local = match object.buffers.as_ref() {
+                    RenderBuffers::Points { points, .. } | RenderBuffers::Curve { points, .. } => points,
+                    RenderBuffers::Mesh { vertices, .. } => vertices,
+                };
+                let Ok(transform) = object.display_transform() else { continue };
+                points.extend(local.iter().filter_map(|p| transform.point(*p).ok()));
+            }
+        }
+        principal_axes(&points)
+    }
+
+    /// Sets the custom gumball axes: `x`, and `y` made square to it.
+    pub fn set_gumball_custom_axes(&mut self, x: [f64; 3], y: [f64; 3]) -> Result<()> {
+        axes_from(x, y).ok_or(Error::Invalid("gumball axes are parallel or empty"))?;
+        self.gumball_custom_axes = Some((x, y));
+        self.gumball_alignment = GumballAlignment::Custom;
+        Ok(())
     }
 
     /// Moves the gumball to `origin`, or back to the selection centre with `None`.
@@ -465,6 +504,11 @@ pub enum GumballAlignment {
     /// The active view's construction plane axes, which is Matrix9's "CPlane" alignment.
     CPlane,
     Object,
+    /// The selection's own box: X along its longest side, Y along the next,
+    /// Z the third (principal axes of its points), as Blender's "Normal".
+    Shape,
+    /// Axes the user picked with TSClayGumballAxis.
+    Custom,
 }
 
 /// The active view's construction-plane axes, normalised, with `z = x cross y`. The cplane origin is not used
@@ -507,4 +551,104 @@ fn object_frame(
         y,
         z,
     })
+}
+
+/// A right-handed frame from an X direction and a point direction for Y.
+pub(crate) fn axes_from(x: [f64; 3], y: [f64; 3]) -> Option<Frame> {
+    let norm = |v: [f64; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        (l > 1e-12 && l.is_finite()).then(|| [v[0] / l, v[1] / l, v[2] / l])
+    };
+    let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let x = norm(x)?;
+    let z = norm(cross(x, y))?;
+    let y = cross(z, x);
+    Some(Frame { origin: [0.0; 3], x, y, z })
+}
+
+/// Principal axes of a point cloud (Jacobi eigen solve of the covariance),
+/// sorted longest spread first. Flat or straight sets still get a full frame.
+pub(crate) fn principal_axes(points: &[[f64; 3]]) -> Option<Frame> {
+    if points.len() < 2 {
+        return None;
+    }
+    let n = points.len() as f64;
+    let mut c = [0.0; 3];
+    for p in points {
+        for i in 0..3 {
+            c[i] += p[i] / n;
+        }
+    }
+    let mut a = [[0.0f64; 3]; 3];
+    for p in points {
+        let d = [p[0] - c[0], p[1] - c[1], p[2] - c[2]];
+        for i in 0..3 {
+            for j in 0..3 {
+                a[i][j] += d[i] * d[j] / n;
+            }
+        }
+    }
+    if !a.iter().flatten().all(|v| v.is_finite()) {
+        return None;
+    }
+    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+    for _ in 0..50 {
+        let (mut p, mut q, mut big) = (0, 1, a[0][1].abs());
+        for (i, j) in [(0, 2), (1, 2)] {
+            if a[i][j].abs() > big {
+                (p, q, big) = (i, j, a[i][j].abs());
+            }
+        }
+        if big < 1e-15 * (a[0][0].abs() + a[1][1].abs() + a[2][2].abs()).max(1e-300) {
+            break;
+        }
+        let theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
+        let sign = if theta >= 0.0 { 1.0 } else { -1.0 };
+        let t = sign / (theta.abs() + (theta * theta + 1.0).sqrt());
+        let cs = 1.0 / (t * t + 1.0).sqrt();
+        let sn = t * cs;
+        for k in 0..3 {
+            let (akp, akq) = (a[k][p], a[k][q]);
+            a[k][p] = cs * akp - sn * akq;
+            a[k][q] = sn * akp + cs * akq;
+        }
+        for k in 0..3 {
+            let (apk, aqk) = (a[p][k], a[q][k]);
+            a[p][k] = cs * apk - sn * aqk;
+            a[q][k] = sn * apk + cs * aqk;
+        }
+        for row in &mut v {
+            let (vp, vq) = (row[p], row[q]);
+            row[p] = cs * vp - sn * vq;
+            row[q] = sn * vp + cs * vq;
+        }
+    }
+    let mut order = [0usize, 1, 2];
+    order.sort_by(|&i, &j| a[j][j].total_cmp(&a[i][i]));
+    let column = |k: usize| [v[0][k], v[1][k], v[2][k]];
+    // Keep each axis pointing the way of its nearest world axis, so the gumball does not flip.
+    let tidy = |d: [f64; 3]| {
+        let k = (0..3).max_by(|&i, &j| d[i].abs().total_cmp(&d[j].abs())).unwrap_or(0);
+        if d[k] < 0.0 { [-d[0], -d[1], -d[2]] } else { d }
+    };
+    axes_from(tidy(column(order[0])), tidy(column(order[1])))
+}
+
+#[cfg(test)]
+mod shape_axes_tests {
+    use super::principal_axes;
+
+    #[test]
+    fn longest_side_is_x_on_a_tilted_box() {
+        let (c, s) = (0.6f64, 0.8f64);
+        let mut points = Vec::new();
+        for (x, y, z) in [(-10., -2., -1.), (10., -2., -1.), (10., 2., -1.), (-10., 2., -1.),
+            (-10., -2., 1.), (10., -2., 1.), (10., 2., 1.), (-10., 2., 1.)] {
+            points.push([c * x - s * y, s * x + c * y, z]);
+        }
+        let f = principal_axes(&points).unwrap();
+        assert!((f.x[0] - c).abs() < 1e-9 && (f.x[1] - s).abs() < 1e-9, "{:?}", f.x);
+        assert!((f.y[0] + s).abs() < 1e-9 && (f.y[1] - c).abs() < 1e-9, "{:?}", f.y);
+        assert!((f.z[2] - 1.0).abs() < 1e-9, "{:?}", f.z);
+    }
 }
