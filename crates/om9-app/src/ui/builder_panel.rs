@@ -1089,3 +1089,69 @@ pub(super) fn paint_shaded<'a>(
     }
     painter.add(egui::Shape::mesh(mesh));
 }
+
+impl MatrixApp {
+    /// Quick values in the active view while an add-on builder's preview is up (Blender's
+    /// way): the builder's dimensions as small value chips in the view's corner. Press on a
+    /// chip and drag left/right (the pointer wraps round the window, Ctrl: round steps,
+    /// Shift: fine, Esc/right click: back), or click to type; the preview follows at once.
+    pub(super) fn builder_view_values_ui(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let Some(b) = self.controller.addon_builder() else { return };
+        if b.specs.is_empty() || b.code.starts_with("TSClayHub") {
+            return;
+        }
+        let b = b.clone();
+        let is_input = |s: &SettingSpec| s.key.ends_with("size_system") || s.key.ends_with("ring_size");
+        let dims: Vec<&SettingSpec> = b.specs.iter().filter(|s| !is_input(s) && numeric_range(s).is_some()).take(12).collect();
+        if dims.is_empty() {
+            return;
+        }
+        let focus = self.builder_ui.focus.clone();
+        let mut changes: Vec<(String, SettingValue)> = Vec::new();
+        egui::Area::new(egui::Id::new(("builder-view-values", &b.code)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.left_top() + Vec2::new(8., 26.))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).fill(Color32::from_black_alpha(170)).inner_margin(4.).show(ui, |ui| {
+                    ui.label(RichText::new(&b.label).small().strong());
+                    egui::Grid::new(("builder-view-grid", &b.code)).num_columns(2).spacing([4., 2.]).show(ui, |ui| {
+                        for spec in &dims {
+                            let value = b.value(&spec.key).cloned().unwrap_or_else(|| spec.default.clone());
+                            let enabled = spec.enabled(|k| b.value(k).cloned());
+                            let lit = focus.as_deref() == Some(spec.key.as_str());
+                            let text = RichText::new(&spec.label).small();
+                            ui.add_enabled(enabled, egui::Label::new(if lit { text.color(Color32::from_rgb(255, 120, 110)) } else { text }));
+                            let Some((lo, hi, step, unit)) = numeric_range(spec) else { continue };
+                            let int = matches!(spec.kind, Kind::Int { .. });
+                            let changed = ui
+                                .add_enabled_ui(enabled, |ui| {
+                                    super::value_drag::value_field(
+                                        ui,
+                                        ("builder-view-value", &b.code, &spec.key),
+                                        as_f64(&value),
+                                        lo,
+                                        hi,
+                                        step,
+                                        int,
+                                        decimals(step),
+                                        unit.suffix(),
+                                        72.,
+                                    )
+                                })
+                                .inner;
+                            if let Some(v) = changed {
+                                changes.push((spec.key.clone(), number_value(spec, v)));
+                            }
+                            ui.end_row();
+                        }
+                    });
+                });
+            });
+        for (key, value) in changes {
+            self.builder_ui.focus = Some(key.clone());
+            if let Err(e) = self.controller.set_builder_value(&key, value) {
+                self.status.error(&e.to_string());
+            }
+        }
+    }
+}

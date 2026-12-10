@@ -6171,6 +6171,9 @@ impl MatrixApp {
         }
         // TSClay primitive handles (red arrows, yellow disc) own the drag they start.
         let clay_handle_drag = self.clay_handles_ui(ui, &response, &view, viewport, rect);
+        if id == self.controller.workspace.active && self.controller.addon_session().is_some() {
+            self.builder_view_values_ui(ui, rect);
+        }
         if published_scene_current && cage_paint.is_none() && !clay_handle_drag {
             self.selection_band(ui, &response, &view, viewport, rect);
         } else if self.band_view == Some(id) {

@@ -4,7 +4,7 @@ Nhẫn signet dạng lồng SubD như Clayoo Signet Ring: mặt dấu (Seal) ph�
 
 - **Mã lệnh:** `TSClaySignetRing`
 - **Vị trí:** menu TSClay, ô số 13
-- **Gọi bằng dòng lệnh:** `TSClaySignetRing`, `ClayooSignetRing`, `TSClaySignet`, `SubDSignet`
+- **Gọi bằng dòng lệnh:** `TSClaySignetRing`, `ClayooSignetRing`, `ClaySignetRing`, `TSClaySignet`, `SubDSignet`
 - **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
 
 ## Cách dùng

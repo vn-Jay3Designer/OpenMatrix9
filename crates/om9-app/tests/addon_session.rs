@@ -5216,6 +5216,13 @@ fn text_builders_pictures() {
         let key = if cmd == "TextOnCurve" { "toc_text" } else { "rb_text" };
         let _ = app.controller.set_builder_value(key, om9_addons::settings::SettingValue::Str("LOVE 2026".into()));
         app.controller.refresh_builder_preview();
+        {
+            let size = [1400.0f32, 900.0];
+            let _ = app.controller.zoom_extents(1.2);
+            om9_app::ui_replay::replay_app(&mut app, size, 1.0, serde_json::json!([{"wait": 2}]).as_array().unwrap()).unwrap();
+            om9_app::ui_replay::screenshot(&mut app, size, 1.0, 40, &Path::new(&dir).join(format!("text-{cmd}-preview.png"))).unwrap();
+            om9_app::ui_replay::release_offscreen_gpu(&mut app);
+        }
         let r = app.controller.accept_addon_builder();
         eprintln!("{cmd}: {r:?} {}", app.controller.prompt_text());
         let _ = app.controller.zoom_extents(1.2);
