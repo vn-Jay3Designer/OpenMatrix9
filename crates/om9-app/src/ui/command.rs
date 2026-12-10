@@ -118,6 +118,8 @@ impl MatrixApp {
             .chain(chrome::toolbar_palette("Sculpt").iter().filter(|_|self.can_open_sculpt()).map(|name|name.replace(' ', "")))
             // Commands of enabled add-ons (TSClay…, Matrix names) are typed too.
             .chain(self.controller.addon_typeable_names().iter().cloned())
+            // App commands with no icon.
+            .chain(["AutoCheckMenu", "TSClayHub"].into_iter().map(str::to_owned))
             .collect();
         let mut matches: Vec<(u8, String)> = names
             .into_iter()

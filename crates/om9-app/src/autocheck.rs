@@ -374,7 +374,17 @@ pub fn check_command(host: &SharedHost, names: &[FeatureName<'_>], group: &'stat
 }
 
 /// Runs the whole check.
-pub fn run(host: &SharedHost, names: &[FeatureName<'_>], mut progress: impl FnMut(usize, usize, &str)) -> Vec<CheckRow> {
+pub fn run(host: &SharedHost, names: &[FeatureName<'_>], progress: impl FnMut(usize, usize, &str)) -> Vec<CheckRow> {
+    run_until(host, names, progress, &std::sync::atomic::AtomicBool::new(false))
+}
+
+/// [`run`], stopping before the next command once `stop` is set (the window's Cancel).
+pub fn run_until(
+    host: &SharedHost,
+    names: &[FeatureName<'_>],
+    mut progress: impl FnMut(usize, usize, &str),
+    stop: &std::sync::atomic::AtomicBool,
+) -> Vec<CheckRow> {
     let mut codes = menu_codes(host);
     // OM9_AUTOCHECK_ONLY=TSClayPipe,BuilderKnot: just those.
     if let Ok(only) = std::env::var("OM9_AUTOCHECK_ONLY") {
@@ -382,14 +392,16 @@ pub fn run(host: &SharedHost, names: &[FeatureName<'_>], mut progress: impl FnMu
         codes.retain(|(_, c)| only.contains(&c.as_str()));
     }
     let total = codes.len();
-    codes
-        .iter()
-        .enumerate()
-        .map(|(i, (group, code))| {
-            progress(i, total, code);
-            check_command(host, names, group, code)
-        })
-        .collect()
+    let mut rows = Vec::with_capacity(total);
+    for (i, (group, code)) in codes.iter().enumerate() {
+        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+            break;
+        }
+        progress(i, total, code);
+        rows.push(check_command(host, names, group, code));
+    }
+    progress(rows.len(), total, "");
+    rows
 }
 
 /// The report as a Markdown table, in Vietnamese.

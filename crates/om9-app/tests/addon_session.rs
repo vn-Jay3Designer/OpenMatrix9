@@ -5281,3 +5281,34 @@ fn autocheck_builds_the_inputs_of_curve_and_border_commands() {
     }
     let _ = fs::remove_dir_all(&tmp);
 }
+
+/// AutoCheckMenu typed on the command line and Enter (as a user does) runs the check and
+/// opens its window. OM9_AUTOCHECK_ONLY keeps the run short.
+#[test]
+fn autocheck_menu_typed_on_the_command_line_runs() {
+    let tmp = std::env::temp_dir().join(format!("om9-autocheck-typed-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let mut app = om9_app::ui::MatrixApp::new(Document::new("typed")).unwrap();
+    app.controller.attach_addons(host_lang(&tmp, "en"), &names);
+    unsafe { std::env::set_var("OM9_AUTOCHECK_ONLY", "TSClayBox") };
+    let size = [1400.0f32, 900.0];
+    om9_app::ui_replay::replay_app(&mut app, size, 1.0, serde_json::json!([{"wait": 2}]).as_array().unwrap()).unwrap();
+    app.focus_command_editor();
+    let steps = serde_json::json!([{"text": "AutoCheckMenu"}, {"key": "Enter"}, {"wait": 2}]);
+    om9_app::ui_replay::replay_app(&mut app, size, 1.0, steps.as_array().unwrap()).unwrap();
+    // The check runs on its own thread; the window keeps drawing meanwhile.
+    assert!(app.autocheck_running() || app.autocheck_rows().is_some(), "{}", app.transcript.text());
+    for _ in 0..120 {
+        if !app.autocheck_running() {
+            break;
+        }
+        om9_app::ui_replay::replay_app(&mut app, size, 1.0, serde_json::json!([{"wait": 1}]).as_array().unwrap()).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let rows = app.autocheck_rows().map(|r| r.len());
+    let history = app.transcript.text();
+    assert_eq!(rows, Some(1), "{history}");
+    let _ = fs::remove_dir_all(&tmp);
+}
