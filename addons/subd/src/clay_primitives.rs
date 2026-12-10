@@ -47,7 +47,7 @@ fn ring(f: &Frame, r: f64, z: f64, sides: usize) -> Vec<Vec3> {
 /// Closes the ring of points `first .. first + n` with a cap: one n-gon (`ngon`), quads
 /// round a centre point (`polygonal`, an odd count ends with one triangle) or nothing.
 /// `up`: the cap faces the frame's +Z.
-fn cap(p: &mut Poly, first: u32, n: u32, centre: Vec3, kind: &str, up: bool) {
+pub(crate) fn cap(p: &mut Poly, first: u32, n: u32, centre: Vec3, kind: &str, up: bool) {
     let idx = |i: u32| first + i % n;
     match kind {
         "none" => {}

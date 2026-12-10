@@ -627,19 +627,34 @@ impl Host {
         }
         let ids: Vec<String> = match &st.only {
             Some(v) => v.clone(),
-            None => self
-                .prefs
-                .addons
-                .iter()
-                .filter(|(_, a)| a.enabled)
-                .map(|(k, _)| k.clone())
-                .collect(),
+            None => {
+                let mut ids: Vec<String> = self
+                    .prefs
+                    .addons
+                    .iter()
+                    .filter(|(_, a)| a.enabled)
+                    .map(|(k, _)| k.clone())
+                    .collect();
+                // Add-ons shipped beside OM9 are on from the first start, until the user
+                // switches one off (that choice is kept in the preferences).
+                ids.extend(
+                    self.installed
+                        .iter()
+                        .filter(|(id, i)| i.repo == RepoKind::System && !self.prefs.addons.contains_key(*id))
+                        .map(|(id, _)| id.clone()),
+                );
+                ids
+            }
         };
         let mut n = 0;
         for id in ids {
             match self.enable_inner(&id, false) {
                 Ok(w) => {
                     n += 1;
+                    // A shipped add-on switched on by default stays on next time.
+                    if st.only.is_none() {
+                        self.prefs.addons.entry(id.clone()).or_default().enabled = true;
+                    }
                     self.log.extend(w);
                 }
                 Err(e) => {

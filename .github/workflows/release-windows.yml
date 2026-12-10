@@ -68,6 +68,26 @@ jobs:
           # require it to stay up, so a build that closes on start never ships.
           python tools/ci/smoke_launch_window.py --app "$test/OpenMatrix9/om9.exe" --seconds 30
           if ($LASTEXITCODE -ne 0) { throw 'All-in-one window launch smoke failed' }
+          # AutoCheckMenu: every Builder and TSClay command with the shipped add-ons, in a
+          # clean profile; the report is kept and a failing command stops the build.
+          $profile = Join-Path $env:RUNNER_TEMP 'om9-autocheck-profile'
+          New-Item -ItemType Directory -Force $profile | Out-Null
+          $env:APPDATA = $profile
+          $env:LOCALAPPDATA = $profile
+          $env:OM9_STARTUP_DIALOG = '0'
+          New-Item -ItemType Directory -Force build/ci/autocheck | Out-Null
+          $report = Join-Path (Resolve-Path build/ci/autocheck) 'autocheck-menu.md'
+          $run = Start-Process -FilePath "$test/OpenMatrix9/om9.exe" -ArgumentList @('--autocheck-menu', $report) -Wait -PassThru -NoNewWindow
+          if (Test-Path $report) { Get-Content $report }
+          if ($run.ExitCode -ne 0) { throw "AutoCheckMenu failed (exit $($run.ExitCode))" }
+      - name: Keep AutoCheckMenu report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: om9-autocheck-menu
+          path: build/ci/autocheck/*
+          if-no-files-found: warn
+          retention-days: 30
       - name: Keep Windows all-in-one
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

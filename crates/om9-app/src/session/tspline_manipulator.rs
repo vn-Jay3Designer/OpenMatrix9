@@ -174,6 +174,26 @@ impl Controller {
         Ok(())
     }
 
+    /// AutoCheckMenu ran since the last call.
+    pub fn take_autocheck_request(&mut self) -> bool {
+        std::mem::take(&mut self.autocheck_request)
+    }
+
+    /// TSClayHub ran since the last call: the window opens the Hub panel.
+    pub fn take_clay_hub_request(&mut self) -> bool {
+        std::mem::take(&mut self.clay_hub_request)
+    }
+
+    /// The Hub's gumball and pick modes as stored, whether or not a cage is selected now.
+    pub(crate) fn cage_manipulator_setting(&self) -> Option<(om9_scene::gumball_view::Mode, om9_scene::scene::PickKind)> {
+        self.cage_manipulator.filter(|(doc, _, _)| *doc == self.document).map(|(_, m, k)| (m, k))
+    }
+
+    /// A T-Spline cage (or parts of one) is selected, so the Hub can edit it.
+    pub(crate) fn clay_cages_selected(&self) -> bool {
+        self.clay_hud_visible()
+    }
+
     /// The Clayoo HUD shows while TSClay cages or their parts are selected.
     pub(crate) fn clay_hud_visible(&self) -> bool {
         self.whole_cages_selected() || self.tspline_component_kind().is_some()
@@ -230,7 +250,7 @@ impl Controller {
         .then_some(kind)
     }
 
-    pub(crate) fn clear_cage_manipulator(&mut self) {
+    pub fn clear_cage_manipulator(&mut self) {
         self.cage_manipulator = None;
         self.clear_gumball_preview();
     }
@@ -429,6 +449,12 @@ impl Controller {
     /// picked parts), where each cage point lands on its smooth surface, in world space and
     /// in cage point order. Box-mode cages give their own points.
     pub fn cage_surface_points(&self) -> Vec<(ObjectId, std::sync::Arc<Vec<[f64; 3]>>)> {
+        self.cage_hub_points(true)
+    }
+
+    /// The points the Hub shows in point mode: each edited cage's own points, or where they
+    /// sit on its smooth surface (Points on Surface).
+    pub fn cage_hub_points(&self, on_surface: bool) -> Vec<(ObjectId, std::sync::Arc<Vec<[f64; 3]>>)> {
         let mut ids: BTreeSet<ObjectId> = self.selected().iter().copied().collect();
         ids.extend(self.subselection().iter().map(|p| p.root));
         let mut cache = self.cage_surface_cache.borrow_mut();
@@ -436,6 +462,12 @@ impl Controller {
         for id in ids {
             let Some(e) = self.document().entities.get(&id) else { continue };
             if !om9_core::model::is_tspline_box_cage(e) {
+                continue;
+            }
+            if !on_surface {
+                let Geometry::Mesh(mesh) = &e.geometry else { continue };
+                let world: Vec<[f64; 3]> = mesh.vertices.iter().map(|p| e.placement.point(*p).unwrap_or(*p)).collect();
+                out.push((id, std::sync::Arc::new(world)));
                 continue;
             }
             let Ok(stamp) = self.document().stamp(id) else { continue };

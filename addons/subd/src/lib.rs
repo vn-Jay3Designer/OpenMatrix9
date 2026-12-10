@@ -794,10 +794,16 @@ fn pipe(e: &Event) -> Reply {
             .collect();
         let mut p = subd::grid(&rows, cv.closed, true);
         if !cv.closed {
+            // Quad caps round a centre point (Clayoo's Polygonal cap): OM9 cages are quads.
             let n = sides as u32;
             let last = (rows.len() as u32 - 1) * n;
-            p.faces.push((0..n).rev().collect());
-            p.faces.push((0..n).map(|i| last + i).collect());
+            let centre = |row: &Vec<Vec3>| {
+                let k = row.len() as f64;
+                row.iter().fold([0.0; 3], |a, q| add(a, scale(*q, 1.0 / k)))
+            };
+            let (c0, c1) = (centre(&rows[0]), centre(rows.last().expect("rows")));
+            crate::clay_primitives::cap(&mut p, 0, n, c0, "polygonal", false);
+            crate::clay_primitives::cap(&mut p, last, n, c1, "polygonal", true);
         }
         Ok(
             Reply::finish(vec![out_geo(&p, lv, "SubD pipe", &BTreeSet::new())])

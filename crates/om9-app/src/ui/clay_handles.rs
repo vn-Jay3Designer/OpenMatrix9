@@ -293,9 +293,9 @@ impl MatrixApp {
 }
 
 impl MatrixApp {
-    /// Points on Surface is on and the Hub picks cage points.
+    /// The Hub picks cage points: they show as dots (on the surface with Points on Surface).
     fn clay_points_on_surface_active(&self) -> bool {
-        self.clay_toolbar.points_on_surface
+        self.clay_toolbar.open
             && self.clay_toolbar.hub_on
             && self.controller.addon_session().is_none()
             && self.controller.cage_pick_kind() == Some(om9_scene::scene::PickKind::Vertex)
@@ -331,12 +331,15 @@ impl MatrixApp {
             })
             .collect();
         let tie = Stroke::new(1.0, Color32::from_rgba_unmultiplied(200, 200, 210, 70));
-        for (id, points) in self.controller.cage_surface_points() {
+        let on_surface = self.clay_toolbar.points_on_surface;
+        for (id, points) in self.controller.cage_hub_points(on_surface) {
             let Some(entity) = self.controller.document().entities.get(&id) else { continue };
             let om9_core::geometry::Geometry::Mesh(mesh) = &entity.geometry else { continue };
             for (v, surface) in points.iter().enumerate() {
                 let Some(at) = project(*surface) else { continue };
-                if let Some(cage) = mesh.vertices.get(v).and_then(|p| entity.placement.point(*p).ok()).and_then(project) {
+                if on_surface
+                    && let Some(cage) = mesh.vertices.get(v).and_then(|p| entity.placement.point(*p).ok()).and_then(project)
+                {
                     painter.line_segment([cage, at], tie);
                 }
                 if picked.contains(&(id, v as u32)) {
@@ -363,7 +366,7 @@ impl MatrixApp {
             return false;
         }
         let mut best: Option<(f32, om9_core::identity::ObjectId, u32)> = None;
-        for (id, points) in self.controller.cage_surface_points() {
+        for (id, points) in self.controller.cage_hub_points(self.clay_toolbar.points_on_surface) {
             for (v, surface) in points.iter().enumerate() {
                 let Some(q) = view.camera.project(*surface, viewport).ok().flatten() else { continue };
                 let d = Pos2::new(q.screen[0] as f32, q.screen[1] as f32).distance(pos);

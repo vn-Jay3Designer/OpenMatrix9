@@ -4224,7 +4224,7 @@ fn addon_commands_are_offered_by_their_typed_names() {
 /// TSClay Hub through OM9's controller: typing it opens its BUILDERS panel, the Tool picked in
 /// the panel runs at once, and a cage comes out.
 #[test]
-fn tsclay_hub_runs_the_tool_picked_in_its_panel() {
+fn tsclay_hub_is_its_own_command() {
     use om9_addons::settings::SettingValue as V;
     let tmp = std::env::temp_dir().join(format!("om9-tsclay-hub-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&tmp).unwrap();
@@ -4232,23 +4232,15 @@ fn tsclay_hub_runs_the_tool_picked_in_its_panel() {
     let names: Vec<_> = feats.iter().map(|(id, command)| FeatureName { id, command: command.as_deref() }).collect();
     let mut c = Controller::new(Document::with_template_tolerance("tsclay hub"), Limits::default()).unwrap();
     c.attach_addons(host(&tmp), &names);
-    c.submit("TSClayHub").unwrap();
-    assert!(c.addon_builder().is_some(), "the hub's panel: {}", c.prompt_text());
-    assert_eq!(c.addon_session().map(|s| s.code.as_str()), Some("TSClayHub"));
-    c.set_builder_value("hub_tool", V::Str("box".into())).unwrap();
-    c.refresh_builder_preview();
-    c.refresh_addon_session();
-    let prompt = c.prompt_text();
-    assert!(prompt.contains("TSClay Box"), "{prompt}");
-    // The box's own values are in the hub's panel (and on its command line) now.
-    let b = c.addon_builder().unwrap();
-    assert!(b.specs.iter().any(|s| s.key == "cbx_size_x" && !b.hidden(s)));
-    assert!(b.specs.iter().any(|s| s.key == "csp_radius" && b.hidden(s)), "the sphere's values stay out");
-    c.submit("SizeZ=3").unwrap();
-    c.session_point([2.0, 2.0, 0.0]).unwrap();
-    c.submit("").unwrap();
-    let cages: Vec<_> = c.document().entities.values().filter(|e| matches!(e.geometry, Geometry::Mesh(_))).collect();
-    assert_eq!(cages.len(), 1, "{}", c.prompt_text());
+    // TSClayHub is its own command (Clayoo's Clay Edit): it asks the window for the Hub
+    // panel at once, with nothing selected, and builds nothing.
+    for name in ["TSClayHub", "tsHub", "TSClay"] {
+        c.submit(name).unwrap();
+        assert!(c.addon_session().is_none() && !c.is_running(), "{name}: no tool runs");
+        assert!(c.take_clay_hub_request(), "{name}: the Hub panel opens");
+        assert!(!c.take_clay_hub_request());
+    }
+    assert!(c.document().entities.is_empty(), "nothing is built");
     fs::remove_dir_all(&tmp).ok();
 }
 
@@ -4291,6 +4283,12 @@ fn tsclay_primitive_panel_and_hud() {
     let mut app = om9_app::ui::MatrixApp::new(Document::new("prims")).unwrap();
     app.controller.attach_addons(host_lang(&tmp, "vi"), &names);
     let size = [1400.0f32, 900.0];
+    // TSClayHub opens the Hub panel at once, nothing selected or built.
+    app.focus_command_editor();
+    om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"text": "TSClayHub"}), serde_json::json!({"key": "Enter"}), serde_json::json!({"wait": 1})]).unwrap();
+    let bar = app.clay_toolbar();
+    assert!(bar.open && bar.hub_on, "the Hub panel shows with the command: {bar:?}");
+    assert!(app.controller.document().entities.is_empty() && app.controller.addon_session().is_none());
     for view in app.controller.workspace.views.values_mut() {
         view.mode = om9_scene::workspace::DisplayMode::Shaded;
     }
@@ -4340,9 +4338,9 @@ fn tsclay_primitive_panel_and_hud() {
     // Faces mode with nothing picked yet: the gumball stays on the whole cage.
     assert!(app.controller.gumball_pivot().is_some(), "the gumball shows on the cage");
     shot(&mut app, "tsclay-hud-faces.png");
-    // The TSClay toolbar opened with the first TSClay command, Hub on; it docks under the views.
-    let bar = app.clay_toolbar();
-    assert!(bar.open && bar.hub_on, "{bar:?}");
+    // Face mode, one gumball at a time (Move first).
+    assert_eq!(app.controller.cage_pick_kind(), Some(om9_scene::scene::PickKind::Face));
+    // The Hub panel docks under the views.
     app.set_clay_toolbar(true, true, om9_app::ui::clay_toolbar::ClayDock::Bottom);
     shot(&mut app, "tsclay-toolbar-bottom.png");
     app.set_clay_toolbar(true, true, om9_app::ui::clay_toolbar::ClayDock::Left);
@@ -4362,6 +4360,33 @@ fn tsclay_primitive_panel_and_hud() {
     let part = app.controller.gumball_pivot().unwrap().origin;
     assert!(whole != part, "the gumball moved to the face: {whole:?} {part:?}");
     shot(&mut app, "tsclay-face-picked.png");
+    // Hub off: the cage is an ordinary object again; on: back in face mode, picks still work.
+    app.set_clay_toolbar(true, false, om9_app::ui::clay_toolbar::ClayDock::Floating);
+    app.controller.clear_cage_manipulator();
+    om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"wait": 1})]).unwrap();
+    assert_eq!(app.controller.cage_pick_kind(), None, "Hub off");
+    app.set_clay_toolbar(true, true, om9_app::ui::clay_toolbar::ClayDock::Floating);
+    om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"wait": 1})]).unwrap();
+    assert_eq!(app.controller.cage_pick_kind(), Some(om9_scene::scene::PickKind::Face), "Hub on again");
+    app.controller.clear_subselection();
+    om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"click": [c.x + 35.0, c.y + 35.0]}), serde_json::json!({"wait": 2})]).unwrap();
+    assert!(!app.controller.subselection().is_empty(), "a face is picked after the Hub came back");
+    // Point mode (A): every cage point shows; a click near one picks it.
+    om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"key": "A"}), serde_json::json!({"wait": 1})]).unwrap();
+    assert_eq!(app.controller.cage_pick_kind(), Some(om9_scene::scene::PickKind::Vertex));
+    let points = app.controller.cage_hub_points(false);
+    assert_eq!(points.len(), 1);
+    let r = app.view_rects[&active];
+    let vp = om9_scene::camera::Viewport { origin: [r.min.x as f64, r.min.y as f64], size: [r.width() as f64, r.height() as f64] };
+    let cam = app.controller.workspace.views[&active].camera.clone();
+    let top = points[0].1.iter().copied().max_by(|a, b| a[2].total_cmp(&b[2])).unwrap();
+    let q = cam.project(top, vp).unwrap().unwrap();
+    app.controller.clear_subselection();
+    om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"click": [q.screen[0] as f32 + 2.0, q.screen[1] as f32 + 1.0]}), serde_json::json!({"wait": 1})]).unwrap();
+    assert!(app.controller.subselection().iter().any(|p| matches!(p.subset, om9_scene::scene::Subelement::MeshVertex(_))), "a point is picked: {:?}", app.controller.subselection());
+    // E: the rotate gumball alone.
+    om9_app::ui_replay::replay_app(&mut app, size, 1.0, &[serde_json::json!({"key": "E"}), serde_json::json!({"wait": 1})]).unwrap();
+    assert_eq!(app.gumball_mode(), om9_scene::gumball_view::Mode::Rotate, "{:?} {:?} {:?}", app.clay_toolbar(), app.controller.subselection().len(), app.transcript.draft());
     // Live drag: the picked face pulled out, the surface follows before the release.
     app.controller.preview_gumball(om9_core::geometry::Transform::translation([0., 0., 4.])).unwrap();
     assert!(!app.controller.cage_preview_tris().is_empty());

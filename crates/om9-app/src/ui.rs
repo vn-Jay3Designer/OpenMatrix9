@@ -23,6 +23,7 @@ mod channel_cutters;
 mod addons_window;
 mod builder_panel;
 pub mod clay_toolbar;
+pub mod autocheck_window;
 pub mod clay_handles;
 mod ring_rail_library;
 mod ring_rail_toolbar;
@@ -500,6 +501,7 @@ pub struct MatrixApp {
     clay_hotkeys: bool,
     clay_toolbar: clay_toolbar::ClayToolbar,
     clay_grab: Option<clay_handles::ClayGrab>,
+    autocheck: Option<autocheck_window::AutoCheckView>,
     advanced_layers: bool,
     layer_rects: BTreeMap<(u8, LayerControl), Rect>,
     layer_action_rects: BTreeMap<&'static str, Rect>,
@@ -1237,6 +1239,7 @@ impl MatrixApp {
             clay_hotkeys: false,
             clay_toolbar: Default::default(),
             clay_grab: None,
+            autocheck: None,
             advanced_layers: false,
             layer_rects: BTreeMap::new(),
             layer_action_rects: BTreeMap::new(),
@@ -4753,7 +4756,7 @@ impl MatrixApp {
             ] {
                 // Declared accelerators own their keys. Editors retain normal text.
                 use crate::command_options::CommandOptionInterface;
-                if !(point_input || idle && key == Key::E)
+                if !(point_input || idle && key == Key::E && !self.clay_hub_owns_keys())
                     || ui.ctx().egui_wants_keyboard_input()
                     || self.controller.command_options().iter().any(|option| {
                         option.shortcut.is_some_and(|shortcut| {
@@ -5203,6 +5206,7 @@ impl MatrixApp {
             self.feedback(result);
         }
         self.clay_toolbar_ui(&ctx);
+        self.autocheck_ui(&ctx);
         self.file_f6_rects.clear();
         self.sync_tools(&ctx);
         if !self.tool_host.reveal.is_empty() { ctx.request_discard("measure newly opened panels"); }
@@ -7037,10 +7041,10 @@ impl MatrixApp {
                     && let Some(frame)=self.controller.gumball_pivot() {
                     use om9_core::gumball::Handle;
                     let size=(world_per_pixel(&view.camera,viewport)*90.).max(1e-6);
-                    use om9_scene::gumball_view::{GumballView,Mode};
+                    use om9_scene::gumball_view::GumballView;
                     let point=[f64::from(pos.x),f64::from(pos.y)];
-                    let mut modes=[Mode::Move,Mode::Rotate,Mode::Scale];
-                    match mode {Mode::Rotate=>modes.swap(0,1),Mode::Scale=>modes.swap(0,2),Mode::Move=>{}}
+                    // Only the gumball the Hub shows can be grabbed.
+                    let modes=[mode];
                     let nearest=modes.into_iter().filter_map(|m|GumballView::with_size(frame,m,size)
                         .nearest_in_view(&view.camera,viewport,point,8.).ok().flatten())
                         .min_by(|a,b|a.0.total_cmp(&b.0));
@@ -8812,9 +8816,11 @@ impl MatrixApp {
         };
         // Roughly ninety pixels of handle, independent of zoom and of the projection.
         let size = (world_per_pixel(&view.camera, viewport) * 90.0).max(1e-6);
-        // Cages use the same combined Matrix 9 gumball as objects: arrows, arcs and
-        // boxes all show at once, and the HUD mode only breaks ties.
-        let views: Vec<GumballView> = {
+        // Objects keep the combined Matrix 9 gumball. Cage editing (TSClay Hub) shows one
+        // gumball at a time, as Clayoo / T-Splines: W arrows, E rings, R scale boxes.
+        let views: Vec<GumballView> = if let Some(mode) = cage_mode {
+            vec![GumballView::with_size(frame, mode, size)]
+        } else {
             let mut modes = [Mode::Move, Mode::Rotate, Mode::Scale];
             match primary {
                 Mode::Rotate => modes.swap(0, 1),

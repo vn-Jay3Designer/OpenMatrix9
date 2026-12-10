@@ -5342,6 +5342,10 @@ pub struct Controller {
     gumball_custom_axes: Option<([f64; 3], [f64; 3])>,
     /// Where the gumball sits on picked cage parts and what rotate / scale turn about (Blender's pivot).
     gumball_pivot_mode: crate::session::gumball::GumballPivot,
+    /// TSClayHub was run: the window opens the Hub panel (Clayoo's Clay Edit / T-Splines tsManip).
+    clay_hub_request: bool,
+    /// AutoCheckMenu was run: the window runs every Builder and TSClay command in scratch documents.
+    autocheck_request: bool,
     gumball_bounds_cache: std::cell::RefCell<Option<crate::session::gumball::BoundsCache>>,
     /// Points on Surface: each selected cage's points on its smooth surface, kept per cage stamp.
     cage_surface_cache: std::cell::RefCell<Vec<(om9_core::identity::ObjectId, om9_core::identity::SourceStamp, std::sync::Arc<Vec<[f64; 3]>>)>>,
@@ -5913,6 +5917,8 @@ impl Controller {
             gumball_alignment: crate::session::gumball::GumballAlignment::World,
             gumball_custom_axes: None,
             gumball_pivot_mode: crate::session::gumball::GumballPivot::Bounds,
+            clay_hub_request: false,
+            autocheck_request: false,
             gumball_bounds_cache: std::cell::RefCell::new(None),
             cage_surface_cache: std::cell::RefCell::new(Vec::new()),
             gumball_snappy: false,
@@ -7710,6 +7716,22 @@ impl Controller {
             return Ok(DispatchOutcome::Command);
         }
         if self.request_command_history(text) {
+            return Ok(DispatchOutcome::Command);
+        }
+        // TSClayHub is its own command, as Clayoo's Clay Edit and T-Splines' tsManip: it
+        // opens the Hub panel at once, whatever is selected; nothing is built.
+        if !self.is_running()
+            && self.addon_session().is_none()
+            && matches!(text.trim().to_ascii_lowercase().as_str(), "tsclayhub" | "tshub" | "tsclay" | "clayedit" | "clayooedit")
+        {
+            self.clay_hub_request = true;
+            return Ok(DispatchOutcome::Command);
+        }
+        if !self.is_running()
+            && self.addon_session().is_none()
+            && text.trim().eq_ignore_ascii_case("AutoCheckMenu")
+        {
+            self.autocheck_request = true;
             return Ok(DispatchOutcome::Command);
         }
         self.input_revision = self.input_revision.wrapping_add(1);

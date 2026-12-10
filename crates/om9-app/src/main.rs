@@ -214,6 +214,27 @@ fn run_plugin(
     controller.save_archive_for_batch(target)?;
     report_with_limits(controller.document(), &[], &limits)
 }
+/// AutoCheckMenu without a window: every Builder and TSClay command with the add-ons beside
+/// the executable; the Markdown report goes to `target`. Fails when a command fails.
+fn autocheck_menu(target: &Path) -> Result<()> {
+    let mut app = om9_app::ui::MatrixApp::new(Document::with_template_tolerance("AutoCheckMenu"))?;
+    app.attach_addons();
+    for line in app.transcript.history().lines().filter(|l| l.starts_with("Add-ons")) {
+        eprintln!("{line}");
+    }
+    app.run_autocheck();
+    let rows = app.autocheck_rows().unwrap_or_default();
+    let text = om9_app::autocheck::report_markdown(rows);
+    std::fs::write(target, &text).map_err(|e| Error::Io(e.to_string()))?;
+    println!("{}", text);
+    if rows.is_empty() {
+        return Err(Error::Missing("Builder / TSClay add-on commands"));
+    }
+    if rows.iter().any(|r| r.outcome == om9_app::autocheck::Outcome::Fail) {
+        return Err(Error::Invalid("AutoCheckMenu found failing commands"));
+    }
+    Ok(())
+}
 /// Startup failures of the document/CLI path keep the document stage; the two
 /// UI entry points classify their own document restore and window creation.
 fn document_stage(result: Result<()>) -> std::result::Result<(), om9_app::startup::StartupFailure> {
@@ -310,6 +331,7 @@ fn run() -> std::result::Result<(), om9_app::startup::StartupFailure> {
                     Some(path.to_path_buf()),
                 ),
                 Some("--ui") => om9_app::ui::launch_file_classified(path),
+                Some("--autocheck-menu") => document_stage(autocheck_menu(path)),
                 Some("--create-fixture") => document_stage(create_fixture(path)),
                 Some("--migrate-v1") => document_stage(migrate(path, 1)),
                 Some("--migrate-v2") => document_stage(migrate(path, 2)),

@@ -28,6 +28,9 @@ pub struct ClayToolbar {
     pub dock: ClayDock,
     /// Points on Surface: cage points shown and picked where they sit on the smooth surface.
     pub points_on_surface: bool,
+    /// The gumball and pick modes chosen in the Hub; they apply to every cage selected
+    /// while the Hub is on (None: Move / Object).
+    want: Option<(Mode, PickKind)>,
     /// The floating position chosen by dragging, if any.
     floating_at: Option<Pos2>,
 }
@@ -360,14 +363,35 @@ impl MatrixApp {
         self.clay_toolbar.dock = dock;
     }
 
-    /// A TSClay command opens the toolbar with the Hub on.
+    /// The Hub's hot keys (A S D F, W E R, T) win over the idle End snap key.
+    pub(super) fn clay_hub_owns_keys(&self) -> bool {
+        self.clay_toolbar.open && self.clay_toolbar.hub_on && self.clay_hotkeys
+    }
+
+    /// TSClayHub (its own command, like Clayoo's Clay Edit) opens the panel with the Hub on,
+    /// whatever is selected.
     fn clay_toolbar_follow_commands(&mut self) {
-        let code = self.controller.addon_session().map(|s| s.code.as_str());
-        if code.is_some_and(|c| c.starts_with("TSClay") && c != crate::session::tspline_manipulator::GUMBALL_AXIS)
-            && !self.clay_toolbar.open
-        {
+        if self.controller.take_clay_hub_request() {
             self.clay_toolbar.open = true;
             self.clay_toolbar.hub_on = true;
+        }
+    }
+
+    /// Keeps the cage editing in step with the Hub: while it is on, a selected cage is edited
+    /// in the Hub's modes (selecting a cage after choosing a mode, or switching the Hub off
+    /// and on again, picks up where it was).
+    fn clay_toolbar_sync(&mut self) {
+        if let Some(setting) = self.controller.cage_manipulator_setting() {
+            self.clay_toolbar.want = Some(setting);
+        }
+        if !self.clay_toolbar.open || !self.clay_toolbar.hub_on || self.controller.is_running()
+            || self.controller.addon_session().is_some() || !self.controller.clay_cages_selected()
+        {
+            return;
+        }
+        let want = self.clay_toolbar.want.unwrap_or((Mode::Move, PickKind::Object));
+        if self.controller.cage_manipulator_setting() != Some(want) || self.controller.cage_manipulator_mode().is_none() {
+            let _ = self.controller.clay_hud_set(Some(want.0), Some(want.1));
         }
     }
 
@@ -408,13 +432,14 @@ impl MatrixApp {
         }
         let views = self.view_rects.values().copied().reduce(|a, b| a.union(b));
         let Some(views) = views else { return };
+        self.clay_toolbar_sync();
         let running = self.controller.is_running();
-        let ready = self.clay_toolbar.hub_on && !running && self.controller.clay_hud_visible();
+        let ready = self.clay_toolbar.hub_on && !running;
         let mut clicks = Clicks::default();
         if ready {
             self.clay_hotkeys_input(ctx, &mut clicks);
         }
-        let (mode, kind) = self.controller.clay_hud_state();
+        let (mode, kind) = self.clay_toolbar.want.unwrap_or((Mode::Move, PickKind::Object));
         let alignment = self.controller.gumball_alignment();
         let pivot = self.controller.gumball_pivot_mode();
         let points_on_surface = self.clay_toolbar.points_on_surface;
@@ -608,14 +633,13 @@ impl MatrixApp {
         }
         if clicks.close {
             self.clay_toolbar.open = false;
+            self.controller.clear_cage_manipulator();
         }
         if clicks.hub {
             self.clay_toolbar.hub_on = !hub_on;
             if hub_on {
+                // Off: cages go back to ordinary objects; the modes are kept for next time.
                 self.controller.clear_cage_manipulator();
-            } else if self.controller.clay_hud_visible() && !running {
-                let result = self.controller.clay_hud_set(None, None);
-                self.feedback(result);
             }
         }
         if clicks.hotkeys {
@@ -642,8 +666,12 @@ impl MatrixApp {
             self.feedback(result);
         }
         if ready && (clicks.pick.is_some() || clicks.mode.is_some()) {
-            let result = self.controller.clay_hud_set(clicks.mode, clicks.pick);
-            self.feedback(result);
+            let want = (clicks.mode.unwrap_or(mode), clicks.pick.unwrap_or(kind));
+            self.clay_toolbar.want = Some(want);
+            if self.controller.clay_cages_selected() && self.controller.addon_session().is_none() {
+                let result = self.controller.clay_hud_set(Some(want.0), Some(want.1));
+                self.feedback(result);
+            }
         }
         if clicks.smooth {
             let result = self.controller.submit("TSClaySmoothToggle");

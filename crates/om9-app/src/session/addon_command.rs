@@ -294,7 +294,9 @@ impl Controller {
             self.start_addon_session(code, &label)?;
             // A command with its own menu panel (Gem Cutter …) also opens the builder; its
             // values travel with every step and Enter goes to the session.
-            if panel {
+            // A session the preselection already finished (Select Coplanar on picked faces)
+            // has nothing left for a panel to drive.
+            if panel && self.addon_session.as_ref().is_some_and(|s| s.code == code) {
                 self.start_addon_builder(code)?;
                 if let Some(b) = self.addon_builder.as_mut() {
                     b.interactive = true;
