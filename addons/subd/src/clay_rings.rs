@@ -201,23 +201,59 @@ pub fn signet_cage(g: &Signet) -> Poly {
     cage(&stations, SIGNET_SEGS)
 }
 
+/// The seal of a signet stays a flat table with crisp edges, as in Clayoo: the edges round
+/// the cage's top face set (every point at the seal's height) are fully sharp. Without
+/// them the smooth surface rounds the seal into a bump and the signet looks like a ring.
+pub fn signet_sharpness(p: &Poly) -> Sharpness {
+    let top = p.verts.iter().map(|v| v[2]).fold(f64::NEG_INFINITY, f64::max);
+    let on_seal = |i: u32| (p.verts[i as usize][2] - top).abs() < 1e-6;
+    let mut seal_faces = BTreeMap::<Edge, (usize, usize)>::new();
+    for f in &p.faces {
+        let whole = f.iter().all(|&i| on_seal(i));
+        for k in 0..f.len() {
+            let e = edge(f[k], f[(k + 1) % f.len()]);
+            let slot = seal_faces.entry(e).or_default();
+            if whole {
+                slot.0 += 1;
+            } else {
+                slot.1 += 1;
+            }
+        }
+    }
+    let mut s = Sharpness::default();
+    for (e, (inside, outside)) in seal_faces {
+        if inside > 0 && outside > 0 && on_seal(e.0) && on_seal(e.1) {
+            s.edges.insert(e, 10.0);
+        }
+    }
+    s
+}
+
 /// The preview: the smooth ring (three Catmull–Clark steps) and its cage wire.
 fn preview(p: &Poly, name: &str) -> Vec<Geo> {
-    let smooth = finalize(&sharpen::subdivide(p, 3, &Sharpness::default()));
+    preview_sharp(p, name, &Sharpness::default())
+}
+
+fn preview_sharp(p: &Poly, name: &str, sharp: &Sharpness) -> Vec<Geo> {
+    let smooth = finalize(&sharpen::subdivide(p, 3, sharp));
     let mut geo = vec![smooth.to_mesh().geo(name, None, None)];
     geo.extend(wire(p));
     geo
 }
 
 fn run(e: &Event, label: &str, p: Poly, what: String) -> Reply {
+    run_sharp(e, label, p, what, Sharpness::default())
+}
+
+fn run_sharp(e: &Event, label: &str, p: Poly, what: String, sharp: Sharpness) -> Reply {
     if matches!(e.input, Input::Enter) {
         let faces = p.faces.len();
-        return Reply::finish(vec![out_geo_sharp(&p, 0, label, &Sharpness::default())])
+        return Reply::finish(vec![out_geo_sharp(&p, 0, label, &sharp)])
             .say(format!("{label}: {what}, {faces} cage faces"));
     }
     Reply::ask(format!("{label}: {what}. Adjust in the panel, Enter (OK) to create"), json!({}))
         .want(Want::Objects)
-        .preview(preview(&p, label))
+        .preview(preview_sharp(&p, label, &sharp))
 }
 
 pub fn clay_ring(e: &Event) -> Reply {
@@ -261,10 +297,12 @@ pub fn clay_signet(e: &Event) -> Reply {
         bottom_thickness: n("bottom_thickness", 2.0),
     };
     let p = signet_cage(&g);
-    run(
+    let sharp = signet_sharpness(&p);
+    run_sharp(
         e,
         "TSClay Signet Ring",
         p,
         format!("Ø {} mm, seal {} × {} mm", fmt(d), fmt(g.seal_width), fmt(g.seal_depth)),
+        sharp,
     )
 }

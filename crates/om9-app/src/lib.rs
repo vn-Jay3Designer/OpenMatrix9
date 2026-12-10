@@ -32,6 +32,7 @@ pub mod dock_layout;
 pub mod layout_profiles;
 pub mod tool_panel;
 pub mod f6;
+pub mod fonts;
 pub mod file_lifecycle;
 pub mod gpu_viewport;
 pub mod gpu_budget;

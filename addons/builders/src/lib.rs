@@ -2066,9 +2066,10 @@ fn installed_font(name: &str) -> String {
 
 /// Letters of an installed font round a band: the text is scaled so its full height fills
 /// `avail` across the band (Text Edge Offset kept at both edges) and centred on the top of
-/// the ring; each letter is placed flat on the band's tangent plane at its own angle
-/// (`r_surf`: the band's outer radius), its outline exact. Returns the letter solids (from
-/// `z0` to `z1` along the band's normal; only when `solids`) and the outline curves.
+/// the ring. Every letter is wrapped onto the band (bent with it, as Matrix lays text on a
+/// band), so it sits flush along its whole width: an exact solid between the radii
+/// `r_surf + z0` and `r_surf + z1` (`r_surf`: the band's outer radius; only when `solids`),
+/// and its outlines on the band as the preview.
 fn band_font_text(
     spec: &om9_solid::text::Spec,
     avail: f64,
@@ -2091,27 +2092,21 @@ fn band_font_text(
         return Err(format!("text ({} mm) is too long for the ring ({} mm round)", fmt(total), fmt(max_arc)));
     }
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    // The band's cylinder: θ = 0 on top (+Z), growing towards +X; width along the finger.
+    let e1 = [0.0, 0.0, 1.0];
+    let cyl = gallery::Cyl { center: [0.0; 3], axis: AXIS, e1, e2: cross(AXIS, e1), r: r_surf };
+    let flat = |p: [f64; 2]| [(p[0] - cx) * sc, (p[1] - cy) * sc];
+    let (r0, r1) = (r_surf + z0.min(z1), r_surf + z0.max(z1));
     let mut letters = Vec::new();
     let mut outlines = Vec::new();
     for g in &glyphs {
-        let gx0 = g.iter().flatten().map(|p| p[0]).fold(f64::MAX, f64::min);
-        let gx1 = g.iter().flatten().map(|p| p[0]).fold(f64::MIN, f64::max);
-        let mid = ((gx0 + gx1) / 2.0 - cx) * sc;
-        let theta = mid / r_surf;
-        let n = [theta.sin(), 0.0, theta.cos()];
-        let t = [theta.cos(), 0.0, -theta.sin()];
-        let origin = scale(n, r_surf);
-        let gm = (gx0 + gx1) / 2.0;
-        let place = |p: [f64; 2]| add(origin, add(scale(t, (p[0] - gm) * sc), scale(AXIS, (p[1] - cy) * sc)));
-        let curves: Vec<om9_addon_geom::exact::Nc> = g.iter().map(|c| bezier_chain(c, &place)).collect();
-        if solids {
-            let made = om9_surfaces::extruded(&curves, scale(n, z0), scale(n, z1), true);
-            if made.is_empty() {
-                return Err("this font gives no closed letter outlines".into());
-            }
-            letters.extend(made);
+        let contours: Vec<Vec<[f64; 2]>> = g.iter().map(|c| gallery::bezier_poly(c, &flat, 0.05)).collect();
+        let (made, lines) = gallery::wrapped_outlines(&cyl, &contours, r0, r1, solids)?;
+        if solids && made.is_empty() && !contours.is_empty() {
+            return Err("this font gives no closed letter outlines".into());
         }
-        outlines.extend(curves.iter().map(|c| c.to_geo()));
+        letters.extend(made);
+        outlines.extend(lines);
     }
     Ok((letters, outlines))
 }

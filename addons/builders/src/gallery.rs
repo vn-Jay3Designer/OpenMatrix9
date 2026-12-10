@@ -25,13 +25,13 @@ use std::f64::consts::{PI, TAU};
 
 /// The finger cylinder the gallery lies on, and the frame its (θ, y) coordinates use.
 #[derive(Clone, Copy)]
-struct Cyl {
-    center: Vec3,
-    axis: Vec3,
+pub(crate) struct Cyl {
+    pub(crate) center: Vec3,
+    pub(crate) axis: Vec3,
     /// θ = 0 points here (towards the viewer), θ grows towards `e2`.
-    e1: Vec3,
-    e2: Vec3,
-    r: f64,
+    pub(crate) e1: Vec3,
+    pub(crate) e2: Vec3,
+    pub(crate) r: f64,
 }
 
 impl Cyl {
@@ -39,7 +39,7 @@ impl Cyl {
         add(add(self.center, scale(self.axis, y)), add(scale(self.e1, r * theta.cos()), scale(self.e2, r * theta.sin())))
     }
     /// Flat (arc length on the base cylinder, width) → 3D at radius `r`.
-    fn at(&self, uv: [f64; 2], r: f64) -> Vec3 {
+    pub(crate) fn at(&self, uv: [f64; 2], r: f64) -> Vec3 {
         self.point(uv[0] / self.r, uv[1], r)
     }
     /// Project `p` along `-n` (the view direction) onto the base cylinder, on the side facing
@@ -78,11 +78,11 @@ impl Cyl {
     }
 }
 
-fn area(p: &[[f64; 2]]) -> f64 {
+pub(crate) fn area(p: &[[f64; 2]]) -> f64 {
     shapes::area2(p) / 2.0
 }
 
-fn inside(p: [f64; 2], poly: &[[f64; 2]]) -> bool {
+pub(crate) fn inside(p: [f64; 2], poly: &[[f64; 2]]) -> bool {
     let mut c = false;
     let n = poly.len();
     for i in 0..n {
@@ -121,7 +121,7 @@ fn densify(poly: &[[f64; 2]], step: f64) -> Vec<[f64; 2]> {
 }
 
 /// Counter-clockwise, without repeated or collinear-duplicate points.
-fn clean(mut p: Vec<[f64; 2]>, ccw: bool) -> Vec<[f64; 2]> {
+pub(crate) fn clean(mut p: Vec<[f64; 2]>, ccw: bool) -> Vec<[f64; 2]> {
     p.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-7);
     while p.len() > 2 && (p[0][0] - p[p.len() - 1][0]).hypot(p[0][1] - p[p.len() - 1][1]) < 1e-7 {
         p.pop();
@@ -265,7 +265,7 @@ fn open_through(pts: &[Vec3]) -> Option<Nc> {
 
 /// The loop's curves on the base cylinder: one periodic cubic for a smooth loop, else one
 /// curve per run between corners.
-fn loop_curves(cyl: &Cyl, poly: &[[f64; 2]]) -> Option<Vec<Nc>> {
+pub(crate) fn loop_curves(cyl: &Cyl, poly: &[[f64; 2]]) -> Option<Vec<Nc>> {
     let n = poly.len();
     let corners = corner_ids(poly);
     if corners.is_empty() {
@@ -310,18 +310,18 @@ fn loop_curves(cyl: &Cyl, poly: &[[f64; 2]]) -> Option<Vec<Nc>> {
     Some(out)
 }
 
-fn scaled(cyl: &Cyl, c: &Nc, r: f64) -> Nc {
+pub(crate) fn scaled(cyl: &Cyl, c: &Nc, r: f64) -> Nc {
     Nc { degree: c.degree, points: c.points.iter().map(|p| cyl.scale_pole(*p, r)).collect(), knots: c.knots.clone() }
 }
 
 /// The ruled wall between a curve and its radial copy.
-fn wall(a: &Nc, b: &Nc) -> Geo {
+pub(crate) fn wall(a: &Nc, b: &Nc) -> Geo {
     let rows: Vec<Vec<H>> = a.points.iter().zip(&b.points).map(|(p, q)| vec![*p, *q]).collect();
     exact::surface(&rows, [a.degree, 1], [a.knots.clone(), vec![0.0, 0.0, 1.0, 1.0]])
 }
 
 /// The cylinder patch at radius `r` over θ ∈ [t0, t1], y ∈ [y0, y1] (rational, exact).
-fn patch(cyl: &Cyl, r: f64, t0: f64, t1: f64, y0: f64, y1: f64) -> Geo {
+pub(crate) fn patch(cyl: &Cyl, r: f64, t0: f64, t1: f64, y0: f64, y1: f64) -> Geo {
     let x = add(scale(cyl.e1, t0.cos()), scale(cyl.e2, t0.sin()));
     let y = add(scale(cyl.e1, -t0.sin()), scale(cyl.e2, t0.cos()));
     let arc = exact::arc(cyl.center, x, y, r, t1 - t0);
@@ -331,7 +331,7 @@ fn patch(cyl: &Cyl, r: f64, t0: f64, t1: f64, y0: f64, y1: f64) -> Geo {
 }
 
 /// Display mesh: the plate between radii `r0` < `r1` with its holes, closed and outward.
-fn display(cyl: &Cyl, outline: &[[f64; 2]], holes: &[Vec<[f64; 2]>], r0: f64, r1: f64) -> Mesh {
+pub(crate) fn display(cyl: &Cyl, outline: &[[f64; 2]], holes: &[Vec<[f64; 2]>], r0: f64, r1: f64) -> Mesh {
     // Flat triangulation with the holes bridged in, then edges that run round the ring split
     // until each spans at most 0.6 mm of arc (sag under 0.005 mm on a size 7 ring). Edges along
     // the axis lie straight on the cylinder and stay whole; the split is per edge, so
@@ -585,4 +585,109 @@ mod tests {
         // Plate 10 × 6 mm, 0.8 thick, minus the holes.
         assert!(vol > 10.0 && vol < 10.0 * 6.0 * 0.85, "{vol}");
     }
+}
+
+/// Points along a closed cubic Bézier chain `[p0, c1, c2, p1, …]` mapped by `map`: a
+/// straight segment gives its end only, a curved one a point every `step` or so.
+pub(crate) fn bezier_poly(contour: &[[f64; 2]], map: &dyn Fn([f64; 2]) -> [f64; 2], step: f64) -> Vec<[f64; 2]> {
+    let segs = (contour.len().saturating_sub(1)) / 3;
+    let mut out = Vec::new();
+    for k in 0..segs {
+        let [a, b, c, d] = [contour[3 * k], contour[3 * k + 1], contour[3 * k + 2], contour[3 * k + 3]].map(map);
+        let chord = (d[0] - a[0]).hypot(d[1] - a[1]);
+        let off = |q: [f64; 2]| {
+            if chord < 1e-12 {
+                (q[0] - a[0]).hypot(q[1] - a[1])
+            } else {
+                ((q[0] - a[0]) * (d[1] - a[1]) - (q[1] - a[1]) * (d[0] - a[0])).abs() / chord
+            }
+        };
+        let straight = off(b) < 1e-6 && off(c) < 1e-6;
+        let len = (b[0] - a[0]).hypot(b[1] - a[1]) + (c[0] - b[0]).hypot(c[1] - b[1]) + (d[0] - c[0]).hypot(d[1] - c[1]);
+        let n = if straight { 1 } else { ((len / step).ceil() as usize).clamp(4, 48) };
+        for j in 0..n {
+            let t = j as f64 / n as f64;
+            let s = 1.0 - t;
+            out.push([
+                s * s * s * a[0] + 3.0 * s * s * t * b[0] + 3.0 * s * t * t * c[0] + t * t * t * d[0],
+                s * s * s * a[1] + 3.0 * s * s * t * b[1] + 3.0 * s * t * t * c[1] + t * t * t * d[1],
+            ]);
+        }
+    }
+    out
+}
+
+/// Letters (or any closed outlines, in the cylinder's flat (arc length, width) coordinates)
+/// wrapped onto the cylinder between radii `r0` < `r1`: every outline bends with the ring as
+/// the Gallery plate does (both cylinders trimmed by the same loops, ruled walls between),
+/// so a letter sits flush on the band all along it. Outlines inside another are its holes.
+/// Returns the solids (only when `solids`) and the outlines on the outer radius as polylines.
+pub(crate) fn wrapped_outlines(
+    cyl: &Cyl,
+    contours: &[Vec<[f64; 2]>],
+    r0: f64,
+    r1: f64,
+    solids: bool,
+) -> Result<(Vec<Geo>, Vec<Geo>), String> {
+    let polys: Vec<Vec<[f64; 2]>> =
+        contours.iter().map(|c| clean(c.clone(), true)).filter(|p| p.len() >= 3 && area(p).abs() > 1e-8).collect();
+    // Nesting depth: even = an outline, odd = a hole of the smallest outline round it.
+    let depth: Vec<usize> =
+        (0..polys.len()).map(|i| (0..polys.len()).filter(|&j| j != i && inside(polys[i][0], &polys[j])).count()).collect();
+    let mut groups: Vec<(usize, Vec<usize>)> = (0..polys.len()).filter(|&i| depth[i] % 2 == 0).map(|i| (i, Vec::new())).collect();
+    for h in (0..polys.len()).filter(|&i| depth[i] % 2 == 1) {
+        let owner = groups
+            .iter_mut()
+            .filter(|(o, _)| depth[*o] + 1 == depth[h] && inside(polys[h][0], &polys[*o]))
+            .min_by(|a, b| area(&polys[a.0]).abs().total_cmp(&area(&polys[b.0]).abs()));
+        if let Some((_, hs)) = owner {
+            hs.push(h);
+        }
+    }
+    let mut out = Vec::new();
+    let mut lines = Vec::new();
+    for (o, holes) in &groups {
+        let outline = polys[*o].clone();
+        let holes: Vec<Vec<[f64; 2]>> = holes.iter().map(|&h| clean(polys[h].clone(), false)).collect();
+        for poly in std::iter::once(&outline).chain(&holes) {
+            let mut pts: Vec<Vec3> = densify(poly, 0.25).iter().map(|q| cyl.at(*q, r1)).collect();
+            pts.push(pts[0]);
+            lines.push(Geo::Polyline { points: pts, closed: true });
+        }
+        if !solids {
+            continue;
+        }
+        let mut loops_in: Vec<Vec<Nc>> = Vec::new();
+        for poly in std::iter::once(&outline).chain(&holes) {
+            loops_in.push(loop_curves(cyl, poly).ok_or("letter outline curves")?);
+        }
+        let base = |r: f64| -> Vec<Vec<Nc>> { loops_in.iter().map(|lp| lp.iter().map(|c| scaled(cyl, c, r)).collect()).collect() };
+        let (inner, outer) = (base(r0), base(r1));
+        let (mut lo, mut hi) = ([f64::MAX; 2], [f64::MIN; 2]);
+        for p in &outline {
+            for k in 0..2 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        let pad = 0.2;
+        let (t0, t1) = ((lo[0] - pad) / cyl.r, (hi[0] + pad) / cyl.r);
+        let (y0, y1) = (lo[1] - pad, hi[1] + pad);
+        let mut faces = Vec::new();
+        for (r, lps) in [(r0, &inner), (r1, &outer)] {
+            faces.push(Geo::Trimmed {
+                surface: Box::new(patch(cyl, r, t0, t1, y0, y1)),
+                loops: lps.iter().map(|lp| lp.iter().map(Nc::to_geo).collect()).collect(),
+                display: None,
+            });
+        }
+        for (a, b) in inner.iter().zip(&outer) {
+            for (ca, cb) in a.iter().zip(b) {
+                faces.push(wall(ca, cb));
+            }
+        }
+        let shown = display(cyl, &outline, &holes, r0, r1);
+        out.push(Geo::Brep { faces, solid: true, display: Some(Box::new(shown.geo("Letter", None, None))) });
+    }
+    Ok((out, lines))
 }

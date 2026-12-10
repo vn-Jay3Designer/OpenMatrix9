@@ -328,6 +328,30 @@ impl Controller {
             .iter()
             .find(|s| s.key == key)
             .ok_or(Error::Missing("builder option"))?;
+        // A font picked from the installed fonts (the panel lists them all, as Matrix does):
+        // one outside the add-on's own list goes in its "other installed font" value.
+        if let (Kind::Enum { choices }, SettingValue::Str(family)) = (&spec.kind, &value)
+            && key.ends_with("_font")
+        {
+            let other = format!("{key}_other");
+            if b.specs.iter().any(|s| s.key == other) {
+                let (enum_value, other_value) = if choices.contains(family) {
+                    (Some(value.clone()), String::new())
+                } else {
+                    (None, family.clone())
+                };
+                if b.values.get(&other) != Some(&SettingValue::Str(other_value.clone())) {
+                    b.values.insert(other, SettingValue::Str(other_value));
+                    b.revision += 1;
+                }
+                let Some(value) = enum_value else { return Ok(()) };
+                if b.values.get(key) != Some(&value) {
+                    b.values.insert(key.to_owned(), value);
+                    b.revision += 1;
+                }
+                return Ok(());
+            }
+        }
         let value = spec
             .validate(&value)
             .map_err(|e| Error::Io(format!("{}: {e}", spec.label)))?;

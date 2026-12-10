@@ -1943,3 +1943,20 @@ fn gallery_wraps_the_drawn_region_onto_the_ring_with_holes_inside() {
     let r = Builders::step(&e).unwrap();
     assert!(!r.done || !r.create.is_empty());
 }
+
+/// Raised Band letters are wrapped onto the band (bent with it), not flat slabs on a tangent
+/// plane: every point of a letter lies between the band's outer radius − 0.1 and + height.
+#[test]
+fn raised_band_letters_bend_with_the_band() {
+    let r = run(RAISED, vec![], json!({"rb_ring_size": 7, "rb_text": "WIDE MM", "rb_text_height": 0.5}), vec![Input::Enter]);
+    assert!(r.create.len() >= 2, "ring + letters");
+    let rad = |p: &[f64; 3]| p[0].hypot(p[2]);
+    let mut all = Vec::new();
+    for g in &r.create[1..] {
+        let m = mesh_of(g);
+        closed_outward(&m, "letter");
+        all.extend(m.vertices.iter().map(rad));
+    }
+    let (lo, hi) = (all.iter().copied().fold(f64::MAX, f64::min), all.iter().copied().fold(f64::MIN, f64::max));
+    assert!(hi - lo < 0.6 + 1e-6, "letters span {lo}..{hi} radially (flat letters stick out)");
+}

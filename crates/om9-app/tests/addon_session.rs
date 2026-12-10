@@ -5186,3 +5186,74 @@ fn probe_builder_speed() {
         let _ = fs::remove_dir_all(&tmp);
     }
 }
+
+/// OM9_SHOT_DIR=<dir>: Raised Band with its letters and Text on Curve on an arc, created and
+/// shown shaded, to look at the letters' shape.
+#[test]
+fn text_builders_pictures() {
+    let Some(dir) = std::env::var_os("OM9_SHOT_DIR") else { return };
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    for cmd in ["BuilderRaised", "TextOnCurve"] {
+        let tmp = std::env::temp_dir().join(format!("om9-text-shot-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let mut app = om9_app::ui::MatrixApp::new(Document::new("text-shot")).unwrap();
+        app.controller.attach_addons(host_lang(&tmp, "en"), &names);
+        for view in app.controller.workspace.views.values_mut() {
+            view.mode = om9_scene::workspace::DisplayMode::Shaded;
+        }
+        if cmd == "TextOnCurve" {
+            app.controller.submit("Polyline").unwrap();
+            for i in 0..=24 {
+                let t = std::f64::consts::PI * (0.15 + 0.7 * i as f64 / 24.0);
+                let _ = app.controller.session_point([20.0 * t.cos(), 20.0 * t.sin(), 0.0]);
+            }
+            let _ = app.controller.submit("");
+            let id = *app.controller.document().entities.keys().last().unwrap();
+            app.controller.select_objects(&[id]).unwrap();
+        }
+        app.controller.run_addon_command(cmd).unwrap();
+        let key = if cmd == "TextOnCurve" { "toc_text" } else { "rb_text" };
+        let _ = app.controller.set_builder_value(key, om9_addons::settings::SettingValue::Str("LOVE 2026".into()));
+        app.controller.refresh_builder_preview();
+        let r = app.controller.accept_addon_builder();
+        eprintln!("{cmd}: {r:?} {}", app.controller.prompt_text());
+        let _ = app.controller.zoom_extents(1.2);
+        let size = [1400.0f32, 900.0];
+        om9_app::ui_replay::replay_app(&mut app, size, 1.0, serde_json::json!([{"wait": 2}]).as_array().unwrap()).unwrap();
+        let out = Path::new(&dir).join(format!("text-{cmd}.png"));
+        om9_app::ui_replay::screenshot(&mut app, size, 1.0, 40, &out).unwrap();
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}
+
+/// Text on Curve's Font list holds every installed font: a font outside the add-on's own
+/// list is kept as the "other installed font" and the letters are made in it.
+#[test]
+fn text_on_curve_takes_any_installed_font() {
+    let fams = om9_app::fonts::read_families();
+    let Some(fam) = fams.iter().find(|f| f.starts_with("DejaVu Serif") || f.starts_with("Liberation Serif")).cloned() else {
+        return;
+    };
+    let tmp = std::env::temp_dir().join(format!("om9-font-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let mut c = Controller::new(Document::new("font"), Limits::default()).unwrap();
+    c.attach_addons(host_lang(&tmp, "en"), &names);
+    c.submit("Line").unwrap();
+    let _ = c.session_point([0.0, 0.0, 0.0]);
+    let _ = c.session_point([60.0, 0.0, 0.0]);
+    let id = *c.document().entities.keys().last().unwrap();
+    c.select_objects(&[id]).unwrap();
+    c.run_addon_command("TextOnCurve").unwrap();
+    c.set_builder_value("toc_font", om9_addons::settings::SettingValue::Str(fam.clone())).unwrap();
+    c.refresh_builder_preview();
+    let b = c.addon_builder().unwrap();
+    let msg = format!("{} {:?} count={} prompt={} ents={}", b.preview.messages.join(" "), b.preview.error, b.preview.count, c.prompt_text(), c.document().entities.len());
+    assert!(msg.contains(&fam), "{msg}");
+    c.set_builder_value("toc_font", om9_addons::settings::SettingValue::Str("Arial".into())).unwrap();
+    c.refresh_builder_preview();
+    assert!(!c.addon_builder().unwrap().preview.messages.join(" ").contains(&fam));
+    let _ = fs::remove_dir_all(&tmp);
+}

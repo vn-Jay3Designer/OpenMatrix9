@@ -7718,6 +7718,34 @@ impl Controller {
         if self.request_command_history(text) {
             return Ok(DispatchOutcome::Command);
         }
+        // Clayoo's own command names (F6 menus, old macros): ClayRing → TSClayRing …
+        let clay_alias;
+        let text = if !self.is_running() && self.addon_session().is_none()
+            && let Some(rest) = text.trim().strip_prefix("Clay")
+            && !rest.is_empty() && !rest.starts_with("oo") && !rest.contains(char::is_whitespace)
+        {
+            clay_alias = match rest.to_ascii_lowercase().as_str() {
+                "uncrease" => "TSClayRemoveCreases".to_owned(),
+                "shell" => "TSClayThicken".to_owned(),
+                "converttspline" => "TSClayFromTSplines".to_owned(),
+                "convertsurface" => "TSClayFromSurface".to_owned(),
+                "from" | "createbycurve" => "TSClayFromCurve".to_owned(),
+                "createby2curves" => "TSClayFrom2Curves".to_owned(),
+                "sweep" => "TSClaySweep1Rail".to_owned(),
+                "edit" | "gumballmodes" | "hotkeys" => "TSClayHub".to_owned(),
+                "selectedgeloop" => "TSClaySelectLoop".to_owned(),
+                "selectringedges" => "TSClaySelectRing".to_owned(),
+                "selectnakededges" => "TSClaySelectNaked".to_owned(),
+                "selectiongrow" => "TSClayGrowSelection".to_owned(),
+                "selectionshrink" => "TSClayShrink".to_owned(),
+                "sets" => "TSClaySelectionSets".to_owned(),
+                "tonurbs" => "TSClayToNurbs".to_owned(),
+                _ => format!("TSClay{rest}"),
+            };
+            clay_alias.as_str()
+        } else {
+            text
+        };
         // TSClayHub is its own command, as Clayoo's Clay Edit and T-Splines' tsManip: it
         // opens the Hub panel at once, whatever is selected; nothing is built.
         if !self.is_running()

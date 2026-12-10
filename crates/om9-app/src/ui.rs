@@ -22,6 +22,7 @@ use om9_scene::{
 mod channel_cutters;
 mod addons_window;
 mod builder_panel;
+pub mod value_drag;
 pub mod clay_toolbar;
 pub mod autocheck_window;
 pub mod clay_handles;
@@ -10512,6 +10513,7 @@ impl eframe::App for MatrixApp {
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        value_drag::filter_raw(ctx, raw);
         #[cfg(feature = "test-fixtures")]
         if std::env::var_os("OM9_SCULPT_BENCH").is_some() {
             sculpt_replay::bench::frame(self,ctx,raw);

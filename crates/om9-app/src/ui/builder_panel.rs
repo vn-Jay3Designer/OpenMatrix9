@@ -63,6 +63,20 @@ fn numeric_range(spec: &SettingSpec) -> Option<(f64, f64, f64, Unit)> {
     }
 }
 
+/// The panel slider of a value: logarithmic when the range is wide for its step (a 0.1 mm
+/// step up to 1000 mm, a 0.01 mm step up to 40 mm), so small values stay as easy to set as
+/// large ones; plain otherwise, moving by the step.
+fn range_slider(v: &mut f64, lo: f64, hi: f64, step: f64) -> egui::Slider<'_> {
+    let wide = lo >= 0.0 && (hi - lo) / step > 600.0 && hi / lo.max(step) >= 50.0;
+    let s = egui::Slider::new(v, lo..=hi).show_value(false);
+    if wide { s.logarithmic(true).smallest_positive(lo.max(step)) } else { s.step_by(step) }
+}
+
+/// `v` on the value's step (from `lo`).
+fn on_step(v: f64, lo: f64, step: f64) -> f64 {
+    if step <= 0.0 { v } else { lo + ((v - lo) / step).round() * step }
+}
+
 fn as_f64(v: &SettingValue) -> f64 {
     match v {
         SettingValue::Float(f) => *f,
@@ -524,7 +538,7 @@ impl MatrixApp {
             && (s.key.ends_with("size_system") || s.key.ends_with("ring_size"));
         let inputs: Vec<&SettingSpec> = b.specs.iter().filter(|s| is_input(s)).collect();
         let options: Vec<&SettingSpec> =
-            b.specs.iter().filter(|s| !is_input(s) && numeric_range(s).is_none()).collect();
+            b.specs.iter().filter(|s| !is_input(s) && numeric_range(s).is_none() && !s.key.ends_with("_font_other")).collect();
         let dimensions: Vec<&SettingSpec> =
             b.specs.iter().filter(|s| !is_input(s) && numeric_range(s).is_some()).collect();
         // Enter / Esc / Reset stay at the top, visible however short the column is.
@@ -613,8 +627,8 @@ impl MatrixApp {
                     ui.add_space(2.);
                     ui.label(RichText::new(format!("{}  {}", spec.label, display_value(spec, &number_value(spec, v)))).small().strong());
                     ui.spacing_mut().slider_width = (ui.available_width() - 8.).max(60.);
-                    let r = ui.add(egui::Slider::new(&mut v, lo..=hi).step_by(step).show_value(false));
-                    if r.changed() { changes.push((spec.key.clone(), number_value(spec, v))); }
+                    let r = ui.add(range_slider(&mut v, lo, hi, step));
+                    if r.changed() { changes.push((spec.key.clone(), number_value(spec, on_step(v, lo, step)))); }
                 }
             });
         }
@@ -668,10 +682,10 @@ impl MatrixApp {
                         let mut v = as_f64(&value);
                         ui.spacing_mut().slider_width = slider_w;
                         if ui
-                            .add(egui::Slider::new(&mut v, lo..=hi).step_by(step).show_value(false))
+                            .add(range_slider(&mut v, lo, hi, step))
                             .changed()
                         {
-                            changes.push((spec.key.clone(), number_value(spec, v)));
+                            changes.push((spec.key.clone(), number_value(spec, on_step(v, lo, step))));
                         }
                     } else {
                         ui.label("");
@@ -762,6 +776,35 @@ fn param_widget(
                 .changed()
                 .then_some(SettingValue::Bool(on))
         }
+        (Kind::Enum { choices }, SettingValue::Str(current)) if spec.key.ends_with("_font") => {
+            // Every font installed on this computer (Matrix lists them all); one outside the
+            // add-on's list goes in its "other installed font" value (see set_builder_value).
+            let other = b.value(&format!("{}_other", spec.key)).and_then(|v| match v {
+                SettingValue::Str(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+                _ => None,
+            });
+            let shown = other.clone().unwrap_or_else(|| current.clone());
+            let installed = crate::fonts::installed_families();
+            let mut list: Vec<&str> = if installed.is_empty() {
+                choices.iter().map(String::as_str).collect()
+            } else {
+                installed.iter().map(String::as_str).collect()
+            };
+            if !list.iter().any(|f| f.eq_ignore_ascii_case(&shown)) {
+                list.insert(0, shown.as_str());
+            }
+            let mut chosen = shown.clone();
+            egui::ComboBox::from_id_salt(("builder-font", &b.code, &spec.key))
+                .selected_text(&shown)
+                .width(120.)
+                .height(360.)
+                .show_ui(ui, |ui| {
+                    for f in &list {
+                        ui.selectable_value(&mut chosen, (*f).to_owned(), *f);
+                    }
+                });
+            (chosen != shown).then_some(SettingValue::Str(chosen))
+        }
         (Kind::Enum { choices }, SettingValue::Str(current)) => {
             let mut chosen = current.clone();
             egui::ComboBox::from_id_salt(("builder-enum", &b.code, &spec.key))
@@ -783,15 +826,20 @@ fn param_widget(
         }
         _ => {
             let (lo, hi, step, unit) = numeric_range(spec)?;
-            let mut v = as_f64(value);
-            let r = ui.add(
-                egui::DragValue::new(&mut v)
-                    .range(lo..=hi)
-                    .speed(step)
-                    .fixed_decimals(decimals(step))
-                    .suffix(unit.suffix()),
-            );
-            r.changed().then(|| number_value(spec, v))
+            let int = matches!(spec.kind, Kind::Int { .. });
+            super::value_drag::value_field(
+                ui,
+                ("builder-value", &b.code, &spec.key),
+                as_f64(value),
+                lo,
+                hi,
+                step,
+                int,
+                decimals(step),
+                unit.suffix(),
+                84.,
+            )
+            .map(|v| number_value(spec, v))
         }
     }
 }
