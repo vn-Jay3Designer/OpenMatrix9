@@ -717,8 +717,8 @@ impl PreparedBrepBuffers {
             let during=live.checked_add(parameter_bytes).and_then(|n|n.checked_add(line_bytes))
                 .ok_or(Error::Overflow("BRep wire samples"))?;
             admit(during,scratch)?;
+            // Admitted once for the whole line above: its storage is already reserved.
             for t in parameters {
-                admit(during,scratch)?;
                 line.push(evaluator.evaluate(Parameter::Native(t),0,Transform::identity())?[0]);
             }
             live=live.checked_add(line_bytes).ok_or(Error::Overflow("BRep wire samples"))?;
