@@ -16,6 +16,7 @@
 #include <ShapeFix_Wire.hxx>
 #include <GeomProjLib.hxx>
 #include <Geom2dAPI_PointsToBSpline.hxx>
+#include <Geom2d_BSplineCurve.hxx>
 #include <ShapeAnalysis_Surface.hxx>
 #include <TColgp_Array1OfPnt2d.hxx>
 #include <Geom2d_Curve.hxx>
