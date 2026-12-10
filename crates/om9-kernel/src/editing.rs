@@ -4421,17 +4421,24 @@ pub fn sew_faces(
     // The single faces are only sewn: their own display is thrown away, so it is drawn
     // coarse (most of the time went into meshing every face at the body's 0.01 mm).
     let part_deflection = if faces.len() == 1 { deflection_mm } else { deflection_mm.max(0.5) };
+    let t = std::time::Instant::now();
     let parts = faces
         .iter()
         .map(|(surface, loops)| crate::creation::trimmed_face(surface, loops, part_deflection, limits))
         .collect::<Result<Vec<_>, _>>()?;
+    profile(&format!("sew_faces {} faces", faces.len()), t);
     let body = if parts.len() == 1 {
         parts.into_iter().next().expect("one part")
     } else {
-        sew_many(&parts, tolerance_mm, deflection_mm, limits)?
+        let t = std::time::Instant::now();
+        let body = sew_checked_parts(&parts, tolerance_mm, deflection_mm, limits)?;
+        profile("sew_faces sew", t);
+        body
     };
     if closed {
+        let t = std::time::Instant::now();
         let m = measure(&body, limits)?;
+        profile("sew_faces measure", t);
         if m.solids != 1 || !m.closed || m.naked_edges != 0 || m.volume_mm3 <= 0.0 {
             return Err(EditingError::Invalid(format!(
                 "the faces do not close into one solid ({} naked edges)",
@@ -4440,6 +4447,13 @@ pub fn sew_faces(
         }
     }
     Ok(body)
+}
+
+/// `OM9_KERNEL_PROFILE=1`: a stage's time on stderr, next to the native stages.
+pub fn profile(stage: &str, since: std::time::Instant) {
+    if std::env::var_os("OM9_KERNEL_PROFILE").is_some() {
+        eprintln!("[om9-prof] {stage} {:.1} ms", since.elapsed().as_secs_f64() * 1000.0);
+    }
 }
 
 /// Sew many parts in one pass: one native sewing over all of them and one snapshot (a closed
@@ -4453,11 +4467,25 @@ pub fn sew_many(
     if parts.len() < 2 {
         return Err(EditingError::Invalid("join needs at least two parts".into()));
     }
-    let deflection = checked_deflection(deflection_mm)?;
-    positive(tolerance_mm, "sew tolerance")?;
     for part in parts {
         checked_brep(part, limits)?;
     }
+    sew_checked_parts(parts, tolerance_mm, deflection_mm, limits)
+}
+
+/// [`sew_many`] of parts this kernel has just made and checked (the faces of
+/// [`sew_faces`]): they are not measured and checked once more.
+fn sew_checked_parts(
+    parts: &[Brep],
+    tolerance_mm: f64,
+    deflection_mm: f64,
+    limits: &Limits,
+) -> Result<Brep, EditingError> {
+    if parts.len() < 2 {
+        return Err(EditingError::Invalid("join needs at least two parts".into()));
+    }
+    let deflection = checked_deflection(deflection_mm)?;
+    positive(tolerance_mm, "sew tolerance")?;
     let sources: Vec<*const u8> = parts.iter().map(|p| p.source().as_ptr()).collect();
     let lengths: Vec<usize> = parts.iter().map(|p| p.source().len()).collect();
     let budget = snapshot_budget(limits);

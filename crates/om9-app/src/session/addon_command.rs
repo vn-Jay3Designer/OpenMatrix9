@@ -204,6 +204,12 @@ impl Controller {
     /// icon's catalog code runs; otherwise OM9's own command (its feature available and its
     /// menu catalog row implemented). `fallback` is a feature the caller found for the icon
     /// by other means.
+    /// An add-on command's own label (its menu name, translated), e.g. "TSClay Signet Ring".
+    pub fn addon_command_label(&self, code: &str) -> Option<String> {
+        let label = self.addons.as_ref()?.lock().ok()?.command_info(code)?.command.label;
+        (!label.trim().is_empty()).then(|| self.tr().command(code, &label).to_string())
+    }
+
     pub fn icon_target(&self, icon: &str, fallback: Option<&str>) -> Option<IconTarget> {
         if let Some(code) = self.icon_addon(icon) {
             let enabled = !join_history_unavailable(&code);

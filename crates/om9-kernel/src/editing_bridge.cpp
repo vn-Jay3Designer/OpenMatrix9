@@ -162,6 +162,20 @@ bool intersection_has_missing_witness(const TopoDS_Shape& a, const TopoDS_Shape&
  return false;
 }
 
+/// A part's source read back as written; `check` false for parts this kernel has just made
+/// and checked (sewing many faces: every extra check of every face added up to minutes).
+TopoDS_Shape read_shape_as(const char* source, size_t length, const char* what, bool check) {
+ if (!source || length == 0) throw std::invalid_argument(std::string(what) + ": empty source");
+ TopoDS_Shape shape;
+ BRep_Builder builder;
+ std::istringstream input(std::string(source, length));
+ BRepTools::Read(shape, input, builder);
+ if (shape.IsNull()) throw std::invalid_argument(std::string(what) + ": unreadable source");
+ if (check && !BRepCheck_Analyzer(shape).IsValid())
+  throw std::invalid_argument(std::string(what) + ": invalid B-Rep");
+ return shape;
+}
+
 TopoDS_Shape read_shape(const char* source, size_t length, const char* what) {
  if (!source || length == 0) throw std::invalid_argument(std::string(what) + ": empty source");
  TopoDS_Shape shape;
@@ -2612,8 +2626,15 @@ extern "C" int om9_occt_sew_many(const char* const* sources, const size_t* lengt
   if (!std::isfinite(tolerance) || tolerance <= 0)
    throw std::invalid_argument("sew: tolerance must be positive");
   BRepBuilderAPI_Sewing sewing(tolerance);
-  for (size_t i = 0; i < count; ++i) sewing.Add(read_shape(sources[i], lengths[i], "sew part"));
-  sewing.Perform();
+  {
+   Om9Prof p("sew read parts");
+   // The parts were checked when they were made (the Rust caller checks other parts).
+   for (size_t i = 0; i < count; ++i) sewing.Add(read_shape_as(sources[i], lengths[i], "sew part", false));
+  }
+  {
+   Om9Prof p("sew perform");
+   sewing.Perform();
+  }
   const TopoDS_Shape sewed = sewing.SewedShape();
   if (sewed.IsNull()) throw std::runtime_error("sew produced no shape");
   TopTools_IndexedMapOfShape shells;

@@ -573,13 +573,20 @@ extern "C" int om9_occt_trimmed_face(const size_t* shape, const double* poles, c
    if ((outer && infinity == TopAbs_IN) || (!outer && infinity == TopAbs_OUT)) wires[i].Reverse();
    builder.Add(face, wires[i]);
   }
-  BRepLib::SameParameter(face, tol, Standard_True);
-  const TopoDS_Face result = face;
-  if (!BRepCheck_Analyzer(result).IsValid()) {
-   throw std::runtime_error(std::string("invalid trimmed face: ") + check_report(result));
+  {
+   Om9Prof p("trimmed face same parameter");
+   BRepLib::SameParameter(face, tol, Standard_True);
   }
-  return om9_emit_brep_snapshot(checked(result, "invalid trimmed face"), deflection, max_points,
-                                max_nodes, max_bytes, sink, context, message, capacity);
+  const TopoDS_Face result = face;
+  {
+   Om9Prof p("trimmed face check");
+   if (!BRepCheck_Analyzer(result).IsValid()) {
+    throw std::runtime_error(std::string("invalid trimmed face: ") + check_report(result));
+   }
+  }
+  // Checked just above: the snapshot does not check it again.
+  return om9_emit_brep_snapshot(result, deflection, max_points, max_nodes, max_bytes, sink, context,
+                                message, capacity, 0.3, nullptr, nullptr, false, false, nullptr, 0, true);
  } catch (const Standard_Failure& e) {
   if (message && capacity > 0) std::snprintf(message, capacity, "%s", e.what());
   return 2;

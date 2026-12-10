@@ -48,8 +48,8 @@ impl CheckRow {
 pub const BUILDER_MENU: &[&str] = &[
     "BuilderEternity",
     "BuilderSignet",
-    "ClayooCreationSignetRing",
-    "ClayooCreationRing",
+    "TSClaySignetRing",
+    "TSClayRing",
     "TextOnCurve",
     "BuilderRaised",
     "BuilderAwardRingBuilder",

@@ -2138,7 +2138,7 @@ const MENU_PALETTE: &[Icon] = &[
     icon!(
         "ClayooCreationRing",
         "ClayooCreationRing",
-        "OM9-TSPLINE-005",
+        "OM9-SUBD-017",
         "builder-minimal/ClayooCreationRing.svg"
     ),
     icon!(
@@ -2180,7 +2180,7 @@ const MENU_PALETTE: &[Icon] = &[
     icon!(
         "ClayooEditWeld",
         "ClayooEditWeld",
-        "OM9-TSPLINE-038",
+        "OM9-TSPLINE-039",
         "subd-minimal/ClayooEditWeld.svg"
     ),
     icon!(
@@ -2258,7 +2258,7 @@ const MENU_PALETTE: &[Icon] = &[
     icon!(
         "ClayooCreationFromCurve",
         "ClayooCreationFromCurve",
-        "OM9-TSPLINE-049",
+        "OM9-SUBD-036",
         "subd-minimal/ClayooCreationFromCurve.svg"
     ),
     icon!(
@@ -2282,7 +2282,7 @@ const MENU_PALETTE: &[Icon] = &[
     icon!(
         "ClayooEditExtract",
         "ClayooEditExtract",
-        "OM9-TSPLINE-063",
+        "OM9-SUBD-038",
         "subd-minimal/ClayooEditExtract.svg"
     ),
     icon!(
@@ -2318,7 +2318,7 @@ const MENU_PALETTE: &[Icon] = &[
     icon!(
         "ClayooSelectionSelectRing",
         "ClayooSelectionSelectRing",
-        "OM9-SUBD-017",
+        "OM9-TSPLINE-005",
         "subd-minimal/ClayooSelectionSelectRing.svg"
     ),
     icon!(

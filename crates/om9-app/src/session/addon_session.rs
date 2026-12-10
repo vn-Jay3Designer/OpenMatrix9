@@ -617,7 +617,9 @@ fn brep_geometry(
     #[cfg(feature = "occt-brep")]
     {
         let _ = display;
+        let started = std::time::Instant::now();
         let parts = faces.iter().map(|f| face_parts(f, k)).collect::<Result<Vec<_>>>()?;
+        om9_kernel::editing::profile("add-on faces to kernel input", started);
         let limits = om9_core::budget::Limits::default();
         let brep = om9_kernel::editing::sew_faces(
             &parts,
@@ -645,6 +647,7 @@ fn brep_geometry(
             )
             .map_err(|e| Error::Io(format!("{}: {e}", if solid { "solid" } else { "polysurface" })))?;
         }
+        om9_kernel::editing::profile("add-on body total", started);
         Ok((Geometry::Brep(new_brep(brep)), None, if solid { "Solid" } else { "Polysurface" }.into()))
     }
     #[cfg(not(feature = "occt-brep"))]

@@ -80,6 +80,18 @@ jobs:
           $run = Start-Process -FilePath "$test/OpenMatrix9/om9.exe" -ArgumentList @('--autocheck-menu', $report) -Wait -PassThru -NoNewWindow
           if (Test-Path $report) { Get-Content $report }
           if ($run.ExitCode -ne 0) { throw "AutoCheckMenu failed (exit $($run.ExitCode))" }
+          # Where the slowest builders spend Enter (kernel stages on stderr, kept as a file).
+          $env:OM9_KERNEL_PROFILE = '1'
+          $env:OM9_AUTOCHECK_ONLY = 'Builder_Rope,BuilderEternity,BuilderRaised'
+          $prof = Join-Path (Resolve-Path build/ci/autocheck) 'kernel-profile.txt'
+          $profReport = Join-Path (Resolve-Path build/ci/autocheck) 'autocheck-profiled.md'
+          $p2 = Start-Process -FilePath "$test/OpenMatrix9/om9.exe" -ArgumentList @('--autocheck-menu', $profReport) -Wait -PassThru -NoNewWindow -RedirectStandardError $prof
+          if (Test-Path $prof) {
+            Get-Content $prof | Select-String '\[om9-prof\]' | ForEach-Object { ($_ -split '\] ')[1] } |
+              ForEach-Object { if ($_ -match '^(.*) ([0-9.]+) ms$') { [pscustomobject]@{ Stage = $Matches[1]; Ms = [double]$Matches[2] } } } |
+              Group-Object Stage | ForEach-Object { '{0,-40} {1,6} x {2,12:N0} ms' -f $_.Name, $_.Count, ($_.Group | Measure-Object Ms -Sum).Sum } | Write-Output
+          }
+          Remove-Item Env:OM9_KERNEL_PROFILE, Env:OM9_AUTOCHECK_ONLY
       - name: Keep AutoCheckMenu report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

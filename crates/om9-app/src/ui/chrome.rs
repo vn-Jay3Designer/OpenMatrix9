@@ -871,7 +871,12 @@ impl MatrixApp {
             });
         if let (Some(actual), Some(target)) = (actual, target) {
             let enabled = target.enabled;
-            let help = if enabled {
+            let addon_label = target.addon.then(|| self.controller.addon_command_label(&actual)).flatten();
+            let help = if enabled && let Some(label) = addon_label {
+                // The add-on's own name for the command it runs (not the catalog row the
+                // icon was first drawn for).
+                label
+            } else if enabled {
                 if actual == "OM9-FILE-001" {
                     "Export Selected STL…".to_owned()
                 } else {
