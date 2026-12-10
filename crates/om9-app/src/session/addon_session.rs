@@ -2671,6 +2671,8 @@ impl Controller {
             }
             return Ok(count);
         }
+        #[cfg(feature = "occt-brep")]
+        let started = std::time::Instant::now();
         #[allow(unused_mut)]
         let mut prepared = self
             .coordinator
@@ -2680,10 +2682,16 @@ impl Controller {
         if !breps.is_empty() {
             self.stage_builder_preview_representations(&mut prepared, &mut breps, held)?;
         }
+        #[cfg(feature = "occt-brep")]
+        om9_kernel::editing::profile("add-on commit: transaction + display staged", started);
         let receipt = self.commit_with_candidate_scene(prepared, held)?;
+        #[cfg(feature = "occt-brep")]
+        om9_kernel::editing::profile("add-on commit: + scene and wires", started);
         if receipt.published {
             self.sync_published(om9_core::changes::ChangeCause::Edit);
         }
+        #[cfg(feature = "occt-brep")]
+        om9_kernel::editing::profile("add-on commit: total after bodies", started);
         Ok(count)
     }
 }

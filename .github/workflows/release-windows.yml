@@ -82,7 +82,7 @@ jobs:
           if ($run.ExitCode -ne 0) { throw "AutoCheckMenu failed (exit $($run.ExitCode))" }
           # Where the slowest builders spend Enter (kernel stages on stderr, kept as a file).
           $env:OM9_KERNEL_PROFILE = '1'
-          $env:OM9_AUTOCHECK_ONLY = 'Builder_Rope,BuilderEternity,BuilderRaised'
+          $env:OM9_AUTOCHECK_ONLY = 'Builder_Rope,BuilderKnot,BuilderEternity,BuilderRaised,BuilderGallery'
           $prof = Join-Path (Resolve-Path build/ci/autocheck) 'kernel-profile.txt'
           $profReport = Join-Path (Resolve-Path build/ci/autocheck) 'autocheck-profiled.md'
           $p2 = Start-Process -FilePath "$test/OpenMatrix9/om9.exe" -ArgumentList @('--autocheck-menu', $profReport) -Wait -PassThru -NoNewWindow -RedirectStandardError $prof

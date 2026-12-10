@@ -5312,3 +5312,20 @@ fn autocheck_menu_typed_on_the_command_line_runs() {
     assert_eq!(rows, Some(1), "{history}");
     let _ = fs::remove_dir_all(&tmp);
 }
+
+/// Timing of the slow builders' Enter in a build without the B-Rep kernel (what the app
+/// itself spends around the add-on). Run by hand: `-- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn autocheck_builder_timing() {
+    let tmp = std::env::temp_dir().join(format!("om9-autocheck-time-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let host = host_lang(&tmp, "en");
+    for code in ["Builder_Rope", "BuilderKnot", "BuilderEternity", "BuilderRaised", "BuilderGallery"] {
+        let row = om9_app::autocheck::check_command(&host, &names, "Builder", code);
+        eprintln!("TIME {code}: {:?} start {:.0} preview {:.0} enter {:.0} {}", row.outcome, row.start_ms, row.preview_ms, row.finish_ms, row.detail);
+    }
+    let _ = fs::remove_dir_all(&tmp);
+}

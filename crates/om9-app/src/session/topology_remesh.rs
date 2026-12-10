@@ -231,6 +231,7 @@ fn prepare_history_wire(coordinator: &om9_core::transaction::TransactionCoordina
     let limits = *coordinator.limits();
     let physical = || om9_native_owner::physical_memory().map(|s| (s.total_bytes, s.available_bytes));
     if cancel.load(Ordering::Acquire) { return Err(Error::Canceled); }
+    let started = std::time::Instant::now();
     let representation = coordinator.brep_representation(source)?;
     let profile = match representation.profile() {
         om9_core::brep::BrepRepresentationProfile::Certified { linear, angular, .. } => [linear, angular],
@@ -251,6 +252,8 @@ fn prepare_history_wire(coordinator: &om9_core::transaction::TransactionCoordina
         reservation.recheck_pending()
     })?;
     reservation.set_allocated_bytes(0)?;
+    om9_kernel::editing::profile("scene wire: body read back", started);
+    let started = std::time::Instant::now();
     let (buffers, actual) = prepare_source_buffers(source.source(), &candidate, &limits, |live, pending| {
         if cancel.load(Ordering::Acquire) { return Err(Error::Canceled); }
         let needed = live.checked_add(pending).ok_or(Error::Overflow("history wire reservation"))?.max(1);
@@ -261,6 +264,7 @@ fn prepare_history_wire(coordinator: &om9_core::transaction::TransactionCoordina
         reservation.set_allocated_bytes(live)?;
         reservation.recheck_pending()
     })?;
+    om9_kernel::editing::profile("scene wire: isocurves + buffers", started);
     reservation.set_allocated_bytes(actual.bytes)?;
     reservation.shrink_to(actual.bytes.max(1))?;
     Ok(HistoryWire { stamp, candidate, buffers, reservation, profile })

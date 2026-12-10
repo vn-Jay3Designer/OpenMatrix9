@@ -48,6 +48,14 @@
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
 #include <BRepOffsetAPI_MakeThickSolid.hxx>
 #include <BRepTools.hxx>
+#include <Geom2dHatch_Hatcher.hxx>
+#include <Geom2dHatch_Intersector.hxx>
+#include <Geom2dAdaptor_Curve.hxx>
+#include <Geom2d_Line.hxx>
+#include <Geom2d_TrimmedCurve.hxx>
+#include <HatchGen_Domain.hxx>
+#include <HatchGen_PointOnHatching.hxx>
+#include <gp_Dir2d.hxx>
 #include <BRepExtrema_DistShapeShape.hxx>
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRep_Builder.hxx>
@@ -1274,6 +1282,51 @@ static void emit_face_isocurve(const TopoDS_Face& face, int along_u, double valu
   emit_edge_curves(edges,nullptr,size_t(edges.Extent()),max_points,max_nodes,max_bytes,max_degree,sink,context);
 }
 
+// The parameter spans of iso lines inside a trimmed face, found in the face's own UV space
+// (as OCCT's isoline display does) instead of one 3D Boolean per isocurve. Returns false
+// when the hatcher cannot settle a line; the caller then clips that face the old way.
+static bool hatch_face_isos(const TopoDS_Face& input, int axis, const std::vector<double>& values,
+ double lo, double hi, std::vector<std::vector<std::pair<double,double>>>& spans) {
+ const TopoDS_Face face=TopoDS::Face(input.Oriented(TopAbs_FORWARD));
+ Geom2dHatch_Hatcher hatcher(Geom2dHatch_Intersector(1.e-8,1.e-8),1.e-8,1.e-8,Standard_True,Standard_False);
+ int elements=0;
+ for (TopExp_Explorer it(face,TopAbs_EDGE);it.More();it.Next()) {
+  const TopoDS_Edge edge=TopoDS::Edge(it.Current());
+  double a=0.,b=0.;
+  const Handle(Geom2d_Curve) pcurve=BRep_Tool::CurveOnSurface(edge,face,a,b);
+  if (pcurve.IsNull()) return false;
+  if (!(std::isfinite(a) && std::isfinite(b)) || std::abs(b-a)<=1e-14) continue;
+  Handle(Geom2d_TrimmedCurve) trimmed=new Geom2d_TrimmedCurve(pcurve,std::min(a,b),std::max(a,b));
+  hatcher.AddElement(Geom2dAdaptor_Curve(trimmed),edge.Orientation());
+  ++elements;
+ }
+ if (elements==0) return false;
+ std::vector<int> ids;
+ for (double value:values) {
+  // axis 0 = U-iso (u fixed, runs along v), axis 1 = V-iso (v fixed, runs along u).
+  const gp_Pnt2d origin=axis==0?gp_Pnt2d(value,0.):gp_Pnt2d(0.,value);
+  const gp_Dir2d dir=axis==0?gp_Dir2d(0.,1.):gp_Dir2d(1.,0.);
+  Handle(Geom2d_Line) line=new Geom2d_Line(origin,dir);
+  const double margin=1.+std::abs(hi-lo);
+  ids.push_back(hatcher.AddHatching(Geom2dAdaptor_Curve(line,lo-margin,hi+margin)));
+ }
+ hatcher.Trim();
+ spans.assign(values.size(),{});
+ for (size_t i=0;i<ids.size();++i) {
+  hatcher.ComputeDomains(ids[i]);
+  if (!hatcher.IsDone(ids[i])) return false;
+  const int n=hatcher.NbDomains(ids[i]);
+  for (int j=1;j<=n;++j) {
+   const HatchGen_Domain& d=hatcher.Domain(ids[i],j);
+   const double a=d.HasFirstPoint()?d.FirstPoint().Parameter():lo;
+   const double b=d.HasSecondPoint()?d.SecondPoint().Parameter():hi;
+   const double s=std::max(lo,std::min(a,b)), e=std::min(hi,std::max(a,b));
+   if (std::isfinite(s) && std::isfinite(e) && e-s>1e-9*(1.+std::abs(hi-lo))) spans[i].push_back({s,e});
+  }
+ }
+ return true;
+}
+
 // Gather default-density interior isocurves in one native source read. No
 // face indices or topology IDs escape this operation; callers must retain the
 // immutable source and validate its publication context separately.
@@ -1292,6 +1345,7 @@ extern "C" int om9_occt_default_face_isocurves(const char* source, size_t length
   if (faces.IsEmpty() || size_t(faces.Extent())>max_nodes)
    throw std::length_error("default isocurves: face budget");
   size_t requests=0;
+  Om9Prof prof("default isocurves (all faces)");
   for (int i=1;i<=faces.Extent();++i) {
    if (checkpoint(context)) throw std::runtime_error("default isocurves: canceled or refused");
    const TopoDS_Face face=TopoDS::Face(faces(i));
@@ -1330,6 +1384,27 @@ extern "C" int om9_occt_default_face_isocurves(const char* source, size_t length
     }
     if (parameters.size()>max_nodes-requests) throw std::length_error("default isocurves: request budget");
     requests+=parameters.size();
+    // A trimmed face: the isocurves' spans inside it from one 2D hatch of all of them.
+    std::vector<std::vector<std::pair<double,double>>> spans;
+    bool hatched=false;
+    if (!natural) {
+     try { hatched=hatch_face_isos(face,axis,parameters,axis==0?v0:u0,axis==0?v1:u1,spans); }
+     catch (const Standard_Failure&) { hatched=false; }
+    }
+    if (hatched) {
+     for (size_t p=0;p<parameters.size();++p) {
+      if (checkpoint(context)) throw std::runtime_error("default isocurves: canceled or refused");
+      const Handle(Geom_Curve) curve=axis==0?surface->UIso(parameters[p]):surface->VIso(parameters[p]);
+      if (curve.IsNull()) throw std::invalid_argument("default isocurves: missing curve");
+      for (const auto& span:spans[p]) {
+       BRepBuilderAPI_MakeEdge edge(curve,span.first,span.second);
+       if (!edge.IsDone()) continue;
+       curves.Add(edge.Edge());
+       if (size_t(curves.Extent())>max_nodes) throw std::length_error("default isocurves: output budget");
+      }
+     }
+     continue;
+    }
     for (double value:parameters) {
      if (checkpoint(context)) throw std::runtime_error("default isocurves: canceled or refused");
      const Handle(Geom_Curve) curve=axis==0?surface->UIso(value):surface->VIso(value);
