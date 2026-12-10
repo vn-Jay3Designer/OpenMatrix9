@@ -67,6 +67,11 @@ pub const BUILDER_MENU: &[&str] = &[
 /// part of the gumball.
 const SKIP: &[&str] = &["TSClayHub", "TSClayGumballAxis", "AutoCheckMenu"];
 
+/// TSClay commands that change a mode or a setting, not the model: running to the end is
+/// their pass (Edit Item turns cage editing on, Set/Reset Plane move the TSClay working
+/// plane, Selection Sets stores the selection).
+const STATE_ONLY: &[&str] = &["TSClayEditItem", "TSClaySetPlane", "TSClayResetPlane", "TSClaySelectionSets"];
+
 /// TSClay commands that build from a curve.
 const FROM_CURVE: &[&str] = &["TSClayPipe", "TSClayRevolve", "TSClayFromCurve"];
 
@@ -184,8 +189,23 @@ fn drive(c: &mut Controller) -> (f64, f64, Option<String>) {
     let mut same = 0;
     for _ in 0..12 {
         if let Some(b) = c.addon_builder() {
-            let _ = b;
+            // Preview time = what a value change costs (dragging a value): the first
+            // dimension moved by one step, then the preview redrawn.
+            let nudge = b.specs.iter().find_map(|spec| {
+                let v = b.values.get(&spec.key)?;
+                match (&spec.kind, v) {
+                    (om9_addons::settings::Kind::Float { max, step, .. }, om9_addons::settings::SettingValue::Float(x)) => {
+                        let st = step.unwrap_or(0.1);
+                        let next = if max.is_some_and(|m| x + st > m) { x - st } else { x + st };
+                        Some((spec.key.clone(), om9_addons::settings::SettingValue::Float(next)))
+                    }
+                    _ => None,
+                }
+            });
             let t = Instant::now();
+            if preview_ms == 0.0 && let Some((key, value)) = nudge {
+                let _ = c.set_builder_value(&key, value);
+            }
             c.refresh_builder_preview();
             preview_ms += t.elapsed().as_secs_f64() * 1000.0;
             let error = c.addon_builder().and_then(|b| b.preview.error.clone());
@@ -274,6 +294,11 @@ fn attempt(
             None if changed || picked => {
                 row.outcome = Outcome::Pass;
                 row.detail = if row.new_objects > 0 { format!("tạo {} vật", row.new_objects) } else if changed { "đã sửa vật".into() } else { "đã đổi vùng chọn".into() };
+            }
+            None if STATE_ONLY.contains(&code) => {
+                // These set a mode, a plane or a saved selection: nothing in the model changes.
+                row.outcome = Outcome::Pass;
+                row.detail = "chạy xong (lệnh đặt chế độ / mặt phẳng / bộ chọn, không đổi vật)".into();
             }
             None => {
                 row.outcome = Outcome::NeedsInput;
