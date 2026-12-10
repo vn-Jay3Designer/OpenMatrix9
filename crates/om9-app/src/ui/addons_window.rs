@@ -337,7 +337,12 @@ impl MatrixApp {
         }
         ui.separator();
         let rows = self.addon_rows();
-        if rows.is_empty() {
+        if rows.is_empty() && !self.addons_ui.search.trim().is_empty() {
+            ui.label(format!(
+                "No add-on name matches \"{}\" (this box searches add-ons, not commands: type commands such as AutoCheckMenu on the command line).",
+                self.addons_ui.search.trim()
+            ));
+        } else if rows.is_empty() {
             ui.label(
                 "No add-ons installed. Use Install from Disk… or drop a .zip onto the window.",
             );

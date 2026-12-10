@@ -7757,7 +7757,7 @@ impl Controller {
         }
         if !self.is_running()
             && self.addon_session().is_none()
-            && text.trim().eq_ignore_ascii_case("AutoCheckMenu")
+            && ["AutoCheckMenu", "AutoCheck", "CheckMenu"].iter().any(|c| text.trim().eq_ignore_ascii_case(c))
         {
             self.autocheck_request = true;
             return Ok(DispatchOutcome::Command);
