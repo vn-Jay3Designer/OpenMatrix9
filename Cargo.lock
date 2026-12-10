@@ -2071,6 +2071,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "skrifa",
+ "ttf-parser",
  "uuid",
 ]
 
