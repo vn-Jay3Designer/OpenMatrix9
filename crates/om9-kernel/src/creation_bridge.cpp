@@ -15,6 +15,9 @@
 #include <ShapeFix_Face.hxx>
 #include <ShapeFix_Wire.hxx>
 #include <GeomProjLib.hxx>
+#include <Geom2dAPI_PointsToBSpline.hxx>
+#include <ShapeAnalysis_Surface.hxx>
+#include <TColgp_Array1OfPnt2d.hxx>
 #include <Geom2d_Curve.hxx>
 #include <gp_Pnt2d.hxx>
 #include <gp_Vec2d.hxx>
@@ -515,7 +518,29 @@ extern "C" int om9_occt_trimmed_face(const size_t* shape, const double* poles, c
    Handle(Geom_BSplineCurve) curve = new Geom_BSplineCurve(cp, cw, ka, ma, degree, false);
    Handle(Geom2d_Curve) on_surface =
        GeomProjLib::Curve2d(curve, curve->FirstParameter(), curve->LastParameter(), surface);
-   if (on_surface.IsNull()) throw std::invalid_argument("a trim curve does not lie on the surface");
+   if (on_surface.IsNull()) {
+    // The projection gives up on some curves that do lie on the surface (a gallery outline
+    // or a letter wrapped on a ring, within a few microns): fit the p-curve through the
+    // surface parameters of points along the curve, at the curve's own parameters.
+    ShapeAnalysis_Surface sas(surface);
+    const int samples = std::max(64, int(n) * 4);
+    TColgp_Array1OfPnt2d uv(1, samples + 1);
+    TColStd_Array1OfReal at(1, samples + 1);
+    const double a = curve->FirstParameter(), b = curve->LastParameter();
+    gp_Pnt2d prev;
+    for (int i = 0; i <= samples; ++i) {
+     const double t = a + (b - a) * double(i) / double(samples);
+     const gp_Pnt p = curve->Value(t);
+     const gp_Pnt2d q = i == 0 ? sas.ValueOfUV(p, 1.0e-7) : sas.NextValueOfUV(prev, p, 1.0e-7);
+     if (sas.Gap() > 0.01) throw std::invalid_argument("a trim curve does not lie on the surface");
+     uv.SetValue(i + 1, q);
+     at.SetValue(i + 1, t);
+     prev = q;
+    }
+    Geom2dAPI_PointsToBSpline fit(uv, at, 3, 8, GeomAbs_C2, 1.0e-7);
+    if (!fit.IsDone() || fit.Curve().IsNull()) throw std::invalid_argument("a trim curve does not lie on the surface");
+    on_surface = fit.Curve();
+   }
    {
     const double a = on_surface->FirstParameter(), b = on_surface->LastParameter();
     const gp_Pnt2d start = on_surface->Value(reversed ? b : a), end = on_surface->Value(reversed ? a : b);

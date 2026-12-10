@@ -4418,9 +4418,12 @@ pub fn sew_faces(
     if faces.len() > max {
         return Err(EditingError::Budget("face count".into()));
     }
+    // The single faces are only sewn: their own display is thrown away, so it is drawn
+    // coarse (most of the time went into meshing every face at the body's 0.01 mm).
+    let part_deflection = if faces.len() == 1 { deflection_mm } else { deflection_mm.max(0.5) };
     let parts = faces
         .iter()
-        .map(|(surface, loops)| crate::creation::trimmed_face(surface, loops, deflection_mm, limits))
+        .map(|(surface, loops)| crate::creation::trimmed_face(surface, loops, part_deflection, limits))
         .collect::<Result<Vec<_>, _>>()?;
     let body = if parts.len() == 1 {
         parts.into_iter().next().expect("one part")

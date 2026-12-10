@@ -133,6 +133,7 @@ fn scratch(host: &SharedHost, names: &[FeatureName<'_>]) -> Result<Controller, S
 }
 
 fn draw_curve(c: &mut Controller, pts: &[[f64; 3]]) -> Result<(), String> {
+    let before: std::collections::BTreeSet<_> = c.document().entities.keys().copied().collect();
     c.submit("Polyline").map_err(|e| e.to_string())?;
     for p in pts {
         if c.session_point(*p).is_err() {
@@ -140,7 +141,8 @@ fn draw_curve(c: &mut Controller, pts: &[[f64; 3]]) -> Result<(), String> {
         }
     }
     let _ = c.submit("");
-    let id = *c.document().entities.keys().last().ok_or("no curve")?;
+    // The new curve (object ids are not in creation order).
+    let id = *c.document().entities.keys().find(|k| !before.contains(k)).ok_or("no curve")?;
     c.select_objects(&[id]).map_err(|e| e.to_string())
 }
 
@@ -157,6 +159,17 @@ fn make_cage(c: &mut Controller) -> Result<om9_core::identity::ObjectId, String>
         .find(|(_, e)| om9_core::model::is_tspline_box_cage(e))
         .map(|(id, _)| *id)
         .ok_or_else(|| "no TSClay box".to_owned())
+}
+
+/// A TSClay plane cage (an open grid); its id.
+fn make_plane(c: &mut Controller) -> Result<om9_core::identity::ObjectId, String> {
+    let before: std::collections::BTreeSet<_> = c.document().entities.keys().copied().collect();
+    c.run_addon_command("TSClayPlane").map_err(|e| e.to_string())?;
+    c.accept_addon_builder().map_err(|e| e.to_string())?;
+    if c.is_running() || c.addon_session().is_some() {
+        c.cancel();
+    }
+    c.document().entities.keys().find(|k| !before.contains(k)).copied().ok_or_else(|| "no TSClay plane".to_owned())
 }
 
 /// Drives a started command to its end: the panel's Enter, points, Enter for a selection.
@@ -313,7 +326,8 @@ pub fn check_command(host: &SharedHost, names: &[FeatureName<'_>], group: &'stat
     }
     if CAGE_AND_CURVE.contains(&code) {
         return attempt(host, names, group, code, &|c| {
-            let id = make_cage(c)?;
+            // Match fits an open border to the curve: a TSClay plane has one.
+            let id = if code == "TSClayMatch" { make_plane(c)? } else { make_cage(c)? };
             draw_curve(c, &[[0.0, 0.0, 3.0], [4.0, 1.0, 6.0], [8.0, -1.0, 9.0], [12.0, 0.0, 12.0]])?;
             let curve = *c.selected().first().ok_or("curve")?;
             c.select_objects(&[id, curve]).map_err(|e| e.to_string())?;

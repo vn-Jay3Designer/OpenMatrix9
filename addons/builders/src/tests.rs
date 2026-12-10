@@ -1960,3 +1960,29 @@ fn raised_band_letters_bend_with_the_band() {
     let (lo, hi) = (all.iter().copied().fold(f64::MAX, f64::min), all.iter().copied().fold(f64::MIN, f64::max));
     assert!(hi - lo < 0.6 + 1e-6, "letters span {lo}..{hi} radially (flat letters stick out)");
 }
+
+/// What Enter sends to the B-Rep kernel for the slow builders (faces, poles, spans):
+/// `cargo test -p om9-addon-builders brep_load -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn brep_load() {
+    let wavy: Vec<Vec3> = (0..12).map(|i| [i as f64 * 3.0 - 18.0, 4.0 * (i as f64 * 0.6).sin(), 0.0]).collect();
+    for (cmd, sel) in [(ROPE, vec![curve(wavy.clone(), false)]), (KNOT, vec![]), (ETERNITY, vec![]), (RAISED, vec![]), (SIGNET, vec![]), (JUMP, vec![])] {
+        let t = std::time::Instant::now();
+        let r = run(cmd, sel, json!({}), vec![Input::Enter]);
+        let ms = t.elapsed().as_secs_f64() * 1000.0;
+        let mut faces = 0;
+        let mut poles = 0;
+        let mut kinds = std::collections::BTreeMap::<&str, usize>::new();
+        fn walk<'a>(g: &'a Geo, faces: &mut usize, poles: &mut usize, kinds: &mut std::collections::BTreeMap<&'a str, usize>) {
+            match g {
+                Geo::Brep { faces: f, .. } => f.iter().for_each(|x| walk(x, faces, poles, kinds)),
+                Geo::Trimmed { surface, .. } => { *kinds.entry("trimmed").or_default() += 1; walk(surface, faces, poles, kinds) }
+                Geo::Surface { points, .. } => { *faces += 1; *poles += points.len(); *kinds.entry("surface").or_default() += 1; }
+                _ => { *kinds.entry("other").or_default() += 1; }
+            }
+        }
+        for g in &r.create { walk(g, &mut faces, &mut poles, &mut kinds); }
+        eprintln!("{cmd}: {} objects, {faces} surfaces, {poles} poles, {kinds:?}, add-on {ms:.0} ms", r.create.len());
+    }
+}

@@ -633,7 +633,10 @@ fn brep_geometry(
         let mut brep = brep;
         let mut deflection = om9_kernel::creation::DEFAULT_DEFLECTION_MM;
         while brep.display().points.len() > ADDON_DISPLAY_POINTS && deflection < 0.16 {
-            deflection *= 2.0;
+            // One redraw at the deflection that should fit (points grow about as
+            // 1/deflection), not a halving per pass.
+            let over = brep.display().points.len() as f64 / ADDON_DISPLAY_POINTS as f64;
+            deflection = (deflection * over.max(2.0) * 1.2).min(0.16);
             brep = om9_kernel::transform_ops::transform_brep(
                 &brep,
                 &om9_core::geometry::Transform::identity(),
