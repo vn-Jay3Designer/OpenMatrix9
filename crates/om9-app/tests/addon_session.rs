@@ -5353,3 +5353,41 @@ fn typed_builder_names_run_the_addon_builders() {
         assert!(!c.is_running() && c.addon_session().is_none(), "{typed} cancels cleanly");
     }
 }
+
+/// Ctrl held while dragging a gumball arrow on picked cage faces (T-Splines): the faces are
+/// extruded along their normal by the dragged distance, in one step.
+#[test]
+fn ctrl_drag_on_picked_cage_faces_extrudes_them() {
+    use om9_scene::scene::Subelement;
+    let tmp = std::env::temp_dir().join(format!("om9-tsclay-ctrl-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<_> = feats.iter().map(|(id, command)| FeatureName { id, command: command.as_deref() }).collect();
+    let mut c = Controller::new(Document::with_template_tolerance("tsclay ctrl"), Limits::default()).unwrap();
+    c.attach_addons(host(&tmp), &names);
+    c.submit("TSClayBox").unwrap();
+    for (k, v) in [("cbx_size_x", 4.0), ("cbx_size_y", 4.0), ("cbx_size_z", 4.0)] {
+        c.set_builder_value(k, om9_addons::settings::SettingValue::Float(v)).unwrap();
+    }
+    c.session_point([2.0, 2.0, 0.0]).unwrap();
+    c.submit("").unwrap();
+    let id = *c.document().entities.keys().next().unwrap();
+    let mesh = |c: &Controller| match &c.document().entities[&id].geometry {
+        Geometry::Mesh(m) => m.clone(),
+        g => panic!("{g:?}"),
+    };
+    let top = {
+        let m = mesh(&c);
+        m.faces.iter().position(|f| f.iter().all(|v| m.vertices[*v as usize][2] > 3.9)).unwrap()
+    };
+    c.select_objects(&[id]).unwrap();
+    c.submit("-_tsManip _Enabled=_On _Manipulator=_Translate _SelectionMode=_Face _Enter").unwrap();
+    c.select_subobject(id, Subelement::MeshFace(top as u32)).unwrap();
+    let normal = c.cage_face_normal().expect("normal of the picked face");
+    assert!((normal[2] - 1.0).abs() < 1e-6, "{normal:?}");
+    c.extrude_cage_faces(2.0).unwrap();
+    let m = mesh(&c);
+    assert_eq!(m.faces.len(), 24 + 4, "four side walls");
+    assert!(m.vertices.iter().any(|p| (p[2] - 6.0).abs() < 1e-6), "the face left along +Z by 2");
+    fs::remove_dir_all(&tmp).ok();
+}

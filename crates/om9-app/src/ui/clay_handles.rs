@@ -365,17 +365,20 @@ impl MatrixApp {
         if !self.clay_points_on_surface_active() {
             return false;
         }
-        let mut best: Option<(f32, om9_core::identity::ObjectId, u32)> = None;
+        // Points within two pixels of each other overlap on screen: the one nearer the
+        // camera wins, never a point on the far side of the cage.
+        const SAME_SPOT: f32 = 2.0;
+        let mut best: Option<(f32, f64, om9_core::identity::ObjectId, u32)> = None;
         for (id, points) in self.controller.cage_hub_points(self.clay_toolbar.points_on_surface) {
             for (v, surface) in points.iter().enumerate() {
                 let Some(q) = view.camera.project(*surface, viewport).ok().flatten() else { continue };
                 let d = Pos2::new(q.screen[0] as f32, q.screen[1] as f32).distance(pos);
-                if d <= 9.0 && best.is_none_or(|(b, _, _)| d < b) {
-                    best = Some((d, id, v as u32));
+                if d <= 9.0 && best.is_none_or(|(b, depth, _, _)| d < b - SAME_SPOT || ((d - b).abs() <= SAME_SPOT && q.depth < depth)) {
+                    best = Some((d, q.depth, id, v as u32));
                 }
             }
         }
-        let Some((_, id, v)) = best else { return false };
+        let Some((_, _, id, v)) = best else { return false };
         let subset = om9_scene::scene::Subelement::MeshVertex(v);
         if !shift && !ctrl {
             self.controller.clear_subselection();

@@ -753,6 +753,8 @@ pub struct MatrixApp {
     gumball_handle: Option<om9_core::gumball::Handle>,
     gumball_last: Option<[f64; 2]>,
     gumball_basis: Option<GumballBasis>,
+    /// Ctrl was down when the primary button went down in the viewport.
+    gumball_press_ctrl: bool,
     /// Most recent Top 11 grip drag: the handle, its drag plane and the live point.
     grip_drag: Option<GripDrag>,
     selected_grips: Vec<(om9_core::top11::GripHandle, u64)>,
@@ -840,6 +842,18 @@ struct GumballBasis {
     selection: u64,
     alt_held: bool,
     subselection: u64,
+    gesture: GumballGesture,
+}
+/// What a gumball drag does (Rhino 5 / T-Splines).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum GumballGesture {
+    /// Moves, turns or scales the picked geometry.
+    Edit,
+    /// Ctrl+press on the gumball, Ctrl let go, then drag: the gumball centre moves
+    /// from `origin`, the geometry stays where it is.
+    Relocate { origin: [f64; 3] },
+    /// Ctrl held while a move handle drags picked cage faces: the faces are extruded.
+    Extrude,
 }
 #[derive(Clone)]
 struct GripDrag {
@@ -1207,6 +1221,7 @@ impl MatrixApp {
             gumball_handle: None,
             gumball_last: None,
             gumball_basis: None,
+            gumball_press_ctrl: false,
             grip_drag: None,
             selected_grips: Vec::new(),
             builder_handle_drag: None,
@@ -8816,6 +8831,9 @@ impl MatrixApp {
             return;
         }
         let modifiers = ui.input(|i| i.modifiers);
+        if ui.input(|i| i.pointer.primary_pressed()) {
+            self.gumball_press_ctrl = modifiers.ctrl || modifiers.command;
+        }
         // The stored mode breaks ties between overlapping handles. Alt toggles copy during a gesture.
         // TSClay cages (or their parts) always show the Hub's one gumball (W / E / R), also when
         // the stored pick kind and the picked parts differ or the Hub mode was set before.
@@ -8994,6 +9012,16 @@ impl MatrixApp {
                 self.grip_at(view, viewport, [f64::from(press.x), f64::from(press.y)]).is_some()) {
             return;
         }
+        if self.gumball_session.is_none() && response.double_clicked()
+            && views.iter().filter_map(|group| group.nearest_in_view(&view.camera, viewport, pointer, 8.0).ok().flatten())
+                .min_by(|left, right| left.0.total_cmp(&right.0))
+                .is_some_and(|(_, handle)| matches!(handle, Handle::MoveFree))
+        {
+            // Double-click on the gumball centre: back to the default centre (Rhino 5).
+            self.controller.relocate_gumball(None);
+            ui.ctx().request_repaint();
+            return;
+        }
         if response.drag_started_by(egui::PointerButton::Primary) || short_drag.is_some() {
             let start = short_drag.map(|(start, _)| start).unwrap_or_else(|| ui
                 .input(|input| input.pointer.press_origin())
@@ -9030,8 +9058,23 @@ impl MatrixApp {
                     "camera_revision":view.camera.revision}));
             }
             if let Some(handle) = hit {
+                let ctrl_now = modifiers.ctrl || modifiers.command;
+                let moving = matches!(handle, Handle::MoveAxis(_) | Handle::MovePlane(_) | Handle::MoveFree);
+                let cage_faces = self.controller.cage_component_mode()
+                    == Some(om9_scene::scene::PickKind::Face)
+                    && !self.controller.subselection().is_empty();
+                let gesture = if self.gumball_press_ctrl && ctrl_now && moving && cage_faces {
+                    GumballGesture::Extrude
+                } else if self.gumball_press_ctrl && moving {
+                    GumballGesture::Relocate { origin: frame.origin }
+                } else {
+                    GumballGesture::Edit
+                };
+                if let GumballGesture::Relocate { .. } = gesture {
+                    self.status.info("Gumball: relocating the centre (the geometry stays)");
+                }
                 let targets = self.controller.gumball_targets();
-                match om9_core::gumball::Session::begin(frame, targets, modifiers.alt) {
+                match om9_core::gumball::Session::begin(frame, targets, modifiers.alt && gesture == GumballGesture::Edit) {
                     Ok(session) => {
                         self.gumball_session = Some(session);
                         self.gumball_handle = Some(handle);
@@ -9045,6 +9088,7 @@ impl MatrixApp {
                             selection: self.controller.selection_state().revision,
                             alt_held: modifiers.alt,
                             subselection:self.controller.sub_revision(),
+                            gesture,
                         });
                     }
                     Err(error) => self.feedback(Err(error)),
@@ -9101,6 +9145,19 @@ impl MatrixApp {
             ui.ctx().request_repaint();
         }
         if response.drag_stopped_by(egui::PointerButton::Primary) || short_drag.is_some() {
+            let gesture = self.gumball_basis.as_ref().map_or(GumballGesture::Edit, |basis| basis.gesture);
+            if gesture != GumballGesture::Edit
+                && let Some(session) = self.gumball_session.take()
+            {
+                let result = self.finish_gumball_gesture(gesture, &session);
+                self.gumball_handle = None;
+                self.gumball_last = None;
+                self.gumball_basis = None;
+                self.controller.clear_gumball_preview();
+                self.feedback(result);
+                ui.ctx().request_repaint();
+                return;
+            }
             if let Some(session) = self.gumball_session.take() {
                 let name = match self.gumball_handle {
                     Some(Handle::Rotate(_)) => "Rotate",
@@ -9788,7 +9845,45 @@ impl MatrixApp {
         }
         let delta = session.accumulated();
         self.gumball_last = Some(pointer);
+        if let GumballGesture::Relocate { origin } = basis.gesture {
+            // Only the gumball moves: it is drawn at the new centre while dragging.
+            self.controller.relocate_gumball(Some(delta.point(origin)?));
+            return Ok(());
+        }
         self.controller.preview_gumball(delta)
+    }
+
+    /// Ends a Relocate or Extrude drag (see [`GumballGesture`]).
+    fn finish_gumball_gesture(
+        &mut self,
+        gesture: GumballGesture,
+        session: &om9_core::gumball::Session,
+    ) -> Result<()> {
+        let delta = session.accumulated();
+        match gesture {
+            GumballGesture::Edit => Ok(()),
+            GumballGesture::Relocate { origin } => {
+                self.controller.relocate_gumball(Some(delta.point(origin)?));
+                Ok(())
+            }
+            GumballGesture::Extrude => {
+                if session.drag_count() == 0 {
+                    return Ok(());
+                }
+                let moved = delta.point([0.0; 3])?;
+                let normal = self.controller.cage_face_normal().unwrap_or([0.0, 0.0, 1.0]);
+                let along: f64 = (0..3).map(|i| moved[i] * normal[i]).sum();
+                let length = moved.iter().map(|v| v * v).sum::<f64>().sqrt();
+                if length < 1e-9 {
+                    return Ok(());
+                }
+                // The faces leave along their normal by the dragged distance; dragging
+                // against the normal pushes them in.
+                let distance = if along < 0.0 { -length } else { length };
+                self.controller.clear_gumball_preview();
+                self.controller.extrude_cage_faces(distance)
+            }
+        }
     }
 
     /// The sector in the reference clip shows the current angle, without leaving copies behind.

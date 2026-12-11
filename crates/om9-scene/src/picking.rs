@@ -420,9 +420,12 @@ pub(crate) fn pick_candidates_resolved<'a>(
                 }
                 return;
             }
+            // Candidates within half a pixel of each other overlap on screen:
+            // the one nearer the camera wins (front face, front point or edge).
+            const SAME_PIXEL: f64 = 0.5;
             if best.as_ref().is_none_or(|old| {
-                candidate.screen_distance < old.screen_distance
-                    || candidate.screen_distance == old.screen_distance && candidate.depth < old.depth
+                let d = candidate.screen_distance - old.screen_distance;
+                d < -SAME_PIXEL || (d.abs() <= SAME_PIXEL && candidate.depth < old.depth)
             }) {
                 best = Some(candidate);
             }
@@ -621,7 +624,9 @@ pub(crate) fn pick_candidates_resolved<'a>(
                         world_vertices[index] = Some(point);
                         Ok(point)
                     };
-                    let mut face_hit = false;
+                    // Every triangle the ray crosses projects onto the cursor, so keep
+                    // only the hit nearest the camera (never a back face of a closed cage).
+                    let mut front: Option<PickHit> = None;
                     for (indices, face) in triangles {
                         let a = world_vertex(indices[0])?;
                         let b = world_vertex(indices[1])?;
@@ -637,10 +642,14 @@ pub(crate) fn pick_candidates_resolved<'a>(
                                 Subelement::MeshFace(*face),
                                 tolerance,
                             )?
+                            && front.as_ref().is_none_or(|f| h.depth < f.depth)
                         {
-                            consider(h);
-                            face_hit = true;
+                            front = Some(h);
                         }
+                    }
+                    let face_hit = front.is_some();
+                    if let Some(h) = front {
+                        consider(h);
                     }
                     if !face_hit {
                         // Screen-space fallback for a ray that threaded exactly through a shared edge.

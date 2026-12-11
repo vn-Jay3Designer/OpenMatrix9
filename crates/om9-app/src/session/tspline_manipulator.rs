@@ -454,6 +454,32 @@ impl Controller {
         super::gumball::axes_from(x, y)
     }
 
+    /// The mean outward normal of the picked cage parts, in world space.
+    pub fn cage_face_normal(&self) -> Option<[f64; 3]> {
+        self.cage_normal_axes().map(|frame| frame.z)
+    }
+
+    /// Ctrl+drag on the gumball with cage faces picked (T-Splines): the picked faces are
+    /// extruded by `distance` along their normals, as TSClay Extrude does, as one step.
+    pub fn extrude_cage_faces(&mut self, distance: f64) -> Result<()> {
+        if !distance.is_finite() || distance == 0.0 {
+            return Ok(());
+        }
+        if self.cage_component_mode() != Some(om9_scene::scene::PickKind::Face)
+            || self.subselection().is_empty()
+        {
+            return Err(Error::Missing("picked cage faces"));
+        }
+        self.run_addon_command("TSClayExtrude")?;
+        self.refresh_addon_session();
+        self.submit(&format!("{distance}"))?;
+        if self.addon_session().is_some() {
+            self.cancel();
+            return Err(Error::Invalid("TSClay Extrude did not finish"));
+        }
+        Ok(())
+    }
+
     /// Points on Surface: for each cage being edited (the selection, or the cages of the
     /// picked parts), where each cage point lands on its smooth surface, in world space and
     /// in cage point order. Box-mode cages give their own points.

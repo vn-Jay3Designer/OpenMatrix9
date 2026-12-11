@@ -5337,6 +5337,9 @@ pub struct Controller {
     grid_snap_step_mm: f64,
     /// Gumball placement: an explicit origin (relocate) and the alignment of its axes.
     gumball_origin: Option<om9_core::geometry::Point3>,
+    /// Selection and part-pick revisions the relocated origin belongs to: a new pick
+    /// puts the gumball back at the centre of what is picked (Rhino 5).
+    gumball_origin_at: (u64, u64),
     gumball_alignment: crate::session::gumball::GumballAlignment,
     /// Axes picked by TSClayGumballAxis (x, y); z follows as x × y.
     gumball_custom_axes: Option<([f64; 3], [f64; 3])>,
@@ -5914,6 +5917,7 @@ impl Controller {
             grid_snap_step_mm: 0.5,
             project: false,
             gumball_origin: None,
+            gumball_origin_at: (0, 0),
             gumball_alignment: crate::session::gumball::GumballAlignment::World,
             gumball_custom_axes: None,
             gumball_pivot_mode: crate::session::gumball::GumballPivot::Bounds,

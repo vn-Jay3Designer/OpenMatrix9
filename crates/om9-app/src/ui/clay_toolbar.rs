@@ -378,6 +378,16 @@ impl MatrixApp {
         self.clay_toolbar.dock = dock;
     }
 
+    /// Hub off (or the panel closed): the picked cage points / edges / faces are let go, so
+    /// no cage wire, part highlight or part gumball stays on screen; the cage object itself
+    /// stays selected as an ordinary object.
+    fn clay_hub_off(&mut self) {
+        self.controller.clear_cage_manipulator();
+        if !self.controller.subselection().is_empty() {
+            self.controller.clear_subselection();
+        }
+    }
+
     /// The Hub's hot keys (A S D F, W E R, T) win over the idle End snap key.
     pub(super) fn clay_hub_owns_keys(&self) -> bool {
         self.clay_toolbar.open && self.clay_toolbar.hub_on && self.clay_hotkeys
@@ -657,13 +667,13 @@ impl MatrixApp {
         }
         if clicks.close {
             self.clay_toolbar.open = false;
-            self.controller.clear_cage_manipulator();
+            self.clay_hub_off();
         }
         if clicks.hub {
             self.clay_toolbar.hub_on = !hub_on;
             if hub_on {
                 // Off: cages go back to ordinary objects; the modes are kept for next time.
-                self.controller.clear_cage_manipulator();
+                self.clay_hub_off();
             }
         }
         if clicks.hotkeys {

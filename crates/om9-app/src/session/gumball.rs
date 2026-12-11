@@ -184,7 +184,7 @@ impl Controller {
                 }
             }
             let origin = self
-                .gumball_origin
+                .relocated_gumball_origin()
                 .unwrap_or_else(|| std::array::from_fn(|i| min[i] * 0.5 + max[i] * 0.5));
             let axes = match self.gumball_alignment {
                 GumballAlignment::CPlane => cplane_frame(self),
@@ -253,7 +253,7 @@ impl Controller {
             });
             centre
         };
-        let origin = self.gumball_origin.unwrap_or(centre?);
+        let origin = self.relocated_gumball_origin().unwrap_or(centre?);
         let axes = match self.gumball_alignment {
             GumballAlignment::World => Frame::world(),
             GumballAlignment::CPlane => cplane_frame(self),
@@ -316,11 +316,33 @@ impl Controller {
     /// Moves the gumball to `origin`, or back to the selection centre with `None`.
     pub fn relocate_gumball(&mut self, origin: Option<om9_core::geometry::Point3>) {
         self.gumball_origin = origin;
+        self.gumball_origin_at = (self.selection_revision, self.sub_revision);
     }
 
-    /// The origin the user set, if any.
+    /// The origin the user set, if any, while the same objects or parts stay picked.
     pub fn gumball_origin(&self) -> Option<om9_core::geometry::Point3> {
+        self.relocated_gumball_origin()
+    }
+
+    fn relocated_gumball_origin(&self) -> Option<om9_core::geometry::Point3> {
         self.gumball_origin
+            .filter(|_| self.gumball_origin_at == (self.selection_revision, self.sub_revision))
+    }
+
+    /// After a committed gesture a relocated origin moves with the picked geometry
+    /// (Rhino 5), and stays bound to the selection as it is after the commit.
+    pub(super) fn follow_gumball_origin(&mut self, followed: Option<om9_core::geometry::Point3>) {
+        if followed.is_some() {
+            self.relocate_gumball(followed);
+        }
+    }
+
+    pub(super) fn followed_gumball_origin(
+        &self,
+        delta: om9_core::geometry::Transform,
+    ) -> Option<om9_core::geometry::Point3> {
+        self.relocated_gumball_origin()
+            .and_then(|origin| delta.point(origin).ok())
     }
 
     /// Chooses between world axes and the first selected object's axes.
@@ -406,17 +428,23 @@ impl Controller {
             return Ok(());
         }
         self.validate_gumball_targets(session)?;
-        if self.cage_component_mode().is_some() {
-            return self.commit_cage_vertices(session.accumulated(), name);
+        let followed = self.followed_gumball_origin(session.accumulated());
+        let result = if self.cage_component_mode().is_some() {
+            self.commit_cage_vertices(session.accumulated(), name)
+        } else if self.grips_selected() {
+            self.commit_gumball_grips(session)
+        } else {
+            let mutations = session.move_mutations(self.document())?;
+            if self.source_edits_update_join_history(session.targets()) {
+                self.request_join_history_edit_worker(TransactionRequest::new(name, mutations))
+            } else {
+                self.commit_gumball_mutations(name, mutations)
+            }
+        };
+        if result.is_ok() {
+            self.follow_gumball_origin(followed);
         }
-        if self.grips_selected() {
-            return self.commit_gumball_grips(session);
-        }
-        let mutations = session.move_mutations(self.document())?;
-        if self.source_edits_update_join_history(session.targets()) {
-            return self.request_join_history_edit_worker(TransactionRequest::new(name, mutations));
-        }
-        self.commit_gumball_mutations(name, mutations)
+        result
     }
 
     /// Copy variant of [`Controller::commit_gumball`]: the selection stays where it is and each target is
@@ -428,12 +456,21 @@ impl Controller {
             return Ok(());
         }
         self.validate_gumball_targets(session)?;
+        let followed = self.followed_gumball_origin(session.accumulated());
         if self.cage_component_mode().is_some() {
-            return self.commit_cage_vertices(session.accumulated(), name);
+            let result = self.commit_cage_vertices(session.accumulated(), name);
+            if result.is_ok() {
+                self.follow_gumball_origin(followed);
+            }
+            return result;
         }
         if self.grips_selected() {
             // Grips cannot be copied: the gesture moves them.
-            return self.commit_gumball_grips(session);
+            let result = self.commit_gumball_grips(session);
+            if result.is_ok() {
+                self.follow_gumball_origin(followed);
+            }
+            return result;
         }
         let mutations = session.copy_mutations(self.document())?;
         self.commit_gumball_mutations(name, mutations)
