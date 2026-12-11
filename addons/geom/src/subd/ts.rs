@@ -652,6 +652,37 @@ pub fn make_uniform(p: &Poly, s: &Sharpness, fixed: &BTreeSet<u32>, iterations: 
     cur
 }
 
+/// Blender's Smooth Vertices: each free point moves `factor` of the way to the average of its
+/// neighbours, `iterations` times, so bumps and dents even out (the shape shrinks a little, as
+/// in Blender). Open borders, creased edges, weighted points and `fixed` stay where they are.
+pub fn smooth(p: &Poly, s: &Sharpness, fixed: &BTreeSet<u32>, factor: f64, iterations: usize) -> Poly {
+    let ef = p.edge_faces();
+    let mut nb: Vec<Vec<u32>> = vec![Vec::new(); p.verts.len()];
+    let mut locked: BTreeSet<u32> = fixed.clone();
+    for (e, fs) in &ef {
+        nb[e.0 as usize].push(e.1);
+        nb[e.1 as usize].push(e.0);
+        if fs.len() != 2 || s.edges.get(e).is_some_and(|k| *k > 0.0) {
+            locked.insert(e.0);
+            locked.insert(e.1);
+        }
+    }
+    locked.extend(s.verts.keys().copied());
+    let mut cur = p.clone();
+    for _ in 0..iterations {
+        let mut next = cur.clone();
+        for (v, list) in nb.iter().enumerate() {
+            if locked.contains(&(v as u32)) || list.is_empty() {
+                continue;
+            }
+            let avg = scale(list.iter().fold([0.0; 3], |a, &w| add(a, cur.verts[w as usize])), 1.0 / list.len() as f64);
+            next.verts[v] = add(cur.verts[v], scale(sub(avg, cur.verts[v]), factor));
+        }
+        cur = next;
+    }
+    cur
+}
+
 // ---- Extrude Along Curve ---------------------------------------------------------------------
 
 /// Rodrigues rotation of `x` taking unit `a` to unit `b` (the shortest turn).

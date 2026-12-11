@@ -7723,6 +7723,9 @@ impl Controller {
         let text = if !self.is_running() && self.addon_session().is_none()
             && let Some(rest) = text.trim().strip_prefix("Clay")
             && !rest.is_empty() && !rest.starts_with("oo") && !rest.contains(char::is_whitespace)
+            // A Clay… name that is itself a command (ClayEmbossTextOnCurve = Text on Curve)
+            // stays as typed.
+            && self.addon_code(text.trim()).is_none()
         {
             clay_alias = match rest.to_ascii_lowercase().as_str() {
                 "uncrease" => "TSClayRemoveCreases".to_owned(),
@@ -7879,7 +7882,11 @@ impl Controller {
         if !self.is_running() && text.trim().eq_ignore_ascii_case("Explode") {
             return self.top11_submit("Explode").expect("known Top11 command").map(DispatchOutcome::Top11);
         }
-        if context_presets::ContextPreset::parse(text).is_some() {
+        // gvEternity / gvSignet / gvBuilderRaisedBand open OM9's own builder only when no
+        // enabled add-on provides that builder (the menu icons run the add-on's).
+        if context_presets::ContextPreset::parse(text).is_some_and(|preset|
+            !(matches!(preset, context_presets::ContextPreset::Builder(_)) && !self.is_running()
+                && self.addon_code(text.trim()).is_some())) {
             return self.dispatch_effect(text,InvocationOrigin::Cmd);
         }
         if let Some(result) = self.dispatch_shared_gem_edits(text) {

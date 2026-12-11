@@ -120,6 +120,11 @@ impl MatrixApp {
             .chain(self.controller.addon_typeable_names().iter().cloned())
             // App commands with no icon.
             .chain(["AutoCheckMenu", "TSClayHub"].into_iter().map(str::to_owned))
+            // The Builder menu's own command names (`BuilderRaised`, `TextOnCurve`) are typed
+            // as they are, although they are menu codes too.
+            .chain(crate::autocheck::BUILDER_MENU.iter()
+                .filter(|code| self.controller.addon_code(code).is_some())
+                .map(|code| (*code).to_owned()))
             .collect();
         let mut matches: Vec<(u8, String)> = names
             .into_iter()
@@ -214,6 +219,10 @@ impl MatrixApp {
             && !draft.ends_with(' ')
             && !query.chars().any(char::is_whitespace)
             && !exact_snap
+            // A value typed at a prompt (`10`, `-2.5`, `3,4,0`, `<45`) is input, never a command
+            // name: `10` must not complete to `F10`.
+            && query.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '_' | '-' | '!' | '\''))
+            && !(query.starts_with('-') && query[1..].chars().next().is_none_or(|c| !c.is_ascii_alphabetic()))
             && self.controller.command_options().is_empty();
         if suggestions_visible {
             if query != self.cmd_suggestions_query {
@@ -290,8 +299,17 @@ impl MatrixApp {
             }
         }
         if enter {
+            // Enter takes the highlighted suggestion only for a name that is not a command as
+            // typed: a command the add-ons provide (`BuilderRaised`, `TextOnCurve`) runs as
+            // typed, and while a command waits for input the typed text is its input (Tab
+            // still takes a suggestion).
+            let busy = self.controller.is_running()
+                || self.controller.addon_session().is_some()
+                || self.controller.addon_builder().is_some();
             if suggestions_open
+                && !busy
                 && !self.cmd_suggestions.iter().any(|name| name.eq_ignore_ascii_case(&query))
+                && self.controller.addon_code(&query).is_none()
                 && !self.controller.resolve_typed_command(&query)
                     .is_some_and(|id| Controller::availability(id).is_ok())
             {

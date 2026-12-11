@@ -2975,7 +2975,10 @@ fn text_on_curve(e: &Event) -> Reply {
             "center" | "middle" => -h / 2.0,
             _ => 0.0,
         };
-        let n = unit(e.plane.normal());
+        // The letters lie in the curve's own plane (a circle drawn in Top keeps them flat in
+        // that circle whatever view is active when the preview or Enter comes), turned to face
+        // the CPlane side; a straight or 3D curve uses the CPlane normal.
+        let n = text_plane_normal(&c.points, unit(e.plane.normal()));
         let (sa, ca) = angle.sin_cos();
         let mut curves_out: Vec<Vec<om9_addon_geom::exact::Nc>> = Vec::new();
         for (g, (sp, &s_mid)) in glyphs.iter().zip(spans.iter().zip(&centres)) {
@@ -3032,6 +3035,34 @@ fn text_on_curve(e: &Event) -> Reply {
             ),
         ))
     })
+}
+
+/// The normal of the plane a curve lies in, on the side of `cplane_n` (or of the larger world
+/// axis component when the curve stands upright to the CPlane); `cplane_n` for a straight or
+/// non-planar curve.
+fn text_plane_normal(points: &[Vec3], cplane_n: Vec3) -> Vec3 {
+    let Some((c, mut nrm)) = shapes::loop_plane(points) else { return cplane_n };
+    let extent = points.iter().map(|p| dist(*p, c)).fold(0.0, f64::max);
+    if extent < 1e-9 || points.iter().any(|p| dot(sub(*p, c), nrm).abs() > 1e-4 * extent.max(1.0)) {
+        return cplane_n;
+    }
+    // A straight line has no plane: Newell's normal of the closing chord is noise.
+    let far = points.iter().copied().max_by(|a, b| dist(*a, points[0]).total_cmp(&dist(*b, points[0]))).unwrap_or(points[0]);
+    let chord = points.iter().map(|p| norm(cross(sub(*p, points[0]), sub(far, points[0])))).fold(0.0, f64::max);
+    if chord < 1e-6 * extent * extent {
+        return cplane_n;
+    }
+    let d = dot(nrm, cplane_n);
+    let flip = if d.abs() > 0.1 {
+        d < 0.0
+    } else {
+        let k = (0..3).max_by(|&a, &b| nrm[a].abs().total_cmp(&nrm[b].abs())).unwrap_or(2);
+        nrm[k] < 0.0
+    };
+    if flip {
+        nrm = scale(nrm, -1.0);
+    }
+    nrm
 }
 
 /// A closed cubic Bézier chain `[p0, c1, c2, p1, …]` placed by `place` (an affine map, so the

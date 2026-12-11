@@ -5329,3 +5329,27 @@ fn autocheck_builder_timing() {
     }
     let _ = fs::remove_dir_all(&tmp);
 }
+
+/// Typed Builder names reach the add-on's builders, as the menu icons do: `BuilderRaised`
+/// and `gvBuilderRaisedBand` open the add-on's Raised Band panel (not OM9's old built-in one,
+/// which failed with a BRep error and left the command line blocked), and
+/// `ClayEmbossTextOnCurve` is Text on Curve (not rewritten to a TSClay… name that does not exist).
+#[test]
+fn typed_builder_names_run_the_addon_builders() {
+    let tmp = std::env::temp_dir().join(format!("om9-typed-builders-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<_> = feats.iter().map(|(id, command)| FeatureName { id, command: command.as_deref() }).collect();
+    let mut c = Controller::new(Document::with_template_tolerance("typed builders"), Limits::default()).unwrap();
+    c.attach_addons(host(&tmp), &names);
+    for (typed, code) in [("BuilderRaised", "BuilderRaised"), ("gvBuilderRaisedBand", "BuilderRaised"),
+        ("TextOnCurve", "TextOnCurve"), ("ClayEmbossTextOnCurve", "TextOnCurve")] {
+        c.submit(typed).unwrap_or_else(|e| panic!("{typed}: {e}"));
+        assert!(c.builder().is_none(), "{typed} must not open OM9's built-in builder");
+        assert_eq!(c.addon_session().map(|s| s.code.as_str()), Some(code), "{typed}");
+        c.cancel();
+        c.cancel_addon_builder();
+        c.cancel_addon_session();
+        assert!(!c.is_running() && c.addon_session().is_none(), "{typed} cancels cleanly");
+    }
+}

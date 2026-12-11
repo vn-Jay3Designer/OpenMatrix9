@@ -1986,3 +1986,35 @@ fn brep_load() {
         eprintln!("{cmd}: {} objects, {faces} surfaces, {poles} poles, {kinds:?}, add-on {ms:.0} ms", r.create.len());
     }
 }
+
+/// The letters lie in the curve's own plane: a circle drawn in Top gives the same letters
+/// whether the preview or Enter comes with the Top, Front or Right CPlane active (the user saw
+/// the preview flat and the Enter result turned out along the radius).
+#[test]
+fn text_on_curve_keeps_the_circle_plane_whatever_view_is_active() {
+    let font = toc_font();
+    let circle = curve((0..128).map(|k| {
+        let a = k as f64 / 128.0 * std::f64::consts::TAU;
+        [10.0 * a.cos(), 10.0 * a.sin(), 0.0]
+    }).collect(), true);
+    let set = json!({"toc_text": "OM9", "toc_height": 2.0, "toc_depth": 0.5, "toc_font_other": font});
+    let make = |plane: Plane, input: Input| {
+        let mut e = event(TEXT_ON_CURVE, input, vec![circle.clone()], set.clone());
+        e.plane = plane;
+        let r = Builders::step(&e).unwrap();
+        let g = if r.done { r.create } else { r.preview };
+        geo_points(&g)
+    };
+    let top = Plane::default();
+    let front = Plane { origin: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 0.0, 1.0] };
+    let right = Plane { origin: [0.0; 3], x: [0.0, 1.0, 0.0], y: [0.0, 0.0, 1.0] };
+    let preview = make(top, Input::Selection);
+    assert!(!preview.is_empty());
+    // Flat on the circle: every point within the 0.5 mm extrusion of the circle's plane.
+    assert!(preview.iter().all(|p| p[2] > -0.01 && p[2] < 0.51), "flat letters");
+    for plane in [top, front, right] {
+        let done = make(plane, Input::Enter);
+        assert_eq!(done.len(), preview.len());
+        assert!(done.iter().zip(&preview).all(|(a, b)| dist(*a, *b) < 1e-9), "Enter matches the preview");
+    }
+}

@@ -94,6 +94,8 @@ pub const MAKE_UNIFORM: &str = "TSClayMakeUniform";
 pub const EXTRUDE_CURVE: &str = "TSClayExtrudeAlongCurve";
 pub const WEIGHT: &str = "TSClayWeight";
 pub const SMOOTH_TOGGLE: &str = "TSClaySmoothToggle";
+/// Blender's Smooth Vertices on a cage (Hub button).
+pub const SMOOTH: &str = "TSClaySmooth";
 pub const EDIT_POINTS: &str = "TSClayEditPoints";
 pub const HUB: &str = "TSClayHub";
 
@@ -163,6 +165,7 @@ impl Interactive for SubD {
         MERGE,
         FLATTEN,
         MAKE_UNIFORM,
+        SMOOTH,
         EXTRUDE_CURVE,
         WEIGHT,
         SMOOTH_TOGGLE,
@@ -234,6 +237,7 @@ fn step_command(e: &Event) -> Result<Reply, String> {
             MERGE => merge(e),
             FLATTEN => flatten(e),
             MAKE_UNIFORM => make_uniform(e),
+            SMOOTH => tsclay::smooth(e),
             EXTRUDE_CURVE => extrude_curve(e),
             WEIGHT => weight(e),
             SMOOTH_TOGGLE => smooth_toggle(e),

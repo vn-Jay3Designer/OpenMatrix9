@@ -234,6 +234,15 @@ impl Controller {
         active.then_some(mode)
     }
 
+    /// The one gumball shown on selected TSClay cages or their parts: the Hub's mode, also
+    /// when the picked parts are not of the Hub's stored pick kind.
+    pub(crate) fn cage_gumball_display_mode(&self) -> Option<om9_scene::gumball_view::Mode> {
+        self.cage_manipulator_mode().or_else(|| {
+            let (doc, mode, _) = self.cage_manipulator?;
+            (doc == self.document && self.clay_hud_visible()).then_some(mode)
+        })
+    }
+
     pub fn cage_pick_kind(&self) -> Option<om9_scene::scene::PickKind> {
         self.cage_manipulator.and_then(|(doc, _, kind)| {
             (doc == self.document && kind != om9_scene::scene::PickKind::Object).then_some(kind)

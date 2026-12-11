@@ -41,6 +41,8 @@ struct PresentationObject {
     sculpt_surface: bool,
     /// A T-Spline cage shown smooth: its surface is shaded smooth across cage faces.
     smooth_cage: bool,
+    /// A TSClay / T-Spline cage: its wire is the cage, or the smooth surface's face curves.
+    cage: bool,
     source: om9_core::identity::SourceStamp,
     leaf_generation: u64,
     leaf_geometry_revision: u64,
@@ -154,14 +156,15 @@ fn presentation_snapshot(
             && leaf.extension(om9_core::model::TSPLINE_BOX_CAGE_SLOT)
                 .and_then(|x| serde_json::from_str::<serde_json::Value>(&x.payload).ok())
                 .is_some_and(|v| v["smooth"] == true);
-        objects.push(PresentationObject { sculpt_surface: false, smooth_cage, source: object.source, leaf_generation: object.leaf_generation,
+        let cage = om9_core::model::is_tspline_box_cage(leaf);
+        objects.push(PresentationObject { sculpt_surface: false, smooth_cage, cage, source: object.source, leaf_generation: object.leaf_generation,
             leaf_geometry_revision: object.leaf_geometry_revision, root: object.root, leaf: object.leaf, transform: object.transform,
             color: object.color, gem_wire_color, round_topology_edges, visible: object.visible, buffers: object.buffers.clone() });
     }
     if let Some((buffers, stamps, _)) = temporary {
         let root = stamps[0].object;
         let color = controller.sculpt_buffers().and_then(|_| scene.objects.iter().find(|o|o.root==root)).map_or([40, 200, 150, 255],|o|o.color);
-        objects.push(PresentationObject { sculpt_surface: controller.sculpt_buffers().is_some(), smooth_cage: false, source: stamps[0], leaf_generation: 0, leaf_geometry_revision: 0,
+        objects.push(PresentationObject { sculpt_surface: controller.sculpt_buffers().is_some(), smooth_cage: false, cage: false, source: stamps[0], leaf_generation: 0, leaf_geometry_revision: 0,
             root, leaf: root, transform: om9_core::geometry::Transform::identity(),
             color, gem_wire_color: None, round_topology_edges: None, visible: true, buffers: buffers.clone() });
     }
@@ -536,6 +539,8 @@ pub struct ResourcePool {
     clients: std::collections::BTreeMap<u64, u64>,
     entries: std::collections::BTreeMap<u32, ResourceEntry>,
     world_lines: std::collections::BTreeMap<u32, WorldLinesEntry>,
+    /// The cage wire mode the world lines were built for ([`cage_wire_smooth`]).
+    cage_wire_smooth: bool,
     encoded_instances: Vec<wgpu::Buffer>,
     inflight_instances: std::sync::Arc<std::sync::Mutex<InFlightInstances>>,
     encoded_cameras: Vec<wgpu::Buffer>,
@@ -2331,6 +2336,10 @@ impl GpuViewport {
             pool.entries.clear();
             pool.world_lines.clear();
         }
+        if pool.cage_wire_smooth != cage_wire_smooth() {
+            pool.cage_wire_smooth = cage_wire_smooth();
+            pool.world_lines.clear();
+        }
         if !pool.entries.contains_key(&samples) {
             let source = pool.entries.values().find_map(|e| {
                 let slot = e.scene.lock().unwrap_or_else(|e| e.into_inner());
@@ -3397,6 +3406,39 @@ fn world_per_pixel(
 }
 
 /// Viewport-only line colours; source and layer colours are not modified.
+/// Whether TSClay cages draw the smooth surface's face curves instead of their control cage:
+/// with the Hub off (the cage is only shown while editing) and in Wireframe views.
+static CAGE_WIRE_SMOOTH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_cage_wire_smooth(smooth: bool) {
+    CAGE_WIRE_SMOOTH.store(smooth, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn cage_wire_smooth() -> bool {
+    CAGE_WIRE_SMOOTH.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The curves where a smoothed cage's faces meet on its surface (and its open borders): the
+/// edges shared by triangles of two different cage faces or used by one triangle only. The
+/// triangle diagonals inside a face are left out.
+fn smooth_face_curves(triangles: &[([u32; 3], u32)]) -> Vec<[u32; 2]> {
+    let mut seen: std::collections::HashMap<(u32, u32), (u32, u32, bool)> = std::collections::HashMap::new();
+    for (t, face) in triangles {
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            let key = (a.min(b), a.max(b));
+            let entry = seen.entry(key).or_insert((*face, 0, false));
+            entry.1 += 1;
+            if entry.0 != *face { entry.2 = true; }
+        }
+    }
+    let mut out: Vec<[u32; 2]> = seen.into_iter()
+        .filter(|(_, (_, count, differ))| *count == 1 || *differ)
+        .map(|((a, b), _)| [a, b]).collect();
+    out.sort_unstable();
+    out
+}
+
 const SELECTION_PINK: [f32; 4] = [1.0, 0.0, 1.0, 1.0];
 const OBJECT_GREEN: [f32; 4] = [0.0, 130.0 / 255.0, 85.0 / 255.0, 1.0];
 
@@ -3572,7 +3614,15 @@ fn build_shared_world_lines(
             RenderBuffers::Mesh { vertices, triangles, edges } => {
                 let box_guides = box_face_guides(vertices, triangles);
                 let sphere_guides = if box_guides.is_none() { sphere_guides(vertices, triangles) } else { None };
-                if sphere_guides.is_none() {
+                if object.cage && cage_wire_smooth() {
+                    for [a, b] in smooth_face_curves(triangles) {
+                        if let (Some(a), Some(b)) = (vertices.get(a as usize), vertices.get(b as usize))
+                            && let (Ok(a), Ok(b)) = (object.transform.point(*a), object.transform.point(*b)) {
+                            out.wire(a, b, color);
+                            if picked { world.ghost.line(a, b, [0.5, 0.5, 0.5, 1.]); }
+                        }
+                    }
+                } else if sphere_guides.is_none() {
                     for (index, [a, b]) in edges.iter().enumerate() {
                         if let (Some(a), Some(b)) = (vertices.get(*a as usize), vertices.get(*b as usize))
                             && let (Ok(a), Ok(b)) = (object.transform.point(*a), object.transform.point(*b)) {

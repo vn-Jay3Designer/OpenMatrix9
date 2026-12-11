@@ -613,6 +613,39 @@ pub fn make_uniform(e: &Event) -> Reply {
     )
 }
 
+/// Smooth (Blender's Smooth Vertices): evens out the picked faces' points, or the whole cage.
+/// Repeat = how many passes, each moving a point half way to its neighbours' average.
+pub fn smooth(e: &Event) -> Reply {
+    let label = "Smooth";
+    let flow = Flow::new(label).number("Repeat", 1.0);
+    let Some((s, p)) = target(e) else {
+        return need_target(e, label);
+    };
+    let sh = sharpness(&s.id, &p);
+    let faces = selected_faces(&s.id, &p);
+    let fixed: BTreeSet<u32> = if faces.is_empty() {
+        BTreeSet::new()
+    } else {
+        let free = p.face_verts(&faces);
+        (0..p.verts.len() as u32).filter(|v| !free.contains(v)).collect()
+    };
+    let make = |n: f64| ts::smooth(&p, &sh, &fixed, 0.5, n.round().clamp(1.0, 200.0) as usize);
+    flow.step(
+        e,
+        &|c, _| Show {
+            geo: wire(&make(c.n(0).unwrap_or(1.0))),
+            ..Default::default()
+        },
+        &|c| {
+            let n = c.n(0).unwrap_or(1.0);
+            if !(n >= 1.0) {
+                return Err(format!("{label}: type at least 1 pass"));
+            }
+            Ok(commit(&s.id, &p, &make(n), Carry::Index(vec![]), Some(faces.clone()), label, format!("{} passes", fmt(n.round()))))
+        },
+    )
+}
+
 // ---- Extrude Along Curve ---------------------------------------------------------------------
 
 pub fn extrude_curve(e: &Event) -> Reply {
@@ -933,6 +966,7 @@ pub const HUB_TOOLS: &[(&str, &str, &str)] = &[
     ("collapse", COLLAPSE, "Delete Faces – Xoá mặt"),
     ("flatten", FLATTEN, "Flatten Points – Ép phẳng"),
     ("make_uniform", MAKE_UNIFORM, "Make Uniform – Làm đều"),
+    ("smooth_points", SMOOTH, "Smooth – Làm mượt (Blender)"),
     ("symmetry", SYMMETRY, "Symmetry – Đối xứng"),
     ("thicken", THICKEN, "Thicken – Làm dày"),
     ("crease", CREASE, "Crease – Cạnh sắc"),

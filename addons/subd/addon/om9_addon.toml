@@ -808,6 +808,19 @@ summary = "Dàn đều điểm lồng theo bề mặt; giữ mép hở, crease v
 steps = ["Chọn vật SubD (lồng).", "Gõ số vòng."]
 
 [[commands]]
+id = "TSClaySmooth"
+label = "Smooth"
+icon = "icons/TSClayMakeUniform.svg"
+handler = "om9_addon_session"
+interactive = true
+new = true
+group = "Clayoo"
+mesh_data = true
+aliases = ["tsSmooth", "ClaySmoothVertices", "SmoothVertices"]
+summary = "Làm mượt lồng như Smooth Vertices của Blender: mỗi lần đưa điểm nửa đường về trung bình các điểm kề; giữ mép hở, crease và điểm ngoài vùng chọn."
+steps = ["Chọn vật SubD (lồng) hoặc các mặt.", "Gõ số lần lặp (Enter = 1)."]
+
+[[commands]]
 id = "TSClayExtrudeAlongCurve"
 label = "Extrude Along Curve"
 icon = "icons/TSClayExtrudeAlongCurve.svg"

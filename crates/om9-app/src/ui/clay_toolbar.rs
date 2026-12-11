@@ -30,7 +30,7 @@ pub struct ClayToolbar {
     pub points_on_surface: bool,
     /// The gumball and pick modes chosen in the Hub; they apply to every cage selected
     /// while the Hub is on (None: Move / Object).
-    want: Option<(Mode, PickKind)>,
+    pub(super) want: Option<(Mode, PickKind)>,
     /// The floating position chosen by dragging, if any.
     floating_at: Option<Pos2>,
 }
@@ -46,6 +46,8 @@ enum Icon {
     Select(Operation),
     PointsOnSurface,
     SmoothBox,
+    /// Blender's Smooth Vertices: a wavy line evened out.
+    SmoothPoints,
     HotKeys,
     Prim(&'static str),
     Dock,
@@ -257,6 +259,17 @@ fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, on: bool) {
             painter.rect_stroke(square, 0.0, if on { faint } else { ink }, egui::StrokeKind::Middle);
             painter.circle_stroke(c, r * 0.9, if on { ink } else { faint });
         }
+        Icon::SmoothPoints => {
+            let wave: Vec<Pos2> = (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.0;
+                    p(-1.0 + 2.0 * t, -0.35 + 0.45 * (std::f32::consts::TAU * 1.5 * t).sin())
+                })
+                .collect();
+            painter.add(egui::Shape::line(wave, faint));
+            painter.line_segment([p(-1.0, 0.75), p(1.0, 0.75)], ink);
+            painter.line_segment([p(0.0, 0.1), p(0.0, 0.55)], ink);
+        }
         Icon::HotKeys => {
             painter.rect_stroke(square, 2.0, if on { Stroke::new(1.6, HOT) } else { ink }, egui::StrokeKind::Middle);
             painter.text(c, egui::Align2::CENTER_CENTER, "A", egui::FontId::proportional(11.0), if on { HOT } else { INK });
@@ -337,6 +350,8 @@ struct Clicks {
     mode: Option<Mode>,
     hub: bool,
     smooth: bool,
+    /// The clicked command runs to the end at once (its prompt's default, Enter).
+    run_now: bool,
     hotkeys: bool,
     axes: Option<GumballAlignment>,
     pick_axes: bool,
@@ -427,6 +442,11 @@ impl MatrixApp {
 
     pub(super) fn clay_toolbar_ui(&mut self, ctx: &egui::Context) {
         self.clay_toolbar_follow_commands();
+        // The control cage shows only while the Hub is on (editing); otherwise, and in
+        // Wireframe views, a cage draws its smooth surface's own face curves.
+        let wireframe = self.controller.workspace.views.get(&self.controller.workspace.active)
+            .is_some_and(|view| view.mode == om9_scene::workspace::DisplayMode::Wireframe);
+        crate::gpu_viewport::set_cage_wire_smooth(!(self.clay_toolbar.open && self.clay_toolbar.hub_on) || wireframe);
         if !self.clay_toolbar.open || self.f6_open || self.viewport_menu_owns_frame {
             return;
         }
@@ -476,9 +496,9 @@ impl MatrixApp {
                 ui.separator();
                 ui.add_enabled_ui(ready, |ui| {
                     for (m, tip) in [
-                        (Mode::Move, "Gumball: ưu tiên mũi tên dời (W). Dời, xoay, co giãn luôn hiện cùng lúc."),
-                        (Mode::Rotate, "Gumball: ưu tiên vòng xoay (E)"),
-                        (Mode::Scale, "Gumball: ưu tiên ô co giãn (R)"),
+                        (Mode::Move, "Gumball dời: chỉ mũi tên (W)"),
+                        (Mode::Rotate, "Gumball xoay: chỉ vòng xoay (E)"),
+                        (Mode::Scale, "Gumball co giãn: chỉ ô scale (R)"),
                     ] {
                         if icon_button(ui, Icon::Gumball(m), ready && mode == m, false, tip).clicked() {
                             clicks.mode = Some(m);
@@ -501,6 +521,10 @@ impl MatrixApp {
                 ui.separator();
                 if icon_button(ui, Icon::SmoothBox, false, false, "Bản mịn / lồng (Tab)").clicked() {
                     clicks.smooth = true;
+                }
+                if icon_button(ui, Icon::SmoothPoints, false, false, "Smooth (Blender): làm mượt lồng, mỗi lần bấm 1 lượt (mặt đang chọn hoặc cả vật)").clicked() {
+                    clicks.command = Some("TSClaySmooth");
+                    clicks.run_now = true;
                 }
                 if icon_button(ui, Icon::PointsOnSurface, points_on_surface, points_on_surface, "Points on Surface: hiện và chọn điểm lồng ngay trên bề mặt mịn").clicked() {
                     clicks.points_on_surface = true;
@@ -679,7 +703,12 @@ impl MatrixApp {
         }
         if let Some(code) = clicks.command {
             if !running {
-                let result = self.controller.submit(code);
+                let mut result = self.controller.submit(code);
+                if result.is_ok() && clicks.run_now
+                    && self.controller.addon_session().is_some_and(|s| s.code == code)
+                {
+                    result = self.controller.submit("");
+                }
                 self.feedback(result);
             }
         }

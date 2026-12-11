@@ -626,6 +626,14 @@ fn merge_flatten_uniform_extrude_along_weight_smooth_toggle() {
     let (c, n) = om9_addon_geom::subd::ts::best_plane(&q.verts).unwrap();
     assert!(q.verts.iter().all(|v| dot(sub(*v, c), n).abs() < 1e-9));
 
+    // Smooth (Blender) pulls a bump back toward its neighbours, also along the normal.
+    let (_, mut bump) = plate("sm");
+    bump.verts[12][2] = 1.0;
+    let r = run(SMOOTH, vec![obj("sm", &bump)], json!({}), vec![num(3.0)]);
+    let (_, q) = back("sm", &r);
+    assert!(q.verts[12][2] < 0.5, "smoothed bump {:?}", q.verts[12]);
+    assert_eq!(q.verts[0], bump.verts[0], "open border stays");
+
     // Make Uniform pulls a displaced inner point back between its neighbours.
     let (_, mut uneven) = plate("mu");
     uneven.verts[12] = [2.6, 2.6, 0.0];

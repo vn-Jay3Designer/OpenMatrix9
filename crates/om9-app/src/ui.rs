@@ -8810,9 +8810,19 @@ impl MatrixApp {
         if self.grip_drag.is_some() {
             return;
         }
+        // Rhino and Matrix hide the gumball while Move / Rotate / Scale / Mirror … run as
+        // commands: that command draws its own feedback, no arrows or scale boxes on top.
+        if self.gumball_session.is_none() && self.controller.top11_pending().is_some() {
+            return;
+        }
         let modifiers = ui.input(|i| i.modifiers);
         // The stored mode breaks ties between overlapping handles. Alt toggles copy during a gesture.
-        let cage_mode = self.controller.cage_manipulator_mode();
+        // TSClay cages (or their parts) always show the Hub's one gumball (W / E / R), also when
+        // the stored pick kind and the picked parts differ or the Hub mode was set before.
+        let hub_mode = (self.clay_toolbar.open && self.clay_toolbar.hub_on)
+            .then(|| self.clay_toolbar.want.map_or(Mode::Move, |want| want.0));
+        let cage_mode = self.controller.cage_gumball_display_mode()
+            .or(hub_mode.filter(|_| self.controller.clay_cages_selected()));
         let primary = cage_mode.unwrap_or(self.gumball_mode);
         let Some(frame) = self.controller.gumball_pivot() else {
             if self.gumball_session.is_some() {
@@ -13180,6 +13190,41 @@ mod tests {
             "an exact command still submits rather than completing itself: {:?}",
             app.transcript.history()
         );
+    }
+
+    /// A value typed at a prompt (`10`) is never completed to a command name (`F10`).
+    #[test]
+    fn typed_numbers_are_values_not_command_suggestions() {
+        let context = egui::Context::default();
+        let mut app = MatrixApp::new(Document::new("numbers")).unwrap();
+        let frame = |app: &mut MatrixApp, events: Vec<egui::Event>| {
+            let mut output = context.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(1280., 720.))),
+                    events,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| app.show(ui),
+            );
+            output.textures_delta.clear();
+        };
+        for typed in ["10", "-2.5", "3,4,0", "<45", "r10"] {
+            app.focus_cmd = true;
+            app.transcript.set_draft(typed);
+            frame(&mut app, Vec::new());
+            frame(&mut app, Vec::new());
+            if typed.starts_with(|c: char| !c.is_ascii_alphabetic()) {
+                assert!(app.cmd_suggestions.is_empty(), "{typed}: {:?}", app.cmd_suggestions);
+            }
+        }
+        // While a command waits for input, Enter submits what was typed, never a suggestion.
+        app.controller.submit("Line").unwrap();
+        app.focus_cmd = true;
+        app.transcript.set_draft("10");
+        frame(&mut app, Vec::new());
+        frame(&mut app, vec![egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }]);
+        assert!(!app.transcript.history().contains("F10"), "{}", app.transcript.history());
     }
 
     #[test]
