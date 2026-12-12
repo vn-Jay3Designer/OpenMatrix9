@@ -3562,6 +3562,18 @@ fn build_selected_shape_lines(
     let mut out = om9_render::overlay::OverlayBatch::on_top(state.device.clone(), state.queue.clone(), samples);
     for object in scene.objects.iter().filter(|o| o.visible && selected.contains(&o.root)) {
         let RenderBuffers::Mesh { vertices, triangles, edges } = object.buffers.as_ref() else { continue };
+        // A TSClay cage is not a box or sphere shape: its own wire (cage or face curves) is enough,
+        // and with the Hub off the cage must stay hidden also while the object is picked.
+        if object.cage {
+            if !cage_wire_smooth() {
+                let color = object_line_color(true);
+                for [a,b] in edges {
+                    if let (Some(a),Some(b))=(vertices.get(*a as usize),vertices.get(*b as usize))
+                        && let (Ok(a),Ok(b))=(object.transform.point(*a),object.transform.point(*b)) { out.line(a,b,color); }
+                }
+            }
+            continue;
+        }
         let box_guides = box_face_guides(vertices, triangles);
         let sphere_guides = if box_guides.is_none() { sphere_guides(vertices, triangles) } else { None };
         let Some(guides) = box_guides.as_ref().or(sphere_guides.as_ref()) else { continue };
@@ -3612,8 +3624,8 @@ fn build_shared_world_lines(
                 }
             }
             RenderBuffers::Mesh { vertices, triangles, edges } => {
-                let box_guides = box_face_guides(vertices, triangles);
-                let sphere_guides = if box_guides.is_none() { sphere_guides(vertices, triangles) } else { None };
+                let box_guides = if object.cage { None } else { box_face_guides(vertices, triangles) };
+                let sphere_guides = if box_guides.is_none() && !object.cage { sphere_guides(vertices, triangles) } else { None };
                 if object.cage && cage_wire_smooth() {
                     for [a, b] in smooth_face_curves(triangles) {
                         if let (Some(a), Some(b)) = (vertices.get(a as usize), vertices.get(b as usize))
