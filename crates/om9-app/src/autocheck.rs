@@ -110,7 +110,203 @@ pub fn menu_codes(host: &SharedHost) -> Vec<(&'static str, String)> {
     tsclay.sort();
     tsclay.dedup();
     out.extend(tsclay.into_iter().map(|c| ("TSClay", c)));
+    // The Curve, Surface and Solid menus (Matrix 9 / Rhino 5 commands), as the menu lists them.
+    for (group, list) in [("Curve", crate::menu_catalog::CURVE), ("Surface", crate::menu_catalog::SURFACE), ("Solid", crate::menu_catalog::SOLID)] {
+        out.extend(list.iter().filter(|c| !SKIP.contains(c)).map(|c| (group, (*c).to_owned())));
+    }
     out
+}
+
+/// What a Curve, Surface or Solid command is given before it starts (Matrix way: selected
+/// first), built with the menu's own commands so the inputs are what a user would have.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Scene {
+    /// Nothing: a drawing command (points only).
+    Empty,
+    /// One open wavy curve.
+    Curve,
+    /// One closed curve (a rectangle).
+    Closed,
+    /// Two open curves side by side.
+    TwoCurves,
+    /// Two closed curves that overlap.
+    TwoClosed,
+    /// Three open curves one above the other (Loft).
+    ThreeCurves,
+    /// A rail along X and a profile across its start (Sweep, Rail Revolve).
+    RailProfile,
+    /// One wavy surface (a loft of three curves).
+    Surface,
+    /// Two surfaces apart (Blend, Match, Tween).
+    TwoSurfaces,
+    /// A flat surface and an upright one crossing it (Fillet, Chamfer …).
+    CrossingSurfaces,
+    /// Two flat surfaces sharing an edge (Merge).
+    AdjacentSurfaces,
+    /// Two lines meeting at a corner (Fillet, Chamfer curves).
+    Corner,
+    /// Two rails and a cross section joining them (Sweep 2 Rails).
+    TwoRails,
+    /// A surface and a curve above it (Project, Pullback …).
+    SurfaceCurve,
+    /// One box.
+    Solid,
+    /// Two overlapping boxes (Booleans).
+    TwoSolids,
+}
+
+fn scene_for(code: &str) -> Scene {
+    use Scene::*;
+    match code {
+        "OthersCurveRebuild" | "CurveCurveEditToolsRefitToTolerance" | "CurveOffsetCurve" | "CurveExtendCurveExtendCurve"
+        | "CurvePointObjectMarkCurveStart" | "CurvePointObjectMarkCurveEnd" | "CurveFreeFormContinueInterpCurve"
+        | "OthersCurveDivideCurve" | "CurveFreeFormContinueCurve" | "CurveConvertCurveToLines" | "CurveCurveEditToolsSoftEdit"
+        | "CurveFilletCorners" | "SolidPipe" | "SolidGVDMultiPipe" | "SolidSphereAroundCurve" | "SurfaceGVDExtrudeAll"
+        | "SurfaceRevolve" => Curve,
+        "CurveCurveEditToolsAdjustClosedCurveSeam" | "SurfacePlanarCurves" | "SolidExtrudePlanarCurveStraight" | "SolidGVDAllExtrude"
+        | "SolidSlab" => Closed,
+        "CurveFilletCurves" | "CurveChamferCurves" => Corner,
+        "SurfaceSweepSweep2Rails" => TwoRails,
+        "SurfaceSurfaceEditToolsMerge" => AdjacentSurfaces,
+        "SurfaceFilletSurfaces" | "SurfaceVariableFilletBlendChamferVariableFilletSurfaces" | "SurfaceChamferSurfaces"
+        | "SurfaceVariableFilletBlendChamferVariableChamferSurfaces" | "SurfaceVariableFilletBlendChamferVariableBlendSurfaces" => CrossingSurfaces,
+        "CurveBlendCurvesBlendCurves" | "CurveBlendCurvesBlendCrv" | "CurveBlendCurvesArcBlend" | "CurveTweenCurves" | "CurveCurveEditToolsMatch" | "CurveCurveFrom2Views" | "BuilderCrv2ViewHistory"
+        | "CurveCurveFromObjectsIntersectTwoSets" | "SurfaceEdgeCurves" => TwoCurves,
+        "CurveCurveEditToolsCurveBoolean" => TwoClosed,
+        "SurfaceLoft" | "SurfaceCurveNetwork" | "SurfacePatch" | "CurveCrossSectionProfiles" | "SolidSphereTangenttoCurves" => ThreeCurves,
+        "SurfaceSweepSweep1Rail" | "SurfaceSweepSweep2Rails" | "SurfaceSweepSweepMultiRail" | "SurfaceRailRevolve"
+        | "BuilderFourProfileSweep" | "SurfaceSweepProfileSweep" => RailProfile,
+        "OthersSurfaceRebuild" | "SurfaceSurfaceEditToolsShrinkTrimmedSurface" | "SurfaceSurfaceEditToolsUntrim" | "SurfaceOffsetSurface"
+        | "SurfaceVariableOffsetSurface" | "SurfaceSurfaceEditToolsSplitatIsocurve" | "SurfaceExtendSurface" | "SurfaceUnrollDevelopableSrf"
+        | "SurfaceSmash" | "SurfaceSurfaceEditToolsSoftEdit" | "SurfaceSurfaceEditToolsAdjustClosedSurfaceSeam"
+        | "SurfaceSurfaceEditToolsSetSurfaceTangent" | "SurfaceSurfaceEditToolsRefittoTolerance" | "CurveCurveFromObjectsExtractIsocurve"
+        | "CurveGVExtractIsocurve" | "CurveCurveFromObjectsCreateUVCurves" | "CurveCurveFromObjectsDuplicateEdge"
+        | "CurveCurveFromObjectsDuplicateBorder" | "CurveCurveFromObjectsSilhouette" | "CurveCurveFromObjectsExtractWireframe"
+        | "CurveCurveFromObjectsSection" | "CurveFreeFormInterpolateonSurface" | "CurveFreeFormSketchonSurface" | "BuilderPolylineOnSurface"
+        | "SurfaceDrape" | "SolidCapPlanarHoles" | "SurfacePlaneCuttingPlane" => Surface,
+        "SurfaceBlendSurface" | "SurfaceSurfaceEditToolsMatch" | "SurfaceTweenSurfaces" | "SolidCreateSolid" => TwoSurfaces,
+        "CurveCurveFromObjectsPullback" | "CurveCurveFromObjectsProject" | "CurveOffsetOffsetCrvOnSrf" | "CurveCurveFromObjectsApplyUVCurves"
+        | "SurfaceExtrudeCurveNormalToSurface" | "CurveOffsetOffsetCrvNormalToSurface" | "CurveCurveFromObjectsIntersection" => SurfaceCurve,
+        "SolidExtractSurface" | "SolidFilletEdgeFilletEdge" | "SolidShell" | "SolidSolidEditToolsHolesMakeHole"
+        | "SolidSolidEditToolsHolesArrayHole" | "SolidSolidEditToolsHolesArrayHolePolar" | "SolidSolidEditToolsHolesMoveHole"
+        | "SolidSolidEditToolsFacesMoveFace" | "SolidPtOn" | "SolidBoss" | "SolidRib" => Solid,
+        "SolidUnion" | "SolidDifference" | "SolidIntersection" | "SolidBooleanTwoObjects" | "SolidBooleanSplit" => TwoSolids,
+        _ => Empty,
+    }
+}
+
+/// Points the Builder and TSClay commands are given.
+const BUILDER_POINTS: [[f64; 3]; 6] = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 8.0, 0.0], [0.0, 8.0, 0.0], [5.0, 4.0, 3.0], [2.0, 2.0, 0.0]];
+
+/// Points a drawing command is given, in order (corners, a radius, a height …).
+const DRAW_POINTS: [[f64; 3]; 7] = [[0.0, 0.0, 0.0], [10.0, 6.0, 0.0], [4.0, 9.0, 0.0], [-3.0, 5.0, 0.0], [5.0, 4.0, 6.0], [2.0, -3.0, 0.0], [8.0, -2.0, 0.0]];
+
+/// Runs `code` with `points` and Enter until it ends; the objects it made.
+fn make(c: &mut Controller, code: &str, points: &[[f64; 3]]) -> Result<Vec<om9_core::identity::ObjectId>, String> {
+    let before: std::collections::BTreeSet<_> = c.document().entities.keys().copied().collect();
+    c.submit(code).map_err(|e| format!("{code}: {e}"))?;
+    let (_, _, stopped) = drive(c, points);
+    if c.is_running() || c.addon_session().is_some() {
+        c.cancel();
+    }
+    let made: Vec<_> = c.document().entities.keys().filter(|k| !before.contains(k)).copied().collect();
+    if made.is_empty() {
+        return Err(format!("{code} made nothing{}", stopped.map(|s| format!(" ({s})")).unwrap_or_default()));
+    }
+    Ok(made)
+}
+
+fn wavy(z: f64, y: f64) -> Vec<[f64; 3]> {
+    (0..7).map(|i| [i as f64 * 3.0, y + 1.5 * (i as f64 * 0.9).sin(), z + 0.8 * (i as f64 * 0.7).cos()]).collect()
+}
+
+/// Builds a scene and selects it (Matrix way: objects first, then the command).
+fn build_scene(c: &mut Controller, scene: Scene) -> Result<(), String> {
+    use Scene::*;
+    let interp = "CurveFreeFormInterpolatePoints";
+    let rect = |c: &mut Controller, a: [f64; 3], b: [f64; 3]| make(c, "CurveRectangleCornertoCorner", &[a, b]);
+    let loft = |c: &mut Controller, base: [f64; 3]| -> Result<Vec<om9_core::identity::ObjectId>, String> {
+        let mut ids = Vec::new();
+        for k in 0..3 {
+            let pts: Vec<[f64; 3]> = wavy(base[2] + k as f64 * 0.5, base[1] + k as f64 * 4.0).into_iter().map(|p| [p[0] + base[0], p[1], p[2]]).collect();
+            ids.extend(make(c, interp, &pts)?);
+        }
+        c.select_objects(&ids).map_err(|e| e.to_string())?;
+        let made = make(c, "SurfaceLoft", &[])?;
+        Ok(made)
+    };
+    let boxed = |c: &mut Controller, o: [f64; 3]| make(c, "SolidBoxCornertoCornerHeight", &[o, [o[0] + 10.0, o[1] + 8.0, o[2]], [o[0] + 10.0, o[1] + 8.0, o[2] + 6.0]]);
+    let ids = match scene {
+        Empty => return Ok(()),
+        Curve => make(c, interp, &wavy(0.0, 0.0))?,
+        Closed => rect(c, [0.0, 0.0, 0.0], [10.0, 6.0, 0.0])?,
+        TwoCurves => {
+            let mut v = make(c, interp, &wavy(0.0, 0.0))?;
+            // Apart in Top, overlapping along X (Curve from 2 Views), standing up in Front.
+            v.extend(make(c, interp, &[[0.0, 6.0, 1.0], [6.0, 6.0, 3.0], [12.0, 6.0, 2.0], [18.0, 6.0, 4.0]])?);
+            v
+        }
+        Corner => {
+            let mut v = make(c, "CurveLineSingleLine", &[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]])?;
+            v.extend(make(c, "CurveLineSingleLine", &[[10.0, 0.0, 0.0], [10.0, 8.0, 0.0]])?);
+            v
+        }
+        TwoRails => {
+            let mut v = make(c, interp, &[[0.0, 0.0, 0.0], [6.0, 1.0, 0.0], [12.0, -1.0, 0.0], [18.0, 0.0, 0.0]])?;
+            v.extend(make(c, interp, &[[0.0, 6.0, 0.0], [6.0, 7.0, 0.0], [12.0, 5.0, 0.0], [18.0, 6.0, 0.0]])?);
+            v.extend(make(c, "CurveArcStartEndDirection", &[[0.0, 0.0, 0.0], [0.0, 6.0, 0.0], [0.0, 3.0, 3.0]])?);
+            v
+        }
+        CrossingSurfaces => {
+            let mut v = make(c, "SurfacePlaneCornertoCorner", &[[0.0, 0.0, 0.0], [10.0, 10.0, 0.0]])?;
+            let a = make(c, "CurveLineSingleLine", &[[5.0, -2.0, -3.0], [5.0, 12.0, -3.0]])?;
+            let b = make(c, "CurveLineSingleLine", &[[5.0, -2.0, 4.0], [5.0, 12.0, 4.0]])?;
+            let both: Vec<_> = a.into_iter().chain(b).collect();
+            c.select_objects(&both).map_err(|e| e.to_string())?;
+            v.extend(make(c, "SurfaceLoft", &[])?);
+            v
+        }
+        AdjacentSurfaces => {
+            let mut v = make(c, "SurfacePlaneCornertoCorner", &[[0.0, 0.0, 0.0], [10.0, 10.0, 0.0]])?;
+            v.extend(make(c, "SurfacePlaneCornertoCorner", &[[10.0, 0.0, 0.0], [20.0, 10.0, 0.0]])?);
+            v
+        }
+        TwoClosed => {
+            let mut v = rect(c, [0.0, 0.0, 0.0], [10.0, 6.0, 0.0])?;
+            v.extend(rect(c, [5.0, 3.0, 0.0], [15.0, 9.0, 0.0])?);
+            v
+        }
+        ThreeCurves => {
+            let mut v = Vec::new();
+            for k in 0..3 {
+                v.extend(make(c, interp, &wavy(k as f64 * 0.5, k as f64 * 4.0))?);
+            }
+            v
+        }
+        RailProfile => {
+            let mut v = make(c, interp, &[[0.0, 0.0, 0.0], [6.0, 2.0, 0.0], [12.0, -1.0, 0.0], [18.0, 1.0, 0.0]])?;
+            v.extend(make(c, "CurveArcStartEndDirection", &[[0.0, -2.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 2.0]])?);
+            v
+        }
+        Surface => loft(c, [0.0; 3])?,
+        TwoSurfaces => {
+            let mut v = make(c, "SurfacePlaneCornertoCorner", &[[0.0, 0.0, 0.0], [10.0, 10.0, 0.0]])?;
+            v.extend(make(c, "SurfacePlaneCornertoCorner", &[[12.0, 0.0, 2.0], [22.0, 10.0, 2.0]])?);
+            v
+        }
+        SurfaceCurve => {
+            let mut v = loft(c, [0.0; 3])?;
+            v.extend(make(c, interp, &[[2.0, 1.0, 6.0], [6.0, 4.0, 6.0], [10.0, 2.0, 6.0], [14.0, 5.0, 6.0]])?);
+            v
+        }
+        Solid => boxed(c, [0.0; 3])?,
+        TwoSolids => {
+            let mut v = boxed(c, [0.0; 3])?;
+            v.extend(boxed(c, [5.0, 4.0, 3.0])?);
+            v
+        }
+    };
+    c.select_objects(&ids).map_err(|e| e.to_string())
 }
 
 fn polyline(points: &[[f64; 3]]) -> Vec<[f64; 3]> {
@@ -179,12 +375,12 @@ fn make_plane(c: &mut Controller) -> Result<om9_core::identity::ObjectId, String
 
 /// Drives a started command to its end: the panel's Enter, points, Enter for a selection.
 /// Returns (preview ms, finish ms, what stopped it if it did not finish).
-fn drive(c: &mut Controller) -> (f64, f64, Option<String>) {
+fn drive(c: &mut Controller, points: &[[f64; 3]]) -> (f64, f64, Option<String>) {
     use om9_addon_abi::session::Want;
     let mut preview_ms = 0.0;
     let mut finish_ms = 0.0;
-    let points = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 8.0, 0.0], [0.0, 8.0, 0.0], [5.0, 4.0, 3.0], [2.0, 2.0, 0.0]];
     let mut used = 0;
+    let mut used_before = usize::MAX;
     let mut last_prompt = String::new();
     let mut same = 0;
     for _ in 0..12 {
@@ -221,7 +417,8 @@ fn drive(c: &mut Controller) -> (f64, f64, Option<String>) {
             return (preview_ms, finish_ms, None);
         }
         let prompt = c.prompt_text();
-        if prompt == last_prompt {
+        // The same prompt again after a point is progress (Next point …), not a stall.
+        if prompt == last_prompt && used == used_before {
             same += 1;
             if same >= 2 {
                 return (preview_ms, finish_ms, Some(format!("dừng ở: {}", prompt.trim())));
@@ -231,11 +428,20 @@ fn drive(c: &mut Controller) -> (f64, f64, Option<String>) {
             last_prompt = prompt;
         }
         let want = c.addon_session().map(|s| s.reply.want);
+        used_before = used;
         let t = Instant::now();
         let step = match want {
-            Some(Want::Point) if used < points.len() => {
+            // A number may also be given by a click (a radius from the center).
+            Some(Want::Point | Want::Number) if used < points.len() => {
                 used += 1;
                 c.session_point(points[used - 1])
+            }
+            // An app command (not an add-on) that asks for a point: typed coordinates, as a
+            // user types them; Enter once the points run out or one is refused.
+            None if used < points.len() && wants_point(&c.prompt_text()) => {
+                used += 1;
+                let p = points[used - 1];
+                c.submit(&format!("{},{},{}", p[0], p[1], p[2])).or_else(|_| c.submit(""))
             }
             _ => c.submit(""),
         };
@@ -245,6 +451,14 @@ fn drive(c: &mut Controller) -> (f64, f64, Option<String>) {
         }
     }
     (preview_ms, finish_ms, Some(format!("chưa xong sau 12 bước: {}", c.prompt_text().trim())))
+}
+
+/// Whether an app command's prompt asks for a point (Rhino wording).
+fn wants_point(prompt: &str) -> bool {
+    let p = prompt.to_lowercase();
+    ["point", "corner", "center", "start", "end", "radius", "height", "location", "điểm", "góc", "tâm", "bán kính", "chiều cao"]
+            .iter()
+            .any(|w| p.contains(w))
 }
 
 /// One attempt at a command in a fresh scratch document prepared by `prepare`.
@@ -273,7 +487,13 @@ fn attempt(
         let before_rev = c.sub_revision();
         let mut row = row.clone();
         let t = Instant::now();
-        let started = c.submit(code);
+        // Curve, Surface and Solid commands start as their menu icon does (some, as Box
+        // Diagonal or Sphere 3 Points, are a mode of one command and have no typed name).
+        let started = if matches!(group, "Curve" | "Surface" | "Solid") {
+            c.dispatch(code, crate::session::InvocationOrigin::Menu).or_else(|_| c.submit(code))
+        } else {
+            c.submit(code)
+        };
         row.start_ms = t.elapsed().as_secs_f64() * 1000.0;
         if let Err(e) = started {
             row.detail = e.to_string();
@@ -284,7 +504,8 @@ fn attempt(
             }
             return Ok((row, c));
         }
-        let (preview, finish, stopped) = drive(&mut c);
+        let pts: &[[f64; 3]] = if matches!(group, "Curve" | "Surface" | "Solid") { &DRAW_POINTS } else { &BUILDER_POINTS };
+        let (preview, finish, stopped) = drive(&mut c, pts);
         row.preview_ms = preview;
         row.finish_ms = finish;
         row.new_objects = c.document().entities.keys().filter(|id| !before.entities.contains_key(id)).count();
@@ -333,6 +554,14 @@ fn attempt(
 /// Runs one command with the inputs it may need; cage edits try a face, an edge, then the
 /// whole cage, and keep the first attempt that passes.
 pub fn check_command(host: &SharedHost, names: &[FeatureName<'_>], group: &'static str, code: &str) -> CheckRow {
+    if matches!(group, "Curve" | "Surface" | "Solid") {
+        let scene = scene_for(code);
+        let mut row = attempt(host, names, group, code, &move |c| build_scene(c, scene));
+        if scene != Scene::Empty {
+            row.detail = format!("{} [{scene:?}]", row.detail);
+        }
+        return row;
+    }
     if let Some(&(_, n)) = FROM_CURVES.iter().find(|(c, _)| *c == code) {
         return attempt(host, names, group, code, &move |c| {
             let mut ids = Vec::new();

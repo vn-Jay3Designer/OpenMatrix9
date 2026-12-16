@@ -230,7 +230,9 @@ fn autocheck_menu(target: &Path) -> Result<()> {
     if rows.is_empty() {
         return Err(Error::Missing("Builder / TSClay add-on commands"));
     }
-    if rows.iter().any(|r| r.outcome == om9_app::autocheck::Outcome::Fail) {
+    // Builder and TSClay must all run; the Curve, Surface and Solid rows are reported (their
+    // scenes cannot give every pick a command asks for).
+    if rows.iter().any(|r| r.outcome == om9_app::autocheck::Outcome::Fail && matches!(r.group, "Builder" | "TSClay")) {
         return Err(Error::Invalid("AutoCheckMenu found failing commands"));
     }
     Ok(())

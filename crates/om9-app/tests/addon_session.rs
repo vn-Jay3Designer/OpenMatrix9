@@ -5518,6 +5518,59 @@ fn autocheck_builds_the_inputs_of_curve_and_border_commands() {
     let _ = fs::remove_dir_all(&tmp);
 }
 
+/// AutoCheckMenu's Curve, Surface and Solid rows (scenes built with the menu's own
+/// commands): prints the table. Run by hand: `-- --ignored --nocapture`;
+/// OM9_AUTOCHECK_ONLY narrows it.
+#[test]
+#[ignore]
+fn autocheck_curve_surface_solid_report() {
+    let tmp = std::env::temp_dir().join(format!("om9-autocheck-css-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let host = host_lang(&tmp, "en");
+    let only = std::env::var("OM9_AUTOCHECK_ONLY").unwrap_or_default();
+    let mut rows = Vec::new();
+    for (group, list) in [("Curve", om9_app::menu_catalog::CURVE), ("Surface", om9_app::menu_catalog::SURFACE), ("Solid", om9_app::menu_catalog::SOLID)] {
+        for code in list.iter() {
+            if !only.is_empty() && !only.split(',').any(|o| o == *code) {
+                continue;
+            }
+            let row = om9_app::autocheck::check_command(&host, &names, group, code);
+            eprintln!("ROW {group} {code}: {:?} {}", row.outcome, row.detail);
+            rows.push(row);
+        }
+    }
+    println!("{}", om9_app::autocheck::report_markdown(&rows));
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+/// Prompts of a menu command fed typed points (debug aid). `-- --ignored --nocapture`,
+/// OM9_TRACE=code.
+#[test]
+#[ignore]
+fn trace_menu_command_prompts() {
+    let tmp = std::env::temp_dir().join(format!("om9-trace-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let code = std::env::var("OM9_TRACE").unwrap();
+    let mut c = Controller::new(Document::with_template_tolerance("t"), om9_core::budget::Limits::default()).unwrap();
+    c.attach_addons(host_lang(&tmp, "en"), &names);
+    let r = c.dispatch(&code, om9_app::session::InvocationOrigin::Menu);
+    eprintln!("start {r:?} | {} | addon={}", c.prompt_text(), c.addon_session().is_some());
+    for t in ["0,0,0", "10,6,0", "4,9,0", "", ""] {
+        let r = if c.addon_session().is_some() && !t.is_empty() {
+            let v: Vec<f64> = t.split(',').map(|x| x.parse().unwrap()).collect();
+            c.session_point([v[0], v[1], v[2]])
+        } else {
+            c.submit(t)
+        };
+        eprintln!("{t:?} -> {r:?} | {} | running={} objs={}", c.prompt_text(), c.is_running(), c.document().entities.len());
+    }
+    let _ = fs::remove_dir_all(&tmp);
+}
+
 /// AutoCheckMenu typed on the command line and Enter (as a user does) runs the check and
 /// opens its window. OM9_AUTOCHECK_ONLY keeps the run short.
 #[test]
