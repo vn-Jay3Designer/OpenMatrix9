@@ -133,6 +133,8 @@ enum Scene {
     TwoClosed,
     /// Three open curves one above the other (Loft).
     ThreeCurves,
+    /// Two curves each way meeting at their ends (Curve Network).
+    Network,
     /// A rail along X and a profile across its start (Sweep, Rail Revolve).
     RailProfile,
     /// One wavy surface (a loft of three curves).
@@ -173,7 +175,8 @@ fn scene_for(code: &str) -> Scene {
         "CurveBlendCurvesBlendCurves" | "CurveBlendCurvesBlendCrv" | "CurveBlendCurvesArcBlend" | "CurveTweenCurves" | "CurveCurveEditToolsMatch" | "CurveCurveFrom2Views" | "BuilderCrv2ViewHistory"
         | "CurveCurveFromObjectsIntersectTwoSets" | "SurfaceEdgeCurves" => TwoCurves,
         "CurveCurveEditToolsCurveBoolean" => TwoClosed,
-        "SurfaceLoft" | "SurfaceCurveNetwork" | "SurfacePatch" | "CurveCrossSectionProfiles" | "SolidSphereTangenttoCurves" => ThreeCurves,
+        "SurfaceCurveNetwork" => Network,
+        "SurfaceLoft" | "SurfacePatch" | "CurveCrossSectionProfiles" | "SolidSphereTangenttoCurves" => ThreeCurves,
         "SurfaceSweepSweep1Rail" | "SurfaceSweepSweep2Rails" | "SurfaceSweepSweepMultiRail" | "SurfaceRailRevolve"
         | "BuilderFourProfileSweep" | "SurfaceSweepProfileSweep" => RailProfile,
         "OthersSurfaceRebuild" | "SurfaceSurfaceEditToolsShrinkTrimmedSurface" | "SurfaceSurfaceEditToolsUntrim" | "SurfaceOffsetSurface"
@@ -201,10 +204,36 @@ const BUILDER_POINTS: [[f64; 3]; 6] = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0,
 /// Points a drawing command is given, in order (corners, a radius, a height …).
 const DRAW_POINTS: [[f64; 3]; 7] = [[0.0, 0.0, 0.0], [10.0, 6.0, 0.0], [4.0, 9.0, 0.0], [-3.0, 5.0, 0.0], [5.0, 4.0, 6.0], [2.0, -3.0, 0.0], [8.0, -2.0, 0.0]];
 
+/// What a menu icon runs, resolved the way the icon's click does (add-on command, catalog
+/// feature or the feature whose icon it is); the code itself when nothing resolves.
+fn menu_command(c: &Controller, code: &str) -> String {
+    static ICONS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let ids = ICONS.get_or_init(|| {
+        serde_json::from_str::<Vec<serde_json::Value>>(include_str!("../assets/features.json"))
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|f| f.get("id").and_then(|v| v.as_str()).map(str::to_owned))
+            .collect()
+    });
+    let fallback = ids.iter().find(|id| crate::icons::icon_name(id) == Some(code)).cloned();
+    c.icon_target(code, fallback.as_deref()).map(|t| t.command).unwrap_or_else(|| code.to_owned())
+}
+
+/// Starts a menu icon as its click does.
+fn start_menu(c: &mut Controller, code: &str) -> Result<(), String> {
+    let target = menu_command(c, code);
+    let menu = crate::session::InvocationOrigin::Menu;
+    // A mode of one command (Box Diagonal, Sphere 3 Points) is dispatched by its own name.
+    let started = c.dispatch(code, menu).or_else(|first| {
+        if target != code { c.dispatch(&target, menu) } else { c.submit(code).map(|_| ()).map_err(|_| first) }
+    });
+    started.map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Runs `code` with `points` and Enter until it ends; the objects it made.
 fn make(c: &mut Controller, code: &str, points: &[[f64; 3]]) -> Result<Vec<om9_core::identity::ObjectId>, String> {
     let before: std::collections::BTreeSet<_> = c.document().entities.keys().copied().collect();
-    c.submit(code).map_err(|e| format!("{code}: {e}"))?;
+    start_menu(c, code).map_err(|e| format!("{code}: {e}"))?;
     let (_, _, stopped) = drive(c, points);
     if c.is_running() || c.addon_session().is_some() {
         c.cancel();
@@ -280,6 +309,18 @@ fn build_scene(c: &mut Controller, scene: Scene) -> Result<(), String> {
             let mut v = Vec::new();
             for k in 0..3 {
                 v.extend(make(c, interp, &wavy(k as f64 * 0.5, k as f64 * 4.0))?);
+            }
+            v
+        }
+        Network => {
+            let mut v = Vec::new();
+            for pts in [
+                [[0.0, 0.0, 0.0], [5.0, 0.0, 1.0], [10.0, 0.0, 0.0]],
+                [[0.0, 8.0, 0.0], [5.0, 8.0, 1.0], [10.0, 8.0, 0.0]],
+                [[0.0, 0.0, 0.0], [0.0, 4.0, 1.0], [0.0, 8.0, 0.0]],
+                [[10.0, 0.0, 0.0], [10.0, 4.0, 1.0], [10.0, 8.0, 0.0]],
+            ] {
+                v.extend(make(c, interp, &pts)?);
             }
             v
         }
@@ -490,9 +531,9 @@ fn attempt(
         // Curve, Surface and Solid commands start as their menu icon does (some, as Box
         // Diagonal or Sphere 3 Points, are a mode of one command and have no typed name).
         let started = if matches!(group, "Curve" | "Surface" | "Solid") {
-            c.dispatch(code, crate::session::InvocationOrigin::Menu).or_else(|_| c.submit(code))
+            start_menu(&mut c, code)
         } else {
-            c.submit(code)
+            c.submit(code).map(|_| ()).map_err(|e| e.to_string())
         };
         row.start_ms = t.elapsed().as_secs_f64() * 1000.0;
         if let Err(e) = started {
