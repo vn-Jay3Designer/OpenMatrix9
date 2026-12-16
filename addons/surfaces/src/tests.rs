@@ -2153,3 +2153,118 @@ fn sweep2_keeps_its_picks_when_each_click_replaces_the_selection() {
         }
     }
 }
+
+/// Rhino 5 / Matrix Rebuild Surface: Select surfaces to rebuild, Enter, the options (point
+/// count U/V with the current ones in brackets, degree U/V, DeleteInput, CurrentLayer,
+/// Retrim), Enter. A ring (torus, rational, closed both ways) comes out non-rational with the
+/// asked control points, closed and smooth across both seams, within a small deviation; a
+/// wavy patch keeps its corners; a trimmed surface keeps its trim.
+#[test]
+fn rebuild_surface_follows_rhino5_and_keeps_rings_smooth() {
+    let prof = exact_circle("p", [10.0, 0.0, 0.0], 2.0, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]);
+    let tor = run(REVOLVE, vec![prof], json!({}), vec![pt([0.0; 3]), pt([0.0, 0.0, 1.0]), Input::Enter]).create[0].clone();
+    // Rhino's steps: nothing selected → the select prompt; pick; Enter → options; Enter.
+    let mut e = event(REBUILD, Input::Start, vec![], json!({}));
+    let r = Surfaces::step(&e).unwrap();
+    assert_eq!(r.prompt, "Select surfaces to rebuild");
+    e.state = r.state.clone();
+    e.selection = vec![srf_sel("t", tor.clone())];
+    e.input = Input::Selection;
+    let r = Surfaces::step(&e).unwrap();
+    assert!(r.prompt.starts_with("Select surfaces to rebuild"), "{}", r.prompt);
+    e.state = r.state.clone();
+    e.input = Input::Enter;
+    let r = Surfaces::step(&e).unwrap();
+    assert!(!r.done && r.error.is_none(), "{} {:?}", r.prompt, r.error);
+    assert!(r.prompt.starts_with("Rebuild Surface: now ("), "{}", r.prompt);
+    for o in ["PointCountU", "PointCountV", "DegreeU", "DegreeV", "DeleteInput", "CurrentLayer", "Retrim"] {
+        assert!(r.options.iter().any(|t| t.name == o), "option {o}");
+    }
+    assert!(!r.preview.is_empty(), "preview");
+    e.state = r.state.clone();
+    for (name, v) in [("PointCountU", "12"), ("PointCountV", "8")] {
+        e.input = opt(name, Some(v));
+        let r = Surfaces::step(&e).unwrap();
+        assert!(r.error.is_none(), "{:?}", r.error);
+        e.state = r.state.clone();
+    }
+    e.input = Input::Enter;
+    let r = Surfaces::step(&e).unwrap();
+    assert!(r.done, "{}", r.prompt);
+    let g = &r.replace[0].geo;
+    let Geo::Surface { size, degree, weights, .. } = g else { panic!("{g:?}") };
+    // Periodic: 12 and 8 distinct points (+ degree at the clamped seam), degree 3, no weights.
+    assert_eq!(*degree, [3, 3]);
+    assert_eq!(*size, [15, 11]);
+    assert!(weights.iter().all(|w| (*w - 1.0).abs() < 1e-12));
+    let s = Srf::of(g).unwrap();
+    let mut worst: f64 = 0.0;
+    for i in 0..=80 {
+        for j in 0..=80 {
+            let p = s.at_st(i as f64 / 80.0, j as f64 / 80.0);
+            let rho = (p[0] * p[0] + p[1] * p[1]).sqrt();
+            worst = worst.max((((rho - 10.0).powi(2) + p[2] * p[2]).sqrt() - 2.0).abs());
+        }
+    }
+    // Cubic with 12 × 8 points on a rational (non-arc-length) torus, as Rhino: ~2 % of the
+    // tube radius; twice the points, about 16 times closer.
+    assert!(worst < 0.05, "deviation {worst}");
+    let r2 = run(REBUILD, vec![srf_sel("t", tor.clone())], json!({}), vec![opt("PointCountU", Some("24")), opt("PointCountV", Some("16")), Input::Enter]);
+    let s2 = Srf::of(&r2.replace[0].geo).unwrap();
+    let mut w2: f64 = 0.0;
+    for i in 0..=80 {
+        for j in 0..=80 {
+            let p = s2.at_st(i as f64 / 80.0, j as f64 / 80.0);
+            let rho = (p[0] * p[0] + p[1] * p[1]).sqrt();
+            w2 = w2.max((((rho - 10.0).powi(2) + p[2] * p[2]).sqrt() - 2.0).abs());
+        }
+    }
+    assert!(w2 < worst / 8.0, "24 × 16: {w2} vs {worst}");
+    // Smooth across both seams: the normal just before and after each seam agree.
+    for f in [0.1, 0.4, 0.8] {
+        let (a, b) = (s.normal_st(1e-3, f), s.normal_st(1.0 - 1e-3, f));
+        assert!(om9_addon_abi::session::dot(a, b) > 0.999, "u seam {a:?} {b:?}");
+        let (a, b) = (s.normal_st(f, 1e-3), s.normal_st(f, 1.0 - 1e-3));
+        assert!(om9_addon_abi::session::dot(a, b) > 0.999, "v seam {a:?} {b:?}");
+    }
+    // A wavy open patch (preselected, Matrix way): 6 × 6 points, its corners kept.
+    let rows: Vec<Vec<Vec3>> = (0..12)
+        .map(|i| (0..9).map(|j| [i as f64, j as f64, ((i as f64) * 0.7).sin() * (j as f64 * 0.5).cos()]).collect())
+        .collect();
+    let wavy = surface_through(&rows, [3, 3]).unwrap();
+    let r = run(REBUILD, vec![srf_sel("w", wavy.clone())], json!({}), vec![opt("PointCountU", Some("6")), opt("PointCountV", Some("6")), Input::Enter]);
+    let (a, b) = (Srf::of(&wavy).unwrap(), Srf::of(&r.replace[0].geo).unwrap());
+    let Geo::Surface { size, .. } = &r.replace[0].geo else { panic!() };
+    assert_eq!(*size, [6, 6]);
+    for (u, v) in [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0)] {
+        assert!(dist(a.at_st(u, v), b.at_st(u, v)) < 1e-9);
+    }
+    // Least squares, not interpolation of a coarse grid: close everywhere.
+    let mut worst: f64 = 0.0;
+    for i in 0..=40 {
+        for j in 0..=40 {
+            let (u, v) = (i as f64 / 40.0, j as f64 / 40.0);
+            worst = worst.max(dist(a.at_st(u, v), b.at_st(u, v)));
+        }
+    }
+    assert!(worst < 0.15, "wavy deviation {worst}");
+    // A trimmed surface keeps its trim (Retrim), the loop lying on the new surface.
+    let lp = Geo::Polyline { points: circle_pts([5.5, 4.0, 0.0], 3.0, 0, 64), closed: true };
+    let lp = Geo::Polyline {
+        points: match &lp { Geo::Polyline { points, .. } => points.iter().map(|p| a.at_st(a.closest_st(*p).0, a.closest_st(*p).1)).collect(), _ => unreachable!() },
+        closed: true,
+    };
+    let trimmed = Selected { exact: Some(Geo::Trimmed { surface: Box::new(wavy.clone()), loops: vec![vec![lp]], display: None }), ..srf_sel("tr", wavy.clone()) };
+    let r = run(REBUILD, vec![trimmed], json!({}), vec![Input::Enter]);
+    let Geo::Trimmed { surface, loops, .. } = &r.replace[0].geo else { panic!("{:?}", r.replace[0].geo) };
+    let ns = Srf::of(surface).unwrap();
+    let Geo::Polyline { points, .. } = &loops[0][0] else { panic!() };
+    for p in points {
+        let (u, v) = ns.closest_st(*p);
+        assert!(dist(ns.at_st(u, v), *p) < 1e-4);
+    }
+    // Retrim off: the whole rebuilt surface.
+    let trimmed = Selected { exact: Some(Geo::Trimmed { surface: Box::new(wavy.clone()), loops: vec![], display: None }), ..srf_sel("tr", wavy) };
+    let r = run(REBUILD, vec![trimmed], json!({}), vec![opt("Retrim", None), Input::Enter]);
+    assert!(matches!(r.replace[0].geo, Geo::Surface { .. }));
+}

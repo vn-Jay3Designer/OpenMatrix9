@@ -3830,31 +3830,160 @@ fn heightfield(e: &Event) -> Reply {
 
 // ---- edits of one surface --------------------------------------------------------------------
 
-fn rebuild(e: &Event) -> Reply {
-    let nu = e.number("sr_u_points", 10.0).round().clamp(2.0, 200.0) as usize;
-    let nv = e.number("sr_v_points", 10.0).round().clamp(2.0, 200.0) as usize;
-    let deg = e.number("sr_degree", 3.0).round().clamp(1.0, 7.0) as usize;
-    let deg_v = e.number("sr_degree_v", deg as f64).round().clamp(1.0, 7.0) as usize;
-    replaced(e, "Rebuild Surface", "select NURBS surfaces, Enter", || {
-        // Rhino's dialog reports the maximum deviation from the original.
-        let mut worst = 0.0f64;
-        let items: Vec<(String, Geo)> = nurbs_surfaces(e)
-            .iter()
-            .filter_map(|(s, f)| {
-                let g = surface_through(&grid(f, nu, nv), [deg.min(nu - 1), deg_v.min(nv - 1)])?;
-                if let Some(r) = Srf::of(&g) {
-                    worst = worst.max(surface_gap(f, &r, 2 * nu.max(nv).clamp(8, 60)));
+/// The NURBS surface of a selected surface or one-face trimmed surface, with its trim loops
+/// (none for an untrimmed surface).
+fn rebuild_input(s: &Selected) -> Option<(&Geo, &[Vec<Geo>])> {
+    match s.exact.as_ref()? {
+        g @ Geo::Surface { .. } => Some((g, &[])),
+        Geo::Trimmed { surface, loops, .. } if matches!(**surface, Geo::Surface { .. }) => Some((surface, loops)),
+        _ => None,
+    }
+}
+
+/// Trim loops moved from surface `a` onto its rebuild `b` by parameter (Rhino's Retrim keeps
+/// the 2D trim curves): each loop point's (s, t) on `a`, then that point on `b`.
+fn retrimmed(a: &Srf, b: &Srf, loops: &[Vec<Geo>]) -> Vec<Vec<Geo>> {
+    loops
+        .iter()
+        .map(|lp| {
+            let mut pts: Vec<Vec3> = Vec::new();
+            for c in lp {
+                let mut q = nurbs::samples(c, 200);
+                if pts.last().zip(q.first()).is_some_and(|(x, y)| dist(*x, *y) < 1e-9) {
+                    q.remove(0);
                 }
-                Some((s.id.clone(), g))
+                pts.extend(q);
+            }
+            if pts.len() > 2 && dist(pts[0], *pts.last().unwrap()) < 1e-9 {
+                pts.pop();
+            }
+            let mut st = a.closest_st(pts[0]);
+            let points = pts
+                .iter()
+                .map(|p| {
+                    st = a.closest_st_near(*p, st.0, st.1);
+                    b.at_st(st.0, st.1)
+                })
+                .collect();
+            vec![Geo::Polyline { points, closed: true }]
+        })
+        .collect()
+}
+
+/// Rhino 5 / Matrix Rebuild (surfaces): Select surfaces to rebuild, Enter, then the Rebuild
+/// Surface Options (point count U and V with the current ones in brackets, degree U and V,
+/// Delete input, Current layer, Retrim, the maximum deviation, the preview), OK. Unjoined
+/// surfaces only (trimmed ones keep their trims with Retrim); the result is a least-squares
+/// fit on uniform knots, its open edges' corners kept and a closed direction kept smooth.
+fn rebuild(e: &Event) -> Reply {
+    let flow = Flow::new("Rebuild Surface")
+        .select_prompt("Select surfaces to rebuild")
+        .confirm("Rebuild Surface. Press Enter when done")
+        .num("PointCountU", e.number("sr_u_points", 10.0))
+        .num("PointCountV", e.number("sr_v_points", 10.0))
+        .num("DegreeU", e.number("sr_degree", 3.0))
+        .num("DegreeV", e.number("sr_degree_v", 3.0))
+        .toggle("DeleteInput", true)
+        .toggle("CurrentLayer", false)
+        .toggle("Retrim", true);
+    let inputs: Vec<(&Selected, &Geo, &[Vec<Geo>])> =
+        e.selection.iter().filter_map(|s| rebuild_input(s).map(|(g, l)| (s, g, l))).collect();
+    let joined = e.selection.iter().filter(|s| matches!(s.exact, Some(Geo::Brep { .. }))).count();
+    let make = |c: &Collected| -> Result<(Vec<(String, Geo)>, f64), String> {
+        let n = [c.num(&flow, "PointCountU").round(), c.num(&flow, "PointCountV").round()];
+        let d = [c.num(&flow, "DegreeU").round(), c.num(&flow, "DegreeV").round()];
+        if d.iter().any(|v| !(1.0..=11.0).contains(v)) {
+            return Err("Degree is a whole number from 1 to 11".into());
+        }
+        if n.iter().any(|v| !(2.0..=1000.0).contains(v)) {
+            return Err("Point count is a whole number from 2 to 1000".into());
+        }
+        let (n, d) = ([n[0] as usize, n[1] as usize], [d[0] as usize, d[1] as usize]);
+        if n[0] < d[0] + 1 || n[1] < d[1] + 1 {
+            return Err(format!("Point count must be at least Degree + 1 ({} × {})", d[0] + 1, d[1] + 1));
+        }
+        if inputs.is_empty() {
+            return Err(if joined > 0 {
+                "Rebuild works on unjoined surfaces: Explode the polysurface first".into()
+            } else {
+                "select surfaces".into()
+            });
+        }
+        let mut worst = 0.0f64;
+        let mut out = Vec::new();
+        for (s, g, loops) in &inputs {
+            let f = Srf::of(g).ok_or("Rebuild failed")?;
+            let r = om9_addon_geom::fit::rebuild_surface(&f, n, d).ok_or("Rebuild failed")?;
+            let rs = Srf::of(&r).ok_or("Rebuild failed")?;
+            worst = worst.max(surface_gap(&f, &rs, (2 * n[0].max(n[1])).clamp(12, 60)));
+            let geo = if c.yes(&flow, "Retrim") && !loops.is_empty() {
+                Geo::Trimmed { loops: retrimmed(&f, &rs, loops), surface: Box::new(r), display: None }
+            } else {
+                r
+            };
+            out.push((s.id.clone(), geo));
+        }
+        Ok((out, worst))
+    };
+    let worst_seen = std::cell::Cell::new(None::<f64>);
+    let mut r = flow.step(
+        e,
+        &|c, _| {
+            let m = make(c);
+            worst_seen.set(m.as_ref().ok().map(|m| m.1));
+            Show { geo: m.map(|m| m.0.into_iter().map(|x| x.1).collect()).unwrap_or_default(), ..Default::default() }
+        },
+        &|c| {
+            let (made, worst) = make(c)?;
+            let note = format!("Rebuild Surface: {} surfaces, maximum deviation {} mm", made.len(), fmt(worst));
+            let delete = c.yes(&flow, "DeleteInput");
+            if delete && !c.yes(&flow, "CurrentLayer") {
+                let mut r = Reply::finish(Vec::new()).say(note);
+                r.replace = made.into_iter().map(|(id, geo)| Replacement { id, geo }).collect();
+                return Ok(r);
+            }
+            // A new object (on the current layer); with DeleteInput the input goes.
+            let mut r = Reply::finish(made.iter().map(|m| m.1.clone()).collect()).say(note);
+            if delete {
+                r.delete = made.into_iter().map(|m| m.0).collect();
+            }
+            Ok(r)
+        },
+    );
+    if !r.done && matches!(r.want, Want::Nothing) {
+        // Rhino's dialog: the current point counts and degrees in brackets, the maximum
+        // deviation under the options.
+        let now: Vec<([usize; 2], [usize; 2])> = inputs
+            .iter()
+            .filter_map(|(_, g, _)| match g {
+                Geo::Surface { size, degree, .. } => Some((*size, *degree)),
+                _ => None,
             })
             .collect();
-        let k = items.len();
-        Ok((
-            items,
-            Vec::new(),
-            format!("{k} surfaces, {nu} × {nv} points, degree {deg} × {deg_v}, maximum deviation {} mm", fmt(worst)),
-        ))
-    })
+        let range = |v: Vec<usize>| -> String {
+            let (lo, hi) = (v.iter().copied().min().unwrap_or(0), v.iter().copied().max().unwrap_or(0));
+            if lo == hi { format!("({lo})") } else { format!("({lo}…{hi})") }
+        };
+        if !now.is_empty() {
+            r.notes.push(("PointCountU".into(), range(now.iter().map(|x| x.0[0]).collect())));
+            r.notes.push(("PointCountV".into(), range(now.iter().map(|x| x.0[1]).collect())));
+            r.notes.push(("DegreeU".into(), range(now.iter().map(|x| x.1[0]).collect())));
+            r.notes.push(("DegreeV".into(), range(now.iter().map(|x| x.1[1]).collect())));
+        }
+        if let Some(w) = worst_seen.get() {
+            r.notes.push((String::new(), format!("Maximum deviation: {} mm", fmt(w))));
+        }
+        for g in ["Point count|PointCountU,PointCountV", "Degree|DegreeU,DegreeV", "Options|DeleteInput,CurrentLayer,Retrim"] {
+            r.notes.push(("@group".into(), g.into()));
+        }
+        let current = match now.as_slice() {
+            [(n, d)] => format!("now ({} × {}) points, degree ({} × {})", n[0], n[1], d[0], d[1]),
+            many => format!("{} surfaces", many.len()),
+        };
+        let dev = worst_seen.get().map_or(String::new(), |w| format!(". Maximum deviation: {} mm", fmt(w)));
+        r.prompt = format!("Rebuild Surface: {current}{dev}. Press Enter when done");
+    }
+    r
 }
 
 /// Largest distance from a surface `b` to a surface `a` it was fitted to, over a k × k grid

@@ -314,3 +314,103 @@ mod band_tests {
         assert!(t.elapsed().as_secs_f64() < 2.0, "{:?}", t.elapsed());
     }
 }
+
+/// Whether a surface closes on itself across its `dir` direction (0: the s = 0 and s = 1
+/// edges meet, 1: the t = 0 and t = 1 edges), within `tol`.
+pub fn closed_in(s: &Srf, dir: usize, tol: f64) -> bool {
+    (0..=16).all(|k| {
+        let f = k as f64 / 16.0;
+        let (a, b) = if dir == 0 { (s.at_st(0.0, f), s.at_st(1.0, f)) } else { (s.at_st(f, 0.0), s.at_st(f, 1.0)) };
+        dist(a, b) <= tol
+    })
+}
+
+/// Rhino 5 Rebuild (surfaces): a non-rational surface with `count` control points of
+/// `degree` in each direction on uniform knots, fitted by least squares to the input over its
+/// own parameters (so isocurves keep their place and trims map by parameter). Open edges
+/// keep their corners; a direction that closes on itself comes out periodic (smooth across
+/// the seam), `count` then being its distinct control points as in Rhino. The knots span the
+/// input's own domain.
+pub fn rebuild_surface(s: &Srf, count: [usize; 2], degree: [usize; 2]) -> Option<Geo> {
+    let size = {
+        let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for p in s.points {
+            for c in 0..3 {
+                lo[c] = lo[c].min(p[c]);
+                hi[c] = hi[c].max(p[c]);
+            }
+        }
+        dist(lo, hi).max(1e-9)
+    };
+    let closed = [closed_in(s, 0, 1e-7 * size.max(1.0)), closed_in(s, 1, 1e-7 * size.max(1.0))];
+    let n = [count[0].max(2), count[1].max(2)];
+    // A periodic direction needs more distinct points than its degree.
+    let closed = [closed[0] && n[0] > degree[0].max(1) + 1, closed[1] && n[1] > degree[1].max(1) + 1];
+    // Samples per direction: enough that every span sees several (least squares).
+    let m = |d: usize| (n[d] * 4 + 16).clamp(32, 400);
+    let (mu, mv) = (m(0), m(1));
+    let param = |k: usize, m: usize, closed: bool| if closed { k as f64 / m as f64 } else { k as f64 / (m - 1) as f64 };
+    let rows: Vec<Vec<Vec3>> = (0..mu)
+        .map(|i| (0..mv).map(|j| s.at_st(param(i, mu, closed[0]), param(j, mv, closed[1]))).collect())
+        .collect();
+    // One direction's fit, as poles and knots (a straight 2-point fit is degree 1).
+    let one = |pts: &[Vec3], n: usize, p: usize, closed: bool| -> Option<(Vec<Vec3>, Vec<f64>, usize)> {
+        match crate::interp::fit_even(pts, n, p, closed)? {
+            Geo::Nurbs { points, knots, degree, .. } => Some((points, knots, degree)),
+            Geo::Line { start, end } => Some((vec![start, end], vec![0.0, 0.0, 1.0, 1.0], 1)),
+            Geo::Polyline { points, closed } => {
+                let mut pts = points;
+                if closed {
+                    pts.push(pts[0]);
+                }
+                let k = pts.len();
+                let mut kv = vec![0.0];
+                kv.extend((0..k).map(|i| i as f64 / (k - 1) as f64));
+                kv.push(1.0);
+                Some((pts, kv, 1))
+            }
+            _ => None,
+        }
+    };
+    // Along v for every sample row, then along u for every column of v-poles: the separable
+    // least squares of the tensor-product fit (the same parameters and knots in every row).
+    let mut kv = Vec::new();
+    let mut pv = 1;
+    let mut along_v = Vec::with_capacity(mu);
+    for r in &rows {
+        let (poles, k, d) = one(r, n[1], degree[1].max(1), closed[1])?;
+        kv = k;
+        pv = d;
+        along_v.push(poles);
+    }
+    let nv = along_v[0].len();
+    let mut ku = Vec::new();
+    let mut pu = 1;
+    let mut cols = Vec::with_capacity(nv);
+    for j in 0..nv {
+        let col: Vec<Vec3> = along_v.iter().map(|r| r[j]).collect();
+        let (poles, k, d) = one(&col, n[0], degree[0].max(1), closed[0])?;
+        ku = k;
+        pu = d;
+        cols.push(poles);
+    }
+    let nu = cols[0].len();
+    let mut points = Vec::with_capacity(nu * nv);
+    for i in 0..nu {
+        for col in &cols {
+            points.push(col[i]);
+        }
+    }
+    // Knots over the input's own domain (fits are on [0, 1]).
+    let span = |k: Vec<f64>, d: [f64; 2]| -> Vec<f64> {
+        let (a, b) = (k[0], *k.last().unwrap());
+        k.iter().map(|x| d[0] + (x - a) / (b - a).max(1e-300) * (d[1] - d[0])).collect()
+    };
+    Some(Geo::Surface {
+        degree: [pu, pv],
+        size: [nu, nv],
+        points,
+        weights: Vec::new(),
+        knots: [span(ku, s.domain(0)), span(kv, s.domain(1))],
+    })
+}

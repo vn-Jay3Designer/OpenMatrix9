@@ -69,10 +69,10 @@ id = "OthersSurfaceRebuild"
 label = "Rebuild Surface"
 handler = "om9_addon_session"
 interactive = true
-builder = true
+brep_data = true
 aliases = ["RebuildSrf"]
-summary = "Dựng lại mặt với số điểm U, V và bậc mới."
-steps = ["Chọn mặt NURBS.", "Chỉnh số điểm, bậc.", "Enter."]
+summary = "Dựng lại mặt (chưa nối) với số điểm U, V và bậc mới, như Rhino 5 Rebuild."
+steps = ["Chọn các mặt cần dựng lại, Enter.", "Đặt Point count U/V, Degree U/V trong bảng Rebuild Surface Options (số hiện tại trong ngoặc).", "Enter / OK."]
 
 [[commands]]
 id = "SurfaceBlendSurface"
@@ -726,16 +726,6 @@ default = true
 commands = ["SurfaceFilletSurfaces", "SurfaceChamferSurfaces", "SurfaceVariableFilletBlendChamferVariableFilletSurfaces", "SurfaceVariableFilletBlendChamferVariableChamferSurfaces", "SurfaceVariableFilletBlendChamferVariableBlendSurfaces"]
 
 [[settings]]
-key = "sr_degree_v"
-type = "int"
-option = "DegreeV"
-label = "Bậc V (Rebuild)"
-default = 3
-min = 1
-max = 7
-commands = ["OthersSurfaceRebuild"]
-
-[[settings]]
 key = "se_u_distance"
 type = "length"
 option = "UDistance"
@@ -1157,36 +1147,6 @@ option = "Invert"
 label = "Đảo sáng / tối"
 default = false
 commands = ["SurfaceHeightfieldfromImage"]
-
-[[settings]]
-key = "sr_u_points"
-type = "int"
-option = "UPoints"
-label = "Số điểm U"
-default = 10
-min = 2
-max = 200
-commands = ["OthersSurfaceRebuild"]
-
-[[settings]]
-key = "sr_v_points"
-type = "int"
-option = "VPoints"
-label = "Số điểm V"
-default = 10
-min = 2
-max = 200
-commands = ["OthersSurfaceRebuild"]
-
-[[settings]]
-key = "sr_degree"
-type = "int"
-option = "DegreeU"
-label = "Bậc U"
-default = 3
-min = 1
-max = 7
-commands = ["OthersSurfaceRebuild"]
 
 [[settings]]
 key = "rf_degree_u"
