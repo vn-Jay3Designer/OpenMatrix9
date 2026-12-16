@@ -2368,9 +2368,11 @@ fn offset_surface_solid_closes_like_rhino5() {
     }
 }
 
+/// Rhino FilletSrf/ChamferSrf keep each input beyond the new surface's edge, away from where
+/// they cross, even when the pick (or a preselected surface's middle) lies between the two;
+/// a middle lying on the other surface does not decide the side.
 #[test]
-#[ignore]
-fn dump_crossing_fillet() {
+fn fillet_keeps_the_far_side_of_its_edges() {
     let surface = |id: &str, pts: Vec<Vec3>| Selected {
         id: id.into(),
         kind: "surface".into(),
@@ -2380,39 +2382,48 @@ fn dump_crossing_fillet() {
     };
     let floor = surface("floor", vec![[0.0, 0.0, 0.0], [0.0, 10.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0]]);
     let wall = surface("wall", vec![[5.0, -2.0, -3.0], [5.0, 12.0, -3.0], [5.0, -2.0, 4.0], [5.0, 12.0, 4.0]]);
-    for code in [FILLET, CHAMFER] {
-        let set = json!({});
-        let mut e = event(code, Input::Start, vec![], set.clone());
-        let r = Surfaces::step(&e).unwrap();
-        e = event(code, Input::Selection, vec![floor.clone()], set.clone());
-        e.state = r.state;
-        e.pick = Some([0.0, 0.0, 0.0]);
-        let r = Surfaces::step(&e).unwrap();
-        e = event(code, Input::Selection, vec![floor.clone(), wall.clone()], set.clone());
-        e.state = r.state;
-        e.pick = Some([5.0, 4.0, 1.0]);
-        let mut r = Surfaces::step(&e).unwrap();
-        for _ in 0..3 {
-            if r.done { break; }
-            e = event(code, Input::Enter, vec![floor.clone(), wall.clone()], set.clone());
-            e.state = r.state.clone();
-            r = Surfaces::step(&e).unwrap();
+    let span = |g: &Geo, axis: usize| {
+        let Geo::Trimmed { loops, .. } = g else { panic!("trimmed piece expected") };
+        let ncs: Vec<Nc> = loops[0].iter().map(|c| Nc::from_geo(c).unwrap()).collect();
+        for w in 0..ncs.len() {
+            assert!(dist(ncs[w].end(), ncs[(w + 1) % ncs.len()].start()) < 1e-12, "loop closes exactly");
         }
-        println!("{code}: done={} err={:?} prompt={:?}", r.done, r.error, r.prompt);
-        for g in r.create.iter().chain(r.replace.iter().map(|x| &x.geo)) {
-            match g {
-                Geo::Trimmed { surface, loops, .. } => {
-                    println!(" trimmed on {:?}", match &**surface { Geo::Surface { degree, size, .. } => format!("{degree:?} {size:?}"), _ => "?".into() });
-                    for (i, l) in loops.iter().enumerate() {
-                        for c in l {
-                            let p = om9_addon_geom::nurbs::samples(c, 2);
-                            println!("  loop{i} {:?} -> {:?}", p.first(), p.last());
-                        }
-                    }
+        let pts: Vec<Vec3> = loops[0].iter().flat_map(|c| om9_addon_geom::nurbs::samples(c, 8)).collect();
+        (pts.iter().map(|p| p[axis]).fold(f64::MAX, f64::min), pts.iter().map(|p| p[axis]).fold(f64::MIN, f64::max))
+    };
+    for code in [FILLET, CHAMFER] {
+        for presel in [false, true] {
+            let set = json!({});
+            let mut r = if presel {
+                Surfaces::step(&event(code, Input::Start, vec![floor.clone(), wall.clone()], set.clone())).unwrap()
+            } else {
+                let mut e = event(code, Input::Start, vec![], set.clone());
+                let r = Surfaces::step(&e).unwrap();
+                e = event(code, Input::Selection, vec![floor.clone()], set.clone());
+                e.state = r.state;
+                e.pick = Some([2.0, 5.0, 0.0]);
+                let r = Surfaces::step(&e).unwrap();
+                e = event(code, Input::Selection, vec![floor.clone(), wall.clone()], set.clone());
+                e.state = r.state;
+                // Between the floor and the fillet's edge on the wall (z 1).
+                e.pick = Some([5.0, 5.0, 0.5]);
+                Surfaces::step(&e).unwrap()
+            };
+            for _ in 0..3 {
+                if r.done {
+                    break;
                 }
-                Geo::Surface { degree, size, .. } => println!(" surface {degree:?} {size:?}"),
-                other => println!(" {:?}", std::mem::discriminant(other)),
+                let mut e = event(code, Input::Enter, vec![floor.clone(), wall.clone()], set.clone());
+                e.state = r.state.clone();
+                r = Surfaces::step(&e).unwrap();
             }
+            assert!(r.done && r.replace.len() == 2, "{code} {presel}: {:?} {:?}", r.error, r.messages);
+            let floor_kept = &r.replace.iter().find(|x| x.id == "floor").unwrap().geo;
+            let wall_kept = &r.replace.iter().find(|x| x.id == "wall").unwrap().geo;
+            let (lo, hi) = span(floor_kept, 0);
+            assert!(lo.abs() < 1e-6 && (hi - 4.0).abs() < 1e-6, "{code} {presel} floor x {lo} {hi}");
+            let (lo, hi) = span(wall_kept, 2);
+            assert!((lo - 1.0).abs() < 1e-6 && (hi - 4.0).abs() < 1e-6, "{code} {presel} wall z {lo} {hi}");
         }
     }
 }

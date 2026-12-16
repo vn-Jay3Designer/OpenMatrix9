@@ -3179,7 +3179,21 @@ fn fillet_srf(e: &Event) -> Reply {
     if surfaces.is_empty() && !meshes(e).is_empty() && st.first.is_none() {
         return fillet(e);
     }
-    let center = |s: &Selected| Srf::of(s.exact.as_ref().unwrap()).map_or(s.bbox[0], |f| f.at_st(0.5, 0.5));
+    // A preselected surface's kept side: its middle, or a point beside it when the middle lies
+    // on the other surface (where they cross, neither side would be picked).
+    let center = |s: &Selected| {
+        let Some(f) = Srf::of(s.exact.as_ref().unwrap()) else { return s.bbox[0] };
+        let others: Vec<Srf> = surfaces.iter().filter(|o| o.id != s.id).filter_map(|o| Srf::of(o.exact.as_ref()?)).collect();
+        let clear = |p: Vec3| others.iter().all(|o| {
+            let (u, v) = o.closest_st(p);
+            dist(o.at_st(u, v), p) > 1e-3
+        });
+        [(0.5, 0.5), (0.3, 0.5), (0.7, 0.5), (0.5, 0.3), (0.5, 0.7), (0.2, 0.2), (0.8, 0.8)]
+            .iter()
+            .map(|&(a, b)| f.at_st(a, b))
+            .find(|p| clear(*p))
+            .unwrap_or_else(|| f.at_st(0.5, 0.5))
+    };
     let number = |t: &str| t.trim().replace(',', ".").parse::<f64>().ok().filter(|v| *v > 0.0);
     let mut error = None;
     match &e.input {
@@ -3308,6 +3322,20 @@ fn fillet_srf(e: &Event) -> Reply {
                         r = r.say(format!("{label}: not trimmed: the edge is not on a surface"));
                         continue;
                     };
+                    // Rhino keeps the part beyond the fillet's edge, away from where the
+                    // surfaces cross: from the fillet's middle (projected on this input)
+                    // through its edge, whatever spot of that side was picked.
+                    let keep = (|| {
+                        let srf = Srf::of(g)?;
+                        let row = f.rows.get(f.rows.len() / 2)?;
+                        let mid = row.get(row.len() / 2).map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])?;
+                        let (u, v) = srf.closest_st(mid);
+                        let foot = srf.at_st(u, v);
+                        let at = curve.eval(0.5);
+                        let away = sub(at, foot);
+                        (norm(away) > 1e-9).then(|| add(at, away))
+                    })()
+                    .unwrap_or(keep);
                     if trim {
                         match om9_addon_geom::trimsides::trim_keeping(g, &curve, keep) {
                             Ok(t) => done.push(Replacement { id: sel.id.clone(), geo: t }),
