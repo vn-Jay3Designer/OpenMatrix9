@@ -3973,14 +3973,13 @@ fn surface_commands_show_their_options_window() {
         c.select_root(Some(id), collecting).unwrap();
         c.refresh_addon_session();
     }
-    let d = c.addon_dialog().unwrap_or_else(|| panic!("no window after picking: {}", c.prompt_text()));
+    // Rhino: no window while picking; Enter ends the picking and opens it; Enter is OK.
+    assert!(c.addon_dialog().is_none(), "no window while picking");
+    c.submit("").unwrap();
+    let d = c.addon_dialog().unwrap_or_else(|| panic!("no window after Enter: {}", c.prompt_text()));
     report.push(format!("NetworkSrf one by one: {}", d.title));
     let before = c.document().entities.len();
     c.submit("").unwrap();
-    if c.addon_session().is_some() {
-        // Enter ended the picking; the second Enter is OK.
-        c.submit("").unwrap();
-    }
     assert!(c.addon_session().is_none(), "{}", c.prompt_text());
     assert_eq!(c.document().entities.len(), before + 1, "network surface from picked curves");
     eprintln!("{}", report.join("\n"));
@@ -5679,4 +5678,99 @@ fn ctrl_drag_on_picked_cage_faces_extrudes_them() {
     assert_eq!(m.faces.len(), 24 + 4, "four side walls");
     assert!(m.vertices.iter().any(|p| (p[2] - 6.0).abs() < 1e-6), "the face left along +Z by 2");
     fs::remove_dir_all(&tmp).ok();
+}
+
+/// Surface menu walk-through in the real window, Rhino way (icon, pick objects one by one,
+/// right click = Enter, then Enter again): a picture at every step, for comparing with Rhino
+/// 5 / Matrix 9 by eye. `OM9_SHOT_DIR=<dir> … -- --ignored --nocapture`; OM9_WALK=code,…
+#[test]
+#[ignore]
+fn surface_menu_walkthrough_pictures() {
+    let dir = std::path::PathBuf::from(std::env::var("OM9_SHOT_DIR").expect("OM9_SHOT_DIR"));
+    fs::create_dir_all(&dir).unwrap();
+    let tmp = std::env::temp_dir().join(format!("om9-walk-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let lang = std::env::var("OM9_SHOT_LANG").unwrap_or_else(|_| "en".into());
+    let only = std::env::var("OM9_WALK").unwrap_or_default();
+    let size = [1400.0f32, 900.0];
+    let run = |app: &mut om9_app::ui::MatrixApp, steps: serde_json::Value| -> serde_json::Value {
+        om9_app::ui_replay::replay_app(app, size, 1.0, steps.as_array().unwrap()).unwrap()
+    };
+    let draw = |app: &mut om9_app::ui::MatrixApp, cmd: &str, pts: &[[f64; 3]]| {
+        let before: Vec<_> = app.controller.document().entities.keys().copied().collect();
+        app.controller.clear_selection();
+        app.controller.submit(cmd).unwrap();
+        for p in pts {
+            app.controller.session_point(*p).unwrap();
+        }
+        let _ = app.controller.submit("");
+        if app.controller.is_running() || app.controller.addon_session().is_some() {
+            app.controller.cancel();
+        }
+        app.controller.document().entities.keys().filter(|k| !before.contains(k)).copied().collect::<Vec<_>>()
+    };
+    // Scenes: (command, how to build its inputs) — built fresh per command.
+    type Build = fn(&mut dyn FnMut(&str, &[[f64; 3]]) -> Vec<om9_core::identity::ObjectId>) -> Vec<om9_core::identity::ObjectId>;
+    let wave = |y: f64, z: f64| -> Vec<[f64; 3]> { (0..5).map(|i| [i as f64 * 5.0 - 10.0, y + 2.0 * (i as f64).sin(), z + (i as f64 * 0.8).cos()]).collect() };
+    let _ = wave;
+    let plan: Vec<(&str, Build)> = vec![
+        ("SurfaceLoft", |d| { let mut v = Vec::new(); for k in 0..3 { let y = k as f64 * 8.0 - 8.0; v.extend(d("Curve", &[[-10.0, y, 0.0], [-3.0, y + 2.0, 2.0], [3.0, y - 2.0, 1.0], [10.0, y, 0.0]])); } v }),
+        ("SurfaceCurveNetwork", |d| { let mut v = d("Curve", &[[-10.0, -8.0, 0.0], [0.0, -8.0, 3.0], [10.0, -8.0, 0.0]]); v.extend(d("Curve", &[[-10.0, 8.0, 0.0], [0.0, 8.0, 3.0], [10.0, 8.0, 0.0]])); v.extend(d("Curve", &[[-10.0, -8.0, 0.0], [-10.0, 0.0, 2.0], [-10.0, 8.0, 0.0]])); v.extend(d("Curve", &[[10.0, -8.0, 0.0], [10.0, 0.0, 2.0], [10.0, 8.0, 0.0]])); v }),
+        ("SurfacePatch", |d| d("Circle", &[[0.0, 0.0, 0.0], [8.0, 0.0, 0.0]])),
+        ("SurfaceSweepSweep1Rail", |d| { let mut v = d("Curve", &[[-10.0, 0.0, 0.0], [-3.0, 5.0, 0.0], [3.0, -5.0, 0.0], [10.0, 0.0, 0.0]]); v.extend(d("Circle", &[[-10.0, 0.0, 0.0], [-10.0, 2.0, 0.0]])); v }),
+        ("SurfaceRevolve", |d| d("Curve", &[[2.0, 0.0, 0.0], [5.0, 0.0, 4.0], [3.0, 0.0, 8.0]])),
+        ("SurfaceGVDExtrudeAll", |d| d("Circle", &[[0.0, 0.0, 0.0], [6.0, 0.0, 0.0]])),
+        ("SurfaceOffsetSurface", |d| d("Plane", &[[-10.0, -10.0, 0.0], [10.0, 10.0, 0.0]])),
+        ("OthersSurfaceRebuild", |d| d("Plane", &[[-10.0, -10.0, 0.0], [10.0, 10.0, 0.0]])),
+        ("SurfacePlanarCurves", |d| d("Circle", &[[0.0, 0.0, 0.0], [8.0, 0.0, 0.0]])),
+        ("SurfaceEdgeCurves", |d| { let mut v = d("Curve", &[[-10.0, -8.0, 0.0], [0.0, -8.0, 3.0], [10.0, -8.0, 0.0]]); v.extend(d("Curve", &[[-10.0, 8.0, 0.0], [0.0, 8.0, 3.0], [10.0, 8.0, 0.0]])); v }),
+        ("SurfaceSurfaceEditToolsRefittoTolerance", |d| d("Plane", &[[-10.0, -10.0, 0.0], [10.0, 10.0, 0.0]])),
+        ("SurfaceFilletSurfaces", |d| { let mut v = d("Plane", &[[-10.0, -10.0, 0.0], [10.0, 10.0, 0.0]]); v.extend(d("Plane", &[[-10.0, -10.0, 3.0], [10.0, 10.0, 3.0]])); v }),
+    ];
+    for (code, build) in plan {
+        if !only.is_empty() && !only.split(',').any(|o| o == code) {
+            continue;
+        }
+        let mut app = om9_app::ui::MatrixApp::new(Document::new("walk")).unwrap();
+        let tmp = tmp.join(code);
+        fs::create_dir_all(&tmp).unwrap();
+        app.controller.attach_addons(host_lang(&tmp, &lang), &names);
+        run(&mut app, serde_json::json!([{"wait": 2}]));
+        let ids = { let a = &mut app; build(&mut |c, p| draw(a, c, p)) };
+        app.controller.clear_selection();
+        let shot = |app: &mut om9_app::ui::MatrixApp, step: &str| {
+            let out = dir.join(format!("{code}-{step}.png"));
+            om9_app::ui_replay::screenshot(app, size, 1.0, 30, &out).unwrap();
+        };
+        let r0 = run(&mut app, serde_json::json!([{"wait": 1}]));
+        let views = r0["steps"][0]["views"].clone();
+        let persp = views.as_array().unwrap().iter().find(|v| v["view"] == "Perspective").unwrap()["rect"].clone();
+        let spot = [persp[0].as_f64().unwrap() + 40.0, persp[1].as_f64().unwrap() + persp[3].as_f64().unwrap() - 40.0];
+        let _ = app.controller.dispatch(code, InvocationOrigin::Menu);
+        let r = run(&mut app, serde_json::json!([{"wait": 2}]));
+        let mut log = vec![format!("start: {}", r["steps"][0]["prompt"])];
+        shot(&mut app, "1-start");
+        for id in &ids {
+            let collecting = app.controller.addon_collects_objects();
+            let _ = app.controller.select_root(Some(*id), collecting);
+            app.controller.refresh_addon_session();
+        }
+        let r = run(&mut app, serde_json::json!([{"wait": 2}]));
+        log.push(format!("picked: {} dialog={}", r["steps"][0]["prompt"], r["steps"][0]["dialog"]["title"]));
+        shot(&mut app, "2-picked");
+        let r = run(&mut app, serde_json::json!([{"click": spot, "button": "right"}, {"wait": 2}]));
+        let last = r["steps"].as_array().unwrap().last().unwrap().clone();
+        log.push(format!("enter: {} dialog={} rows={}", last["prompt"], last["dialog"]["title"], last["dialog"]["rows"].as_array().map(|r| r.iter().map(|x| x["name"].as_str().unwrap_or("").to_owned()).collect::<Vec<_>>().join(",")).unwrap_or_default()));
+        shot(&mut app, "3-enter");
+        if app.controller.addon_session().is_some() || app.controller.is_running() {
+            let r = run(&mut app, serde_json::json!([{"click": spot, "button": "right"}, {"wait": 2}]));
+            let last = r["steps"].as_array().unwrap().last().unwrap().clone();
+            log.push(format!("enter2: {} running={}", last["prompt"], app.controller.addon_session().is_some()));
+            shot(&mut app, "4-enter2");
+        }
+        eprintln!("WALK {code}\n  {}\n  history: {}", log.join("\n  "), app.transcript.history().lines().rev().take(4).collect::<Vec<_>>().join(" / "));
+    }
+    let _ = fs::remove_dir_all(&tmp);
 }

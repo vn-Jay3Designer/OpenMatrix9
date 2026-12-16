@@ -324,6 +324,68 @@ fn built(
     }
 }
 
+/// [`built`] with Rhino's own selection prompt (EdgeSrf: no options, Enter creates).
+fn built_rhino_prompt(
+    e: &Event,
+    label: &str,
+    select: &str,
+    make: impl FnOnce() -> Result<(Vec<Geo>, String), String>,
+) -> Reply {
+    let mut r = built(e, label, "", make);
+    if !r.done && r.preview.is_empty() {
+        r.prompt = if e.selection.is_empty() { select.to_owned() } else { format!("{select}. Press Enter when done") };
+    }
+    r
+}
+
+/// Rhino 5's way for commands with an options dialog (Loft, NetworkSrf, Patch): pick the
+/// curves (no preview yet), Enter ends the picking and opens the options with the preview,
+/// Enter (OK) creates. Selected before the command (Matrix way), the options open at once.
+/// `select` is Rhino's selection prompt.
+fn built_with_options(
+    e: &Event,
+    label: &str,
+    select: &str,
+    make: impl FnOnce() -> Result<(Vec<Geo>, String), String>,
+) -> Reply {
+    let in_options = e.state.get("stage").and_then(Value::as_str) == Some("options");
+    let options = json!({ "stage": "options" });
+    let picking = || {
+        let prompt = if e.selection.is_empty() { select.to_owned() } else { format!("{select}. Press Enter when done") };
+        Reply::ask(prompt, json!({})).want(Want::Objects)
+    };
+    let to_options = match &e.input {
+        Input::Start => !e.selection.is_empty(),
+        Input::Enter => !in_options,
+        _ => in_options,
+    };
+    // A one-shot call (Enter with no state, as TSClay's Loft makes) creates at once.
+    let finishing = (in_options || e.state.is_null()) && matches!(e.input, Input::Enter);
+    if !to_options && !finishing {
+        return picking();
+    }
+    match make() {
+        Ok((geo, what)) if !geo.is_empty() => {
+            if finishing {
+                Reply::finish(geo).say(format!("{label}: {what}"))
+            } else {
+                Reply::ask(format!("{label}: {what}. Press Enter to accept"), options)
+                    .want(Want::Nothing)
+                    .preview(geo)
+            }
+        }
+        Ok((_, why)) | Err(why) => {
+            // Back to picking, saying why (Rhino keeps the command running).
+            let r = picking();
+            if matches!(e.input, Input::Enter | Input::Start) && !(matches!(e.input, Input::Start) && e.selection.is_empty()) {
+                r.refuse(format!("{label}: {why}"))
+            } else {
+                r
+            }
+        }
+    }
+}
+
 fn replaced(
     e: &Event,
     label: &str,
@@ -1198,10 +1260,10 @@ fn loft_exact(e: &Event, cs: &[&Selected], kind: &str, closed_loft: bool) -> Opt
 fn loft(e: &Event) -> Reply {
     let kind = e.text("loft_style", "normal").to_owned();
     let closed_loft = e.flag("loft_closed", false);
-    built(
+    built_with_options(
         e,
         "Loft",
-        "select the section curves in order, Enter",
+        "Select curves to loft",
         || {
             let cs = curves(e);
             // Sections in pick order, with points allowed (at the ends).
@@ -1383,10 +1445,12 @@ fn patch(e: &Event) -> Reply {
     } else {
         "Edge Curves"
     };
-    built(
+    let select = if e.command == PATCH { "Select curves and points to patch" } else { "Select 2, 3, or 4 open curves" };
+    let go = if e.command == PATCH { built_with_options } else { built_rhino_prompt };
+    go(
         e,
         label,
-        "select the edge curves (or one closed boundary), Enter",
+        select,
         || {
             let cs = curves(e);
             if e.command == EDGE_CURVES {
@@ -1550,10 +1614,10 @@ fn network(e: &Event) -> Reply {
     if e.flag("nw_no_auto_sort", false) {
         return network_in_order(e);
     }
-    built(
+    built_with_options(
         e,
         "Curve Network",
-        "select the curves of both directions, Enter",
+        "Select curves in network",
         || {
             let cs = curves(e);
             if cs.len() < 3 {
@@ -1609,10 +1673,10 @@ fn network(e: &Event) -> Reply {
 }
 
 fn planar(e: &Event) -> Reply {
-    built(
+    built_rhino_prompt(
         e,
         "Planar Curves",
-        "select closed planar curves (curves inside others are holes), Enter",
+        "Select planar curves to build surface",
         || {
             let cs: Vec<&Selected> = curves(e).into_iter().filter(|c| c.closed).collect();
             if cs.is_empty() {
@@ -3389,6 +3453,7 @@ fn offset_srf(e: &Event) -> Reply {
         .select_prompt("Select surfaces to offset")
         .number("Offset distance", e.number("os_distance", 1.0))
         .toggle("FlipAll", e.flag("os_flip", false))
+        .toggle("Solid", false)
         .toggle("Loose", e.flag("os_loose", false))
         .num("Tolerance", e.number("os_tolerance", 0.0))
         .toggle("BothSides", e.flag("os_both_sides", false))
@@ -3405,12 +3470,24 @@ fn offset_srf(e: &Event) -> Reply {
         let mut out = Vec::new();
         let mut used = Vec::new();
         let (mut exact_n, mut worst) = (0, 0.0f64);
+        let solid = c.yes(&flow, "Solid");
         for s in e.selection.iter().filter(|s| matches!(s.exact, Some(Geo::Surface { .. }))) {
+            let mut made = Vec::new();
             for dd in &sides {
                 let o = om9_addon_geom::offset::offset(s.exact.as_ref().unwrap(), *dd, tol, loose)?;
                 exact_n += usize::from(o.exact);
                 worst = worst.max(o.deviation);
-                out.push(o.geo);
+                made.push(o.geo);
+            }
+            if solid {
+                // Rhino Solid=Yes: the two sides (the input and its offset, or both offsets)
+                // closed by ruled faces along the open edges, one solid.
+                let pair = if made.len() == 2 { (made[0].clone(), made[1].clone()) } else { (s.exact.clone().unwrap(), made[0].clone()) };
+                let solid = offset_solid(&pair.0, &pair.1).ok_or("Offset Surface: could not close the offset into a solid")?;
+                exact_n += 1;
+                out.push(solid);
+            } else {
+                out.extend(made);
             }
             used.push(s.id.clone());
         }
@@ -3454,6 +3531,31 @@ fn offset_srf(e: &Event) -> Reply {
             Ok(r)
         },
     )
+}
+
+/// Two surfaces with the same parameter box (a surface and its offset) closed into one solid:
+/// a ruled face between each pair of matching open edges. A closed direction (a ring band)
+/// has no side there; an edge shrunk to a point (a pole) has none either.
+fn offset_solid(a: &Geo, b: &Geo) -> Option<Geo> {
+    let (fa, fb) = (Srf::of(a)?, Srf::of(b)?);
+    let mut faces = vec![a.clone(), b.clone()];
+    for dir in 0..2 {
+        if om9_addon_geom::fit::closed_in(&fa, dir, 1e-6) {
+            continue;
+        }
+        for at in [0.0, 1.0] {
+            let (ea, eb) = (fa.isocurve(dir, at), fb.isocurve(dir, at));
+            let mut pair = [Nc::from_geo(&ea)?, Nc::from_geo(&eb)?];
+            let len = |c: &Nc| (0..8).map(|k| dist(c.eval(k as f64 / 8.0), c.eval((k + 1) as f64 / 8.0))).sum::<f64>();
+            if len(&pair[0]) < 1e-9 && len(&pair[1]) < 1e-9 {
+                continue;
+            }
+            exact::make_compatible(&mut pair);
+            let [x, y] = pair;
+            faces.push(exact::surface(&[x.points.clone(), y.points.clone()], [1, x.degree], [vec![0.0, 0.0, 1.0, 1.0], x.knots.clone()]));
+        }
+    }
+    Some(Geo::Brep { faces, solid: true, display: None })
 }
 
 fn offset(e: &Event) -> Reply {
@@ -4037,17 +4139,22 @@ fn surface_gap(a: &Srf, b: &Srf, k: usize) -> f64 {
 /// by about half each try) whose surface stays within the tolerance of the input, checked
 /// between the fitted points where the error peaks.
 fn refit(e: &Event) -> Reply {
-    let tol = e.number("srf_tolerance", 0.01).max(1e-6);
-    let deg = [
-        (e.number("rf_degree_u", 3.0).round() as usize).clamp(1, 7),
-        (e.number("rf_degree_v", 3.0).round() as usize).clamp(1, 7),
-    ];
-    let delete_input = e.flag("rf_delete_input", true);
-    replaced(
-        e,
-        "Refit to Tolerance",
-        "select NURBS surfaces, Enter",
-        || {
+    // Rhino 5 FitSrf: Select surfaces to fit, Enter, Fitting tolerance (DeleteInput, UDegree,
+    // VDegree), Enter.
+    let flow = Flow::new("Refit to Tolerance")
+        .select_prompt("Select surfaces to fit")
+        .number("Fitting tolerance", e.number("srf_tolerance", 0.01))
+        .toggle("DeleteInput", e.flag("rf_delete_input", true))
+        .num("UDegree", e.number("rf_degree_u", 3.0))
+        .num("VDegree", e.number("rf_degree_v", 3.0));
+    let make = |c: &Collected| -> Result<(Vec<(String, Geo)>, Vec<Geo>, String), String> {
+        let tol = c.n(0).unwrap_or(flow_default(&flow, "Fitting tolerance", 0.01)).max(1e-6);
+        let deg = [
+            (c.num(&flow, "UDegree").round() as usize).clamp(1, 7),
+            (c.num(&flow, "VDegree").round() as usize).clamp(1, 7),
+        ];
+        let delete_input = c.yes(&flow, "DeleteInput");
+
             let mut items = Vec::new();
             let mut extra = Vec::new();
             let mut worst: f64 = 0.0;
@@ -4084,6 +4191,21 @@ fn refit(e: &Event) -> Reply {
                 format!("{k} surfaces, maximum deviation {} mm (more than {} mm)", fmt(worst), fmt(tol))
             };
             Ok((items, extra, what))
+            };
+    flow.step(
+        e,
+        &|c, _| Show {
+            geo: make(c).map(|(a, b, _)| a.into_iter().map(|x| x.1).chain(b).collect()).unwrap_or_default(),
+            ..Default::default()
+        },
+        &|c| {
+            let (items, extra, what) = make(c)?;
+            if items.is_empty() && extra.is_empty() {
+                return Err("Refit to Tolerance: select NURBS surfaces".into());
+            }
+            let mut r = Reply::finish(extra).say(format!("Refit to Tolerance: {what}"));
+            r.replace = items.into_iter().map(|(id, geo)| Replacement { id, geo }).collect();
+            Ok(r)
         },
     )
 }

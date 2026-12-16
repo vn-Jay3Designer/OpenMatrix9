@@ -2268,3 +2268,102 @@ fn rebuild_surface_follows_rhino5_and_keeps_rings_smooth() {
     let r = run(REBUILD, vec![trimmed], json!({}), vec![opt("Retrim", None), Input::Enter]);
     assert!(matches!(r.replace[0].geo, Geo::Surface { .. }));
 }
+
+/// Prints every command's first prompt and options, with nothing selected (debug aid).
+#[test]
+#[ignore]
+fn trace_first_prompts() {
+    for code in Surfaces::SESSION_COMMANDS {
+        let e = event(code, Input::Start, vec![], json!({}));
+        match Surfaces::step(&e) {
+            Ok(r) => {
+                let opts: Vec<String> = r.options.iter().map(|o| o.name.clone()).collect();
+                eprintln!("TRACE {code} | {} | want {:?} | {}", r.prompt, r.want, opts.join(" "));
+            }
+            Err(x) => eprintln!("TRACE {code} | ERR {x}"),
+        }
+    }
+}
+
+/// Prints the prompts of a Rhino-way run (pick objects one by one, Enter) and a Matrix-way
+/// run (selected first) for the common surface commands (debug aid).
+#[test]
+#[ignore]
+fn trace_surface_flows() {
+    let c0 = exact_sel("c0", interp_geo(&[[0.0, 0.0, 0.0], [5.0, 2.0, 1.0], [10.0, 0.0, 0.0]]), false);
+    let c1 = exact_sel("c1", interp_geo(&[[0.0, 5.0, 1.0], [5.0, 7.0, 2.0], [10.0, 5.0, 1.0]]), false);
+    let c2 = exact_sel("c2", interp_geo(&[[0.0, 10.0, 0.0], [5.0, 12.0, 1.0], [10.0, 10.0, 0.0]]), false);
+    let v0 = exact_sel("v0", interp_geo(&[[0.0, 0.0, 0.0], [0.0, 5.0, 1.0], [0.0, 10.0, 0.0]]), false);
+    let v1 = exact_sel("v1", interp_geo(&[[10.0, 0.0, 0.0], [10.0, 5.0, 1.0], [10.0, 10.0, 0.0]]), false);
+    let sq = curve("sq", vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 10.0, 0.0]], true);
+    let srf = flat("s", 0.0, 10.0, 0.0, 10.0, 0.0);
+    let cases: Vec<(&str, Vec<Selected>)> = vec![
+        (LOFT, vec![c0.clone(), c1.clone(), c2.clone()]),
+        (NETWORK, vec![c0.clone(), c2.clone(), v0.clone(), v1.clone()]),
+        (PATCH, vec![c0.clone(), c2.clone(), v0.clone(), v1.clone()]),
+        (EDGE_CURVES, vec![c0.clone(), c2.clone(), v0.clone(), v1.clone()]),
+        (PLANAR, vec![sq.clone()]),
+        (EXTRUDE_ALL, vec![sq.clone()]),
+        (OFFSET, vec![srf.clone()]),
+        (SHRINK, vec![srf.clone()]),
+        (REFIT, vec![srf.clone()]),
+        (UNROLL, vec![srf.clone()]),
+        (TWEEN, vec![srf.clone(), flat("s2", 0.0, 10.0, 0.0, 10.0, 5.0)]),
+        (PROFILE_SWEEP, vec![c0.clone(), v0.clone()]),
+    ];
+    for (code, sel) in cases {
+        // Rhino way: start empty, pick one at a time, Enter.
+        let mut e = event(code, Input::Start, vec![], json!({}));
+        let mut r = Surfaces::step(&e).unwrap();
+        let mut log = vec![format!("[{}]", r.prompt)];
+        for (k, s) in sel.iter().enumerate() {
+            e.state = r.state.clone();
+            e.selection = sel[..=k].to_vec();
+            e.input = Input::Selection;
+            r = Surfaces::step(&e).unwrap();
+            log.push(format!("pick {} -> [{}]", s.id, r.prompt));
+        }
+        e.state = r.state.clone();
+        e.input = Input::Enter;
+        r = Surfaces::step(&e).unwrap();
+        let opts: Vec<String> = r.options.iter().map(|o| o.name.clone()).collect();
+        log.push(format!("Enter -> [{}] done={} err={:?} opts={} preview={} create={}", r.prompt, r.done, r.error, opts.join(" "), r.preview.len(), r.create.len()));
+        if !r.done {
+            e.state = r.state.clone();
+            r = Surfaces::step(&e).unwrap();
+            log.push(format!("Enter -> [{}] done={} err={:?} create={} replace={}", r.prompt, r.done, r.error, r.create.len(), r.replace.len()));
+        }
+        eprintln!("FLOW {code}:\n  {}", log.join("\n  "));
+        // Matrix way: all selected first.
+        let mut e = event(code, Input::Start, sel.clone(), json!({}));
+        let r = Surfaces::step(&e).unwrap();
+        let opts: Vec<String> = r.options.iter().map(|o| o.name.clone()).collect();
+        let mut line = format!("  MATRIX start -> [{}] done={} opts={} preview={}", r.prompt, r.done, opts.join(" "), r.preview.len());
+        if !r.done {
+            e.state = r.state.clone();
+            e.input = Input::Enter;
+            let r = Surfaces::step(&e).unwrap();
+            line += &format!(" | Enter -> [{}] done={} err={:?} create={} replace={}", r.prompt, r.done, r.error, r.create.len(), r.replace.len());
+        }
+        eprintln!("{line}");
+    }
+}
+
+fn interp_geo(p: &[Vec3]) -> Geo {
+    om9_addon_geom::interp::fit_even(p, p.len(), 2, false).unwrap()
+}
+
+/// Rhino 5 OffsetSrf Solid=Yes: the surface and its offset closed by ruled sides into one
+/// solid (a flat square: a box of 6 faces whose side edges match the two squares).
+#[test]
+fn offset_surface_solid_closes_like_rhino5() {
+    let r = run(OFFSET, vec![flat("s", 0.0, 10.0, 0.0, 10.0, 0.0)], json!({}), vec![opt("Solid", None), Input::Enter]);
+    let Geo::Brep { faces, solid, .. } = &r.create[0] else { panic!("{:?}", r.create) };
+    assert!(*solid);
+    assert_eq!(faces.len(), 6);
+    for f in &faces[2..] {
+        let s = Srf::of(f).unwrap();
+        let (a, b) = (s.at_st(0.0, 0.5), s.at_st(1.0, 0.5));
+        assert!((dist(a, b) - 1.0).abs() < 1e-9, "side height {}", dist(a, b));
+    }
+}

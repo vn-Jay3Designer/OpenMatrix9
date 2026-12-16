@@ -6,7 +6,7 @@ Mặt qua các đường tiết diện theo thứ tự.
 - **Vị trí:** menu Surface, ô số 9
 - **Icon:** `Resources/icons/surface-minimal/SurfaceLoft.svg`
 - **Gọi bằng dòng lệnh:** `SurfaceLoft`, `Loft`
-- **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
+- **Cách chạy:** từng bước trên dòng lệnh; Enter để tạo, Esc để huỷ
 
 ## Cách dùng
 
