@@ -1396,6 +1396,17 @@ extern "C" int om9_occt_default_face_isocurves(const char* source, size_t length
       if (checkpoint(context)) throw std::runtime_error("default isocurves: canceled or refused");
       const Handle(Geom_Curve) curve=axis==0?surface->UIso(parameters[p]):surface->VIso(parameters[p]);
       if (curve.IsNull()) throw std::invalid_argument("default isocurves: missing curve");
+      if (spans[p].empty()) {
+       // The hatcher can miss an iso line that does cross the face (a trim edge given as a
+       // straight cubic spline, as a fillet's edge on a plane): clip that one line in 3D.
+       BRepBuilderAPI_MakeEdge whole(curve,axis==0?v0:u0,axis==0?v1:u1);
+       if (!whole.IsDone()) continue;
+       BRepAlgoAPI_Common common(whole.Edge(),face);
+       if (!common.IsDone() || common.HasErrors()) continue;
+       TopExp::MapShapes(common.Shape(),TopAbs_EDGE,curves);
+       if (size_t(curves.Extent())>max_nodes) throw std::length_error("default isocurves: output budget");
+       continue;
+      }
       for (const auto& span:spans[p]) {
        BRepBuilderAPI_MakeEdge edge(curve,span.first,span.second);
        if (!edge.IsDone()) continue;

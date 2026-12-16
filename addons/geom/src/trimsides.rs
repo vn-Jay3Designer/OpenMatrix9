@@ -193,7 +193,26 @@ fn face(g: &Geo, s: &Srf, side: &Side) -> Geo {
     let display = Mesh { vertices, triangles }.geo("Trimmed surface", None, None);
     Geo::Trimmed {
         surface: Box::new(g.clone()),
-        loops: side.loops.iter().map(|l| l.iter().map(Nc::to_geo).collect()).collect(),
+        loops: side
+            .loops
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                // Outer loop counter-clockwise in (u, v), as Rhino and OCCT keep it (material
+                // on the left): a clockwise one is turned, curves reversed in reverse order.
+                let area: f64 = (0..side.outline.len())
+                    .map(|k| {
+                        let (a, b) = (side.outline[k], side.outline[(k + 1) % side.outline.len()]);
+                        a.0 * b.1 - b.0 * a.1
+                    })
+                    .sum();
+                if i == 0 && side.holes.is_empty() && area < 0.0 {
+                    l.iter().rev().map(|c| c.reversed().to_geo()).collect()
+                } else {
+                    l.iter().map(Nc::to_geo).collect()
+                }
+            })
+            .collect(),
         display: Some(Box::new(display)),
     }
 }
