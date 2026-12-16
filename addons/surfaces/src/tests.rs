@@ -2367,3 +2367,52 @@ fn offset_surface_solid_closes_like_rhino5() {
         assert!((dist(a, b) - 1.0).abs() < 1e-9, "side height {}", dist(a, b));
     }
 }
+
+#[test]
+#[ignore]
+fn dump_crossing_fillet() {
+    let surface = |id: &str, pts: Vec<Vec3>| Selected {
+        id: id.into(),
+        kind: "surface".into(),
+        mesh: None,
+        exact: Some(Geo::Surface { degree: [1, 1], size: [2, 2], points: pts, weights: vec![1.0; 4], knots: [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]] }),
+        ..flat("x", 0.0, 1.0, 0.0, 1.0, 0.0)
+    };
+    let floor = surface("floor", vec![[0.0, 0.0, 0.0], [0.0, 10.0, 0.0], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0]]);
+    let wall = surface("wall", vec![[5.0, -2.0, -3.0], [5.0, 12.0, -3.0], [5.0, -2.0, 4.0], [5.0, 12.0, 4.0]]);
+    for code in [FILLET, CHAMFER] {
+        let set = json!({});
+        let mut e = event(code, Input::Start, vec![], set.clone());
+        let r = Surfaces::step(&e).unwrap();
+        e = event(code, Input::Selection, vec![floor.clone()], set.clone());
+        e.state = r.state;
+        e.pick = Some([0.0, 0.0, 0.0]);
+        let r = Surfaces::step(&e).unwrap();
+        e = event(code, Input::Selection, vec![floor.clone(), wall.clone()], set.clone());
+        e.state = r.state;
+        e.pick = Some([5.0, 4.0, 1.0]);
+        let mut r = Surfaces::step(&e).unwrap();
+        for _ in 0..3 {
+            if r.done { break; }
+            e = event(code, Input::Enter, vec![floor.clone(), wall.clone()], set.clone());
+            e.state = r.state.clone();
+            r = Surfaces::step(&e).unwrap();
+        }
+        println!("{code}: done={} err={:?} prompt={:?}", r.done, r.error, r.prompt);
+        for g in r.create.iter().chain(r.replace.iter().map(|x| &x.geo)) {
+            match g {
+                Geo::Trimmed { surface, loops, .. } => {
+                    println!(" trimmed on {:?}", match &**surface { Geo::Surface { degree, size, .. } => format!("{degree:?} {size:?}"), _ => "?".into() });
+                    for (i, l) in loops.iter().enumerate() {
+                        for c in l {
+                            let p = om9_addon_geom::nurbs::samples(c, 2);
+                            println!("  loop{i} {:?} -> {:?}", p.first(), p.last());
+                        }
+                    }
+                }
+                Geo::Surface { degree, size, .. } => println!(" surface {degree:?} {size:?}"),
+                other => println!(" {:?}", std::mem::discriminant(other)),
+            }
+        }
+    }
+}

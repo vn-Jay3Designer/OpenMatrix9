@@ -129,6 +129,21 @@ fn sides(s: &Srf, edges: &[Nc; 4], curve: &Nc) -> Result<[Side; 2], String> {
         k as f64 + if k < 2 { u } else { 1.0 - u }
     };
     let (t0, t1) = (exact_t(t0, curve.start()), exact_t(t1, curve.end()));
+    // The cut's ends moved onto those boundary points, so the loop closes exactly and stays
+    // inside the surface (a kernel refuses a trim edge that overshoots the face by 1e-8).
+    let at_t = |t: f64| -> Option<Vec3> {
+        let k = (t.floor() as usize).min(3);
+        let f = t - k as f64;
+        Some(edges[k].eval(if k < 2 { f } else { 1.0 - f }))
+    };
+    let mut snapped = curve.clone();
+    let last = snapped.points.len() - 1;
+    for (i, q) in [(0, at_t(t0)), (last, at_t(t1))] {
+        let Some(q) = q else { continue };
+        let w = snapped.points[i][3];
+        snapped.points[i] = [q[0] * w, q[1] * w, q[2] * w, w];
+    }
+    let curve = &snapped;
     // Two ways back along the boundary: counter-clockwise from t1 to t0, or the other.
     let way = |forward: bool| -> Option<Side> {
         let pieces = if forward {
