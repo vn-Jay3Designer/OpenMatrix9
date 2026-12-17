@@ -6753,8 +6753,11 @@ impl MatrixApp {
                 self.snap = None;
             }
             self.controller.workspace.active = active;
-            if self.controller.is_running() && (self.hover, self.hover_view) != previous_hover {
-                // Other viewports may already have painted this frame.
+            if (self.controller.is_running() || self.controller.addon_session().is_some())
+                && (self.hover, self.hover_view) != previous_hover
+            {
+                // Other viewports may already have painted this frame; an add-on command's
+                // preview (Circle, Arc …) follows the pointer only if the frame is drawn again.
                 ui.ctx().request_repaint();
             }
         }
