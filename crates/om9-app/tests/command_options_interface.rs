@@ -832,11 +832,12 @@ fn pipe_diameter_and_cap_use_shared_keyboard_pointer_and_typed_routes() {
 fn boolean_difference_delete_input_uses_shared_option_routes() {
     for route in [Route::Keyboard, Route::Pointer, Route::Typed] {
         let (mut app, ctx) = setup("BooleanDifference");
-        assert_eq!(label(&app.controller, "DeleteInput"), "DeleteInput=No");
-        activate(&mut app, &ctx, "DeleteInput", route);
+        // Rhino 5: DeleteInput=Yes by default.
         assert_eq!(label(&app.controller, "DeleteInput"), "DeleteInput=Yes");
         activate(&mut app, &ctx, "DeleteInput", route);
         assert_eq!(label(&app.controller, "DeleteInput"), "DeleteInput=No");
+        activate(&mut app, &ctx, "DeleteInput", route);
+        assert_eq!(label(&app.controller, "DeleteInput"), "DeleteInput=Yes");
         assert!(app.controller.document().entities.is_empty());
         assert_eq!(app.controller.coordinator().undo_len(), 0);
     }
@@ -1096,11 +1097,12 @@ fn fillet_next_radius_option_accepts_keyboard_and_pointer_draft() {
 fn boolean_union_delete_input_uses_shared_option_routes() {
     for route in [Route::Keyboard, Route::Pointer, Route::Typed] {
         let (mut app, ctx) = setup("BooleanUnion");
-        assert_eq!(label(&app.controller, "DeleteInput"), "DeleteInput=No");
-        activate(&mut app, &ctx, "DeleteInput", route);
+        // Rhino 5: DeleteInput=Yes by default.
         assert_eq!(label(&app.controller, "DeleteInput"), "DeleteInput=Yes");
         activate(&mut app, &ctx, "DeleteInput", route);
         assert_eq!(label(&app.controller, "DeleteInput"), "DeleteInput=No");
+        activate(&mut app, &ctx, "DeleteInput", route);
+        assert_eq!(label(&app.controller, "DeleteInput"), "DeleteInput=Yes");
         assert!(app.controller.document().entities.is_empty());
         assert_eq!(app.controller.coordinator().undo_len(), 0);
     }

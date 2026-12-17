@@ -1816,7 +1816,20 @@ impl MatrixApp {
         match self.between.as_ref() {
             Some(between) if between.first.is_none() => BETWEEN_FIRST_PROMPT.to_owned(),
             Some(_) => BETWEEN_SECOND_PROMPT.to_owned(),
-            None => self.controller.prompt_with_options(),
+            None => {
+                let prompt = self.controller.prompt_with_options();
+                // OM9's own commands (Solid …) speak English; in a Vietnamese interface the
+                // question is translated, the option list stays as typed so clicks still find
+                // each option.
+                if !self.controller.is_running() { return prompt; }
+                let tr = self.controller.tr();
+                if tr.lang() != om9_addons::i18n::Lang::Vi { return prompt; }
+                let body = prompt.trim_end();
+                match body.strip_suffix(':').and_then(|h| h.trim_end().strip_suffix(')')).and_then(|l| l.rfind(" ( ").map(|at| at)) {
+                    Some(at) => format!("{}{}", tr.text(&body[..at]), &prompt[at..]),
+                    None => tr.text(&prompt),
+                }
+            }
         }
     }
     /// Attach the application-scoped layout store. The real app uses

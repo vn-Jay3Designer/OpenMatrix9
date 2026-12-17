@@ -222,6 +222,35 @@ impl Tr {
         if let Some(t) = self.whole(s, depth) {
             return t;
         }
+        // A prompt ending in Rhino's option list, `Head ( Opt Name=Value … ): `: the head
+        // as text, each option by its own name and value.
+        let body = s.trim_end();
+        let tail = &s[body.len()..];
+        if let Some(head) = body.strip_suffix(':').map(str::trim_end)
+            && let Some(list) = head.strip_suffix(')')
+            && let Some(at) = list.rfind(" ( ")
+        {
+            let words: Vec<String> = list[at + 3..]
+                .split_whitespace()
+                .map(|w| match w.split_once('=') {
+                    Some((n, "")) => format!("{}=", self.option(n)),
+                    Some((n, v)) => self.token(n, Some(v)),
+                    None => self.option(w),
+                })
+                .collect();
+            let text = &list[..at];
+            let text = if text.trim().is_empty() { String::new() } else { self.text_depth(text, depth) };
+            return format!("{text} ( {} ):{tail}", words.join(" "));
+        }
+        if let Some(head) = body.strip_suffix(':')
+            && !head.trim().is_empty()
+            && !head.ends_with(':')
+        {
+            let t = self.text_depth(head, depth);
+            if t != head {
+                return format!("{t}:{tail}");
+            }
+        }
         // Split at the first separator that gives two non-empty halves.
         for sep in [": ", ". ", "; ", ", "] {
             if let Some((a, b)) = s.split_once(sep)
@@ -501,3 +530,5 @@ No = "Không"
         assert_eq!(Lang::parse("English"), Some(Lang::En));
     }
 }
+
+

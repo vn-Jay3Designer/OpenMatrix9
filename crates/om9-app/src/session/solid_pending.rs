@@ -816,7 +816,8 @@ impl SolidPending {
             sphere_edge: None,
             sphere_solution_negative: false,
             difference_targets: None,
-            difference_delete_input: false,
+            // Rhino 5 Boolean commands delete their inputs by default (DeleteInput=Yes).
+            difference_delete_input: matches!(feature, "OM9-SOLID-001" | "OM9-SOLID-002" | "OM9-SOLID-003" | "OM9-SOLID-004"),
             extract_copy: false,
             extract_input_layer: false,
             extract_face_picks: Vec::new(),
