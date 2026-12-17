@@ -497,7 +497,7 @@ fn drive(c: &mut Controller, points: &[[f64; 3]]) -> (f64, f64, Option<String>) 
 /// Whether an app command's prompt asks for a point (Rhino wording).
 fn wants_point(prompt: &str) -> bool {
     let p = prompt.to_lowercase();
-    ["point", "corner", "center", "start", "end", "radius", "height", "location", "điểm", "góc", "tâm", "bán kính", "chiều cao"]
+    ["point", "corner", "center", "start", "end", "radius", "height", "location", "base of", "đáy", "điểm", "góc", "tâm", "bán kính", "chiều cao"]
             .iter()
             .any(|w| p.contains(w))
 }

@@ -5007,6 +5007,10 @@ pub const ZOOM_EXTENTS: &str = "ViewZoomZoomExtents";
 pub const ZOOM_SELECTED: &str = "ViewZoomZoomSelected";
 pub const VIEW_HOME: &str = "ViewHome";
 pub const VIEW_CENTER: &str = "ViewCenter";
+/// Rhino 4View: the four standard viewports again.
+pub const VIEW_FOUR: &str = "ViewFour";
+/// Rhino MaxViewport: the active viewport alone (again: the four).
+pub const VIEW_MAX: &str = "ViewMax";
 pub const POINT: &str = "OM9-CURVE-034";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InvocationOrigin {
@@ -6940,7 +6944,9 @@ impl Controller {
             | ZOOM_EXTENTS
             | ZOOM_SELECTED
             | VIEW_HOME
-            | VIEW_CENTER => Ok(()),
+            | VIEW_CENTER
+            | VIEW_FOUR
+            | VIEW_MAX => Ok(()),
             _ => Err(Error::Unsupported(
                 "command has no accepted standalone operation",
             )),

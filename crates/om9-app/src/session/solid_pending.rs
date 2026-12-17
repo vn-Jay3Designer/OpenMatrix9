@@ -1140,10 +1140,9 @@ impl SolidPending {
                 };
             }
             return match (self.points.is_empty(), self.values.len()) {
-                (true, _) if self.feature == "OM9-SOLID-019" => {
-                    "Center of cone (or enter radius and height)"
-                }
-                (true, _) => "Center of cylinder (or enter radius and height)",
+                // Rhino 5's words: "Base of cylinder", "Base of cone".
+                (true, _) if self.feature == "OM9-SOLID-019" => "Base of cone",
+                (true, _) => "Base of cylinder",
                 (_, 0) if self.cone_area => "Base area",
                 (_, 0) => "Base radius or point",
                 _ => "Height or point",

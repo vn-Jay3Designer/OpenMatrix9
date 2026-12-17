@@ -2158,6 +2158,15 @@ impl MatrixApp {
             crate::session::ZOOM_SELECTED => self.controller.zoom_selected(aspect),
             crate::session::VIEW_HOME => self.controller.view_home(),
             crate::session::VIEW_CENTER => self.controller.view_center(),
+            crate::session::VIEW_FOUR => {
+                self.controller.workspace.maximized = None;
+                Ok(())
+            }
+            crate::session::VIEW_MAX => {
+                let m = &mut self.controller.workspace.maximized;
+                *m = if m.is_some() { None } else { Some(active) };
+                Ok(())
+            }
             _ => return None,
         })
     }
@@ -2168,6 +2177,9 @@ impl MatrixApp {
     }
 
     fn invoke(&mut self, id: &str, origin: InvocationOrigin) {
+        if !self.controller.is_running() && self.controller.addon_session().is_none() {
+            self.status.acknowledge();
+        }
         if sculpt::is_command(id) {
             self.open_sculpt(id);
             return;
@@ -2808,6 +2820,11 @@ impl MatrixApp {
     fn submit_draft(&mut self) {
         use crate::command_options::CommandOptionInterface;
         let draft = self.transcript.draft().to_owned();
+        // A new command typed while nothing runs starts a new scope: an earlier failure
+        // (still in the history) leaves the status line, as in Rhino.
+        if !draft.trim().is_empty() && !self.controller.is_running() && self.controller.addon_session().is_none() {
+            self.status.acknowledge();
+        }
         if sculpt::is_command(&draft) {
             self.invoke(&draft, InvocationOrigin::Cmd);
             self.transcript.record_command(&draft);
@@ -3097,6 +3114,9 @@ impl MatrixApp {
                 let message = format!("unknown command: {name}");
                 self.transcript.append_history(&message);
                 self.status.error(&message);
+                // Rhino empties the command line after an unknown name, so the next one
+                // typed is not glued to it ("4ViewCircle").
+                self.transcript.set_draft("");
                 self.transcript
                     .set_prompt(&self.controller.prompt_with_options());
                 self.focus_cmd = true;

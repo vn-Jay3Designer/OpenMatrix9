@@ -2510,8 +2510,8 @@ impl Controller {
         }
         if pending.feature == "OM9-SOLID-011" {
             return vec![
-                ("ShapeBlending=Global", "ShapeBlending=Global"),
-                ("ShapeBlending=Local", "ShapeBlending=Local"),
+                // Rhino 5: one option, ShapeBlending=Local / Global.
+                ("ShapeBlending", if pending.pipe_global { "ShapeBlending=Local" } else { "ShapeBlending=Global" }),
                 (
                     "Cap",
                     if pending.pipe_round {

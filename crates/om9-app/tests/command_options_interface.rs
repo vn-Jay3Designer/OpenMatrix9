@@ -457,7 +457,7 @@ fn cylinder_returns_to_center_from_other_base_modes() {
             app.controller.submit(mode).unwrap();
             frame(&mut app, &ctx, vec![]);
             activate(&mut app, &ctx, "Center", route);
-            assert_eq!(app.controller.prompt(), "Center of cylinder (or enter radius and height)");
+            assert_eq!(app.controller.prompt(), "Base of cylinder");
             assert_eq!(app.controller.coordinator().undo_len(), 0);
             app.controller.accept_world_point([0., 0., 0.]).unwrap();
             app.controller.submit("2").unwrap();

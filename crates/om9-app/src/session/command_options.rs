@@ -459,9 +459,9 @@ impl Controller {
             "solid" if name == "Cap" => self.solid_pending.as_ref()
                 .filter(|p| p.feature == "OM9-SOLID-011")
                 .map_or(CommandValue::None, |p| CommandValue::Choice(if p.pipe_round { "Round" } else if p.pipe_capped { "Flat" } else { "None" })),
-            "solid" if name == "ShapeBlending=Global" => self.solid_pending.as_ref()
+            "solid" if name == "ShapeBlending" => self.solid_pending.as_ref()
                 .filter(|p| p.feature == "OM9-SOLID-011")
-                .map_or(CommandValue::None, |p| CommandValue::Flag(p.pipe_global)),
+                .map_or(CommandValue::None, |p| CommandValue::Choice(if p.pipe_global { "Global" } else { "Local" })),
             "solid" if name == "DeleteInput" => self.solid_pending.as_ref()
                 .filter(|p| matches!(p.feature, "OM9-SOLID-001" | "OM9-SOLID-002" | "OM9-SOLID-003" | "OM9-SOLID-004" | "SolidBooleanSplit" | "SolidCreateSolid"))
                 .map_or(CommandValue::None, |p| CommandValue::Flag(p.difference_delete_input)),
@@ -1286,8 +1286,9 @@ impl Controller {
                         "Solid" if matches!(p.feature, "OM9-SOLID-020" | "OM9-SOLID-016" | "OM9-SOLID-019" | "OM9-SOLID-018") => flag!(p.cone_flags.solid()),
                         "BothSides" if p.feature == "OM9-SOLID-017" => flag!(p.cone_flags.both_sides()),
                         "Thick" if p.feature == "OM9-SOLID-011" => flag!(p.pipe_thick),
-                        "ShapeBlending=Global" if p.feature == "OM9-SOLID-011" => {
-                            option.label = format!("ShapeBlending=Global ({})", yes_no(p.pipe_global));
+                        "ShapeBlending" if p.feature == "OM9-SOLID-011" => {
+                            option.kind = Kind::Choice;
+                            option.label = format!("ShapeBlending={}", if p.pipe_global { "Global" } else { "Local" });
                         }
                         "Cap" if p.feature == "OM9-SOLID-011" => {
                             option.kind = Kind::Choice;

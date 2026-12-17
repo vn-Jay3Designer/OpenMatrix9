@@ -494,6 +494,8 @@ impl Controller {
             t if t.eq_ignore_ascii_case("Center") || t.eq_ignore_ascii_case("ViewCenter") => {
                 &["ViewCenter"]
             }
+            t if t.eq_ignore_ascii_case("4View") || t.eq_ignore_ascii_case("ViewFour") => &["ViewFour"],
+            t if t.eq_ignore_ascii_case("MaxViewport") || t.eq_ignore_ascii_case("ViewMax") => &["ViewMax"],
             _ => return None,
         };
         aliases.first().copied()

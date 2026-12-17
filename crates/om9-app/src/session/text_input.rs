@@ -397,7 +397,7 @@ impl Controller {
                 Some(command)
                     if matches!(
                         command,
-                        ZOOM_EXTENTS | ZOOM_SELECTED | VIEW_HOME | VIEW_CENTER
+                        ZOOM_EXTENTS | ZOOM_SELECTED | VIEW_HOME | VIEW_CENTER | super::VIEW_FOUR | super::VIEW_MAX
                     ) =>
                 {
                     self.dispatch(command, InvocationOrigin::Cmd)

@@ -653,6 +653,12 @@ impl Controller {
             self.solid_pending = Some(pending);
             return Some(Ok(()));
         }
+        // Typed or clicked bare: toggle, as Rhino's ShapeBlending option.
+        let input = if input.eq_ignore_ascii_case("ShapeBlending") {
+            if pending.pipe_global { "ShapeBlending=Local" } else { "ShapeBlending=Global" }
+        } else {
+            input
+        };
         if input.eq_ignore_ascii_case("ShapeBlending=Global") {
             pending.pipe_global = true;
             self.solid_pending = Some(pending);

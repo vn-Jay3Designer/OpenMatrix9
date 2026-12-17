@@ -115,6 +115,15 @@ impl Controller {
                 self.view_center()?;
                 return Ok(());
             }
+            super::VIEW_FOUR => {
+                self.workspace.maximized = None;
+                return Ok(());
+            }
+            super::VIEW_MAX => {
+                let active = self.workspace.active;
+                self.workspace.maximized = if self.workspace.maximized.is_some() { None } else { Some(active) };
+                return Ok(());
+            }
             LINE => LINE,
             POINT => POINT,
             "Circle" | super::circle::CIRCLE => {
