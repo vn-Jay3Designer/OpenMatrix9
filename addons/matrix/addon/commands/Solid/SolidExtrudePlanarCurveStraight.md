@@ -1,18 +1,19 @@
 # Extrude Planar Curve
 
-Đùn đường cong phẳng thành khối (kín) hoặc mặt (đường hở); đường nằm trong đường khác thành lỗ.
+Đùn đường cong thẳng theo pháp tuyến CPlane như Rhino 5 ExtrudeCrv: đường kín phẳng thành khối chính xác (Solid=Yes), đường hở thành mặt; đường nằm trong đường khác thành lỗ.
 
 - **Mã lệnh:** `SolidExtrudePlanarCurveStraight`
 - **Vị trí:** menu Solid, ô số 9
 - **Icon:** `Resources/icons/solid-minimal/SolidExtrudePlanarCurveStraight.svg`
 - **Gọi bằng dòng lệnh:** `SolidExtrudePlanarCurveStraight`, `ExtrudeCrv`
-- **Cách chạy:** lệnh có sẵn của OM9 (khối chính xác bằng lõi B-Rep); bản không có lõi dùng lệnh của add-on
+- **Cách chạy:** từng bước trên dòng lệnh; Enter để tạo, Esc để huỷ
 
 ## Cách dùng
 
-1. Chọn đường cong.
-2. Gõ khoảng đùn.
+1. Chọn đường cong, Enter.
+2. Gõ khoảng đùn hoặc bấm điểm (xem trước chạy theo chuột).
+3. Enter.
 
 ## Tuỳ chọn (lệnh phụ)
 
-- BothSides: đùn hai phía.
+- BothSides, Solid, DeleteInput trên dòng lệnh.

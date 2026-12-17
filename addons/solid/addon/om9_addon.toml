@@ -106,12 +106,11 @@ options = ["Text: nội dung.", "Font, FontName, Bold, Italic: phông chữ đã
 id = "SolidExtrudePlanarCurveStraight"
 label = "Extrude Planar Curve"
 handler = "om9_addon_session"
-builtin = true
 interactive = true
 aliases = ["ExtrudeCrv"]
-summary = "Đùn đường cong phẳng thành khối (kín) hoặc mặt (đường hở); đường nằm trong đường khác thành lỗ."
-steps = ["Chọn đường cong.", "Gõ khoảng đùn."]
-options = ["BothSides: đùn hai phía."]
+summary = "Đùn đường cong thẳng theo pháp tuyến CPlane như Rhino 5 ExtrudeCrv: đường kín phẳng thành khối chính xác (Solid=Yes), đường hở thành mặt; đường nằm trong đường khác thành lỗ."
+steps = ["Chọn đường cong, Enter.", "Gõ khoảng đùn hoặc bấm điểm (xem trước chạy theo chuột).", "Enter."]
+options = ["BothSides, Solid, DeleteInput trên dòng lệnh."]
 
 [[commands]]
 id = "SolidGVDAllExtrude"

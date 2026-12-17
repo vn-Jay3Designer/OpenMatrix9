@@ -1234,6 +1234,28 @@ fn offset_srf_follows_rhino5() {
     assert!(r.messages.iter().any(|m| m.contains("exact")), "{:?}", r.messages);
 }
 
+/// OffsetSrf on a trimmed surface (PlanarSrf / Patch result, selected before the command as
+/// on the user's PC): the trims come along onto the offset, exact for a plane.
+#[test]
+fn offset_srf_keeps_the_trims_of_a_trimmed_surface() {
+    let circle = exact_circle("o", [0.0; 3], 5.0, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let r = run(PLANAR, vec![circle], json!({}), vec![Input::Enter]);
+    let trimmed = r.create[0].clone();
+    let mut sel = flat("t", -5.0, 5.0, -5.0, 5.0, 0.0);
+    sel.exact = Some(trimmed);
+    let r = feed(OFFSET, &Value::Null, Input::Start, vec![sel.clone()], json!({}));
+    assert!(r.prompt.starts_with("Offset distance"), "{}", r.prompt);
+    let r = feed(OFFSET, &r.state, text("1"), vec![sel], json!({}));
+    assert!(r.done, "{} {:?}", r.prompt, r.error);
+    let Geo::Trimmed { surface, loops, .. } = &r.create[0] else { panic!("trimmed offset: {:?}", r.create) };
+    assert!((Srf::of(surface).unwrap().at_st(0.5, 0.5)[2].abs() - 1.0).abs() < 1e-12);
+    let nc = Nc::from_geo(&loops[0][0]).unwrap();
+    for i in 0..=50 {
+        let p = nc.eval(i as f64 / 50.0);
+        assert!((p[2].abs() - 1.0).abs() < 1e-12 && (dist(p, [0.0, 0.0, p[2]]) - 5.0).abs() < 1e-12, "{p:?}");
+    }
+}
+
 /// Rhino 5 FilletSrf: first surface (click on the side kept), second surface (click on the
 /// side kept); Radius on the command line. Two planes give an exact quarter cylinder in the
 /// corner between the kept sides.

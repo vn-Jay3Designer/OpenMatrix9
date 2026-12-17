@@ -533,8 +533,19 @@ impl MatrixApp {
                 width,
                 height,
             });
-            let rect = self.work_area.map_or(stored, |work| work.clamp(stored));
+            let mut rect = self.work_area.map_or(stored, |work| work.clamp(stored));
             let bounds = ctx.content_rect();
+            // A command's options window shows every control and its OK / Cancel buttons
+            // (Rhino's dialogs are never cut off): taller when its controls need it.
+            if id == SectionId::Tool(ToolPanel::SessionOptions) && !state.collapsed && !yielded {
+                let wanted = self.session_dialog.content_height + 64.;
+                let room = (bounds.max.y - rect.y - 8.).max(crate::panel_ops::FLOAT_MIN_HEIGHT);
+                if self.session_dialog.content_height > 0. && rect.height + 1. < wanted.min(room) {
+                    rect.height = wanted.min(room);
+                    self.readback_float(id, rect);
+                    ctx.request_repaint();
+                }
+            }
             egui::Area::new(egui::Id::new(("om9-floating-tool", id.key(), yielded)))
                 .default_size(Vec2::new(rect.width, rect.height))
                 .order(egui::Order::Middle)

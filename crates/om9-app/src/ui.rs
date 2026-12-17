@@ -8068,6 +8068,17 @@ impl MatrixApp {
                         list.clear();
                         list.push(keep);
                     }
+                    // The command picks only some kinds (Rhino's geometry filter: Patch, Loft,
+                    // NetworkSrf pick curves): objects of other kinds under the pointer are not
+                    // offered.
+                    if let Some(list) = candidates.as_mut()
+                        && list.len() > 1
+                    {
+                        let kept: Vec<_> = list.iter().copied().filter(|id| self.controller.addon_pick_allows(*id)).collect();
+                        if !kept.is_empty() {
+                            *list = kept;
+                        }
+                    }
                     if clear_grips {
                         self.selected_grips.clear();
                         self.controller.select_grips(&[], crate::session::GripPick::Replace);

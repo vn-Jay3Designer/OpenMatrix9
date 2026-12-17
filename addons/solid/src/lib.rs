@@ -100,7 +100,8 @@ impl Interactive for Solids {
             EXTRACT => extract(e),
             FILLET => fillet(e),
             TEXT => text(e),
-            EXTRUDE | EXTRUDE_ALL => extrude(e),
+            EXTRUDE => om9_surfaces::extrude_crv(e, "Extrude Planar Curve", true),
+            EXTRUDE_ALL => extrude(e),
             PIPE => pipe(e),
             BOX | SPHERE | ELLIPSOID | TORUS | CYLINDER | TUBE | PYRAMID | CONE
             | TRUNCATED_CONE => primitive(e),

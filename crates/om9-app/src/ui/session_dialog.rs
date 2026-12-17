@@ -21,6 +21,9 @@ pub(crate) struct SessionDialogUi {
     /// Where each control was drawn last frame (`Dialog:OK`, `Dialog:MaintainHeight` …), for
     /// input replay.
     pub rects: BTreeMap<String, egui::Rect>,
+    /// Height the window's controls took last frame (the floating window grows to show them
+    /// all, OK and Cancel included).
+    pub content_height: f32,
 }
 
 /// The words after a number that sits beside its choice (Rhino: "Rebuild with [10] control
@@ -66,6 +69,7 @@ impl MatrixApp {
         let mut acts = Vec::new();
         let response = ui.scope(|ui| self.session_dialog_body(ui, &dialog, vi, &mut acts));
         self.session_dialog.rects.insert("OptionsDialog".into(), response.response.rect);
+        self.session_dialog.content_height = response.response.rect.height();
         for act in acts {
             let result = match act {
                 Act::Set(name, value) => {

@@ -1,24 +1,19 @@
 # Extrude All
 
-Đùn tất cả đường cong thành mặt theo pháp tuyến CPlane.
+Đùn tất cả đường cong thành mặt theo pháp tuyến CPlane (Rhino 5 ExtrudeCrv, Solid=No).
 
 - **Mã lệnh:** `SurfaceGVDExtrudeAll`
 - **Vị trí:** menu Surface, ô số 15
 - **Icon:** `Resources/icons/surface-minimal/SurfaceGVDExtrudeAll.svg`
 - **Gọi bằng dòng lệnh:** `SurfaceGVDExtrudeAll`, `ExtrudeCrvAll`
-- **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
+- **Cách chạy:** từng bước trên dòng lệnh; Enter để tạo, Esc để huỷ
 
 ## Cách dùng
 
-1. Chọn đường cong.
-2. Chỉnh khoảng đùn.
+1. Chọn đường cong, Enter.
+2. Gõ khoảng đùn hoặc bấm điểm (xem trước chạy theo chuột).
 3. Enter.
 
 ## Tuỳ chọn (lệnh phụ)
 
-
-| Dòng lệnh | Ý nghĩa | Mặc định | Khoảng |
-|---|---|---|---|
-| `Distance=` | Khoảng đùn | 2 | 0.01 … 500 |
-| `BothSides=` | Hai phía | No |  |
-| `Solid=` | Khối đặc | No |  |
+- BothSides, Solid, DeleteInput trên dòng lệnh.

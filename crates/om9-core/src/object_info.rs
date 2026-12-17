@@ -132,11 +132,18 @@ impl Document {
                     ),
                 },
             },
-            Geometry::Surface(_) => (
-                "Surface",
-                Measurement::Unavailable("surface bounds are not computed yet"),
-                "surface".to_owned(),
-            ),
+            Geometry::Surface(surface) => {
+                // The surface itself sampled on a grid (its poles bound it only loosely).
+                let sampled = crate::utilities::mesh_from_surface(surface, 24, 24, limits)
+                    .ok()
+                    .and_then(|mesh| size_of(&mesh.vertices));
+                let size = sampled.or_else(|| crate::utilities::bounds(&Geometry::Surface(surface.clone())).map(|b| b.size()));
+                (
+                    "Surface",
+                    size.map_or(Measurement::Unavailable("surface bounds unavailable"), Measurement::Size),
+                    "surface".to_owned(),
+                )
+            }
             Geometry::Brep(brep) => (
                 "B-rep",
                 Measurement::Unavailable("B-rep dimensions unavailable"),

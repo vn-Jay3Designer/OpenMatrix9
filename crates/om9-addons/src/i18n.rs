@@ -280,7 +280,11 @@ impl Tr {
             return None;
         }
         for p in &self.patterns {
-            if let Some(holes) = capture(key, &p.parts) {
+            // A hole never swallows a "Label: " prefix ("Patch: select curves or points" is
+            // the label and a phrase, not "{} points").
+            if let Some(holes) = capture(key, &p.parts)
+                && !holes.iter().any(|h| h.contains(": "))
+            {
                 let mut out = String::new();
                 let mut it = p.target.split("{}");
                 out.push_str(it.next().unwrap_or(""));

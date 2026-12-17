@@ -497,6 +497,11 @@ pub struct Reply {
     /// selected afterwards (OM9's own T-Spline selection, which its manipulator drags).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sub_select: Vec<SubSelect>,
+    /// While `want` is [`Want::Objects`]: the kinds of object a click may pick ("curve",
+    /// "point", "surface", "polysurface", "mesh"), as Rhino's geometry filter for the prompt.
+    /// Several objects under the pointer: only these are offered. Empty: any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pick: Vec<String>,
 }
 
 /// New geometry for one selected object.
@@ -527,6 +532,11 @@ impl Reply {
     }
     pub fn want(mut self, want: Want) -> Reply {
         self.want = want;
+        self
+    }
+    /// Only these kinds of object can be picked (see [`Reply::pick`]).
+    pub fn pick(mut self, kinds: &[&str]) -> Reply {
+        self.pick = kinds.iter().map(|k| (*k).to_owned()).collect();
         self
     }
     pub fn preview(mut self, geo: Vec<Geo>) -> Reply {

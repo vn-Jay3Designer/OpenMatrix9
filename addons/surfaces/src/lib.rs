@@ -352,7 +352,10 @@ fn built_with_options(
     let options = json!({ "stage": "options" });
     let picking = || {
         let prompt = if e.selection.is_empty() { select.to_owned() } else { format!("{select}. Press Enter when done") };
-        Reply::ask(prompt, json!({})).want(Want::Objects)
+        // Rhino's geometry filter: these commands pick curves (and points), so a click where
+        // a curve lies on a surface takes the curve without asking which object.
+        let kinds: &[&str] = if e.command == PATCH { &["curve", "point", "mesh"] } else { &["curve", "point"] };
+        Reply::ask(prompt, json!({})).want(Want::Objects).pick(kinds)
     };
     let to_options = match &e.input {
         Input::Start => !e.selection.is_empty(),
@@ -2205,11 +2208,18 @@ fn rail_revolve(e: &Event) -> Reply {
 /// each surface is the curve's own NURBS and its copy moved (degree 1 across). Solid=Yes caps
 /// closed planar curves (the curves inside one in its plane are its holes) into exact solids.
 fn extrude_all(e: &Event) -> Reply {
-    let flow = Flow::new("Extrude All")
+    extrude_crv(e, "Extrude All", false)
+}
+
+/// Rhino 5 ExtrudeCrv: "Select curves to extrude", Enter, then "Extrusion distance"
+/// (typed or picked, preview follows the mouse) with BothSides / Solid / DeleteInput on the
+/// command line. `solid` is Solid's default (Yes for Matrix's Solid menu Extrude).
+pub fn extrude_crv(e: &Event, title: &str, solid: bool) -> Reply {
+    let flow = Flow::new(title)
         .select_prompt("Select curves to extrude")
         .value("Extrusion distance", e.number("ea_distance", 2.0))
         .toggle("BothSides", e.flag("ea_both_sides", false))
-        .toggle("Solid", e.flag("ea_solid", false))
+        .toggle("Solid", e.flag("ea_solid", solid))
         .toggle("DeleteInput", false);
     let n = e.plane.normal();
     let picked = curves(e);
@@ -2228,12 +2238,17 @@ fn extrude_all(e: &Event) -> Reply {
             .iter()
             .filter_map(|s| {
                 exact_curve(s).or_else(|| {
-                    let mut q = dense(s);
+                    // No exact form: the displayed polyline itself (degree 1, corners kept),
+                    // as Rhino extrudes a polyline into flat faces.
+                    let mut q = s.points.clone();
                     if s.closed && dist(q[0], *q.last()?) > 1e-9 {
                         q.push(q[0]);
                     }
-                    let g = interpolate(&q, 3, false)?;
-                    Nc::from_geo(&g)
+                    (q.len() >= 2).then(|| Nc {
+                        degree: 1,
+                        knots: om9_addon_geom::clamped_uniform(q.len(), 1),
+                        points: q.iter().map(|p| [p[0], p[1], p[2], 1.0]).collect(),
+                    })
                 })
             })
             .collect();
@@ -2263,7 +2278,7 @@ fn extrude_all(e: &Event) -> Reply {
             } else {
                 format!("{} surfaces", out.len())
             };
-            let mut r = Reply::finish(out).say(format!("Extrude All: {what}, {} mm", fmt(d)));
+            let mut r = Reply::finish(out).say(format!("{title}: {what}, {} mm", fmt(d)));
             if c.yes(&flow, "DeleteInput") {
                 r.delete = picked.iter().map(|s| s.id.clone()).collect();
             }
@@ -3519,6 +3534,49 @@ fn offset_srf(e: &Event) -> Reply {
             }
             used.push(s.id.clone());
         }
+        // Trimmed surfaces and polysurfaces (Rhino offsets them keeping their trims): each
+        // face's surface is offset, its trim loops carried onto the offset surface.
+        let rest: Vec<&Selected> = e.selection.iter().filter(|s| !used.contains(&s.id)).collect();
+        for s in rest {
+            let faces: Vec<&Geo> = match &s.exact {
+                Some(g @ Geo::Trimmed { .. }) => vec![g],
+                Some(Geo::Brep { faces, .. }) => faces.iter().collect(),
+                _ => continue,
+            };
+            if solid {
+                return Err("Offset Surface: Solid=Yes needs untrimmed surfaces".into());
+            }
+            for dd in &sides {
+                let mut made = Vec::new();
+                for f in &faces {
+                    let (base, loops) = match f {
+                        Geo::Trimmed { surface, loops, .. } => (&**surface, Some(loops)),
+                        g @ Geo::Surface { .. } => (*g, None),
+                        _ => continue,
+                    };
+                    let o = om9_addon_geom::offset::offset(base, *dd, tol, loose)?;
+                    exact_n += usize::from(o.exact);
+                    worst = worst.max(o.deviation);
+                    made.push(match loops {
+                        None => o.geo,
+                        Some(loops) => {
+                            let loops = loops
+                                .iter()
+                                .map(|l| l.iter().map(|c| carry_trim(c, base, &o.geo)).collect::<Option<Vec<Geo>>>())
+                                .collect::<Option<Vec<Vec<Geo>>>>()
+                                .ok_or("Offset Surface: could not carry the trims onto the offset")?;
+                            Geo::Trimmed { surface: Box::new(o.geo), loops, display: None }
+                        }
+                    });
+                }
+                match made.len() {
+                    0 => continue,
+                    1 => out.push(made.pop().unwrap()),
+                    _ => out.push(Geo::Brep { faces: made, solid: false, display: None }),
+                }
+            }
+            used.push(s.id.clone());
+        }
         // Meshes: every vertex along its averaged normal.
         let mesh_sel: Vec<&Selected> = meshes(e).into_iter().filter(|s| !used.contains(&s.id)).collect();
         for s in mesh_sel {
@@ -3558,6 +3616,43 @@ fn offset_srf(e: &Event) -> Reply {
             }
             Ok(r)
         },
+    )
+}
+
+/// Trim curve `c` on surface `base`, carried onto `moved` (its offset, same parameters): each
+/// point goes to the offset surface's point at the same (s, t). A plain move (a plane's offset)
+/// keeps the curve exact; otherwise the carried samples are interpolated.
+fn carry_trim(c: &Geo, base: &Geo, moved: &Geo) -> Option<Geo> {
+    let nc = Nc::from_geo(c)?;
+    let (fa, fb) = (Srf::of(base)?, Srf::of(moved)?);
+    let n = (nc.points.len() * 4).max(24);
+    let mut st = fa.closest_st(nc.eval(0.0));
+    let mut shifts = Vec::with_capacity(n + 1);
+    let mut pts = Vec::with_capacity(n + 1);
+    for k in 0..=n {
+        let p = nc.eval(k as f64 / n as f64);
+        st = if k == 0 { st } else { fa.closest_st_near(p, st.0, st.1) };
+        let q = fb.at_st(st.0, st.1);
+        shifts.push(sub(q, fa.at_st(st.0, st.1)));
+        pts.push(q);
+    }
+    let first = shifts[0];
+    if shifts.iter().all(|v| dist(*v, first) < 1e-9) {
+        let mut moved = nc.clone();
+        for p in &mut moved.points {
+            for i in 0..3 {
+                p[i] += first[i] * p[3];
+            }
+        }
+        return Some(moved.to_geo());
+    }
+    om9_addon_geom::interp::interpolate(
+        &pts,
+        3.min(pts.len() - 1),
+        om9_addon_geom::interp::Knots::Chord,
+        None,
+        None,
+        om9_addon_geom::interp::Closing::Open,
     )
 }
 

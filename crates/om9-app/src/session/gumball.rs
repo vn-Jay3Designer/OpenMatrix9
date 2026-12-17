@@ -173,6 +173,15 @@ impl Controller {
     /// `None` when nothing is selected, so the viewport draws no gumball at all.
     pub fn gumball_pivot(&self) -> Option<Frame> {
         use om9_scene::scene::RenderBuffers;
+        // Rhino hides the gumball while a Curve / Surface / Solid command picks its inputs:
+        // the selected curves are the command's input, not something to drag.
+        if self.cage_component_mode().is_none()
+            && self.addon_session.as_ref().is_some_and(|s| {
+                ["Curve", "Surface", "Solid", "OthersSurface"].iter().any(|p| s.code.starts_with(p))
+            })
+        {
+            return None;
+        }
         if self.grips_selected() {
             // Grips on and some picked: the gumball sits at the picked grips (Rhino/Matrix).
             let grips = self.selected_grips();

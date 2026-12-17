@@ -2494,6 +2494,42 @@ impl Controller {
             .is_some_and(|s| matches!(s.reply.want, Want::Objects))
     }
 
+    /// Whether the running add-on command may pick `id` now (its reply's `pick` kinds; any
+    /// object when it names none).
+    pub fn addon_pick_allows(&self, id: om9_core::identity::ObjectId) -> bool {
+        let Some(s) = self.addon_session.as_ref() else { return true };
+        if !matches!(s.reply.want, Want::Objects) {
+            return true;
+        }
+        // No kinds named: a prompt that asks only for curves ("Select first rail", "Select
+        // cross section curves", "Select curves to extrude") picks curves, as in Rhino.
+        let inferred: Vec<String>;
+        let kinds = if s.reply.pick.is_empty() {
+            let p = s.reply.prompt.to_ascii_lowercase();
+            let curves = ["curve", "rail", "cross section", "profile"].iter().any(|w| p.contains(w));
+            let other = ["surface", "object", "mesh", "solid", "brep", "edge", "stone", "gem", "point"]
+                .iter()
+                .any(|w| p.contains(w));
+            if !curves || other {
+                return true;
+            }
+            inferred = vec!["curve".into()];
+            &inferred
+        } else {
+            &s.reply.pick
+        };
+        let Some(entity) = self.document().entities.get(&id) else { return true };
+        let kind = match &entity.geometry {
+            Geometry::Curve(_) => "curve",
+            Geometry::Point(_) => "point",
+            Geometry::Surface(_) => "surface",
+            Geometry::Brep(_) => "polysurface",
+            Geometry::Mesh(_) => "mesh",
+            _ => return true,
+        };
+        kinds.iter().any(|k| k == kind)
+    }
+
     /// A click in a viewport that may select an object while a session waits for objects:
     /// remember where it landed, so the command knows which part of the curve was picked.
     pub fn note_session_pick(&mut self, point: Option<Point3>) {

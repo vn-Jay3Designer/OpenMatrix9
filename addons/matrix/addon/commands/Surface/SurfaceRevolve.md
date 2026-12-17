@@ -1,24 +1,19 @@
 # Revolve
 
-Xoay profile quanh trục (mặt tròn xoay chính xác).
+Xoay profile quanh trục (mặt tròn xoay chính xác), như Rhino 5 Revolve.
 
 - **Mã lệnh:** `SurfaceRevolve`
 - **Vị trí:** menu Surface, ô số 16
 - **Icon:** `Resources/icons/surface-minimal/SurfaceRevolve.svg`
 - **Gọi bằng dòng lệnh:** `SurfaceRevolve`, `Revolve`
-- **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
+- **Cách chạy:** từng bước trên dòng lệnh; Enter để tạo, Esc để huỷ
 
 ## Cách dùng
 
-1. Chọn profile.
-2. Bấm hai điểm trục.
+1. Chọn đường cong để xoay, Enter.
+2. Bấm điểm đầu và điểm cuối trục.
+3. Gõ hoặc bấm góc xoay (Enter = 360).
 
 ## Tuỳ chọn (lệnh phụ)
 
-- Angle, Start trong bảng BUILDERS.
-
-| Dòng lệnh | Ý nghĩa | Mặc định | Khoảng |
-|---|---|---|---|
-| `SplitAtTangents=` | Tách mặt tại chỗ gãy (Revolve) | No |  |
-| `Angle=` | Góc xoay | 360 | 1 … 360 |
-| `Start=` | Góc bắt đầu | 0 | -360 … 360 |
+- StartAngle, FullCircle, Deformable, PointCount, SplitAtTangents, DeleteInput trên dòng lệnh.

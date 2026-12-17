@@ -3,7 +3,7 @@
 # tools/ci/build-addons-windows.ps1 fills @ENTRY@/@PLATFORM@.
 schema_version = "1.0.0"
 id = "om9_matrix"
-version = "0.9.31"
+version = "0.9.32"
 name = "OM9 Matrix"
 tagline = "Lệnh kiểu Matrix 9 cho 11 menu: Curve, Surface, SubD, Gems …"
 maintainer = "OpenMatrix9 contributors"
@@ -875,21 +875,20 @@ id = "SurfaceGVDExtrudeAll"
 label = "Extrude All"
 handler = "om9_addon_session"
 interactive = true
-builder = true
 aliases = ["ExtrudeCrvAll"]
-summary = "Đùn tất cả đường cong thành mặt theo pháp tuyến CPlane."
-steps = ["Chọn đường cong.", "Chỉnh khoảng đùn.", "Enter."]
+summary = "Đùn tất cả đường cong thành mặt theo pháp tuyến CPlane (Rhino 5 ExtrudeCrv, Solid=No)."
+steps = ["Chọn đường cong, Enter.", "Gõ khoảng đùn hoặc bấm điểm (xem trước chạy theo chuột).", "Enter."]
+options = ["BothSides, Solid, DeleteInput trên dòng lệnh."]
 
 [[commands]]
 id = "SurfaceRevolve"
 label = "Revolve"
 handler = "om9_addon_session"
 interactive = true
-builder = true
 aliases = ["Revolve"]
-summary = "Xoay profile quanh trục (mặt tròn xoay chính xác)."
-steps = ["Chọn profile.", "Bấm hai điểm trục."]
-options = ["Angle, Start trong bảng BUILDERS."]
+summary = "Xoay profile quanh trục (mặt tròn xoay chính xác), như Rhino 5 Revolve."
+steps = ["Chọn đường cong để xoay, Enter.", "Bấm điểm đầu và điểm cuối trục.", "Gõ hoặc bấm góc xoay (Enter = 360)."]
+options = ["StartAngle, FullCircle, Deformable, PointCount, SplitAtTangents, DeleteInput trên dòng lệnh."]
 
 [[commands]]
 id = "SurfaceRailRevolve"
@@ -983,6 +982,7 @@ label = "Offset Surface"
 handler = "om9_addon_session"
 interactive = true
 mesh_data = true
+brep_data = true
 aliases = ["OffsetSrf"]
 summary = "Mặt song song cách đều như Rhino 5 OffsetSrf: mặt phẳng, cầu, trụ chính xác; mặt tự do trong dung sai."
 steps = ["Chọn mặt cần offset, Enter.", "Gõ khoảng offset (Enter: giữ mặc định)."]
@@ -1566,14 +1566,6 @@ default = false
 commands = ["SurfaceLoft"]
 
 [[settings]]
-key = "rev_split_at_tangents"
-type = "bool"
-option = "SplitAtTangents"
-label = "Tách mặt tại chỗ gãy (Revolve)"
-default = false
-commands = ["SurfaceRevolve"]
-
-[[settings]]
 key = "loft_closed"
 type = "bool"
 option = "Closed"
@@ -1620,55 +1612,6 @@ default = 0.01
 min = 0.0001
 max = 10.0
 commands = ["SurfaceLoft"]
-
-[[settings]]
-key = "rev_angle"
-type = "angle"
-option = "Angle"
-label = "Góc xoay"
-default = 360.0
-min = 1.0
-max = 360.0
-step = 1.0
-commands = ["SurfaceRevolve"]
-
-[[settings]]
-key = "rev_start"
-type = "angle"
-option = "Start"
-label = "Góc bắt đầu"
-default = 0.0
-min = -360.0
-max = 360.0
-step = 1.0
-commands = ["SurfaceRevolve"]
-
-[[settings]]
-key = "ea_distance"
-type = "length"
-option = "Distance"
-label = "Khoảng đùn"
-default = 2.0
-min = 0.01
-max = 500.0
-step = 0.05
-commands = ["SurfaceGVDExtrudeAll"]
-
-[[settings]]
-key = "ea_both_sides"
-type = "bool"
-option = "BothSides"
-label = "Hai phía"
-default = false
-commands = ["SurfaceGVDExtrudeAll"]
-
-[[settings]]
-key = "ea_solid"
-type = "bool"
-option = "Solid"
-label = "Khối đặc"
-default = false
-commands = ["SurfaceGVDExtrudeAll"]
 
 [[settings]]
 key = "bl_bulge"
@@ -1974,12 +1917,11 @@ options = ["Text: nội dung.", "Font, FontName, Bold, Italic: phông chữ đã
 id = "SolidExtrudePlanarCurveStraight"
 label = "Extrude Planar Curve"
 handler = "om9_addon_session"
-builtin = true
 interactive = true
 aliases = ["ExtrudeCrv"]
-summary = "Đùn đường cong phẳng thành khối (kín) hoặc mặt (đường hở); đường nằm trong đường khác thành lỗ."
-steps = ["Chọn đường cong.", "Gõ khoảng đùn."]
-options = ["BothSides: đùn hai phía."]
+summary = "Đùn đường cong thẳng theo pháp tuyến CPlane như Rhino 5 ExtrudeCrv: đường kín phẳng thành khối chính xác (Solid=Yes), đường hở thành mặt; đường nằm trong đường khác thành lỗ."
+steps = ["Chọn đường cong, Enter.", "Gõ khoảng đùn hoặc bấm điểm (xem trước chạy theo chuột).", "Enter."]
+options = ["BothSides, Solid, DeleteInput trên dòng lệnh."]
 
 [[commands]]
 id = "SolidGVDAllExtrude"
