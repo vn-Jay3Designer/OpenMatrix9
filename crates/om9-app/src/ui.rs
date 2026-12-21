@@ -2167,6 +2167,25 @@ impl MatrixApp {
                 *m = if m.is_some() { None } else { Some(active) };
                 Ok(())
             }
+            "ViewShaded" | "ViewWireframe" => {
+                let mode = if command == "ViewShaded" {
+                    om9_scene::workspace::DisplayMode::Shaded
+                } else {
+                    om9_scene::workspace::DisplayMode::Wireframe
+                };
+                match self.controller.workspace.views.get_mut(&active) {
+                    Some(view) if view.mode != mode => match view.revision.checked_add(1) {
+                        Some(revision) => {
+                            view.mode = mode;
+                            view.revision = revision;
+                            Ok(())
+                        }
+                        None => Err(om9_core::Error::Overflow("view revision")),
+                    },
+                    Some(_) => Ok(()),
+                    None => Err(om9_core::Error::Missing("active viewport")),
+                }
+            }
             _ => return None,
         })
     }

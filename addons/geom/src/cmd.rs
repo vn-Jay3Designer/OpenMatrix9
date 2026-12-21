@@ -667,7 +667,24 @@ impl Flow {
 
 /// `geo` with every point moved by `f`: curves (control points, or samples of circles and
 /// lines refined so bends follow), surfaces (control points) and meshes with their data.
+/// A selected object deformed by `f` for good: exact objects stay smooth NURBS (surfaces,
+/// trimmed surfaces and solids too, each face fitted within the tolerance), like Rhino 5.
+/// Only objects with no exact form (meshes) move vertex by vertex.
 pub fn deformed(sel: &Selected, f: &dyn Fn(Vec3) -> Vec3) -> Option<Geo> {
+    if let Some(g) = &sel.exact
+        && let Some(d) = crate::deform::geo(g, f, crate::deform::TOL)
+    {
+        return Some(d);
+    }
+    if matches!(sel.exact, Some(Geo::Brep { .. } | Geo::Trimmed { .. })) || sel.kind == "brep" {
+        // A solid is never turned into a faceted mesh.
+        return None;
+    }
+    deformed_preview(sel, f)
+}
+
+/// A quick deformed copy for the live preview: control points moved, meshes vertex by vertex.
+pub fn deformed_preview(sel: &Selected, f: &dyn Fn(Vec3) -> Vec3) -> Option<Geo> {
     use om9_addon_abi::session::{add as v_add, scale as v_scale, sub as v_sub};
     let line_pts = |a: Vec3, b: Vec3| -> Vec<Vec3> {
         (0..=16)

@@ -2449,3 +2449,27 @@ fn fillet_keeps_the_far_side_of_its_edges() {
         }
     }
 }
+
+/// Curves selected all at once (a window, SelCrv) come in no particular order; Loft puts
+/// them in order along their run, as Rhino does, so three stacked circles make one smooth
+/// vase and not a surface that folds back on itself.
+#[test]
+fn loft_sorts_sections_selected_out_of_order() {
+    let (x, y) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let secs = vec![
+        exact_circle("a", [0.0; 3], 2.0, x, y),
+        exact_circle("c", [0.0, 0.0, 10.0], 1.5, x, y),
+        exact_circle("b", [0.0, 0.0, 5.0], 3.0, x, y),
+    ];
+    let g = loft_with(secs, "normal", false);
+    let s = Srf::of(&g).unwrap();
+    let along_t = (s.at_st(0.0, 1.0)[2] - s.at_st(0.0, 0.0)[2]).abs() > 1.0;
+    let z = |k: f64| if along_t { s.at_st(0.0, k)[2] } else { s.at_st(k, 0.0)[2] };
+    let (lo, hi) = (z(0.0).min(z(1.0)), z(0.0).max(z(1.0)));
+    assert!(lo.abs() < 1e-6 && (hi - 10.0).abs() < 1e-6, "ends at {lo}, {hi}");
+    let up = z(1.0) > z(0.0);
+    for i in 0..40 {
+        let (a, b) = (z(i as f64 / 40.0), z((i + 1) as f64 / 40.0));
+        assert!(if up { b >= a - 1e-9 } else { b <= a + 1e-9 }, "the loft folds back near z={a}");
+    }
+}

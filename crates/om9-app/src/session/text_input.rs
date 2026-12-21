@@ -27,6 +27,11 @@ impl Controller {
                     | super::top11::Top11Pending::TrimMutual { .. }
             )
         ) {
+            if let Ok(degrees) = text.parse::<f64>()
+                && let Some(result) = self.top11_rotate_by_angle(degrees)
+            {
+                return result.map(|_| ());
+            }
             let plane = self.input_plane();
             let input = om9_core::coords::parse_input(text, self.document().page_unit)?;
             let point =

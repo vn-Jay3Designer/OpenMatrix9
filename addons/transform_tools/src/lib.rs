@@ -17,7 +17,7 @@ use om9_addon_abi::session::{
     Want, add, apply, compose, cross, dist, dot, fmt, mirror, norm, rotation, scale, scale_about,
     sub, translation, unit,
 };
-use om9_addon_geom::cmd::{Collected, Flow, Show, deform_selection, deformed};
+use om9_addon_geom::cmd::{Collected, Flow, Show, deform_selection, deformed_preview};
 use om9_addon_geom::gems::PlacedGem;
 use om9_addon_geom::mesh::{self, Frame};
 use om9_addon_geom::path::{Path, Target, frame_matrix};
@@ -195,7 +195,7 @@ fn finish_deform(e: &Event, label: &str, f: &dyn Fn(Vec3) -> Vec3) -> Result<Rep
 fn show_deform(e: &Event, f: &dyn Fn(Vec3) -> Vec3) -> Show {
     let mut geo = Vec::new();
     for s in e.selection.iter().take(50) {
-        if let Some(g) = deformed(s, f) {
+        if let Some(g) = deformed_preview(s, f) {
             match g {
                 Geo::Mesh {
                     vertices,
@@ -226,11 +226,11 @@ fn split_curve_target(e: &Event) -> Option<(Path, String, Vec<&Selected>)> {
         .iter()
         .partition(|s| s.kind == "curve" && s.points.len() >= 2);
     let target = curves.iter().max_by(|a, b| {
-        Path::new(&a.points, a.closed)
+        Path::of(a)
             .map_or(0.0, |p| p.length())
-            .total_cmp(&Path::new(&b.points, b.closed).map_or(0.0, |p| p.length()))
+            .total_cmp(&Path::of(b).map_or(0.0, |p| p.length()))
     })?;
-    let path = Path::new(&target.points, target.closed)?;
+    let path = Path::of(target)?;
     let others: Vec<&Selected> = e.selection.iter().filter(|s| s.id != target.id).collect();
     Some((path, target.id.clone(), others))
 }
@@ -1057,9 +1057,9 @@ fn flow_along_curve(e: &Event) -> Reply {
             // Curves being flowed: the two longest are base and target.
             let mut cs = curves.clone();
             cs.sort_by(|a, b| {
-                Path::new(&b.points, b.closed)
+                Path::of(b)
                     .map_or(0.0, |p| p.length())
-                    .total_cmp(&Path::new(&a.points, a.closed).map_or(0.0, |p| p.length()))
+                    .total_cmp(&Path::of(a).map_or(0.0, |p| p.length()))
             });
             let rest: Vec<&Selected> = cs[2..].iter().copied().chain(objects).collect();
             (cs[..2].to_vec(), rest)
@@ -1074,7 +1074,7 @@ fn flow_along_curve(e: &Event) -> Reply {
         let b = bbox(&objects).unwrap();
         let mid = center(b);
         let d = |s: &Selected| {
-            Path::new(&s.points, s.closed).map_or(f64::MAX, |p| dist(p.at(p.closest(mid)), mid))
+            Path::of(s).map_or(f64::MAX, |p| dist(p.at(p.closest(mid)), mid))
         };
         let (base, target) = if d(curves[0]) <= d(curves[1]) {
             (curves[0], curves[1])
@@ -1082,8 +1082,8 @@ fn flow_along_curve(e: &Event) -> Reply {
             (curves[1], curves[0])
         };
         Ok((
-            Path::new(&base.points, base.closed).ok_or("base curve")?,
-            Path::new(&target.points, target.closed).ok_or("target curve")?,
+            Path::of(base).ok_or("base curve")?,
+            Path::of(target).ok_or("target curve")?,
             base.id.clone(),
             target.id.clone(),
             objects,
@@ -1394,7 +1394,7 @@ fn array_curve_on_surface(e: &Event) -> Reply {
             .iter()
             .find(|s| s.kind == "curve" && s.points.len() >= 2)
             .ok_or("Array Along Curve on Surface: select a curve on the surface")?;
-        let path = Path::new(&curve.points, curve.closed).ok_or("curve")?;
+        let path = Path::of(curve).ok_or("curve")?;
         let objects: Vec<&Selected> = rest.iter().copied().filter(|s| s.id != curve.id).collect();
         let b = bbox(&objects).ok_or("Array Along Curve on Surface: select the objects")?;
         let low = e.plane.local(b[0])[2];

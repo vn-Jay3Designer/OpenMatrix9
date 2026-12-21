@@ -4,10 +4,10 @@
 //!
 //! - Frames: **Freeform** uses a rotation-minimising frame (double reflection, Wang et al.
 //!   2008), so a section keeps its angle to the rail; **Roadlike** builds x from the rail
-//!   tangent and a fixed direction (Rhino 5 help, "Technical notes": x = tangent × fixed,
-//!   y ⟂ both, z = tangent).
+//!   tangent and a fixed direction (Rhino 5 help, "Technical notes": x = tangent Ãƒâ€” fixed,
+//!   y Ã¢Å¸â€š both, z = tangent).
 //! - Shape between sections: sections are expressed in their frames, made compatible (same
-//!   degree and knots, shapes unchanged) and blended pole by pole — smoothly (constant near
+//!   degree and knots, shapes unchanged) and blended pole by pole Ã¢â‚¬â€ smoothly (constant near
 //!   each section) or linearly (Rhino's *Global shape blending*).
 //! - Stations along the rail are added until the surface is within `tol` of the true sweep
 //!   everywhere between them; the surface interpolates every station exactly.
@@ -245,7 +245,7 @@ impl Rail {
                 let (_, x0, t0, r0) = self.grid[i];
                 let r = reflect(x0, t0, r0, o, z);
                 if self.twist != 0.0 {
-                    // Rotate about z by −twist·u (Rodrigues; r ⟂ z).
+                    // Rotate about z by Ã¢Ë†â€™twistÃ‚Â·u (Rodrigues; r Ã¢Å¸â€š z).
                     let a = -self.twist * u;
                     add(scale(r, a.cos()), scale(cross(z, r), a.sin()))
                 } else {
@@ -328,7 +328,7 @@ fn is_line(c: &Nc) -> bool {
 }
 
 /// Rows of an exact revolution of `section` (world poles) about `axis` through `center` by
-/// `angle` (rational quadratic arcs, at most 90° each).
+/// `angle` (rational quadratic arcs, at most 90Ã‚Â° each).
 fn revolve_rows(section: &[H], center: Vec3, axis: Vec3, angle: f64) -> (Vec<Vec<H>>, Vec<f64>) {
     let arcs = (angle.abs() / std::f64::consts::FRAC_PI_2 - 1e-9).ceil().max(1.0) as usize;
     let d = angle / arcs as f64;
@@ -1094,7 +1094,7 @@ pub fn sweep2(rail_a: &Nc, rail_b: &Nc, sections: &[Nc], o: &Options2) -> Result
 /// Rhino 5 RailRevolve, exact: the profile turns about the axis and scales out from it so
 /// the point where it meets the rail follows the rail; along the axis it moves with the rail
 /// (or, with `scale_height`, scales from the axis origin). Around the axis this is the
-/// complex product rail × profile / (meeting point), and along it a sum (or product), so the
+/// complex product rail Ãƒâ€” profile / (meeting point), and along it a sum (or product), so the
 /// surface is the tensor product of the two curves' poles: no sampling.
 pub fn rail_revolve(profile: &Nc, rail: &Nc, origin: Vec3, axis_end: Vec3, scale_height: bool) -> Result<Swept, String> {
     let ax = sub(axis_end, origin);
@@ -1474,7 +1474,7 @@ mod tests {
         let (len_a, len_b) = (length(&rebuilt), length(&rebuilt_b));
         for k in 1..10 {
             let u = k as f64 / 10.0;
-            // Along each edge the isocurve sits at the same share of the length (±2 %).
+            // Along each edge the isocurve sits at the same share of the length (Ã‚Â±2 %).
             assert!((arc_a.s_of(u) - arc_b.s_of(u)).abs() * len_a.max(len_b) < 0.02 * len_a.max(len_b) + 1e-9,
                 "u = {u}: {} vs {}", arc_a.s_of(u), arc_b.s_of(u));
         }
@@ -1513,7 +1513,7 @@ mod tests {
         let ra = circle([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 10.0);
         let rb = circle([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 12.0);
         let s1 = exact::arc([11.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], 1.0, std::f64::consts::PI);
-        // A taller arch opposite (maintain height off: scales with the same gap → same arch;
+        // A taller arch opposite (maintain height off: scales with the same gap Ã¢â€ â€™ same arch;
         // so use a flatter section there: a straight line).
         let s2 = Nc::from_geo(&Geo::Line { start: [-10.0, 0.0, 0.0], end: [-12.0, 0.0, 0.0] }).unwrap();
         // One section: all the way round.
@@ -1556,7 +1556,7 @@ mod tests {
                 assert!((norm(p) - 10.0).abs() < 1e-9, "{p:?}");
             }
         }
-        // A wall round an ellipse rail (10 × 5): the profile's foot follows the rail exactly.
+        // A wall round an ellipse rail (10 Ãƒâ€” 5): the profile's foot follows the rail exactly.
         let ellipse = Nc {
             degree: 2,
             points: circle([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1.0)

@@ -14,6 +14,7 @@
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
 #include <GCPnts_QuasiUniformDeflection.hxx>
+#include <GCPnts_TangentialDeflection.hxx>
 #include <GCPnts_UniformDeflection.hxx>
 #include <Poly_Triangulation.hxx>
 #include <Poly_PolygonOnTriangulation.hxx>
@@ -336,12 +337,29 @@ inline int om9_emit_brep_snapshot(const TopoDS_Shape& input_shape,
    // Native OCCT adapter: the checked sampler requires C2 continuity. It fixes
    // a tested oscillating spline missed by the quasi-uniform sampler; neither
    // path bounds allocations made inside OCCT before the sink checks its arrays.
-   if (curve.GetType() == GeomAbs_BSplineCurve && curve.Continuity() >= GeomAbs_C2) {
-    GCPnts_UniformDeflection sample(curve, deflection, true);
-    emit(sample);
-   } else {
-    GCPnts_QuasiUniformDeflection sample(curve, deflection);
-    emit(sample);
+   // The chord height alone draws a small circle (a drilled seat, a thin tube) as a
+   // polygon: at 0.1 mm a 4 mm hole had 12 sides. The angle bounds it like the
+   // shaded mesh does; a curve keeps whichever sampling is finer.
+   GCPnts_TangentialDeflection turned(curve, angular_deflection, deflection, 2);
+   const int chord_points = [&] {
+    if (curve.GetType() == GeomAbs_BSplineCurve && curve.Continuity() >= GeomAbs_C2) {
+     GCPnts_UniformDeflection sample(curve, deflection, true);
+     if (sample.IsDone() && sample.NbPoints() >= turned.NbPoints()) { emit(sample); return 1; }
+    } else {
+     GCPnts_QuasiUniformDeflection sample(curve, deflection);
+     if (sample.IsDone() && sample.NbPoints() >= turned.NbPoints()) { emit(sample); return 1; }
+    }
+    return 0;
+   }();
+   if (!chord_points) {
+    if (turned.NbPoints() < 2) throw std::runtime_error("BRep edge sampling failed");
+    uint32_t previous = point(turned.Value(1));
+    for (int i = 2; i <= turned.NbPoints(); ++i) {
+     uint32_t next = point(turned.Value(i));
+     reserve(sizeof(std::array<uint32_t, 3>));
+     segments.push_back({previous, next, uint32_t(e - 1)});
+     previous = next;
+    }
    }
   }
   for (int v = 1; v <= verts.Extent(); ++v) {

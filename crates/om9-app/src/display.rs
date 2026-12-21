@@ -206,7 +206,10 @@ pub enum ViewportDetail {
 impl ViewportDetail {
     pub fn label(self) -> &'static str { match self { Self::Light => "Light", Self::High => "High detail" } }
     pub fn linear_mm(self) -> f64 { match self { Self::Light => 0.1, Self::High => 0.01 } }
-    pub fn angular(self) -> f64 { match self { Self::Light => 0.5, Self::High => 0.3 } }
+    /// Angle per display segment. The angle, not the chord height, bounds
+    /// small holes and seats: 0.5 rad drew a 4 mm drilled hole as a 12-gon.
+    /// Light keeps the coarse chord height but at least 32 segments per circle.
+    pub fn angular(self) -> f64 { match self { Self::Light => 0.2, Self::High => 0.1 } }
     /// Use the existing transient render tier while navigating. The renderer
     /// restores full size / 4x MSAA when moving becomes false.
     pub fn motion_quality(self, moving: bool, scheduled: crate::frame_scheduler::PreviewQuality)

@@ -7945,7 +7945,7 @@ impl Controller {
         // An installed, enabled add-on takes the command name over from OM9's own command
         // (disable or remove the add-on to get the built-in back).
         if !self.is_running()
-            && let Some(code) = self.addon_code(text.trim())
+            && let Some(code) = self.typed_addon_code(text.trim())
         {
             if let Some(action) = om9_core::top11::Top11Action::from_catalog(&code) {
                 return self.top11_invoke(action).map(DispatchOutcome::Top11);

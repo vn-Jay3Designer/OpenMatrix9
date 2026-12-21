@@ -13,6 +13,28 @@ pub struct Path {
 }
 
 impl Path {
+    /// A selected curve as a path: from its exact definition, sampled densely (so a flow or
+    /// an array follows the real curve, not the display polyline), else from its samples.
+    pub fn of(sel: &om9_addon_abi::session::Selected) -> Option<Path> {
+        if let Some(g) = &sel.exact {
+            let closed = match g {
+                om9_addon_abi::session::Geo::Circle { .. } => true,
+                _ => sel.closed,
+            };
+            let n = 4096;
+            let pts: Option<Vec<Vec3>> = (0..=n).map(|i| crate::eval_geo(g, i as f64 / n as f64)).collect();
+            if let Some(mut pts) = pts {
+                let closed = closed || pts.len() > 2 && dist(pts[0], pts[n]) < 1e-9;
+                if closed {
+                    pts.pop();
+                }
+                if let Some(p) = Path::new(&pts, closed) {
+                    return Some(p);
+                }
+            }
+        }
+        Path::new(&sel.points, sel.closed)
+    }
     pub fn new(points: &[Vec3], closed: bool) -> Option<Path> {
         let mut pts = points.to_vec();
         pts.dedup_by(|a, b| dist(*a, *b) < 1e-12);

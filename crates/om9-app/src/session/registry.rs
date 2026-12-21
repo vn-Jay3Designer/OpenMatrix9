@@ -496,6 +496,9 @@ impl Controller {
             }
             t if t.eq_ignore_ascii_case("4View") || t.eq_ignore_ascii_case("ViewFour") => &["ViewFour"],
             t if t.eq_ignore_ascii_case("MaxViewport") || t.eq_ignore_ascii_case("ViewMax") => &["ViewMax"],
+            // Rhino 5 display mode commands for the active viewport.
+            t if t.eq_ignore_ascii_case("Shaded") || t.eq_ignore_ascii_case("ViewShaded") => &["ViewShaded"],
+            t if t.eq_ignore_ascii_case("Wireframe") || t.eq_ignore_ascii_case("ViewWireframe") => &["ViewWireframe"],
             _ => return None,
         };
         aliases.first().copied()

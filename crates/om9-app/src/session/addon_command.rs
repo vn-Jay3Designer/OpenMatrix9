@@ -197,6 +197,26 @@ impl Controller {
         }
         Some(code)
     }
+    /// The add-on command a name typed in CMD runs. Rhino's `Rebuild` works on curves and
+    /// surfaces alike, while the add-on gives the alias to its curve command: with surfaces
+    /// and no curves selected, typed `Rebuild` runs the surface command instead.
+    pub fn typed_addon_code(&self, name: &str) -> Option<String> {
+        let key = name.trim().trim_start_matches(['!', '_']).trim();
+        if key.eq_ignore_ascii_case("rebuild") {
+            let has = |wanted: fn(&om9_core::geometry::Geometry) -> bool| {
+                self.selection.iter().any(|id| {
+                    self.document().entities.get(id).is_some_and(|e| wanted(&e.geometry))
+                })
+            };
+            if has(|g| matches!(g, om9_core::geometry::Geometry::Surface(_)))
+                && !has(|g| matches!(g, om9_core::geometry::Geometry::Curve(_)))
+                && let Some(code) = self.addon_code("RebuildSrf")
+            {
+                return Some(code);
+            }
+        }
+        self.addon_code(name)
+    }
     /// The add-on command an OM9 icon names: by the icon's catalog code (OM9 layout ID),
     /// else by its name as a manifest alias (`Circle`).
     pub fn icon_addon(&self, icon: &str) -> Option<String> {

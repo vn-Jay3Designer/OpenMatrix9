@@ -427,6 +427,17 @@ impl State {
     }
 }
 
+/// A point typed as `x,y` or `x,y,z` (CPlane coordinates, Rhino) in world millimetres.
+pub(crate) fn typed_point(text: &str, plane: &om9_addon_abi::session::Plane) -> Option<Vec3> {
+    let v: Vec<f64> = text.split(',').map(|s| s.trim().parse::<f64>()).collect::<Result<_, _>>().ok()?;
+    if !(2..=3).contains(&v.len()) || v.iter().any(|x| !x.is_finite()) {
+        return None;
+    }
+    let n = unit(cross(plane.x, plane.y));
+    let z = v.get(2).copied().unwrap_or(0.0);
+    Some(add(plane.origin, add(scale(plane.x, v[0]), add(scale(plane.y, v[1]), scale(n, z)))))
+}
+
 fn done(c: Geo, r: f64) -> Reply {
     Reply::finish(vec![c]).say(format!(
         "Circle: radius {} mm, diameter {} mm",
@@ -624,7 +635,15 @@ pub fn step(e: &Event) -> Reply {
             {
                 sized(st, e, v)
             }
-            _ => st.reply(e, None).refuse(format!("Not a radius: {text}")),
+            _ => match typed_point(text, &e.plane) {
+                // Rhino: "Radius" also takes a point (x,y or x,y,z on the CPlane).
+                Some(point) => {
+                    let mut at = e.clone();
+                    at.input = Input::Point { point };
+                    step(&at)
+                }
+                None => st.reply(e, None).refuse(format!("Not a radius: {text}")),
+            },
         },
         Input::Enter => match st.mode.as_str() {
             "fit" => {
@@ -705,5 +724,30 @@ mod tests {
         assert!(dist(cc, c) < 1e-9, "{cc:?}");
         assert!((rr - r).abs() < 1e-9);
         assert!(dot(n, cross(x, y)).abs() > 1.0 - 1e-9);
+    }
+
+    #[test]
+    fn radius_prompt_takes_a_typed_point() {
+        let mut state = serde_json::Value::Null;
+        let mut last = Reply::default();
+        for input in [
+            Input::Start,
+            Input::Point { point: [0.0; 3] },
+            Input::Text { text: "0,5,0".into() },
+        ] {
+            let e = Event {
+                command: crate::CIRCLE.into(),
+                input,
+                state: state.clone(),
+                plane: Default::default(),
+                selection: Vec::new(),
+                pick: None,
+                settings: Default::default(),
+            };
+            last = step(&e);
+            assert!(last.error.is_none(), "{:?} ({})", last.error, last.prompt);
+            state = last.state.clone();
+        }
+        assert!(last.done, "{}", last.prompt);
     }
 }

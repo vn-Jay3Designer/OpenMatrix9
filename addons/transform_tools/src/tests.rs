@@ -315,15 +315,16 @@ fn set_points_and_project() {
         sel.clone(),
         vec![Input::Selection, pt([0.0, 0.0, 3.0])],
     );
-    let Geo::Nurbs { points, .. } = &r.replace[0].geo else {
-        panic!()
+    // A line stays a line (the map is affine on it).
+    let Geo::Line { start, end } = &r.replace[0].geo else {
+        panic!("{:?}", r.replace[0].geo)
     };
-    assert!(points.iter().all(|p| (p[2] - 3.0).abs() < 1e-9));
+    assert!((start[2] - 3.0).abs() < 1e-9 && (end[2] - 3.0).abs() < 1e-9);
     let r = TransformTools::step(&event(PROJECT_CPLANE, Input::Enter, sel)).unwrap();
-    let Geo::Nurbs { points, .. } = &r.replace[0].geo else {
+    let Geo::Line { start, end } = &r.replace[0].geo else {
         panic!()
     };
-    assert!(points.iter().all(|p| p[2].abs() < 1e-9));
+    assert!(start[2].abs() < 1e-9 && end[2].abs() < 1e-9);
 }
 
 #[test]
@@ -346,11 +347,11 @@ fn smart_flow_wraps_a_band_around_the_ring() {
     let r = TransformTools::step(&e).unwrap();
     assert!(r.done, "{:?}", r.error);
     assert_eq!(r.replace.len(), 1);
-    let Geo::Nurbs { points, .. } = &r.replace[0].geo else {
-        panic!()
-    };
-    // Stretched around the whole ring: every point lies on the ring.
-    for p in points {
+    let g = &r.replace[0].geo;
+    assert!(matches!(g, Geo::Nurbs { .. }));
+    // Stretched around the whole ring: the smooth curve lies on the ring.
+    for i in 0..=400 {
+        let p = om9_addon_geom::eval_geo(g, i as f64 / 400.0).unwrap();
         assert!(
             ((p[0] * p[0] + p[1] * p[1]).sqrt() - 10.0).abs() < 0.01,
             "{p:?}"
@@ -499,4 +500,84 @@ fn cage_edit_follows_moved_corners() {
     };
     let top = vertices.iter().map(|v| v[2]).fold(f64::MIN, f64::max);
     assert!(top > 2.5, "the top of the object rose with the cage: {top}");
+}
+
+/// A planar quad face as a degree-1 NURBS surface.
+fn quad(a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> Geo {
+    Geo::Surface {
+        degree: [1, 1],
+        size: [2, 2],
+        points: vec![a, d, b, c],
+        weights: Vec::new(),
+        knots: [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
+    }
+}
+
+#[test]
+fn bent_solid_stays_a_smooth_solid() {
+    // A 20 × 4 × 2 box as a B-Rep of six faces (as the host sends it with brep_data).
+    let (x, y, z) = (20.0, 4.0, 2.0);
+    let p = |i: f64, j: f64, k: f64| [i * x, j * y, k * z];
+    let faces = vec![
+        quad(p(0., 0., 0.), p(1., 0., 0.), p(1., 1., 0.), p(0., 1., 0.)),
+        quad(p(0., 0., 1.), p(1., 0., 1.), p(1., 1., 1.), p(0., 1., 1.)),
+        quad(p(0., 0., 0.), p(1., 0., 0.), p(1., 0., 1.), p(0., 0., 1.)),
+        quad(p(0., 1., 0.), p(1., 1., 0.), p(1., 1., 1.), p(0., 1., 1.)),
+        quad(p(0., 0., 0.), p(0., 1., 0.), p(0., 1., 1.), p(0., 0., 1.)),
+        quad(p(1., 0., 0.), p(1., 1., 0.), p(1., 1., 1.), p(1., 0., 1.)),
+    ];
+    let mut sel = box_mesh("box", [0.0; 3], [x, y, z]);
+    sel.kind = "brep".into();
+    sel.exact = Some(Geo::Brep { faces, solid: true, display: None });
+    let r = run(BEND, vec![sel], vec![Input::Selection, pt([0.0; 3]), pt([x, 0.0, 0.0]), num(180.0)]);
+    let Geo::Brep { faces, solid, .. } = &r.replace[0].geo else {
+        panic!("a solid, not a mesh: {:?}", r.replace[0].geo)
+    };
+    assert!(*solid && faces.len() == 6);
+    // Bent toward the CPlane normal: the bottom face (z = 0) wraps a half cylinder of
+    // length 20, radius 20/π about the y axis through (0, *, r); every point of it, not
+    // only its control points, lies on that cylinder.
+    let r0 = x / PI;
+    let s = om9_addon_geom::nurbs::Srf::of(&faces[0]).unwrap();
+    for i in 0..=40 {
+        for j in 0..=4 {
+            let q = s.at_st(i as f64 / 40.0, j as f64 / 4.0);
+            let d = (q[0].powi(2) + (q[2] - r0).powi(2)).sqrt();
+            assert!((d - r0).abs() < 1e-3, "on the bend: {d} vs {r0}");
+        }
+    }    let Geo::Surface { size, .. } = &faces[0] else { panic!() };
+    assert!(size[0] * size[1] < 2000, "light: {size:?}");
+}
+#[test]
+fn twisted_and_tapered_solids_stay_solids_on_the_exact_shape() {
+    let (x, y, z) = (20.0, 4.0, 2.0);
+    let p = |i: f64, j: f64, k: f64| [i * x, j * y - y / 2.0, k * z - z / 2.0];
+    let faces = vec![
+        quad(p(0., 0., 0.), p(1., 0., 0.), p(1., 1., 0.), p(0., 1., 0.)),
+        quad(p(0., 0., 1.), p(1., 0., 1.), p(1., 1., 1.), p(0., 1., 1.)),
+        quad(p(0., 0., 0.), p(1., 0., 0.), p(1., 0., 1.), p(0., 0., 1.)),
+        quad(p(0., 1., 0.), p(1., 1., 0.), p(1., 1., 1.), p(0., 1., 1.)),
+        quad(p(0., 0., 0.), p(0., 1., 0.), p(0., 1., 1.), p(0., 0., 1.)),
+        quad(p(1., 0., 0.), p(1., 1., 0.), p(1., 1., 1.), p(1., 0., 1.)),
+    ];
+    let mut sel = box_mesh("box", p(0., 0., 0.), p(1., 1., 1.));
+    sel.kind = "brep".into();
+    sel.exact = Some(Geo::Brep { faces, solid: true, display: None });
+    let axis = (pt([0.0; 3]), pt([x, 0.0, 0.0]));
+    // Twist 180°: every point of the top face is where twist_point puts it.
+    let r = run(TWIST, vec![sel.clone()], vec![Input::Selection, axis.0.clone(), axis.1.clone(), num(180.0)]);
+    let Geo::Brep { faces, solid, .. } = &r.replace[0].geo else { panic!("{:?}", r.replace[0].geo) };
+    assert!(*solid);
+    let s = om9_addon_geom::nurbs::Srf::of(&faces[1]).unwrap();
+    for i in 0..=20 {
+        let q = s.at_st(i as f64 / 20.0, 0.5);
+        let r = (q[1] * q[1] + q[2] * q[2]).sqrt();
+        assert!((r - z / 2.0).abs() < 1e-3, "on the twisted top: {r}");
+    }
+    // Taper 1 → 0.5: the far end face is half size.
+    let r = run(TAPER, vec![sel], vec![Input::Selection, axis.0, axis.1, num(1.0), num(0.5)]);
+    let Geo::Brep { faces, .. } = &r.replace[0].geo else { panic!() };
+    let s = om9_addon_geom::nurbs::Srf::of(&faces[5]).unwrap();
+    let c = s.at_st(1.0, 1.0);
+    assert!(close(c, [x, y / 4.0, z / 4.0]), "{c:?}");
 }

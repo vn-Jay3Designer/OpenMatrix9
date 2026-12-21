@@ -133,6 +133,11 @@ pub fn offset(g: &Geo, d: f64, tol: f64, loose: bool) -> Result<Offset, String> 
             });
         }
     }
+    // Surface of revolution (Revolve): the offset is the revolution of the offset profile,
+    // exact round and fitted only along the profile, so it stays as light as the input.
+    if !loose && let Some(o) = revolution_offset(g, &s, d, tol, eps) {
+        return o;
+    }
     let off = |a: f64, b: f64| add(s.at_st(a, b), scale(normal(&s, a, b), d));
     // Fit error: the fitted surface against the true offset at the same parameters, between
     // the fitted points.
@@ -173,9 +178,120 @@ pub fn offset(g: &Geo, d: f64, tol: f64, loose: bool) -> Result<Offset, String> 
     fit_grid(&off, tol)
 }
 
+/// The offset of a surface whose first direction turns round one axis (Revolve's output:
+/// quadratic arcs round, the profile along). `None` when `g` is not such a surface.
+fn revolution_offset(g: &Geo, s: &Srf, d: f64, tol: f64, eps: f64) -> Option<Result<Offset, String>> {
+    let Geo::Surface { degree, .. } = g else { return None };
+    if degree[0] != 2 {
+        return None;
+    }
+    // The circle through three points: centre and unit normal.
+    let circle = |p: Vec3, q: Vec3, r: Vec3| -> Option<(Vec3, Vec3)> {
+        let (u, v) = (sub(q, p), sub(r, p));
+        let w = cross(u, v);
+        let ww = dot(w, w);
+        if ww < 1e-18 {
+            return None;
+        }
+        let c = add(p, scale(add(scale(cross(w, u), dot(v, v)), scale(cross(v, w), dot(u, u))), 0.5 / ww));
+        Some((c, unit(w)))
+    };
+    let along = [0.15, 0.5, 0.85];
+    let rings: Vec<(Vec3, Vec3)> =
+        along.iter().filter_map(|b| circle(s.at_st(0.0, *b), s.at_st(0.37, *b), s.at_st(0.71, *b))).collect();
+    let (o, a) = *rings.first()?;
+    if rings.len() < 2 {
+        return None;
+    }
+    // One axis: every ring's normal along it and its centre on it.
+    for (c, n) in &rings {
+        if norm(cross(*n, a)) > 1e-7 {
+            return None;
+        }
+        let q = sub(*c, o);
+        if norm(sub(q, scale(a, dot(q, a)))) > eps.max(1e-7) {
+            return None;
+        }
+    }
+    let radial = |p: Vec3| {
+        let q = sub(p, o);
+        sub(q, scale(a, dot(q, a)))
+    };
+    // The meridian at u = 0: its radial direction, then the turning sense.
+    let x = along.iter().map(|b| radial(s.at_st(0.0, *b))).find(|r| norm(*r) > eps.max(1e-7))?;
+    let x = unit(x);
+    let mut y = cross(a, x);
+    let probe = along.iter().copied().find(|b| norm(radial(s.at_st(0.0, *b))) > eps.max(1e-7))?;
+    if dot(radial(s.at_st(0.05, probe)), y) < 0.0 {
+        y = scale(y, -1.0);
+    }
+    // Every sample at the profile's distance and height for its b, round any u.
+    for i in 0..=8 {
+        for j in 0..=8 {
+            let (u, b) = (i as f64 / 8.0, j as f64 / 8.0);
+            let (p, m) = (s.at_st(u, b), s.at_st(0.0, b));
+            let (rp, rm) = (radial(p), radial(m));
+            if (norm(rp) - norm(rm)).abs() > 1e-7 || (dot(sub(p, o), a) - dot(sub(m, o), a)).abs() > 1e-7 {
+                return None;
+            }
+        }
+    }
+    let end = radial(s.at_st(1.0, probe));
+    let mut sweep = dot(end, y).atan2(dot(end, x));
+    if sweep <= 1e-9 {
+        sweep += std::f64::consts::TAU;
+    }
+    // The offset profile in the meridian plane (distance from the axis, height), fitted
+    // finer until within the tolerance between its points.
+    let meridian = |t: f64| {
+        let q = add(s.at_st(0.0, t), scale(normal(s, 0.0, t), d));
+        let v = sub(q, o);
+        [dot(v, x), dot(v, a), 0.0]
+    };
+    let mut k = 8usize;
+    let profile = loop {
+        let params: Vec<f64> = (0..=k).map(|i| i as f64 / k as f64).collect();
+        let pcs: Vec<Nc> = params.iter().map(|t| exact::point_curve(meridian(*t))).collect();
+        let (r, kn) = exact::interpolate_across(&pcs, &params, 3, false)?;
+        let nc = Nc { degree: 3, points: r.iter().map(|p| p[0]).collect(), knots: kn };
+        let worst = (0..4 * k)
+            .map(|i| (i as f64 + 0.5) / (4 * k) as f64)
+            .map(|t| dist(nc.eval(t), meridian(t)))
+            .fold(0.0f64, f64::max);
+        if worst <= tol || k >= 512 {
+            break (nc, worst);
+        }
+        k *= 2;
+    };
+    let (profile, deviation) = profile;
+    if profile.points.iter().any(|p| p[0] / p[3] < -eps) {
+        return Some(Err("the offset is larger than the surface's radius".into()));
+    }
+    let ring = exact::arc([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1.0, sweep);
+    let rows: Vec<Vec<exact::H>> = ring
+        .points
+        .iter()
+        .map(|c| {
+            let (cx, cy, cw) = (c[0] / c[3], c[1] / c[3], c[3]);
+            profile
+                .points
+                .iter()
+                .map(|q| {
+                    let (r, h, w) = (q[0] / q[3], q[1] / q[3], q[3]);
+                    let p = add(o, add(scale(a, h), add(scale(x, r * cx), scale(y, r * cy))));
+                    let ww = w * cw;
+                    [p[0] * ww, p[1] * ww, p[2] * ww, ww]
+                })
+                .collect()
+        })
+        .collect();
+    let geo = exact::surface(&rows, [2, 3], [ring.knots.clone(), profile.knots.clone()]);
+    Some(Ok(Offset { geo, deviation, exact: false }))
+}
+
 /// A surface through the points `off(a, b)` on a grid refined until it is within `tol` of
 /// them between the grid points too.
-fn fit_grid(off: &dyn Fn(f64, f64) -> Vec3, tol: f64) -> Result<Offset, String> {
+pub(crate) fn fit_grid(off: &dyn Fn(f64, f64) -> Vec3, tol: f64) -> Result<Offset, String> {
     let check = |geo: &Geo| -> f64 {
         let f = Srf::of(geo).unwrap();
         let k = 24;
@@ -188,25 +304,52 @@ fn fit_grid(off: &dyn Fn(f64, f64) -> Vec3, tol: f64) -> Result<Offset, String> 
         }
         worst
     };
-    let mut k = 8;
+    // Each direction is refined on its own, only while it is the one out of tolerance: a
+    // revolved vase is curved round and nearly straight along, and refining both ways at
+    // once gave it 65 x 65 control points where 17 x 9 are within the tolerance.
+    let (mut ka, mut kb) = (8usize, 8usize);
     loop {
-        let params: Vec<f64> = (0..=k).map(|i| i as f64 / k as f64).collect();
-        let rows: Option<Vec<Nc>> = params
+        let pa: Vec<f64> = (0..=ka).map(|i| i as f64 / ka as f64).collect();
+        let pb: Vec<f64> = (0..=kb).map(|i| i as f64 / kb as f64).collect();
+        let rows: Option<Vec<Nc>> = pa
             .iter()
             .map(|a| {
-                let pcs: Vec<Nc> = params.iter().map(|b| exact::point_curve(off(*a, *b))).collect();
-                let (r, kn) = exact::interpolate_across(&pcs, &params, 3, false)?;
+                let pcs: Vec<Nc> = pb.iter().map(|b| exact::point_curve(off(*a, *b))).collect();
+                let (r, kn) = exact::interpolate_across(&pcs, &pb, 3, false)?;
                 Some(Nc { degree: 3, points: r.iter().map(|x| x[0]).collect(), knots: kn })
             })
             .collect();
         let rows = rows.ok_or("could not fit the offset")?;
-        let (across, ku) = exact::interpolate_across(&rows, &params, 3, false).ok_or("could not fit the offset")?;
+        let (across, ku) = exact::interpolate_across(&rows, &pa, 3, false).ok_or("could not fit the offset")?;
         let geo = exact::surface(&across, [3, rows[0].degree], [ku, rows[0].knots.clone()]);
         let dev = check(&geo);
-        if dev <= tol || k >= 96 {
+        if dev <= tol || (ka >= 96 && kb >= 96) {
             return Ok(Offset { geo, deviation: dev, exact: false });
         }
-        k *= 2;
+        // The error halfway between the fitted points of one direction, on the other's.
+        let f = Srf::of(&geo).ok_or("could not fit the offset")?;
+        let between = |n: usize, m: usize, swap: bool| -> f64 {
+            let mut worst = 0.0f64;
+            for i in 0..n {
+                for j in 0..=m {
+                    let (s, t) = ((i as f64 + 0.5) / n as f64, j as f64 / m as f64);
+                    let (a, b) = if swap { (t, s) } else { (s, t) };
+                    worst = worst.max(dist(f.at_st(a, b), off(a, b)));
+                }
+            }
+            worst
+        };
+        let (da, db) = (between(ka, 2 * kb, false), between(kb, 2 * ka, true));
+        let (grow_a, grow_b) = match (da > tol && ka < 96, db > tol && kb < 96) {
+            (false, false) => (ka < 96, kb < 96),
+            other => other,
+        };
+        if grow_a {
+            ka *= 2;
+        }
+        if grow_b {
+            kb *= 2;
+        }
     }
 }
 
@@ -410,6 +553,37 @@ mod tests {
             for (a, b) in [(t, 0.0), (t, 1.0), (0.0, t), (1.0, t)] {
                 let d = dist(f.at_st(a, b), s.at_st(a, b));
                 assert!((d - 0.8).abs() < 0.001, "edge {d} at {a},{b}");
+            }
+        }
+    }
+
+    #[test]
+    fn offset_of_a_revolved_vase_stays_light() {
+        // Revolve a 4-point cubic profile (r 3..4, height 9) full round, like the Revolve
+        // command: rational quadratic arcs around, the profile's poles along.
+        let profile = [[3.0, 0.0], [4.0, 3.0], [2.0, 6.0], [3.0, 9.0]];
+        let circle = exact::arc([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1.0, std::f64::consts::TAU);
+        let rows: Vec<Vec<H>> = circle
+            .points
+            .iter()
+            .map(|c| {
+                let (cx, cy, cw) = (c[0] / c[3], c[1] / c[3], c[3]);
+                profile.iter().map(|[r, z]| [r * cx * cw, r * cy * cw, z * cw, cw]).collect()
+            })
+            .collect();
+        let vase = surf(&rows, [2, 3], [circle.knots.clone(), vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]]);
+        let o = offset(&vase, 1.0, 0.001, false).unwrap();
+        assert!(o.deviation <= 0.001, "{}", o.deviation);
+        let Geo::Surface { size, .. } = &o.geo else { panic!() };
+        // Round: the same 9 rational points as the input; along: what the tolerance needs.
+        assert!(size[0] == 9 && size[1] <= 40, "offset has {size:?} control points");
+        let (f, s) = (Srf::of(&o.geo).unwrap(), Srf::of(&vase).unwrap());
+        for i in 1..10 {
+            for j in 1..10 {
+                let q = f.at_st(i as f64 / 10.0, j as f64 / 10.0);
+                let (a, b) = s.closest_st(q);
+                let d = dist(q, s.at_st(a, b));
+                assert!((d - 1.0).abs() < 0.002, "{d} at {i},{j}");
             }
         }
     }

@@ -1260,7 +1260,51 @@ fn loft_exact(e: &Event, cs: &[&Selected], kind: &str, closed_loft: bool) -> Opt
     Some(Ok(exact::surface(&rows, [q, along.0], [knots, along.1])))
 }
 
+/// Loft sections taken in an order that folds back on itself (curves selected all at once,
+/// e.g. by a window or SelCrv, arrive in no particular order) are put in order along the
+/// line through the two sections farthest apart, as Rhino sorts preselected loft curves.
+/// An order that already runs along that line (picked one by one) is kept.
+fn loft_in_order(e: &Event) -> std::borrow::Cow<'_, Event> {
+    let is_section = |s: &Selected| (s.kind == "curve" && s.points.len() >= 2) || (s.kind == "point" && !s.points.is_empty());
+    let idx: Vec<usize> = (0..e.selection.len()).filter(|&i| is_section(&e.selection[i])).collect();
+    if idx.len() < 3 || e.flag("loft_closed", false) {
+        return std::borrow::Cow::Borrowed(e);
+    }
+    let center = |s: &Selected| {
+        let n = s.points.len() as f64;
+        s.points.iter().fold([0.0; 3], |a, p| add(a, scale(*p, 1.0 / n)))
+    };
+    let c: Vec<Vec3> = idx.iter().map(|&i| center(&e.selection[i])).collect();
+    let path = |order: &[usize]| order.windows(2).map(|w| dist(c[w[0]], c[w[1]])).sum::<f64>();
+    let (mut a, mut b, mut far) = (0, 0, 0.0);
+    for i in 0..c.len() {
+        for j in i + 1..c.len() {
+            if dist(c[i], c[j]) > far {
+                (a, b, far) = (i, j, dist(c[i], c[j]));
+            }
+        }
+    }
+    if far < 1e-9 {
+        return std::borrow::Cow::Borrowed(e);
+    }
+    let axis = unit(sub(c[b], c[a]));
+    let mut sorted: Vec<usize> = (0..c.len()).collect();
+    sorted.sort_by(|&i, &j| dot(sub(c[i], c[a]), axis).total_cmp(&dot(sub(c[j], c[a]), axis)));
+    let given: Vec<usize> = (0..c.len()).collect();
+    if path(&given) <= path(&sorted) * 1.01 + 1e-9 {
+        return std::borrow::Cow::Borrowed(e);
+    }
+    let mut ev = e.clone();
+    let sections: Vec<Selected> = sorted.iter().map(|&k| e.selection[idx[k]].clone()).collect();
+    for (slot, s) in idx.iter().zip(sections) {
+        ev.selection[*slot] = s;
+    }
+    std::borrow::Cow::Owned(ev)
+}
+
 fn loft(e: &Event) -> Reply {
+    let ordered = loft_in_order(e);
+    let e: &Event = &ordered;
     let kind = e.text("loft_style", "normal").to_owned();
     let closed_loft = e.flag("loft_closed", false);
     built_with_options(

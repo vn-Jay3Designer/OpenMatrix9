@@ -200,11 +200,11 @@ impl Top11Pending {
             Self::TrimSurfaces { .. } => "pick portions to remove (Enter to finish)",
             Self::Move { base: None, .. } => "pick the base point",
             Self::Move { base: Some(_), .. } => "pick the destination point",
-            Self::Rotate { center: None, .. } => "pick the center point",
+            Self::Rotate { center: None, .. } => "Center of rotation",
             Self::Rotate {
                 reference: None, ..
-            } => "pick the reference point",
-            Self::Rotate { .. } => "pick the second reference point",
+            } => "Angle or first reference point",
+            Self::Rotate { .. } => "Second reference point",
             Self::Mirror {
                 three_point: true, ..
             } => "pick three points on the mirror plane",
@@ -3252,7 +3252,7 @@ impl Controller {
                     return Err(Error::Invalid("rotate copy session"));
                 };
                 *copy = true;
-                Ok(Top11Result::Awaiting { label: action.label(), prompt: "pick rotation center" })
+                Ok(Top11Result::Awaiting { label: action.label(), prompt: "Center of rotation" })
             }
             Top11Action::Split => self.top11_split_point_mode(),
             _ => Err(Error::Unsupported("Top 11 secondary action")),
@@ -3913,6 +3913,33 @@ impl Controller {
         })
     }
 
+    /// Rhino's `Angle or first reference point`: a typed angle (degrees, counter-clockwise
+    /// about the CPlane normal) rotates at once. `None` when Rotate is not at that prompt.
+    pub fn top11_rotate_by_angle(&mut self, degrees: f64) -> Option<Result<Top11Result>> {
+        let Some(Top11Pending::Rotate { center: Some(_), reference: None, .. }) = &self.top11_pending else {
+            return None;
+        };
+        if !degrees.is_finite() {
+            return Some(Err(Error::Invalid("rotation angle")));
+        }
+        let Some(Top11Pending::Rotate { ids, center: Some(center), copy, .. }) = self.top11_pending.take() else {
+            return None;
+        };
+        let result = (|| {
+            let plane = self.input_plane();
+            let axis = unit(cross(plane.x, plane.y))?;
+            self.commit_top11_rotation(&ids, center, axis, degrees, copy)?;
+            if self.join_history_worker_pending() {
+                return Ok(Top11Result::Awaiting { label: Top11Action::Rotate.label(), prompt: "updating History" });
+            }
+            Ok(Top11Result::Completed { label: Top11Action::Rotate.label(), objects: ids.len() })
+        })();
+        if result.is_err() && self.top11_pending.is_none() {
+            self.top11_pending = Some(Top11Pending::Rotate { ids, center: Some(center), reference: None, copy });
+        }
+        Some(result)
+    }
+
     /// Feed one world point to the pending Top 11 command.
     pub fn top11_accept_point(&mut self, point: Point3) -> Result<Top11Result> {
         let retryable = self
@@ -4283,7 +4310,7 @@ impl Controller {
                 });
                 Ok(Top11Result::Awaiting {
                     label: Top11Action::Rotate.label(),
-                    prompt: "pick the reference point",
+                    prompt: "Angle or first reference point",
                 })
             }
             Top11Pending::Rotate {
@@ -4304,7 +4331,7 @@ impl Controller {
                 });
                 Ok(Top11Result::Awaiting {
                     label: Top11Action::Rotate.label(),
-                    prompt: "pick the second reference point",
+                    prompt: "Second reference point",
                 })
             }
             Top11Pending::Rotate {
