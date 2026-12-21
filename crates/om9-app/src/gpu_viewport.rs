@@ -3291,17 +3291,26 @@ pub fn scene_camera(camera: &om9_scene::camera::Camera) -> Camera {
         om9_scene::camera::Projection::Orthographic { vertical_span_mm } => {
             // A real parallel projection: no vanishing point, so a top view shows squares, not depth.
             let span = (vertical_span_mm as f32).max(1e-3);
-            // The parallel view sees the whole line of sight (objects above the eye too), as picking does.
-            let eye = camera.view_origin().unwrap_or(camera.eye).map(|value| value as f32);
+            // The parallel view sees the whole line of sight (objects above the eye too), as picking
+            // does: the depth slab is measured from the view origin behind the eye, so here it starts
+            // that far behind the eye (a parallel projection takes a negative near). The eye itself
+            // stays put, so vertex positions keep their f32 precision.
+            let shift = camera
+                .view_origin()
+                .map(|origin| {
+                    let d = [camera.eye[0] - origin[0], camera.eye[1] - origin[1], camera.eye[2] - origin[2]];
+                    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
+                })
+                .unwrap_or(0.0);
             Camera {
-                eye,
+                eye: camera.eye.map(|value| value as f32),
                 target,
                 up,
                 projection: om9_render::Projection::Orthographic {
                     vertical_span: span,
                 },
-                near: camera.near_mm as f32,
-                far: camera.far_mm as f32,
+                near: (camera.near_mm - shift) as f32,
+                far: (camera.far_mm - shift) as f32,
             }
         }
     }

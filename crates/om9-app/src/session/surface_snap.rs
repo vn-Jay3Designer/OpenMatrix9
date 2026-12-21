@@ -2047,7 +2047,7 @@ fn refine_native_surface(text: &str, face_count: usize, candidate: &SnapCandidat
     let source = candidate.surface_source.as_ref().ok_or(Error::Missing("native surface source"))?;
     source.face_witness.ok_or(Error::Missing("native surface witness"))?;
     let inverse = om9_core::top11::inverse_affine(source.placement)?;
-    let ray = camera.visible_ray(source.cursor, viewport)?;
+    let ray = camera.eye_visible_ray(source.cursor, viewport)?;
     let origin = inverse.point(ray.origin)?;
     let next = inverse.point(std::array::from_fn(|index| ray.origin[index] + ray.direction[index]))?;
     let direction = std::array::from_fn(|index| next[index] - origin[index]);
@@ -2115,7 +2115,7 @@ fn refine_leased_brep_group(
         witnesses[index] = candidate.surface_source.as_ref().and_then(|value| value.face_witness)
             .ok_or(Error::Missing("surface snap face witness"))?;
     }
-    let ray = camera.visible_ray(context.cursor, viewport)?;
+    let ray = camera.eye_visible_ray(context.cursor, viewport)?;
     let query = |selected: &[uuid::Uuid], selected_witnesses: &[om9_kernel::measurement::FaceWitness]| {
         om9_kernel::measurement::try_verified_captured_brep_face_ray_hits_fixed(source, selected, selected_witnesses, context.placement,
             ray.origin, ray.direction, tolerance, limits.max_nodes)
@@ -2164,7 +2164,7 @@ fn refine_captured_group(
                 faces[index] = candidate.surface_source.as_ref().and_then(|s| s.face).ok_or(Error::Missing("surface snap face"))?;
                 witnesses[index] = candidate.surface_source.as_ref().and_then(|s| s.face_witness).ok_or(Error::Missing("surface snap face witness"))?;
             }
-            let ray = camera.visible_ray(source.cursor, viewport)?;
+            let ray = camera.eye_visible_ray(source.cursor, viewport)?;
             let tolerance = document.effective_tolerance()?.absolute_mm;
             let points = om9_kernel::measurement::try_verified_brep_face_ray_hits_fixed(brep, &faces[..candidates.len()], &witnesses[..candidates.len()], source.placement,
                 ray.origin, ray.direction, tolerance, limits).map_err(|error| Error::Io(format!("surface snap refinement: {error}")))?;
@@ -2231,7 +2231,7 @@ fn try_refine_surface_geometry(
 ) -> Result<Option<SnapCandidate>> {
     let om9_core::geometry::Geometry::Surface(surface) = geometry else { return Err(Error::Invalid("surface source")) };
     let source = candidate.surface_source.as_ref().ok_or(Error::Missing("surface snap source"))?;
-    let ray = camera.visible_ray(source.cursor, viewport)?;
+    let ray = camera.eye_visible_ray(source.cursor, viewport)?;
     let point = if let Some(extension) = extension {
         if extension.payload.len()>om9_core::model::trim_surface_payload_limit(limits) {return Err(Error::Unsupported("surface snap trim metadata exceeds supported size"));}
         let trim=om9_core::rhino_semantics::TrimmedSurface::from_extension(extension,limits)?;
@@ -2286,7 +2286,7 @@ fn try_refine_captured_surface(
     let entity = captured_entity(document, candidate)?;
     #[cfg(feature = "occt-brep")]
     {
-        let ray = camera.visible_ray(source.cursor, viewport)?;
+        let ray = camera.eye_visible_ray(source.cursor, viewport)?;
         let tolerance = document.effective_tolerance()?.absolute_mm;
         if matches!(entity.geometry, om9_core::geometry::Geometry::Surface(_)) {
             return try_refine_surface_geometry(&entity.geometry, entity.extensions.get(om9_core::model::TRIM_SURFACE_EXTENSION_SLOT),
@@ -2566,7 +2566,7 @@ impl Controller {
             // before admission or OCCT so they do not block unrelated picks
             // under memory pressure or pay for an unnecessary ray query.
             if !is_plane && certified_fallback_cylinder(surface,self.coordinator().limits()).is_none() {return Ok(None);}
-            let ray=camera.visible_ray(cursor,viewport)?;
+            let ray=camera.ray(cursor,viewport)?;
             let (centre,radius)=object.sphere_bounds()?;
             let direction2=ray.direction.iter().map(|x|x*x).sum::<f64>();
             let toward=std::array::from_fn::<_,3,_>(|i|centre[i]-ray.origin[i]);

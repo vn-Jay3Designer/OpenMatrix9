@@ -1922,7 +1922,7 @@ dependencies = [
 
 [[package]]
 name = "om9-addon-matrix"
-version = "0.9.35"
+version = "0.9.36"
 dependencies = [
  "om9-addon-abi",
  "om9-addon-builders",

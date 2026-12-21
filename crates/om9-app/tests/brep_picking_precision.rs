@@ -294,7 +294,8 @@ fn coarse_sphere_face_hit_needs_kernel_refinement_for_world_coordinates() {
                 .refine_surface_snap(&stale_placement, &camera, viewport)
                 .is_err()
         );
-        let ray = camera.ray(screen, viewport).unwrap();
+        // Measured from the eye (a parallel view's pick ray starts further back to see the whole line of sight).
+        let ray = camera.eye_visible_ray(screen, viewport).unwrap();
         let geometry = &controller.document().entities[&id].geometry;
         let exact = om9_kernel::measurement::surface_ray_hit(
             geometry,

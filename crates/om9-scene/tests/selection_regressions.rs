@@ -69,9 +69,7 @@ fn crossing_inside_a_large_face_does_not_need_a_vertex_or_edge_inside() {
     assert!(s.select_band(&c, v, rect, true).unwrap().is_empty());
 }
 #[test]
-fn a_parallel_view_sees_a_segment_above_its_eye_whole() {
-    // Rhino's Top view shows (and window-selects) a curve above the camera's eye: a parallel view
-    // sees the whole line of sight, with no near-plane cut.
+fn a_clipped_segment_still_crosses_but_cannot_be_window_selected() {
     let (s, mut c, v) = fixture(line([-5., 0., 11.], [5., 0., 0.]));
     c.near_mm = 1.;
     let rect = SelectionRect {
@@ -79,8 +77,19 @@ fn a_parallel_view_sees_a_segment_above_its_eye_whole() {
         max: [250., 290.],
     };
     assert_eq!(s.select_band(&c, v, rect, false).unwrap().len(), 1);
-    let all = SelectionRect { min: [0., 0.], max: [500., 500.] };
-    assert_eq!(s.select_band(&c, v, all, true).unwrap().len(), 1);
+    assert!(
+        s.select_band(
+            &c,
+            v,
+            SelectionRect {
+                min: [0., 0.],
+                max: [500., 500.]
+            },
+            true
+        )
+        .unwrap()
+        .is_empty()
+    );
 }
 #[test]
 fn hidden_and_locked_primitives_are_excluded_from_both_band_modes() {

@@ -329,6 +329,10 @@ impl Ray {
         Ok(Some(point))
     }
 }
+/// A near plane at or below this is the default open view (zoom fits set 0.01 mm or less): a
+/// parallel view then sees the whole line of sight. A larger near plane is a deliberate clip slab.
+pub const OPEN_NEAR_MM: f64 = 0.1;
+
 impl Camera {
     pub fn orthographic(
         eye: Point3,
@@ -427,6 +431,10 @@ impl Camera {
         }
     }
     fn ortho_origin(&self, forward: Point3) -> Point3 {
+        // A camera given its own clip slab (a near plane past the default) keeps it.
+        if self.near_mm > OPEN_NEAR_MM {
+            return self.eye;
+        }
         let offset = sub(self.eye, self.target);
         let distance = dot(offset, offset).sqrt().max(self.far_mm * 0.5);
         add(self.target, mul(forward, -distance))
@@ -504,6 +512,20 @@ impl Camera {
         }
         ray.origin = add(ray.origin, mul(ray.direction, advance));
         finite(ray.origin)?;
+        Ok(ray)
+    }
+    /// [`Self::visible_ray`] as seen from the eye itself, also in a parallel view (whose pick ray
+    /// starts further back, to see the whole line of sight). The exact surface refinement measures
+    /// along this one: from far behind the eye it would lose its last digits.
+    pub fn eye_visible_ray(&self, screen: [f64; 2], viewport: Viewport) -> Result<Ray> {
+        let mut ray = self.visible_ray(screen, viewport)?;
+        if let Projection::Orthographic { .. } = self.projection {
+            let [_, _, forward] = self.basis()?;
+            let back = dot(sub(self.eye, self.ortho_origin(forward)), forward);
+            if back.is_finite() && back > 0. {
+                ray.origin = add(ray.origin, mul(forward, back));
+            }
+        }
         Ok(ray)
     }
     /// Keep the visible portion without changing the source edge's topology key.
