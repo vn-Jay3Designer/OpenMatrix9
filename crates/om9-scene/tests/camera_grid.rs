@@ -9,7 +9,9 @@ fn visible_ray_starts_on_near_plane_for_off_axis_views() {
         } else { Camera::orthographic([0., 0., 100.], [0., 0., 0.], [0., 1., 0.], 40.).unwrap() };
         camera.near_mm = 17.;
         let ray = camera.visible_ray([500., 140.], viewport).unwrap();
-        assert!((ray.origin[2] - 83.).abs() < 1e-10, "{ray:?}");
+        // A parallel view measures depth from the middle of its slab (it sees above its eye too).
+        let start = camera.view_origin().unwrap()[2] - 17.;
+        assert!((ray.origin[2] - start).abs() < 1e-9, "{ray:?}");
         let original = camera.ray([500., 140.], viewport).unwrap();
         assert_eq!(ray.direction, original.direction);
     }
@@ -139,7 +141,7 @@ fn invalid_camera_frame_clipping_and_viewport_ranges_reject() {
     );
     assert!(
         c.project(
-            [0., 0., 200.],
+            [0., 0., 6000.],
             Viewport {
                 origin: [0., 0.],
                 size: [640., 480.]

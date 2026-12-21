@@ -355,62 +355,70 @@ pub(crate) fn rail_radius(e: &Event, p: &str) -> f64 {
     ring_radius(e, p)
 }
 
+/// Profile from the selected closed planar curve (fitted to Width/Height, moved to the CPlane
+/// origin when asked).
+fn profile_from_curve(e: &Event, w: f64, h: f64) -> Result<(Vec<Geo>, String), String> {
+    let cs = curves(e);
+    if e.selection.len() != 1 || cs.len() != 1 || !cs[0].closed {
+        return Err("select one closed planar curve".into());
+    }
+    let c = cs[0];
+    let (o, n) = shapes::loop_plane(&c.points).ok_or("degenerate profile")?;
+    if c.points.iter().any(|&p| dot(sub(p, o), n).abs() > 1e-6) {
+        return Err("the profile must lie in one plane".into());
+    }
+    let src = c.exact.clone().unwrap_or_else(|| Geo::Polyline {
+        points: c.points.clone(),
+        closed: true,
+    });
+    let mut nc = om9_addon_geom::exact::Nc::from_geo(&src).ok_or("unsupported profile")?;
+    let x = unit(sub(c.points[1], c.points[0]));
+    let frame = Frame::new(o, n, x);
+    let mut low = [f64::INFINITY; 2];
+    let mut high = [f64::NEG_INFINITY; 2];
+    for &p in &c.points {
+        let q = frame.local(p);
+        for j in 0..2 {
+            low[j] = low[j].min(q[j]);
+            high[j] = high[j].max(q[j]);
+        }
+    }
+    let base = frame.point([(low[0] + high[0]) * 0.5, low[1], 0.]);
+    if e.flag("prof_fit", false) {
+        if (0..2).any(|i| high[i] - low[i] < 1e-9) {
+            return Err("degenerate profile".into());
+        }
+        for p in &mut nc.points {
+            let mut q = frame.local(om9_addon_geom::exact::euclid(*p));
+            q[0] *= w / (high[0] - low[0]);
+            q[1] = (q[1] - low[1]) * h / (high[1] - low[1]) + low[1];
+            let pt = frame.point(q);
+            for j in 0..3 {
+                p[j] = pt[j] * p[3];
+            }
+        }
+    }
+    if e.flag("prof_origin", false) {
+        let shift = sub(e.plane.origin, base);
+        for p in &mut nc.points {
+            for j in 0..3 {
+                p[j] += shift[j] * p[3];
+            }
+        }
+    }
+    Ok((vec![nc.to_geo()], "closed planar profile".into()))
+}
+
+/// Matrix Profile: click where the library profile goes. A closed planar curve selected
+/// beforehand (often the ring rail still selected) never takes the click away: it is used only
+/// when Enter is pressed before a location is picked.
 fn profile(e: &Event) -> Reply {
     let kind = e.text("prof_shape", "comfort").to_owned();
     let w = e.number("prof_width", 4.0);
     let h = e.number("prof_height", 2.0);
-    if !e.selection.is_empty() {
-        return built(e, "Profile", "select one closed planar curve", || {
-            let cs = curves(e);
-            if e.selection.len() != 1 || cs.len() != 1 || !cs[0].closed {
-                return Err("select one closed planar curve".into());
-            }
-            let c = cs[0];
-            let (o, n) = shapes::loop_plane(&c.points).ok_or("degenerate profile")?;
-            if c.points.iter().any(|&p| dot(sub(p, o), n).abs() > 1e-6) {
-                return Err("the profile must lie in one plane".into());
-            }
-            let src = c.exact.clone().unwrap_or_else(|| Geo::Polyline {
-                points: c.points.clone(),
-                closed: true,
-            });
-            let mut nc = om9_addon_geom::exact::Nc::from_geo(&src).ok_or("unsupported profile")?;
-            let x = unit(sub(c.points[1], c.points[0]));
-            let frame = Frame::new(o, n, x);
-            let mut low = [f64::INFINITY; 2];
-            let mut high = [f64::NEG_INFINITY; 2];
-            for &p in &c.points {
-                let q = frame.local(p);
-                for j in 0..2 {
-                    low[j] = low[j].min(q[j]);
-                    high[j] = high[j].max(q[j]);
-                }
-            }
-            let base = frame.point([(low[0] + high[0]) * 0.5, low[1], 0.]);
-            if e.flag("prof_fit", false) {
-                if (0..2).any(|i| high[i] - low[i] < 1e-9) {
-                    return Err("degenerate profile".into());
-                }
-                for p in &mut nc.points {
-                    let mut q = frame.local(om9_addon_geom::exact::euclid(*p));
-                    q[0] *= w / (high[0] - low[0]);
-                    q[1] = (q[1] - low[1]) * h / (high[1] - low[1]) + low[1];
-                    let pt = frame.point(q);
-                    for j in 0..3 {
-                        p[j] = pt[j] * p[3];
-                    }
-                }
-            }
-            if e.flag("prof_origin", false) {
-                let shift = sub(e.plane.origin, base);
-                for p in &mut nc.points {
-                    for j in 0..3 {
-                        p[j] += shift[j] * p[3];
-                    }
-                }
-            }
-            Ok((vec![nc.to_geo()], "closed planar profile".into()))
-        });
+    let from_curve = (!e.selection.is_empty()).then(|| profile_from_curve(e, w, h)).and_then(Result::ok);
+    if matches!(e.input, Input::Enter) && from_curve.is_some() {
+        return built(e, "Profile", "select one closed planar curve", || profile_from_curve(e, w, h));
     }
     let flow = Flow::new("Profile")
         .no_selection()
@@ -424,7 +432,7 @@ fn profile(e: &Event) -> Reply {
                 .collect(),
         )
     };
-    flow.step(
+    let mut reply = flow.step(
         e,
         &|_, h| Show {
             geo: h.map(make).into_iter().collect(),
@@ -437,7 +445,14 @@ fn profile(e: &Event) -> Reply {
                 fmt(h)
             )))
         },
-    )
+    );
+    if let Some((geo, _)) = from_curve
+        && !reply.done
+    {
+        reply.preview.extend(geo);
+        reply.prompt = format!("{} (Enter: use the selected curve)", reply.prompt);
+    }
+    reply
 }
 
 /// Union / intersection / difference of closed planar outlines (through prisms).

@@ -104,6 +104,10 @@ impl Controller {
                 self.zoom_extents(1.6)?;
                 return Ok(());
             }
+            super::ZOOM_EXTENTS_ALL => {
+                self.zoom_extents_all(|_| 1.6)?;
+                return Ok(());
+            }
             ZOOM_SELECTED => {
                 self.zoom_selected(1.6)?;
                 return Ok(());

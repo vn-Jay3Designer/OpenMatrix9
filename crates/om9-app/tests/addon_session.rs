@@ -4531,6 +4531,7 @@ fn tools_mesh_mapper_preserves_input_and_guide_order_via_menu_and_cmd() {
 }
 
 #[test]
+#[cfg(all(feature = "occt-brep", windows))]
 #[ignore = "requires OM9_TEST_MATRIX_DLL"]
 fn tools_mesh_mapper_native_package() {
     check_tools_mapper(native_matrix_host);
@@ -6089,4 +6090,135 @@ fn surface_menu_walkthrough_pictures() {
         eprintln!("WALK {code}\n  {}\n  history: {}", log.join("\n  "), app.transcript.history().lines().rev().take(4).collect::<Vec<_>>().join(" / "));
     }
     let _ = fs::remove_dir_all(&tmp);
+}
+
+/// Tools > Profile: a click (or typed point) places the profile there, with or without a
+/// curve selected beforehand (the ring rail usually is).
+#[test]
+fn tools_profile_is_placed_where_clicked_or_typed() {
+    for matrix in [false, true] {
+        for typed in [false, true] {
+            for preselect in [false, true] {
+                let tmp = std::env::temp_dir().join(format!("om9-profile-{}", uuid::Uuid::new_v4()));
+                fs::create_dir_all(&tmp).unwrap();
+                let addon = if matrix { host(&tmp) } else { tools_host(&tmp) };
+                let mut document = Document::with_template_tolerance("profile");
+                let rail = om9_core::model::Entity::new("rail", Geometry::Curve(om9_core::geometry::Curve::Circle {
+                    center: [0.; 3], x: [1., 0., 0.], y: [0., 0., 1.], radius: 9., domain: [0., std::f64::consts::TAU], angle_domain: None,
+                }), document.current_layer);
+                let rail_id = rail.id;
+                document.entities.insert(rail_id, rail);
+                let mut c = Controller::new(document, Limits::default()).unwrap();
+                c.attach_addons(addon.clone(), &[]);
+                if preselect { c.select_objects(&[rail_id]).unwrap(); }
+                let menu = c.icon_target("BuilderProfile", None).unwrap();
+                assert!(menu.addon && menu.enabled, "{menu:?}");
+                c.run_addon_command(&menu.command).unwrap();
+                assert!(c.session_wants_point(), "matrix={matrix} preselect={preselect}: {:?}", c.addon_session().map(|s| s.reply.prompt.clone()));
+                if typed { c.submit("5,3,0").unwrap(); } else { c.session_point([5., 3., 0.]).unwrap(); }
+                let created: Vec<_> = c.document().entities.values().filter(|e| e.id != rail_id).collect();
+                assert_eq!(created.len(), 1, "matrix={matrix} typed={typed} preselect={preselect}: {:?}",
+                    c.addon_session().map(|s| (s.reply.prompt.clone(), s.reply.error.clone())));
+                let Geometry::Curve(curve) = &created[0].geometry else { panic!("profile geometry") };
+                let placement = created[0].placement;
+                let poles: Vec<[f64; 3]> = match curve {
+                    om9_core::geometry::Curve::Nurbs(n) => n.poles.iter().map(|p| placement.point(*p).unwrap()).collect(),
+                    other => panic!("profile curve {other:?}"),
+                };
+                let n = poles.len() as f64;
+                let centre = [poles.iter().map(|p| p[0]).sum::<f64>() / n, poles.iter().map(|p| p[1]).sum::<f64>() / n];
+                assert!((centre[0] - 5.).abs() < 2.5 && (centre[1] - 3.).abs() < 2.5,
+                    "matrix={matrix} typed={typed} preselect={preselect}: profile at {centre:?}");
+                let _ = fs::remove_dir_all(&tmp);
+            }
+        }
+    }
+}
+
+/// Boolean Builder on NURBS solids cuts the exact solids (Matrix): the result is a B-Rep with the
+/// exact volume, not a mesh from the display triangles.
+#[test]
+fn boolean_builder_on_brep_solids_keeps_an_exact_brep() {
+    for (mode, expected) in [("difference", 500.0), ("intersection", 500.0)] {
+        let tmp = std::env::temp_dir().join(format!("om9-bb-exact-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let mut c = Controller::new(Document::with_template_tolerance("bb exact"), Limits::default()).unwrap();
+        let feats = features();
+        let names: Vec<FeatureName> = feats.iter().map(|(id, command)| FeatureName { id, command: command.as_deref() }).collect();
+        c.attach_addons(host(&tmp), &names);
+        c.submit("Box 10 10 10").unwrap();
+        c.submit("Box 10 10 10").unwrap();
+        let ids = c.document().entities.keys().copied().collect::<Vec<_>>();
+        c.select_objects(&[ids[1]]).unwrap();
+        c.submit("Move").unwrap();
+        c.accept_world_point([0.0; 3]).unwrap();
+        c.accept_world_point([5.0, 0.0, 0.0]).unwrap();
+        c.select_objects(&[ids[0]]).unwrap();
+        c.run_addon_command("BuilderBooleanBuilder").unwrap();
+        if mode != "difference" { c.submit(&format!("Mode={}", if mode == "intersection" { "Intersection" } else { "Union" })).unwrap(); }
+        c.submit("").unwrap();
+        c.select_objects(&[ids[1]]).unwrap();
+        c.refresh_addon_session();
+        c.submit("").unwrap();
+        assert!(c.addon_session().is_none(), "{mode}: {:?}", c.addon_session().map(|s| s.reply.prompt.clone()));
+        let bodies: Vec<_> = c.document().entities.values().collect();
+        assert_eq!(bodies.len(), 1, "{mode}");
+        let Geometry::Brep(brep) = &bodies[0].geometry else { panic!("{mode}: {:?}", bodies[0].geometry.kind()) };
+        let volume = om9_kernel::creation::measure(brep, c.coordinator().limits()).unwrap().volume_mm3;
+        assert!((volume - expected).abs() < 1e-6, "{mode}: volume {volume}");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}
+
+/// Object Summary counts what Matrix counts: the stones' carats (halo accents too), one head
+/// per Head Builder run, the gem cutters and the ring rail.
+#[test]
+fn object_summary_counts_carats_heads_cutters_and_rails() {
+    use om9_app::session::measure::summarize;
+    let tmp = std::env::temp_dir().join(format!("om9-summary-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let mut c = Controller::new(Document::new("summary"), Limits::default()).unwrap();
+    c.attach_addons(host(&tmp), &names);
+
+    c.run_addon_command("BuilderGemLoader").unwrap();
+    c.submit("Length=6.5").unwrap();
+    c.session_point([0.0, 0.0, 0.0]).unwrap();
+    c.submit("").unwrap();
+    let center = *c.document().entities.keys().next().unwrap();
+    let one = summarize(c.document());
+    assert_eq!(one.gems, 1);
+    assert!(one.known_carats > 0.9, "6.5 mm round ≈ 1 ct: {}", one.known_carats);
+
+    c.select_objects(&[center]).unwrap();
+    c.run_addon_command("BuilderHalo").unwrap();
+    c.refresh_addon_session();
+    c.submit("").unwrap();
+    let halo = summarize(c.document());
+    assert_eq!(halo.gems, 23, "{halo:?}");
+    assert!(halo.known_carats > one.known_carats + 0.05, "halo stones add carats: {halo:?}");
+    assert_eq!(halo.gems_without_weight, 0, "{halo:?}");
+
+    c.select_objects(&[center]).unwrap();
+    c.run_addon_command("BuilderHead").unwrap();
+    c.refresh_addon_session();
+    c.refresh_builder_preview();
+    c.refresh_builder_preview();
+    c.accept_addon_builder().unwrap();
+    assert!(c.addon_session().is_none(), "{}", c.prompt_text());
+    assert_eq!(summarize(c.document()).heads, 1, "one head however many parts");
+
+    c.select_objects(&[center]).unwrap();
+    c.dispatch_gem_cutter("BuilderGemCutter").unwrap();
+    c.gem_cutter_text("enter").unwrap().unwrap();
+    assert!(summarize(c.document()).cutters > 0, "gem cutters count");
+
+    c.select_objects(&[]).unwrap();
+    c.submit("gvRingRail").unwrap();
+    c.submit("").unwrap();
+    let all = summarize(c.document());
+    assert_eq!(all.rails, 1, "{all:?}");
+    assert_eq!(all.heads, 1);
+    fs::remove_dir_all(&tmp).unwrap();
 }

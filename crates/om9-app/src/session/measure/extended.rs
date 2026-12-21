@@ -29,6 +29,21 @@ pub(super) fn constrain_point(p: &MeasurePending, point: Point3) -> Result<Point
     }
     Ok(p.plane.to_world(LocalPoint::try_new(b)?)?.xyz())
 }
+/// The weight of an add-on stone record that predates its `carat` key: its cut, size and
+/// material give it, with the trade formulas the add-ons use.
+fn addon_record_carat(record: &serde_json::Value) -> Option<f64> {
+    use om9_addon_geom::gems::{Cut, Gem};
+    let diameter = record.get("diameter_mm")?.as_f64()?;
+    let cut = record.get("cut").and_then(|c| c.as_str()).and_then(Cut::from_key).unwrap_or(Cut::Round);
+    let length = record.get("length_mm").and_then(|v| v.as_f64()).unwrap_or(diameter);
+    let width = record.get("width_mm").and_then(|v| v.as_f64()).unwrap_or(diameter);
+    if !(length > 0. && width > 0.) || cut == Cut::Custom {
+        return None;
+    }
+    let material = record.get("material").and_then(|m| m.as_str()).unwrap_or("diamond");
+    Some(Gem::new(cut, length, width).carat(material)).filter(|ct| ct.is_finite())
+}
+
 pub(super) fn gem_weights(
     document: &Document,
     entity: &om9_core::model::Entity,
@@ -37,9 +52,9 @@ pub(super) fn gem_weights(
 ) {
     if let Some(gem) = entity.extensions.get(GEM_EXTENSION_SLOT) {
         summary.gems += 1;
-        let weight = serde_json::from_str::<serde_json::Value>(&gem.payload)
-            .ok()
-            .and_then(|v| v.get("carat").and_then(|v| v.as_f64()));
+        let record = serde_json::from_str::<serde_json::Value>(&gem.payload).ok();
+        let weight = record.as_ref().and_then(|v| v.get("carat").and_then(|v| v.as_f64()))
+            .or_else(|| record.as_ref().and_then(addon_record_carat));
         match weight {
             Some(v) if v.is_finite() && v >= 0. && (summary.known_carats + v).is_finite() => {
                 summary.known_carats += v

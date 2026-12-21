@@ -402,7 +402,7 @@ impl Controller {
                 Some(command)
                     if matches!(
                         command,
-                        ZOOM_EXTENTS | ZOOM_SELECTED | VIEW_HOME | VIEW_CENTER | super::VIEW_FOUR | super::VIEW_MAX
+                        ZOOM_EXTENTS | super::ZOOM_EXTENTS_ALL | ZOOM_SELECTED | VIEW_HOME | VIEW_CENTER | super::VIEW_FOUR | super::VIEW_MAX
                             | "Wireframe" | "Shaded" | "Ghosted" | "ShowGrid"
                     ) =>
                 {

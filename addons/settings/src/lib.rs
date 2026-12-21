@@ -347,47 +347,74 @@ impl HeadParams {
     }
 }
 
+/// One prong's centre path, as Matrix's Head Builder draws it: from the tip above the girdle,
+/// down past the girdle, along the pavilion (hugging the stone, one prong radius off it) and
+/// in under the culet to the base ring.
+fn head_prong_path(g: &PlacedGem, p: &HeadParams, angle: f64) -> [Vec3; 4] {
+    let d = g.gem.base();
+    let pd = (p.prong * d).max(0.4);
+    let (_, bottom) = g.gem.top_bottom();
+    let depth = head_depth(g, p);
+    let top = p.height * d;
+    let f = &g.frame;
+    let (q, n) = girdle_at(g, angle);
+    let reach = pd / 2.0 * 0.4;
+    let at = [q[0] + n[0] * reach, q[1] + n[1] * reach];
+    let girdle = (q[0] * q[0] + q[1] * q[1]).sqrt().max(1e-9);
+    let along = (at[0] * at[0] + at[1] * at[1]).sqrt().max(1e-9);
+    // Halfway down the pavilion the stone's radius is half the girdle's.
+    let mid_z = (bottom * 0.5).max(-depth * 0.75);
+    let pavilion = girdle * (1.0 - mid_z / bottom.min(-1e-9));
+    let mid_scale = ((pavilion + pd / 2.0) / along).clamp(p.taper.min(1.0), 1.0);
+    let base = [at[0] * p.taper, at[1] * p.taper];
+    [
+        f.point([at[0], at[1], top - pd / 2.0]),
+        f.point([at[0], at[1], 0.0]),
+        f.point([at[0] * mid_scale, at[1] * mid_scale, mid_z]),
+        f.point([base[0], base[1], -depth]),
+    ]
+}
+
+fn head_depth(g: &PlacedGem, p: &HeadParams) -> f64 {
+    let pd = (p.prong * g.gem.base()).max(0.4);
+    let (_, bottom) = g.gem.top_bottom();
+    p.depth.unwrap_or(-bottom * 1.3 + pd)
+}
+
+/// Gallery rail `r` of `rails`: evenly down the head, the lowest one at the prongs' feet, so the
+/// prongs end in a base ring (Matrix).
+fn head_rail_ring(g: &PlacedGem, p: &HeadParams, r: usize) -> Vec<Vec3> {
+    let d = g.gem.base();
+    let pd = (p.prong * d).max(0.4);
+    let depth = head_depth(g, p);
+    let t = (r as f64 + 1.0) / p.rails.max(1) as f64;
+    let z = -depth * t;
+    let s = 1.0 + (p.taper - 1.0) * t;
+    let o = g.gem.outline(96);
+    mesh::offset_outline(&mesh::scaled(&o, s, s), pd * 0.2)
+        .iter()
+        .map(|q| g.frame.point([q[0], q[1], z]))
+        .collect()
+}
+
 /// A basket head under one stone: tapered prongs from above the girdle down to a base ring,
 /// with gallery rails around them.
 pub fn head_for(g: &PlacedGem, p: &HeadParams) -> Vec<Mesh> {
     let d = g.gem.base();
     let pd = (p.prong * d).max(0.4);
-    let (_, bottom) = g.gem.top_bottom();
-    let depth = p.depth.unwrap_or(-bottom * 1.3 + pd);
-    let top = p.height * d;
     let f = &g.frame;
     let mut out = Vec::new();
-    // Each prong: girdle contact point, then down and in to the base.
-    let mut feet: Vec<([f64; 2], [f64; 2])> = Vec::new();
     for k in 0..p.count {
         let a = (p.angle + 360.0 * k as f64 / p.count as f64).to_radians();
-        let (q, n) = girdle_at(g, a);
-        let reach = pd / 2.0 * 0.4;
-        let at = [q[0] + n[0] * reach, q[1] + n[1] * reach];
-        feet.push((at, n));
-        let base = [at[0] * p.taper, at[1] * p.taper];
-        let path = [
-            f.point([at[0], at[1], top - pd / 2.0]),
-            f.point([at[0], at[1], 0.0]),
-            f.point([base[0], base[1], -depth]),
-        ];
+        let path = head_prong_path(g, p, a);
         if let Some(m) = mesh::pipe(&path, false, pd / 2.0, 20) {
             out.push(m);
         }
         out.push(mesh::sphere(pd / 2.0, 20).placed(&mesh::Frame::new(path[0], f.z, f.x)));
     }
-    // Gallery rails: rings through the prongs at even heights below the girdle.
-    let o = g.gem.outline(96);
+    let rail_r = (p.rail * d / 2.0).max(0.2);
     for r in 0..p.rails {
-        let t = (r as f64 + 1.0) / (p.rails as f64 + 1.0);
-        let z = -depth * t;
-        let s = 1.0 + (p.taper - 1.0) * t;
-        let rail_r = (p.rail * d / 2.0).max(0.2);
-        let ring: Vec<Vec3> = mesh::offset_outline(&mesh::scaled(&o, s, s), pd * 0.2)
-            .iter()
-            .map(|q| f.point([q[0], q[1], z]))
-            .collect();
-        if let Some(m) = mesh::pipe(&ring, true, rail_r, 12) {
+        if let Some(m) = mesh::pipe(&head_rail_ring(g, p, r), true, rail_r, 12) {
             out.push(m);
         }
     }
@@ -400,36 +427,15 @@ pub fn exact_head_for(g: &PlacedGem, p: &HeadParams) -> Option<Vec<Geo>> {
     use om9_addon_geom::solids::{self, End};
     let d = g.gem.base();
     let pd = (p.prong * d).max(0.4);
-    let (_, bottom) = g.gem.top_bottom();
-    let depth = p.depth.unwrap_or(-bottom * 1.3 + pd);
-    let top = p.height * d;
-    let f = &g.frame;
     let mut out = Vec::new();
     for k in 0..p.count {
         let a = (p.angle + 360.0 * k as f64 / p.count as f64).to_radians();
-        let (q, n) = girdle_at(g, a);
-        let reach = pd / 2.0 * 0.4;
-        let at = [q[0] + n[0] * reach, q[1] + n[1] * reach];
-        let base = [at[0] * p.taper, at[1] * p.taper];
-        let path = [
-            f.point([at[0], at[1], top - pd / 2.0]),
-            f.point([at[0], at[1], 0.0]),
-            f.point([base[0], base[1], -depth]),
-        ];
-        let rail = solids::rail_through(&path, false)?;
+        let rail = solids::rail_through(&head_prong_path(g, p, a), false)?;
         out.push(solids::pipe(&rail, pd / 2.0, End::Round, End::Flat)?);
     }
-    let o = g.gem.outline(96);
+    let rail_r = (p.rail * d / 2.0).max(0.2);
     for r in 0..p.rails {
-        let t = (r as f64 + 1.0) / (p.rails as f64 + 1.0);
-        let z = -depth * t;
-        let s = 1.0 + (p.taper - 1.0) * t;
-        let rail_r = (p.rail * d / 2.0).max(0.2);
-        let ring: Vec<Vec3> = mesh::offset_outline(&mesh::scaled(&o, s, s), pd * 0.2)
-            .iter()
-            .map(|q| f.point([q[0], q[1], z]))
-            .collect();
-        let rail = solids::rail_through(&ring, true)?;
+        let rail = solids::rail_through(&head_rail_ring(g, p, r), true)?;
         out.push(solids::pipe(&rail, rail_r, End::Flat, End::Flat)?);
     }
     Some(out)

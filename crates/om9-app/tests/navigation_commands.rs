@@ -189,3 +189,30 @@ fn view_commands_are_available_and_dispatch_through_the_session() {
     assert!(!controller.is_running());
     controller.submit("Home").unwrap();
 }
+
+#[test]
+fn zoom_extents_all_fits_every_viewport() {
+    use om9_app::session::ZOOM_EXTENTS_ALL;
+    for alias in ["ZoomExtentsAll", "ZEA", "zea"] {
+        assert_eq!(Controller::resolve_alias(alias), Some(ZOOM_EXTENTS_ALL));
+    }
+    let (document, _, _) = document_with_lines();
+    let mut controller = Controller::new(document, Limits::default()).unwrap();
+    controller.submit("ZEA").unwrap();
+    assert!(!controller.is_running());
+    assert!(controller.workspace.views.len() >= 4);
+    for (id, view) in &controller.workspace.views {
+        let target = view.camera.target;
+        // Each view centres on the scene box (0,0,0)-(110,20,30), seen along its own direction.
+        let visible = view.camera.project([55., 10., 15.], viewport()).unwrap();
+        assert!(visible.is_some(), "{id:?} does not see the scene centre (target {target:?})");
+        for point in [[0., 0., 0.], [110., 20., 30.]] {
+            let projected = view.camera.project(point, viewport()).unwrap().unwrap();
+            assert!(
+                (0.0..=800.).contains(&projected.screen[0]) && (0.0..=600.).contains(&projected.screen[1]),
+                "{id:?}: endpoint {point:?} outside fit: {:?}",
+                projected.screen
+            );
+        }
+    }
+}

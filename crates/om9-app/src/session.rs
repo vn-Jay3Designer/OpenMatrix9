@@ -5070,6 +5070,8 @@ pub use top11::{GripPick, Top11Result};
 pub use properties::{FIELDS, FieldState, PropertyEdit, PropertyField};
 pub const LINE: &str = "OM9-CURVE-002";
 pub const ZOOM_EXTENTS: &str = "ViewZoomZoomExtents";
+/// Rhino ZoomExtentsAll (ZEA): every viewport zooms to the extents.
+pub const ZOOM_EXTENTS_ALL: &str = "ViewZoomZoomExtentsAll";
 pub const ZOOM_SELECTED: &str = "ViewZoomZoomSelected";
 pub const VIEW_HOME: &str = "ViewHome";
 pub const VIEW_CENTER: &str = "ViewCenter";
@@ -7047,6 +7049,7 @@ impl Controller {
             | self::measure::AREA
             | self::measure::VOLUME
             | ZOOM_EXTENTS
+            | ZOOM_EXTENTS_ALL
             | ZOOM_SELECTED
             | VIEW_HOME
             | VIEW_CENTER
@@ -7290,6 +7293,14 @@ impl Controller {
             .get_mut(&self.workspace.active)
             .ok_or(Error::Missing("navigation view"))?;
         view.camera.fit_bounds(center, radius, aspect, 1.1)
+    }
+    /// Rhino ZoomExtentsAll: every viewport fits the visible objects, each with its own aspect.
+    pub fn zoom_extents_all(&mut self, aspect: impl Fn(om9_scene::workspace::ViewId) -> f64) -> Result<()> {
+        let (center, radius) = self.world_bounds(false)?;
+        for (id, view) in self.workspace.views.iter_mut() {
+            view.camera.fit_bounds(center, radius, aspect(*id), 1.1)?;
+        }
+        Ok(())
     }
     pub fn zoom_selected(&mut self, aspect: f64) -> Result<()> {
         if self.selection.is_empty() {

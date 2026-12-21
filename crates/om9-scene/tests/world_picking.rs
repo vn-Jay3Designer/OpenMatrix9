@@ -357,3 +357,51 @@ fn mesh_triangle_pick_maps_to_original_polygon_face() {
     assert_eq!(hit.subset, Subelement::MeshFace(0));
     assert_eq!(hit.world_point, [2.5, 7.5, 0.]);
 }
+
+#[test]
+fn looking_down_picks_curves_at_any_height() {
+    let mut failures = Vec::new();
+    for z in [0., 5., -7., 35., 150., -400.] {
+        for curve in [
+            Curve::Line { start: [0., 0., z], end: [10., 0., z], domain: [0., 10.] },
+            // A profile drawn in the Front plane: seen edge-on from above.
+            Curve::Line { start: [5., 0., z], end: [5., 0., z + 8.], domain: [0., 8.] },
+            Curve::Circle {
+                center: [0., 0., z],
+                x: [1., 0., 0.],
+                y: [0., 1., 0.],
+                radius: 5.,
+                domain: [0., std::f64::consts::TAU],
+                angle_domain: None,
+            },
+            // A ring rail: a circle in the Front (XZ) plane, edge-on from above.
+            Curve::Circle {
+                center: [0., 0., z],
+                x: [1., 0., 0.],
+                y: [0., 0., 1.],
+                radius: 5.,
+                domain: [0., std::f64::consts::TAU],
+                angle_domain: None,
+            },
+        ] {
+            let mut doc = Document::new("height");
+            let entity = Entity::new("c", Geometry::Curve(curve.clone()), None);
+            let id = entity.id;
+            doc.entities.insert(id, entity);
+            let scene = Scene::capture(std::sync::Arc::new(doc), 1, &Limits::default()).unwrap();
+            let snapshot = scene.try_render_snapshot().unwrap();
+            let camera = om9_scene::workspace::Workspace::default_camera(om9_scene::workspace::ViewId::LookingDown);
+            let screen = camera.project([5., 0., z], viewport()).unwrap();
+            let screen = screen.map(|p| p.screen).unwrap_or_else(|| {
+                // Above the eye: the screen point is where x,y lands.
+                let flat = camera.project([5., 0., 0.], viewport()).unwrap().unwrap();
+                flat.screen
+            });
+            let hit = snapshot.pick(screen, &camera, viewport(), 5., PickIntent::Select).unwrap();
+            if hit.map(|h| h.root) != Some(id) {
+                failures.push(format!("z={z} curve={curve:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

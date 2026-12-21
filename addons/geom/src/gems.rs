@@ -562,6 +562,7 @@ impl Gem {
             "width_mm": self.width,
             "depth_mm": self.depth(),
             "material": material,
+            "carat": self.carat(material),
             "source": source,
             "center": frame.origin,
             "axis": frame.z,

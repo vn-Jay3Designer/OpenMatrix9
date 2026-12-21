@@ -635,6 +635,18 @@ impl Controller {
         // The Matrix History switches are stamped on the new recipe: recording off means
         // the geometry is committed without a history record; update off means a later
         // source change does not rebuild it until the user re-enables update.
+        // A Ring Rail is a rail for Object Summary, Cut to Finger Rail and styles (Matrix).
+        if matches!(kind, BuilderKind::RingRail | BuilderKind::OutsideRail)
+            && !plan.entity.extensions.contains_key(om9_core::model::RAIL_EXTENSION_SLOT)
+        {
+            let diameter = session.field("diameter_mm").and_then(|field| match &field.value {
+                om9_core::request::Value::Quantity { value, .. } => Some(*value),
+                _ => None,
+            });
+            let payload = serde_json::json!({ "kind": kind.title(), "diameter_mm": diameter });
+            plan.entity.extensions.insert(om9_core::model::RAIL_EXTENSION_SLOT.to_owned(),
+                om9_core::model::Extension::new(1, payload.to_string())?);
+        }
         plan.recipe.policy.record = self.history_record;
         plan.recipe.policy.update = self.history_update;
         let record = self.history_record;

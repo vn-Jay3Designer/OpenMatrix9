@@ -61,6 +61,7 @@ mod layer_dialog_audit;
 mod layers;
 mod panel_audit;
 mod sidebar_palettes;
+mod silhouettes;
 mod sculpt;
 #[cfg(feature = "test-fixtures")]
 mod sculpt_replay;
@@ -505,6 +506,8 @@ pub struct MatrixApp {
     cmd_horizontal_offset: f32,
     cmd_ime_composing: bool,
     pub view_rects: BTreeMap<ViewId, Rect>,
+    /// Camera-dependent outlines of curved surfaces in Wireframe views.
+    silhouettes: silhouettes::SilhouetteCache,
     /// Matrix 9 Clayoo hot keys (SubD > HUD > Hot Keys): A/S/D/F, W/E/R, Tab.
     clay_hotkeys: bool,
     clay_toolbar: clay_toolbar::ClayToolbar,
@@ -1261,6 +1264,7 @@ impl MatrixApp {
             cmd_horizontal_offset: 0.,
             cmd_ime_composing: false,
             view_rects: BTreeMap::new(),
+            silhouettes: Default::default(),
             clay_hotkeys: false,
             clay_toolbar: Default::default(),
             clay_grab: None,
@@ -2156,6 +2160,15 @@ impl MatrixApp {
             .unwrap_or(1.6);
         Some(match command {
             crate::session::ZOOM_EXTENTS => self.controller.zoom_extents(aspect),
+            crate::session::ZOOM_EXTENTS_ALL => {
+                let rects = &self.view_rects;
+                self.controller.zoom_extents_all(|id| {
+                    rects
+                        .get(&id)
+                        .map(|rect| (rect.width() / rect.height().max(1.0)).clamp(0.05, 20.0) as f64)
+                        .unwrap_or(aspect)
+                })
+            }
             crate::session::ZOOM_SELECTED => self.controller.zoom_selected(aspect),
             crate::session::VIEW_HOME => self.controller.view_home(),
             crate::session::VIEW_CENTER => self.controller.view_center(),
@@ -6013,14 +6026,18 @@ impl MatrixApp {
     fn viewport_ui(&mut self, ui: &mut egui::Ui, id: ViewId, rect: Rect, response: egui::Response) {
         #[cfg(feature = "occt-brep")]
         if response.clicked() && self.edge_snap_click.as_ref().is_some_and(|pending| pending.click.view == id) {
-            self.edge_snap_click = None;
+            // A second click before the first one's snaps are ready: the first one counts too.
+            let pending = self.edge_snap_click.take().expect("edge click checked above");
+            let result = self.accept_deferred_click_now(pending);
+            self.feedback_deferred_point(ui.ctx(), result);
         }
         #[cfg(feature = "occt-brep")]
         if self.line_surface_view == Some(id) && !response.hovered() { self.cancel_line_surface(true); }
         #[cfg(feature = "occt-brep")]
         if !response.hovered() && self.edge_snap_click.as_ref().is_some_and(|pending| pending.click.view == id) {
-            self.edge_snap_click = None;
-            self.status.info("Edge pick canceled because the pointer left the view");
+            let pending = self.edge_snap_click.take().expect("edge click checked above");
+            let result = self.accept_deferred_click_now(pending);
+            self.feedback_deferred_point(ui.ctx(), result);
         }
         let primary_pressed = ui.input(|input| input.pointer.button_pressed(egui::PointerButton::Primary));
         let primary_press_origin = if primary_pressed {
@@ -6172,6 +6189,18 @@ impl MatrixApp {
         } else {
             false
         };
+        // Wireframe (Rhino): the outline of each curved surface as seen from this camera.
+        if view.mode == om9_scene::workspace::DisplayMode::Wireframe
+            && let Some(scene) = self.controller.scene()
+        {
+            let preview = self.controller.preview_revision();
+            let selected = self.controller.selected().clone();
+            for ([a, b], color, chosen) in self.silhouettes.segments(scene, preview, &view.camera, viewport, &selected) {
+                let color = if chosen { Color32::YELLOW } else { Color32::from_rgb(color[0], color[1], color[2]) };
+                painter.line_segment([egui::pos2(a[0] as f32, a[1] as f32), egui::pos2(b[0] as f32, b[1] as f32)],
+                    Stroke::new(1.0, color));
+            }
+        }
         // A current document hit is unsafe while the viewport is still showing
         // another scene revision. A captured gesture has its own stale guards.
         let primary_gesture = ui.input(|input| input.pointer.primary_down()
@@ -6794,8 +6823,11 @@ impl MatrixApp {
                             || pending.direction != self.direction_lock.as_ref().map(|state| (state.origin, state.direction))
                             || pending.elevator != self.elevator.as_ref().map(|state| (state.base, state.normal)));
                     if stale {
-                        self.edge_snap_click = None;
-                        self.status.info("Edge pick canceled because the input changed");
+                        // The pointer moved on before the edge snaps came back: take the click
+                        // where it was made instead of dropping it.
+                        let pending = self.edge_snap_click.take().expect("edge click checked above");
+                        let result = self.accept_deferred_click_now(pending);
+                        self.feedback_deferred_point(ui.ctx(), result);
                     } else if !line_surface_pending && self.edge_snap_pending_view != Some(id) {
                         let pending = self.edge_snap_click.take().expect("edge click checked above");
                         let result = self.finish_deferred_point_click(pending.click,
@@ -7168,7 +7200,12 @@ impl MatrixApp {
                 self.feedback(result);
                 return;
             }
-            if response.clicked() && !published_scene_current {
+            // A point pick reads the command plane and snaps, not the picture: while the image
+            // catches up (a preview being redrawn), the click still places the point.
+            let point_click_ok = self.picking_points() && self.hover.is_some() && !temporary_boolean
+                && (self.gpu_state.is_none() || self.gpu_viewports.get(&id)
+                    .is_some_and(|port| port.displayed_camera() == Some(&view.camera)));
+            if response.clicked() && !published_scene_current && !point_click_ok {
                 self.status.info("Viewport is updating; try selecting again");
             } else if response.clicked() && cfg!(feature = "occt-brep") && {
                 #[cfg(feature = "occt-brep")]
@@ -9553,6 +9590,42 @@ impl MatrixApp {
         if keep_viewport_focus {
             self.release_after_viewport_point(ctx);
         }
+    }
+
+    /// A click waiting on edge snaps is never lost: when the pointer moves or leaves the view
+    /// before the snaps are ready, the click is taken where it was made, with the snaps that need
+    /// no worker (Rhino never drops a pick).
+    #[cfg(feature = "occt-brep")]
+    fn accept_deferred_click_now(&mut self, pending: DeferredEdgeClick) -> Result<()> {
+        let current = self.controller.active_command_input_snapshot();
+        let click = &pending.click;
+        if !self.has_surface_pick_prompt() || current.owner != click.command.owner || current.run != click.command.run
+            || current.input_revision != click.command.input_revision || current.phase != click.command.phase
+            || self.controller.addon_session().map(|session| session.prompt_token()) != click.addon
+            || !self.transcript.draft().is_empty()
+        {
+            return Err(Error::Stale("surface pick command"));
+        }
+        let view = self.controller.workspace.views.get(&click.view).cloned().ok_or(Error::Missing("viewport"))?;
+        let base = self.snap_point_base();
+        let from = base.map(|point| point.xyz());
+        let candidates = match self.controller.scene() {
+            Some(scene) => om9_scene::osnap::candidates_in_plane(scene, &pending.camera, pending.viewport,
+                pending.cursor, self.snap_state.settings, from, view.cplane)?,
+            None => Vec::new(),
+        };
+        let snap = self.resolve_snap_candidates(candidates, &pending.camera, pending.viewport, view.mode, &[])?;
+        let point = match &snap {
+            Some(candidate) if self.controller.project() => self.controller.project_snap_with_base(candidate.world, base)?,
+            Some(candidate) => candidate.world,
+            None => {
+                let ray = pending.camera.ray(pending.cursor, pending.viewport)?;
+                let point = ray.intersect_plane(click.plane)?.ok_or(Error::Missing(DEFERRED_SNAP_MISS))?;
+                self.controller.constrain_point_with_base(point, click.shift, base).unwrap_or(point)
+            }
+        };
+        let point = self.viewport_command_point(point);
+        self.accept_snapped_command_point(point, snap)
     }
 
     fn accept_snapped_command_point(&mut self, point: Point3, anchor: Option<om9_scene::osnap::SnapCandidate>) -> Result<()> {

@@ -173,3 +173,30 @@ fn channel_borders_run_both_sides() {
     let Geo::Nurbs { points, .. } = &r.create[0] else { panic!("{:?}", r.create[0]) };
     assert!((points[0][1].abs() - 0.95).abs() < 1e-6, "{:?}", points[0]);
 }
+
+#[test]
+fn head_prongs_hug_the_pavilion_and_end_in_the_base_ring() {
+    let g = selected_gems_for_test(6.5);
+    let p = HeadParams { count: 4, angle: 45.0, prong: 0.14, height: 0.15, depth: None, taper: 0.55, rails: 2, rail: 0.10 };
+    let (_, bottom) = g.gem.top_bottom();
+    let path = head_prong_path(&g, &p, 45f64.to_radians());
+    // Down past the culet, in under the stone.
+    assert!(path[3][2] < bottom, "prong foot {:?} above culet {bottom}", path[3]);
+    // Halfway down the pavilion the prong stays close to the stone (within a prong width).
+    let r = |q: Vec3| (q[0] * q[0] + q[1] * q[1]).sqrt();
+    let pavilion = 3.25 * (1.0 - path[2][2] / bottom);
+    let pd = 0.14 * 6.5;
+    assert!(r(path[2]) - pavilion < pd, "mid {:?} pavilion radius {pavilion}", path[2]);
+    // The lowest gallery ring passes through the prong feet.
+    let ring = head_rail_ring(&g, &p, p.rails - 1);
+    assert!((ring[0][2] - path[3][2]).abs() < 1e-9);
+    let near = ring.iter().map(|q| ((q[0] - path[3][0]).powi(2) + (q[1] - path[3][1]).powi(2)).sqrt()).fold(f64::INFINITY, f64::min);
+    assert!(near < pd, "foot {:?} off the base ring by {near}", path[3]);
+    let parts = exact_head_for(&g, &p).expect("exact head");
+    assert_eq!(parts.len(), 6);
+}
+
+fn selected_gems_for_test(size: f64) -> PlacedGem {
+    let e = event(HEAD, Input::Enter, json!({}), vec![stone("a", size, [0.0; 3])]);
+    PlacedGem::from_selected(&e.selection[0], [0.0, 0.0, 1.0]).unwrap()
+}

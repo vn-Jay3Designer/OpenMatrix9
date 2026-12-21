@@ -1207,3 +1207,15 @@ fn ring_resizer_keeps_a_nurbs_ring_nurbs() {
         assert!((rho - want).abs() < 1e-3, "{rho} vs {want}");
     }
 }
+#[test]
+fn profile_is_placed_at_the_clicked_point() {
+    let r = run(PROFILE, vec![], json!({}), vec![pt([5., 3., 0.])]);
+    assert_eq!(r.create.len(), 1, "{}", r.prompt);
+    let points: Vec<Vec3> = match &r.create[0] {
+        Geo::Nurbs { points, .. } | Geo::Polyline { points, .. } => points.clone(),
+        other => panic!("profile geometry {other:?}"),
+    };
+    let n = points.len() as f64;
+    let c = points.iter().fold([0.; 3], |a, p| [a[0] + p[0] / n, a[1] + p[1] / n, a[2] + p[2] / n]);
+    assert!((c[0] - 5.).abs() < 2.5 && (c[1] - 3.).abs() < 2.5, "profile centre {c:?}");
+}

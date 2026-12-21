@@ -3291,7 +3291,8 @@ pub fn scene_camera(camera: &om9_scene::camera::Camera) -> Camera {
         om9_scene::camera::Projection::Orthographic { vertical_span_mm } => {
             // A real parallel projection: no vanishing point, so a top view shows squares, not depth.
             let span = (vertical_span_mm as f32).max(1e-3);
-            let eye = camera.eye.map(|value| value as f32);
+            // The parallel view sees the whole line of sight (objects above the eye too), as picking does.
+            let eye = camera.view_origin().unwrap_or(camera.eye).map(|value| value as f32);
             Camera {
                 eye,
                 target,

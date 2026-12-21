@@ -487,6 +487,12 @@ impl Controller {
             {
                 &["ViewZoomZoomExtents"]
             }
+            t if t.eq_ignore_ascii_case("ZoomExtentsAll")
+                || t.eq_ignore_ascii_case("ZEA")
+                || t.eq_ignore_ascii_case("ViewZoomZoomExtentsAll") =>
+            {
+                &["ViewZoomZoomExtentsAll"]
+            }
             t if t.eq_ignore_ascii_case("ZoomSelected")
                 || t.eq_ignore_ascii_case("ZS")
                 || t.eq_ignore_ascii_case("ViewZoomZoomSelected") =>

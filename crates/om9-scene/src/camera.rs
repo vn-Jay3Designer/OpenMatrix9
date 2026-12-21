@@ -413,9 +413,33 @@ impl Camera {
         viewport.validate()?;
         Ok(PointProjector { camera: self, viewport, basis: self.basis()? })
     }
+    /// Where depth is measured from. A parallel (orthographic) view sees the whole line of sight, as
+    /// Rhino's Top/Front/Right views do: an object above the camera's eye (a curve at Z 150 in Looking
+    /// Down with the eye at Z 100) is shown and picked. The origin is moved back along the view
+    /// direction to the middle of the depth slab; screen positions do not change.
+    pub fn view_origin(&self) -> Result<Point3> {
+        match self.projection {
+            Projection::Perspective { .. } => Ok(self.eye),
+            Projection::Orthographic { .. } => {
+                let [_, _, forward] = self.basis()?;
+                Ok(self.ortho_origin(forward))
+            }
+        }
+    }
+    fn ortho_origin(&self, forward: Point3) -> Point3 {
+        let offset = sub(self.eye, self.target);
+        let distance = dot(offset, offset).sqrt().max(self.far_mm * 0.5);
+        add(self.target, mul(forward, -distance))
+    }
+    fn depth_origin(&self, forward: Point3) -> Point3 {
+        match self.projection {
+            Projection::Perspective { .. } => self.eye,
+            Projection::Orthographic { .. } => self.ortho_origin(forward),
+        }
+    }
     fn project_from_basis(&self, p: Point3, viewport: Viewport, basis: [Point3; 3], clip_depth: bool) -> Result<Option<Projected>> {
         let [right, up, forward] = basis;
-        let delta = sub(p, self.eye);
+        let delta = sub(p, self.depth_origin(forward));
         let z = dot(delta, forward);
         if !z.is_finite()
             || (clip_depth && (z < self.near_mm || z > self.far_mm))
@@ -449,7 +473,7 @@ impl Camera {
         let ray = match self.projection {
             Projection::Orthographic { vertical_span_mm } => Ray {
                 origin: add(
-                    self.eye,
+                    self.ortho_origin(forward),
                     add(
                         mul(right, x * vertical_span_mm),
                         mul(up, y * vertical_span_mm),
@@ -488,8 +512,9 @@ impl Camera {
         finite(a)?;
         finite(b)?;
         let [_, _, forward] = self.basis()?;
-        let za = dot(sub(a, self.eye), forward);
-        let zb = dot(sub(b, self.eye), forward);
+        let origin = self.depth_origin(forward);
+        let za = dot(sub(a, origin), forward);
+        let zb = dot(sub(b, origin), forward);
         let dz = zb - za;
         if dz == 0. {
             return Ok((za >= self.near_mm && za <= self.far_mm).then_some([a, b]));

@@ -446,6 +446,8 @@ pub fn summarize(document: &Document) -> ObjectSummary {
         known_carats: 0.,
         gems_without_weight: 0,
     };
+    // The parts of one head (prongs, rings) share the head's id: they count once.
+    let mut heads = std::collections::BTreeSet::new();
     for entity in document.entities.values() {
         summary.total += 1;
         let layer = entity
@@ -476,7 +478,15 @@ pub fn summarize(document: &Document) -> ObjectSummary {
         for slot in entity.extensions.keys() {
             match slot.as_str() {
                 GEM_EXTENSION_SLOT => {}
-                HEAD_EXTENSION_SLOT => summary.heads += 1,
+                HEAD_EXTENSION_SLOT => {
+                    let head = entity.extension(HEAD_EXTENSION_SLOT)
+                        .and_then(|x| serde_json::from_str::<serde_json::Value>(&x.payload).ok())
+                        .and_then(|v| v.get("head").and_then(|h| h.as_str()).map(str::to_owned))
+                        .unwrap_or_else(|| entity.id.to_string());
+                    if heads.insert(head) {
+                        summary.heads += 1;
+                    }
+                }
                 RAIL_EXTENSION_SLOT => summary.rails += 1,
                 CUTTER_EXTENSION_SLOT => summary.cutters += 1,
                 other if !extension_slot_known(other) => summary.unknown_slots += 1,

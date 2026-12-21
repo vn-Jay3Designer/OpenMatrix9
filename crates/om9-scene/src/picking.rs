@@ -176,8 +176,14 @@ fn curve_parameter(
         let bb = dot(d, ray.direction);
         let cc = dot(ray.direction, ray.direction);
         let denominator = aa * cc - bb * bb;
-        if !denominator.is_finite() || denominator <= 0. {
+        if !denominator.is_finite() {
             return Ok(None);
+        }
+        // A line along the line of sight (a vertical line seen from Looking Down) is one point on
+        // screen: it is picked at its end nearest the camera.
+        if denominator <= 1e-12 * aa * cc {
+            let t = if bb > 0. { 0. } else { 1. };
+            return Ok(Some(domain[0] + (domain[1] - domain[0]) * t));
         }
         let t = ((bb * dot(ray.direction, v) - cc * dot(d, v)) / denominator).clamp(0., 1.);
         return Ok(Some(domain[0] + (domain[1] - domain[0]) * t));

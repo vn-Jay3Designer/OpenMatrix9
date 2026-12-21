@@ -2221,6 +2221,8 @@ impl Controller {
 
     pub(super) fn session_step_with_drag(&mut self, input: Input, drag: Option<[f64; 3]>) -> Result<()> {
         if self.boolean_builder_worker_pending() { return Err(Error::Busy); }
+        #[cfg(feature = "occt-brep")]
+        if self.boolean_builder_exact_step(&input)? { return Ok(()); }
         if matches!(input, Input::Enter) && self.request_ring_rail_confirmation()? { return Ok(()); }
         if matches!(input, Input::Enter) && let Some(code)=self.addon_session.as_ref()
             .filter(|s|s.reply.want==Want::Objects && matches!(s.owner.as_str(),"om9_matrix"|"om9_settings"|"om9_setting_tools"))
@@ -2929,6 +2931,94 @@ impl Controller {
     }
 
     /// Esc: close the session; nothing is created.
+    /// Boolean Builder on NURBS solids cuts the exact solids (OCCT), as Matrix does, instead of
+    /// their display meshes: the result stays a smooth B-Rep. Meshes (or a mix) keep the mesh path.
+    /// Boolean Builder steps on B-Rep solids: the objects are taken by the host (their meshes are
+    /// not needed), the cutters are collected without a mesh preview, and Enter cuts exactly.
+    #[cfg(feature = "occt-brep")]
+    fn boolean_builder_exact_step(&mut self, input: &Input) -> Result<bool> {
+        let Some(session) = self.addon_session.as_ref() else { return Ok(false) };
+        if session.code != "BuilderBooleanBuilder" { return Ok(false); }
+        let exact = session.reply.state.get("_om9_exact").and_then(Value::as_bool) == Some(true);
+        let has_objects = session.reply.state.get("objects").and_then(Value::as_array).is_some_and(|o| !o.is_empty());
+        match input {
+            Input::Enter if !has_objects => {
+                let selected = self.selected_ordered();
+                if selected.is_empty() || selected.iter().any(|id| self.solid_brep(*id).is_err()) {
+                    return Ok(false);
+                }
+                let objects: Vec<Value> = selected.iter().map(|id| serde_json::json!([id.to_string(), null])).collect();
+                let count = objects.len();
+                if let Some(session) = self.addon_session.as_mut() {
+                    session.reply.state = serde_json::json!({ "objects": objects, "_om9_exact": true });
+                    session.reply.prompt = format!("Boolean Builder: {count} solids. Select the cutters, Enter to cut");
+                    session.reply.want = Want::Objects;
+                    session.reply.error = None;
+                    session.reply.preview.clear();
+                    session.lines.clear();
+                    session.hover_lines.clear();
+                }
+                self.clear_selection();
+                Ok(true)
+            }
+            Input::Enter => {
+                if self.boolean_builder_exact()? { return Ok(true); }
+                if exact { return Err(Error::Invalid("Boolean Builder: the cutters must be solids (B-Rep) like the objects")); }
+                Ok(false)
+            }
+            // No mesh preview is computed for exact solids; the selection simply grows.
+            Input::Selection | Input::Hover { .. } if exact => Ok(true),
+            _ => Ok(false),
+        }
+    }
+
+    #[cfg(feature = "occt-brep")]
+    fn boolean_builder_exact(&mut self) -> Result<bool> {
+        use om9_addons::settings::SettingValue;
+        let Some(session) = self.addon_session.as_ref() else { return Ok(false) };
+        if session.code != "BuilderBooleanBuilder" { return Ok(false); }
+        let Some(objects) = session.reply.state.get("objects").and_then(Value::as_array) else { return Ok(false) };
+        let wanted: std::collections::BTreeSet<String> = objects.iter()
+            .filter_map(|object| object.get(0).and_then(Value::as_str).map(str::to_owned)).collect();
+        let targets: Vec<om9_core::identity::ObjectId> = self.document().entities.keys().copied()
+            .filter(|id| wanted.contains(&id.to_string())).collect();
+        let cutters: Vec<om9_core::identity::ObjectId> = self.selected_ordered().into_iter()
+            .filter(|id| !wanted.contains(&id.to_string())).collect();
+        if targets.is_empty() || targets.len() != wanted.len() || cutters.is_empty()
+            || targets.iter().chain(&cutters).any(|id| self.solid_brep(*id).is_err())
+        {
+            return Ok(false);
+        }
+        let text = |key: &str, default: &str| match self.addon_builder.as_ref().and_then(|b| b.value(key)) {
+            Some(SettingValue::Str(value)) => value.to_ascii_lowercase(),
+            _ => default.to_owned(),
+        };
+        let flag = |key: &str| matches!(self.addon_builder.as_ref().and_then(|b| b.value(key)), Some(SettingValue::Bool(true)));
+        let mode = text("bb_mode", "difference");
+        let keep = flag("bb_keep_cutters");
+        match mode.as_str() {
+            "union" => {
+                let all: Vec<_> = targets.iter().chain(&cutters).copied().collect();
+                self.select_objects(&all)?;
+                self.solid_boolean("OM9-SOLID-003", om9_kernel::editing::BooleanOp::Union, true)?;
+            }
+            _ => {
+                let feature = if mode == "intersection" { "OM9-SOLID-002" } else { "OM9-SOLID-001" };
+                let last = targets.len() - 1;
+                for (index, target) in targets.iter().enumerate() {
+                    let stamp = self.document().stamp(*target)?;
+                    self.solid_binary_groups(feature, &[stamp], &cutters, !keep && index == last)?;
+                }
+            }
+        }
+        if let Some(session) = self.addon_session.take() {
+            self.events.emit(crate::command_events::EventKind::Finished, &session.code, "exact Boolean",
+                Some(crate::command_events::EventOutcome::Committed));
+        }
+        self.addon_builder = None;
+        Ok(true)
+    }
+
     pub fn cancel_addon_session(&mut self) -> bool {
         self.reduce_mesh = None;
         self.split_curves = None;
@@ -3087,6 +3177,8 @@ impl Controller {
         let mut mutations = Vec::new();
         let mut created_ids = Vec::new();
         let mut explicit_layers = std::collections::BTreeSet::new();
+        // A head's parts (prongs, rings) are one head for Object Summary, as in Matrix.
+        let head_id = uuid::Uuid::new_v4();
         for g in &reply.create {
             let (geometry, meta, name) = to_geometry(g, k)?;
             let layer = layer_of(g)
@@ -3121,6 +3213,10 @@ impl Controller {
             }
             if let Some(x) = cage_extension(g) {
                 entity.extensions.insert(om9_core::model::TSPLINE_BOX_CAGE_SLOT.to_owned(), x);
+            }
+            // Jewellery roles (Object Summary, styles): heads and cutters, as Matrix tags them.
+            for (slot, payload) in jewellery_roles(code, g, head_id) {
+                entity.extensions.insert(slot.to_owned(), Extension::new(1, payload.to_string())?);
             }
             created_ids.push(entity.id);
             if layer_of(g).is_some() { explicit_layers.insert(entity.id); }
@@ -3546,4 +3642,24 @@ pub(crate) fn cage_smooth_view(
         }
     }
     Some((fine.verts, tris))
+}
+
+/// The jewellery role slots a created add-on object carries: every part of one Head Builder
+/// result is the same head; a solid on the `Cutting` layer is a cutter.
+pub(crate) fn jewellery_roles(code: &str, g: &Geo, head: uuid::Uuid) -> Vec<(&'static str, serde_json::Value)> {
+    let mut roles = Vec::new();
+    let solid = !matches!(g, Geo::Point { .. } | Geo::Line { .. } | Geo::Polyline { .. } | Geo::Circle { .. } | Geo::Arc { .. }
+        | Geo::Nurbs { .. });
+    if solid && matches!(code, "BuilderHead" | "TSClayHead") {
+        roles.push((om9_core::model::HEAD_EXTENSION_SLOT, serde_json::json!({ "command": code, "head": head.to_string() })));
+    }
+    // Ring rails are rails (Object Summary, Cut to Finger Rail), as the built-in Builder tags them.
+    if !solid && matches!(code, "BuilderRingRail" | "BuilderOutsideRingRail" | "BuilderCustomRail" | "BuilderCustomRailAdvanced") {
+        let diameter = match g { Geo::Circle { radius, .. } => Some(2.0 * radius), _ => None };
+        roles.push((om9_core::model::RAIL_EXTENSION_SLOT, serde_json::json!({ "kind": code, "diameter_mm": diameter })));
+    }
+    if solid && layer_of(g).is_some_and(|layer| layer.eq_ignore_ascii_case("Cutting")) {
+        roles.push((om9_core::model::CUTTER_EXTENSION_SLOT, serde_json::json!({ "command": code })));
+    }
+    roles
 }
