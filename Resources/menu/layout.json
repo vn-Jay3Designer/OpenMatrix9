@@ -425,7 +425,10 @@
         "BuilderFreeFormKnot",
         "BuilderKnot",
         "BuilderPatternBuilder",
-        "BuilderNautilusBuilder"
+        "BuilderNautilusBuilder",
+        "BuilderMillWork",
+        "BuilderMillArea",
+        "BuilderMillWorkC"
       ]
     },
     {

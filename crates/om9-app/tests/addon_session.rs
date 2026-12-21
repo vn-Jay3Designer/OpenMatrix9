@@ -407,7 +407,12 @@ fn ring_rail_addon_and_direct_share_sizes_front_placement_and_undo() {
         assert!(addon.addon_session().is_some());
         assert_eq!(addon.addon_session().unwrap().code, "BuilderRingRail");
         addon.submit(&format!("SizeSystem={system}")).unwrap();
-        addon.submit(&format!("RingSize={size}")).unwrap();
+        if system == "diameter" {
+            addon.submit("RingSize=16").unwrap();
+            addon.submit(&format!("Diameter={size}mm")).unwrap();
+        } else {
+            addon.submit(&format!("RingSize={size}")).unwrap();
+        }
         for command in ["CenterX=2", "CenterY=-3", "CenterZ=4"] { addon.submit(command).unwrap(); }
         assert!(addon.document().entities.is_empty());
         assert_eq!(addon.coordinator().undo_len(), 0);
@@ -2425,6 +2430,8 @@ fn gem_cutter_uses_its_panel_and_command_line() {
     let gid = gem.id;
     doc.entities.insert(gid, gem);
     let mut c = Controller::new(doc, Limits::default()).unwrap();
+    let row = c.gem_row_from_ids(&[gid], false).unwrap();
+    assert_eq!(row.stones[0].center, [5., 0., 1.]);
     c.attach_addons(host_with(&tmp, &["gem_cutter"]), &names);
     assert_eq!(
         c.addon_code("gvAzureCutter").as_deref(),
@@ -2578,7 +2585,13 @@ fn every_addon_command_has_an_icon_that_calls_it() {
         let target = c
             .icon_target(icon, None)
             .unwrap_or_else(|| panic!("{icon}: no command"));
-        assert!(target.addon, "{icon} → {target:?}");
+        if !target.addon {
+            let host = c.addon_host().unwrap().lock().unwrap();
+            assert!(om9_app::addons::defers_to_builtin(&host, code), "{code}");
+            assert_eq!(Some(target.command.as_str()), om9_app::icons::feature_for(icon));
+            assert!(target.enabled && c.is_available(&target.command));
+            continue;
+        }
         assert!(target.enabled, "{icon} → {target:?}");
         assert!(by_icon[icon].contains(&target.command.as_str()), "{icon}: {} is not one of {:?}", target.command, by_icon[icon]);
         if by_icon[icon].len() == 1 {
@@ -3182,7 +3195,7 @@ fn deformations_rebuild_objects_in_place() {
     fs::remove_dir_all(&tmp).unwrap();
 }
 
-/// Vietnamese (the package default): menu names, command names, sub-options and prompts are
+/// With Vietnamese selected, menu names, command names, sub-options and prompts are
 /// shown in Vietnamese; English and Vietnamese option names both work when typed.
 #[test]
 fn vietnamese_interface_keeps_english_typing() {
@@ -3328,7 +3341,7 @@ fn general_options_persist_matrix_language_and_change_line_summary() {
     find_text(&mut app, "Single-click maximize");
     let general = find_text(&mut app, "General");
     click(&mut app, general);
-    find_text(&mut app, "OM9 Matrix language");
+    find_text(&mut app, "Ngôn ngữ OM9 Matrix");
     let prefs = tmp.join("config/userprefs.toml");
     let blocked_save = prefs.with_extension("toml.tmp");
     fs::create_dir(&blocked_save).unwrap();
@@ -4052,7 +4065,7 @@ fn sweep2_through_the_native_library() {
     fs::create_dir_all(stage.join("icons")).unwrap();
     let addon = repo().join("addons/matrix/addon");
     let entry = Path::new(&lib).file_name().unwrap().to_str().unwrap().to_owned();
-    let manifest = fs::read_to_string(addon.join("om9_addon.toml")).unwrap().replace("@PLATFORM@", "linux-x64").replace("@ENTRY@", &entry);
+    let manifest = fs::read_to_string(addon.join("om9_addon.toml")).unwrap().replace("@PLATFORM@", om9_addons::host::current_platform()).replace("@ENTRY@", &entry);
     fs::write(stage.join("om9_addon.toml"), manifest).unwrap();
     fs::copy(&lib, stage.join(&entry)).unwrap();
     for dir in ["icons", "lang"] {
@@ -4100,6 +4113,7 @@ fn sweep2_through_the_native_library() {
     }
     assert!(c.addon_session().is_none(), "{}", c.prompt_text());
     assert_eq!(c.document().entities.len(), before + 1, "the sweep surface");
+    drop(c); // Unload the native library before removing its directory on Windows.
     fs::remove_dir_all(&tmp).unwrap();
 }
 
@@ -4144,10 +4158,18 @@ impl Scene {
         {
             return (format!("select error: {e}"), 0, 0, trail);
         }
-        if let Err(e) = self.c.submit(cmd) {
+        let deferred = self.c.addon_host().is_some_and(|h| om9_app::addons::defers_to_builtin(&h.lock().unwrap(), cmd));
+        let start = if deferred { self.c.run_addon_command(cmd) } else { self.c.submit(cmd) };
+        if let Err(e) = start {
             return (format!("start error: {e}"), 0, 0, trail);
         }
         let mut pts = points.iter();
+        while self.c.is_running() && self.c.addon_session().is_none() {
+            let Some(point) = pts.next() else { break };
+            if let Err(error) = self.c.accept_world_point(*point) {
+                return (format!("point error: {error}"), 0, 0, trail);
+            }
+        }
         let mut saw_dialog = false;
         let mut saw_builder = false;
         for _ in 0..14 {
@@ -4405,6 +4427,278 @@ fn rebuild_window_picture() {
 }
 
 #[test]
+fn gem_cutter_reads_native_placed_pave_stones_without_moving_them_twice() {
+    use om9_core::{gem::{GemCut, GemShape, GemSpec, gem_entity}, geometry::Transform};
+    let tmp = std::env::temp_dir().join(format!("om9-pave-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<_> = feats.iter().map(|(id, command)| FeatureName { id, command: command.as_deref() }).collect();
+    let mut doc = Document::with_template_tolerance("Pave");
+    let spec = GemSpec::from_outer_dimensions(GemShape::Round, GemCut::Diamond, 1.55, 1.55, 0.95).unwrap();
+    let mut gem = gem_entity("Round Diamond Cut", &spec, doc.current_layer).unwrap();
+    gem.placement = Transform::translation([5., 0., 10.21]);
+    let id = gem.id;
+    doc.entities.insert(id, gem);
+    let mut c = Controller::new(doc, Limits::default()).unwrap();
+    c.attach_addons(host_with(&tmp, &["gem_cutter"]), &names);
+    c.select_objects(&[id]).unwrap();
+    c.submit("gvAzureCutter").unwrap();
+    c.submit("").unwrap();
+    assert_eq!(c.document().entities.len(), 2);
+    let tool = c.document().entities.values().find(|e| e.id != id).unwrap();
+    let Geometry::Mesh(mesh) = &tool.geometry else { panic!("cutter mesh") };
+    assert!(mesh.vertices.iter().all(|v| (v[0] - 5.).abs() < 1.5 && (v[2] - 10.21).abs() < 3.));
+    drop(c);
+    fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+#[ignore = "requires locally installed Matrix 3DM catalogs and the native exchange worker"]
+fn tools_local_libraries_stage_add_and_undo() {
+    use om9_app::object_library::{self, LibraryItem};
+    use om9_core::{model::Document, transaction::Cancellation};
+    use sha2::{Digest, Sha256};
+    let exe = repo()
+        .join("build/native-exchange/Release/om9-exchange-native.exe")
+        .canonicalize()
+        .unwrap();
+    let digest: [u8; 32] = Sha256::digest(fs::read(&exe).unwrap()).into();
+    let exchange = om9_app::three_dm_host::ThreeDmHost::admit(&exe, digest).unwrap();
+    let root = std::path::Path::new(r"C:\Program Files (x86)\Matrix90\Library");
+    for (cmd, dir) in [
+        ("BuilderBermarkLibrary", r"Bermark\Engagement"),
+        ("BuilderStullerFindingsLibrary", r"StullerFindings\Bezels"),
+    ] {
+        let tmp = std::env::temp_dir().join(format!("om9-tools-browser-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let mut c = Controller::new(
+            Document::with_template_tolerance("library"),
+            om9_app::document_limits(),
+        )
+        .unwrap();
+        c.attach_addons(host(&tmp), &[]);
+        c.run_addon_command(cmd).unwrap();
+        let mut item = object_library::list(&root.join(dir), c.coordinator().limits())
+            .unwrap()
+            .into_iter()
+            .find(|i| matches!(i, LibraryItem::Object { .. }))
+            .unwrap();
+        let before = c.document().entities.len();
+        eprintln!(
+            "checking {cmd} with {} bytes",
+            c.coordinator().limits().max_bytes
+        );
+        if cmd=="BuilderStullerFindingsLibrary" {
+            // The installed bezels contain retained-only records. A refusal
+            // must not insert a procedural substitute. Then exercise the
+            // folder override with a supported local file in the same panel.
+            let result=object_library::stage_object(&item,&exchange,c.coordinator(),c.document().id,&Cancellation::default());
+            if matches!(result,Err(om9_core::Error::Missing("object library geometry"))) {
+                assert_eq!(c.document().entities.len(),before);
+                assert_eq!(c.coordinator().undo_len(),0);
+                eprintln!("Stuller model retained-only, testing alternate local folder");
+                item=object_library::list(&root.join("LinksEtc"),c.coordinator().limits()).unwrap()
+                    .into_iter().find(|i|i.name()=="Box Link").unwrap();
+            } else {
+                result.unwrap();
+            }
+        }
+        let preview = object_library::stage_object(
+            &item,
+            &exchange,
+            c.coordinator(),
+            c.document().id,
+            &Cancellation::default(),
+        )
+        .unwrap()
+        .into_catalog_preview(c.coordinator())
+        .unwrap();
+        let count = preview.staged.roots().len();
+        assert!(count > 0);
+        assert_eq!(c.document().entities.len(), before);
+        c.insert_tool_library_preview(&item, preview).unwrap();
+        assert_eq!(c.document().entities.len(), before + count);
+        c.undo().unwrap();
+        assert_eq!(c.document().entities.len(), before);
+        drop(c);
+        fs::remove_dir_all(tmp).unwrap();
+    }
+}
+
+#[test]
+fn tools_mesh_mapper_preserves_input_and_guide_order_via_menu_and_cmd() {
+    check_tools_mapper(host);
+}
+
+#[test]
+#[ignore = "requires OM9_TEST_MATRIX_DLL"]
+fn tools_mesh_mapper_native_package() {
+    check_tools_mapper(native_matrix_host);
+}
+
+fn check_tools_mapper(install:fn(&std::path::Path)->Arc<Mutex<Host>>) {
+    use om9_core::{
+        budget::Limits,
+        geometry::{Curve, Geometry, Mesh},
+        model::{Document, Entity},
+    };
+    let tmp = std::env::temp_dir().join(format!("om9-map-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let mut doc = Document::with_template_tolerance("Mesh Mapper");
+    let mesh = Entity::new(
+        "source",
+        Geometry::Mesh(Mesh {
+            vertices: vec![[0.; 3], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
+            faces: vec![vec![0, 2, 1], vec![0, 1, 3], vec![1, 2, 3], vec![2, 0, 3]],
+            normals: vec![],
+            colors: vec![],
+            corner_uvs: vec![],
+        }),
+        None,
+    );
+    let line = |y| {
+        Entity::new(
+            "guide",
+            Geometry::Curve(Curve::Line {
+                start: [0., y, 0.],
+                end: [8., y, 0.],
+                domain: [0., 1.],
+            }),
+            None,
+        )
+    };
+    let top = line(4.);
+    let bottom = line(0.);
+    let ids = [mesh.id, top.id, bottom.id];
+    for entity in [bottom, mesh, top] {
+        doc.entities.insert(entity.id, entity);
+    }
+    let mut c = Controller::new(doc, Limits::default()).unwrap();
+    c.attach_addons(install(&tmp), &[]);
+    for by_name in [false, true] {
+        c.select_objects(&ids).unwrap();
+        if by_name {
+            c.submit("MeshMapper").unwrap();
+        } else {
+            c.run_addon_command("BuilderMesh").unwrap();
+        }
+        assert_eq!(c.document().entities.len(), 3);
+        c.submit("").unwrap();
+        let entities = &c.document().entities;
+        assert_eq!(entities.len(), 4);
+        let result = entities.values().find(|e| !ids.contains(&e.id)).unwrap();
+        let Geometry::Mesh(mapped) = &result.geometry else {
+            panic!("mapped mesh required")
+        };
+        for (axis, want) in [8., 4., 1.].into_iter().enumerate() {
+            let max = mapped
+                .vertices
+                .iter()
+                .map(|p| p[axis])
+                .fold(f64::NEG_INFINITY, f64::max);
+            assert!((max - want).abs() < 1e-7);
+        }
+        c.undo().unwrap();
+        assert_eq!(c.document().entities.len(), 3);
+    }
+    drop(c);
+    fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
+fn tools_smart_blend_history_uses_tagged_lines_and_survives_reopen() {
+    use om9_core::{
+        budget::Limits,
+        geometry::{Curve, Geometry},
+        model::{Document, Entity, Extension},
+    };
+    let tmp = std::env::temp_dir().join(format!("om9-blend-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let mut doc = Document::with_template_tolerance("Smart Blend");
+    let line = |start, end| {
+        Entity::new(
+            "line",
+            Geometry::Curve(Curve::Line {
+                start,
+                end,
+                domain: [0., 1.],
+            }),
+            None,
+        )
+    };
+    let mut a = line([-1., 0., 0.], [1., 0., 0.]);
+    let mut b = line([6., 3., 0.], [6., 5., 0.]);
+    let other = line([4., 2., 0.], [4., 3., 0.]);
+    for entity in [&mut a, &mut b] {
+        entity.extensions.insert(
+            "om9.smart_target".into(),
+            Extension::new(1, serde_json::json!({"role":"handle"}).to_string()).unwrap(),
+        );
+    }
+    let ids = [a.id, other.id, b.id];
+    for entity in [a, other, b] {
+        doc.entities.insert(entity.id, entity);
+    }
+    let mut c = Controller::new(doc, Limits::default()).unwrap();
+    c.attach_addons(host(&tmp), &[]);
+    c.run_addon_command("gvSmartMSR").unwrap();
+    c.select_objects(&ids).unwrap();
+    assert_eq!(c.selected_ordered(),vec![ids[0],ids[2]]);
+    c.run_addon_command("gvSmartMSR").unwrap();
+    assert!(c.addon_session().is_none());
+    c.set_history_record(true).unwrap();
+    c.select_objects(&ids).unwrap();
+    c.run_addon_command("gvSmartBlend").unwrap();
+    c.submit("").unwrap();
+    assert_eq!(c.document().entities.len(), 4);
+    let recipe = c.document().history.recipes.values().next().unwrap();
+    assert_eq!(recipe.command, "SmartBlend");
+    assert_eq!(recipe.inputs.len(), 2);
+    let id = recipe.outputs[0];
+    let history = recipe.id;
+    let path = tmp.join("blend.om9");
+    c.save_archive_for_batch(&path).unwrap();
+    let mut c = Controller::open_archive_for_batch(&path, Limits::default()).unwrap();
+    let before = c.document().entities[&id].geometry.clone();
+    c.set_history_parameter(
+        history,
+        "bulge",
+        om9_core::request::Value::ratio(1.5).unwrap(),
+    )
+    .unwrap();
+    c.recompute_history(history).unwrap();
+    assert_ne!(before, c.document().entities[&id].geometry);
+    let blended = c.document().entities[&id].geometry.clone();
+    let mut app = om9_app::ui::MatrixApp::new(c.document().clone()).unwrap();
+    let controller = &mut app.controller;
+    controller.set_history_update(true).unwrap();
+    controller.select_objects(&[ids[2]]).unwrap();
+    controller.top11_invoke(om9_core::top11::Top11Action::Move).unwrap();
+    controller.accept_world_point([0., 0., 0.]).unwrap();
+    controller.accept_world_point([1., 0., 0.5]).unwrap();
+    assert!(controller.join_history_worker_pending());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while controller.join_history_worker_pending() {
+        if let Some(result) = controller.poll_join_history_worker() {
+            result.unwrap();
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let Geometry::Curve(curve) = &controller.document().entities[&id].geometry else {
+        panic!("expected the same Smart Blend curve");
+    };
+    let ends = om9_core::curve_ops::curve_endpoints(curve, &Limits::default()).unwrap();
+    assert!(ends.contains(&[0., 0., 0.]) && ends.contains(&[7., 4., 0.5]));
+    controller.undo().unwrap();
+    assert_eq!(controller.document().entities[&id].geometry, blended);
+    drop(app);
+    drop(c);
+    fs::remove_dir_all(tmp).unwrap();
+}
+
+#[test]
 fn tsclay_menu_icons_reach_the_renamed_commands() {
     let tmp = std::env::temp_dir().join(format!("om9-tsclay-icons-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&tmp).unwrap();
@@ -4460,7 +4754,6 @@ fn addon_commands_are_offered_by_their_typed_names() {
 /// the panel runs at once, and a cage comes out.
 #[test]
 fn tsclay_hub_is_its_own_command() {
-    use om9_addons::settings::SettingValue as V;
     let tmp = std::env::temp_dir().join(format!("om9-tsclay-hub-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&tmp).unwrap();
     let feats = features();
@@ -4938,6 +5231,12 @@ fn tsclay_commands_use_om9_tspline_selection() {
     let payload = c.document().entities[&id].extension(om9_core::model::TSPLINE_BOX_CAGE_SLOT).unwrap().payload.clone();
     let v: serde_json::Value = serde_json::from_str(&payload).unwrap();
     assert_eq!(v["sharpness"]["edges"].as_array().map(|e| e.len()), Some(1), "{payload}");
+    c.undo().unwrap();
+    c.select_objects(&[id]).unwrap();
+    c.submit("TSClaySmoothToggle").unwrap();
+    let ext = c.document().entities[&id].extension(om9_core::model::TSPLINE_BOX_CAGE_SLOT).unwrap();
+    let saved: serde_json::Value = serde_json::from_str(&ext.payload).unwrap();
+    assert!(saved.get("sharpness").is_none(), "Undo must clear the add-on crease cache: {saved}");
     fs::remove_dir_all(&tmp).ok();
 }
 
@@ -5081,6 +5380,7 @@ fn builder_stones_are_om9_gems_the_gem_cutter_reads() {
     c.attach_addons(host_with(&tmp, &["builders"]), &names);
     c.run_addon_command("BuilderEternity").unwrap();
     let before = c.document().entities.len();
+    c.submit("Start").unwrap();
     c.submit("").unwrap();
     assert!(c.addon_session().is_none(), "{} / {:?}", c.prompt_text(), c.take_addon_messages());
     let doc = c.document();
@@ -5138,6 +5438,7 @@ fn gem_cutter_boolean_cuts_a_solid_builder_ring() {
     // 3 mm stones: the Gem Cutter's default clearance builds for them.
     c.set_builder_text("et_width", "4").unwrap();
     c.set_builder_text("et_sizes", "3").unwrap();
+    c.submit("Start").unwrap();
     c.submit("").unwrap();
     assert!(c.addon_session().is_none(), "{}", c.prompt_text());
     let doc = c.document();
@@ -5179,7 +5480,9 @@ fn raised_band_engraved_text_cuts_in_with_boolean_difference() {
     c.attach_addons(host_with(&tmp, &["builders"]), &names);
     c.run_addon_command("BuilderRaised").unwrap();
     c.set_builder_text("rb_text", "OM").unwrap();
-    c.set_builder_text("rb_text_height", "-0.5").unwrap();
+    c.set_builder_text("rb_raised_height", "-0.5").unwrap();
+    c.submit("UpdateText").unwrap();
+    c.submit("UpdateRing").unwrap();
     c.submit("").unwrap();
     assert!(c.addon_session().is_none(), "{}", c.prompt_text());
     let volume = |c: &Controller, id| {
@@ -5214,6 +5517,9 @@ fn raised_band_engraved_text_cuts_in_with_boolean_difference() {
     assert_eq!(new.len(), 1, "one cut band");
     let after = volume(&c, new[0]);
     assert!(after.closed && after.solids == 1, "{after:?}");
+    // An inside-out tool would leave a letter-shaped fragment of the band.
+    let total_tool_volume: f64 = cutters.iter().map(|id| volume(&c, *id).volume_mm3).sum();
+    assert!(after.volume_mm3 >= before.volume_mm3 - total_tool_volume - 0.01, "{after:?}");
     assert!(after.volume_mm3 < before.volume_mm3 - 0.5, "{} → {}", before.volume_mm3, after.volume_mm3);
     fs::remove_dir_all(&tmp).unwrap();
 }
@@ -5268,6 +5574,7 @@ fn builder_menu_is_matrix_9s_builders_and_the_matrix_gold_bail() {
         "BuilderEternity", "BuilderSignet", "ClayooCreationSignetRing", "ClayooCreationRing", "TextOnCurve",
         "BuilderRaised", "BuilderAwardRingBuilder", "Builder_Rope", "BuilderJump", "BuilderFreeFormKnot",
         "BuilderKnot", "BuilderPatternBuilder", "BuilderNautilusBuilder",
+        "BuilderMillWork", "BuilderMillArea", "BuilderMillWorkC",
     ]);
     let added: Vec<String> = c.addon_menu_commands("Builder").map(|e| e.code.clone()).collect();
     assert_eq!(added, ["BuilderBailCreator", "BuilderGallery"]);
@@ -5673,9 +5980,18 @@ fn ctrl_drag_on_picked_cage_faces_extrudes_them() {
     c.select_subobject(id, Subelement::MeshFace(top as u32)).unwrap();
     let normal = c.cage_face_normal().expect("normal of the picked face");
     assert!((normal[2] - 1.0).abs() < 1e-6, "{normal:?}");
-    c.extrude_cage_faces(2.0).unwrap();
+    let original = mesh(&c);
+    c.extrude_cage_faces_along([0.5, 0.0, 2.0]).unwrap();
     let m = mesh(&c);
     assert_eq!(m.faces.len(), 24 + 4, "four side walls");
+    for (&old, &new) in original.faces[top].iter().zip(&m.faces[top]) {
+        let [x,y,z] = original.vertices[old as usize];
+        assert_eq!(m.vertices[new as usize], [x + 0.5, y, z + 2.0]);
+    }
+    c.undo().unwrap();
+    assert_eq!(mesh(&c), original);
+    c.redo().unwrap();
+    assert_eq!(mesh(&c), m);
     assert!(m.vertices.iter().any(|p| (p[2] - 6.0).abs() < 1e-6), "the face left along +Z by 2");
     fs::remove_dir_all(&tmp).ok();
 }

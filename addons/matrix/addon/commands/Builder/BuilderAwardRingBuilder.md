@@ -1,17 +1,17 @@
-# Award Ring Builder
+# Award Ring Top
 
-Tạo mặt nhẫn Award (Bezel / Flutes / Starburst / Text) đặt trên signet hoặc CPlane; hỗ trợ đá giữa.
+Mặt nhẫn kỷ niệm 3 bước: khung trên/trong, mặt vát hoặc starburst + bezel khía, chữ và đá giữa.
 
 - **Mã lệnh:** `BuilderAwardRingBuilder`
 - **Vị trí:** menu Builder, ô số 7
 - **Icon:** `Resources/icons/builder-minimal/BuilderAwardRingBuilder.svg`
-- **Gọi bằng dòng lệnh:** `BuilderAwardRingBuilder`, `AwardRing`
+- **Gọi bằng dòng lệnh:** `BuilderAwardRingBuilder`, `AwardRing`, `gvAwardRing`, `AwardRingBuilder`
 - **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
 
 ## Cách dùng
 
-1. Chọn signet hoặc đường ray (tuỳ chọn).
-2. Chọn chế độ (Bezel, Flutes, Starburst, Text) và chỉnh kích thước.
+1. Chọn signet (tuỳ chọn).
+2. Chỉnh bước 1 Biên dạng và kích thước, bước 2 Tiết diện, tia và viền, bước 3 Chữ và họa tiết.
 3. Enter.
 
 ## Tuỳ chọn (lệnh phụ)
@@ -19,39 +19,49 @@ Tạo mặt nhẫn Award (Bezel / Flutes / Starburst / Text) đặt trên signet
 
 | Dòng lệnh | Ý nghĩa | Mặc định | Khoảng |
 |---|---|---|---|
-| `OuterX=` | Outer X Size | 14 | 1 … 30 |
-| `OuterY=` | Outer Y Size | 12 | 1 … 30 |
-| `OuterZ=` | Outer Z Height | 2 | 0 … 5 |
-| `Stone=` | Center Stone | 0 | 0 … 20 |
-| `Union=` | Union With Signet | No |  |
-| `AwardMode=` | Award Mode | bezel | bezel, flutes, starburst, text |
-| `InnerX=` | Inner X Size | 11 | 1 … 25 |
-| `InnerY=` | Inner Y Size | 9 | 1 … 25 |
-| `InnerZ=` | Inner Z Height | 1.2 | 0 … 5 |
-| `ZOffset=` | Z Offset | 0 | -40 … 40 |
-| `BezelWidth=` | Bezel Width | 0.8 | 0.1 … 3 |
-| `BezelHeight=` | Bezel Height | 0.8 | 0.1 … 3 |
-| `FlutesCount=` | Flutes Count | 16 | 1 … 40 |
-| `FlutesWidth=` | Flutes Width | 0.6 | 0.1 … 3 |
-| `FlutesHeight=` | Flutes Height | 0.8 | 0.1 … 10 |
-| `FlutesXAngle=` | Flutes X Angle | 0 | -45 … 45 |
-| `FlutesZAngle=` | Flutes Z Angle | 0 | -60 … 60 |
-| `FlutesZOffset=` | Flutes Z Offset | 0.2 | 0 … 3 |
-| `StarburstCount=` | Starburst Count | 12 | 4 … 40 |
-| `StarburstInnerHeight=` | Inner Height | 0.3 | 0.1 … 3 |
-| `StarburstOuterHeight=` | Outer Height | 0.9 | 0.1 … 3 |
-| `AwardText=` | Award Text | OM9 |  |
-| `AwardFont=` | Font | Arial | Arial, Arial Black, Bahnschrift, Calibri, Cambria, Candara, Comic Sans MS, Consolas, Constantia, Corbel, Courier New, Franklin Gothic Medium, Gabriola, Georgia, Impact, Lucida Console, Palatino Linotype, Segoe Print, Segoe Script, Segoe UI, Tahoma, Times New Roman, Trebuchet MS, Verdana |
-| `AwardFontName=` | Other installed font |  |  |
-| `AwardBold=` | Bold | No |  |
-| `AwardItalic=` | Italic | No |  |
-| `AwardTextHeight=` | Text Height | 0.6 | -3 … 3 |
-| `TextStartAngle=` | Text Starting Angle | 0 | 0 … 360 |
-| `TextEndAngle=` | Text Ending Angle | 180 | 0 … 360 |
-| `TextOrientation=` | Orientation | normal_top | normal_top, mirror_top, normal_bottom, mirror_bottom |
-| `MirrorAngle=` | Mirror Angle | No |  |
-| `TextMirrorAngle=` | Text Angle Mirrored | 15 | 0 … 85 |
-| `TextTopOffset=` | Text Top Offset | 0.3 | 0 … 3 |
-| `TextBottomOffset=` | Text Bottom Offset | 0.3 | 0 … 3 |
-| `TextLeftOffset=` | Text Left Offset | 0.3 | 0 … 3 |
-| `TextRightOffset=` | Text Right Offset | 0.3 | 0 … 3 |
+| `OuterRail=` | Viền ngoài | oval | oval, cushion, rect, round, octagonal |
+| `InnerRail=` | Viền trong | oval | oval, round, cushion, rect |
+| `OuterX=` | Kích thước X | 14 | 2 … 40 |
+| `OuterY=` | Kích thước Y | 12 | 2 … 40 |
+| `OuterZ=` | Cao Z ngoài | 2 | 0.2 … 10 |
+| `ZOffset=` | Dịch Z | 0 | -5 … 10 |
+| `InnerX=` | Rộng trong X | 10 | 1 … 35 |
+| `InnerY=` | Dài trong Y | 8 | 1 … 35 |
+| `InnerZ=` | Cao trong Z | 1.2 | 0 … 10 |
+| `Bevel=` | Vát vào | 1.5 | 0 … 10 |
+| `BevelHeight=` | Cao vát | 1.2 | 0 … 10 |
+| `TopMode=` | Kiểu mặt trên | profile | profile, starburst |
+| `BaseProfile=` | Tiết diện đáy | flat | flat, dome, bevel, step |
+| `StarburstCount=` | Số tia Starburst | 16 | 4 … 48 |
+| `StarInnerHeight=` | Cao đỉnh trong | 0.4 | -2 … 5 |
+| `StarOuterHeight=` | Cao đỉnh ngoài | 0.1 | -2 … 5 |
+| `Bezel=` | Thêm Bezel | No |  |
+| `BezelShape=` | Kiểu mặt Bezel | flat | flat, round, bevel |
+| `BezelWidth=` | Rộng Bezel | 1.6 | 0.3 … 6 |
+| `BezelHeight=` | Cao Bezel | 1 | 0.2 … 6 |
+| `Flutes=` | Khía Flutes | No |  |
+| `FluteShape=` | Kiểu rãnh Flutes | square | square, round, v |
+| `FlutesCount=` | Số rãnh Flutes | 24 | 4 … 72 |
+| `FlutesWidth=` | Rộng rãnh | 0.4 | 0.1 … 3 |
+| `FlutesHeight=` | Sâu rãnh | 0.5 | 0.1 … 3 |
+| `FlutesZAngle=` | Xoay Z rãnh | 0 | -60 … 60 |
+| `FlutesXAngle=` | Nghiêng X rãnh | 0 | -45 … 45 |
+| `FlutesZOffset=` | Dịch Z rãnh | 0 | -2 … 2 |
+| `ArtworkMode=` | Dùng hình vẽ (Artwork) | No |  |
+| `AwardText=` | Chữ mặt nhẫn |  |  |
+| `Font=` | Phông chữ | Arial | Arial, Arial Black, Bahnschrift, Calibri, Cambria, Georgia, Impact, Segoe UI, Tahoma, Times New Roman, Verdana, single_stroke |
+| `FontName=` | Phông khác |  |  |
+| `Bold=` | Chữ đậm | No |  |
+| `Italic=` | Chữ nghiêng | No |  |
+| `TextProfile=` | Mặt cắt chữ | flat | flat, dome, bevel |
+| `Orientation=` | Hướng chữ | normal_top | normal_top, normal_bottom, mirror_top, mirror_bottom |
+| `TextHeight=` | Cao chữ | 0.4 | -2 … 3 |
+| `MirrorAngle=` | Đối xứng góc chữ | No |  |
+| `TextStartAngle=` | Góc bắt đầu | -60 | -180 … 180 |
+| `TextEndAngle=` | Góc kết thúc | 60 | -180 … 180 |
+| `TextTopOffset=` | Cách mép trong | 0 | -3 … 3 |
+| `TextBottomOffset=` | Cách mép ngoài | 0 | -3 … 3 |
+| `LeftTextOffset=` | Bù góc trái | 0 | -45 … 45 |
+| `RightTextOffset=` | Bù góc phải | 0 | -45 … 45 |
+| `Stone=` | Đá giữa (0 = không) | 0 | 0 … 20 |
+| `Union=` | Gộp vào signet đã chọn | No |  |

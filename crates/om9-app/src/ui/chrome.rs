@@ -720,6 +720,29 @@ impl MatrixApp {
         self.icon_slot(ui, name, enabled, help, None)
     }
 
+    pub(super) fn display_icon(&mut self, ui: &mut egui::Ui, key: &str) {
+        use om9_scene::workspace::DisplayMode;
+        let workspace = &self.controller.workspace;
+        let mode = workspace.views[&workspace.active].mode;
+        let (command, active) = match key {
+            "GridON" => ("ShowGrid", workspace.views.values().all(|v| !v.grid_hidden)),
+            "Wireframe" | "Dial_Wireframe" => ("Wireframe", mode == DisplayMode::Wireframe),
+            "Shaded" | "Dial_Shaded" => ("Shaded", mode == DisplayMode::Shaded),
+            "Dial_Ghosted" => ("Ghosted", mode == DisplayMode::Ghosted),
+            _ => return,
+        };
+        let help = if key == "GridON" { "Show Grid (all views) · F7 for active view" } else { command };
+        let response = if key != "GridON" && self.controller.is_running() {
+            self.icon(ui, key, false, help)
+        } else {
+            self.icon_toggle(ui, key, active, help, false)
+        };
+        if response.clicked() {
+            let result = self.controller.display_command(command);
+            self.feedback(result);
+        }
+    }
+
     fn top11_icon(&mut self, ui: &mut egui::Ui, name: &str) -> egui::Response {
         let action = om9_core::top11::Top11Action::from_icon(name).expect("Top 11 icon");
         let state = self
@@ -1433,7 +1456,7 @@ impl MatrixApp {
         if let Some(summary) = self.controller.builder_summary() {
             ui.label(summary);
         }
-        if self.controller.builder().is_some_and(|builder| builder.kind() == om9_core::builder::BuilderKind::RingRail) {
+        if self.controller.rail_library_is_open() {
             self.ring_rail_shape_ui(ui);
         }
         if !self.controller.builder_editable() {
@@ -1975,23 +1998,8 @@ impl MatrixApp {
                                     name,
                                 );
                             }
-                            "Wireframe" | "Shaded" if tab == "Display" => {
-                                use crate::viewport_menu::{DisplayPreset, MenuAction};
-                                let enabled = !self.controller.is_running();
-                                if self.icon(ui, name, enabled, name).clicked() {
-                                    let action = MenuAction::Preset(if *name == "Wireframe" {
-                                        DisplayPreset::Wireframe
-                                    } else {
-                                        DisplayPreset::Shaded
-                                    });
-                                    let result = self
-                                        .controller
-                                        .capture_view_menu(self.controller.workspace.active)
-                                        .and_then(|capture| {
-                                            self.controller.apply_view_menu(&capture, action)
-                                        });
-                                    self.feedback(result);
-                                }
+                            "Wireframe" | "Shaded" | "Dial_Ghosted" if tab == "Display" => {
+                                self.display_icon(ui, name);
                             }
                             // Toolbar slots (Move, Rotate, Mirror …) run the installed
                             // add-on that provides the command, ahead of OM9's own.
@@ -2702,6 +2710,19 @@ mod chrome_tests {
         assert!(app.controller.document().entities.is_empty());
     }
 
+    // Exercise the toolbar separately from the current left-rail workspace.
+    fn toolbar_frame(app: &mut MatrixApp, ctx: &egui::Context, size: Vec2, events: Vec<egui::Event>) {
+        let mut output = ctx.run_ui(egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, size)),
+            events, ..Default::default()
+        }, |ui| {
+            app.configure_style(ctx);
+            app.screen_icon_scale = crate::ui::responsive_icon_scale(ui.ctx().content_rect());
+            app.toolbars_ui(ui);
+        });
+        output.textures_delta.clear();
+    }
+
     fn window_frame(
         app: &mut MatrixApp,
         context: &egui::Context,
@@ -2856,12 +2877,14 @@ mod chrome_tests {
                 let id = entity.id;
                 let target = Entity::new("snap", Geometry::Point([x, y, 5.]), None);
                 let target_id = target.id;
-                let mut doc = Document::new("projected preview");
+                let mut doc = Document::with_template_tolerance("projected preview");
                 doc.entities.insert(id, entity);
                 doc.entities.insert(target_id, target);
                 let mut app = MatrixApp::new(doc).unwrap();
                 app.controller.select_objects(&[id]).unwrap();
                 app.controller.workspace.active = ViewId::LookingDown;
+                app.set_object_snaps_enabled(true);
+                app.set_snap_enabled(om9_scene::osnap::SnapKind::Point, true);
                 app.controller.set_project(project);
                 app.controller.top11_invoke(Top11Action::Move).unwrap();
                 app.controller.accept_world_point([0.; 3]).unwrap();
@@ -2954,7 +2977,7 @@ mod chrome_tests {
             for [x, z] in [[3., 2.], [-3., 2.], [3., -2.], [-3., -2.]] {
                 let entity = Entity::new("source", Geometry::Point([0.; 3]), None);
                 let id = entity.id;
-                let mut doc = Document::new("inactive viewport move");
+                let mut doc = Document::with_template_tolerance("inactive viewport move");
                 doc.entities.insert(id, entity);
                 let mut app = MatrixApp::new(doc).unwrap();
                 app.controller.workspace.active = ViewId::LookingDown;
@@ -3039,7 +3062,7 @@ mod chrome_tests {
         for action in [Top11Action::Mirror, Top11Action::Rotate] {
             let entity = Entity::new("source", Geometry::Point([1., 0., 0.]), None);
             let id = entity.id;
-            let mut doc = Document::new("inactive view transform");
+            let mut doc = Document::with_template_tolerance("inactive view transform");
             doc.entities.insert(id, entity);
             let mut app = MatrixApp::new(doc).unwrap();
             app.controller.workspace.active = ViewId::LookingDown;
@@ -3163,12 +3186,14 @@ mod chrome_tests {
             let id = source.id;
             let snap = Entity::new("snap", Geometry::Point([3., 2., 5.]), None);
             let snap_id = snap.id;
-            let mut doc = Document::new("inactive view project snap");
+            let mut doc = Document::with_template_tolerance("inactive view project snap");
             doc.entities.insert(id, source);
             doc.entities.insert(snap_id, snap);
             let mut app = MatrixApp::new(doc).unwrap();
             app.controller.workspace.active = ViewId::LookingDown;
-            app.controller.set_project(project);
+            app.set_object_snaps_enabled(true);
+                app.set_snap_enabled(om9_scene::osnap::SnapKind::Point, true);
+                app.controller.set_project(project);
             app.controller.select_objects(&[id]).unwrap();
             app.controller.top11_invoke(Top11Action::Move).unwrap();
             app.controller.accept_world_point([0.; 3]).unwrap();
@@ -3426,7 +3451,7 @@ mod chrome_tests {
         let context = egui::Context::default();
         for size in [Vec2::new(1280., 720.), Vec2::new(1920., 1080.)] {
             for _ in 0..3 {
-                window_frame(&mut app, &context, size, vec![]);
+                toolbar_frame(&mut app, &context, size, vec![]);
             }
             let previous = (dock_layout::ICON_BASE_EDGE * app.screen_icon_scale)
                 .clamp(dock_layout::ICON_MIN_EDGE, 32.)
@@ -3488,7 +3513,7 @@ mod chrome_tests {
         let size = Vec2::new(1280., 720.);
         app.toolbar_tab = TABS.iter().position(|tab| *tab == "Standard").unwrap();
         for _ in 0..3 {
-            window_frame(&mut app, &context, size, vec![]);
+            toolbar_frame(&mut app, &context, size, vec![]);
         }
         for name in [
             "Standard Document Properties",
@@ -3518,8 +3543,8 @@ mod chrome_tests {
                     .get_temp(egui::Id::new(("toolbar-test", "Standard", &name)))
                     .unwrap()
             });
-            window_frame(&mut app, &context, size, pointer(rect.center(), true));
-            window_frame(&mut app, &context, size, pointer(rect.center(), false));
+            toolbar_frame(&mut app, &context, size, pointer(rect.center(), true));
+            toolbar_frame(&mut app, &context, size, pointer(rect.center(), false));
             assert!(!app.controller.is_running(), "{name}");
             assert!(app.controller.document().entities.is_empty(), "{name}");
         }
@@ -3556,7 +3581,7 @@ mod chrome_tests {
         let size = Vec2::new(1280., 720.);
         app.toolbar_tab = TABS.iter().position(|tab| *tab == "Visibility").unwrap();
         for _ in 0..3 {
-            window_frame(&mut app, &context, size, vec![]);
+            toolbar_frame(&mut app, &context, size, vec![]);
         }
         for name in names {
             assert!(crate::icons::icon_name(name).is_some(), "{name}");
@@ -3566,8 +3591,8 @@ mod chrome_tests {
                     .get_temp(egui::Id::new(("toolbar-test", "Visibility", name)))
                     .unwrap()
             });
-            window_frame(&mut app, &context, size, pointer(rect.center(), true));
-            window_frame(&mut app, &context, size, pointer(rect.center(), false));
+            toolbar_frame(&mut app, &context, size, pointer(rect.center(), true));
+            toolbar_frame(&mut app, &context, size, pointer(rect.center(), false));
             assert!(!app.controller.is_running(), "{name}");
             assert!(app.controller.document().entities.is_empty(), "{name}");
         }
@@ -3603,12 +3628,13 @@ mod chrome_tests {
         let size = Vec2::new(1280., 720.);
         app.toolbar_tab = TABS.iter().position(|tab| *tab == "Display").unwrap();
         for _ in 0..3 {
-            window_frame(&mut app, &context, size, vec![]);
+            toolbar_frame(&mut app, &context, size, vec![]);
         }
         let target = app.controller.workspace.active;
         let original = app.controller.workspace.views.clone();
         for (name, mode) in [
             ("Shaded", DisplayMode::Shaded),
+            ("Dial_Ghosted", DisplayMode::Ghosted),
             ("Wireframe", DisplayMode::Wireframe),
         ] {
             let rect: Rect = context.memory(|m| {
@@ -3616,8 +3642,8 @@ mod chrome_tests {
                     .get_temp(egui::Id::new(("toolbar-test", "Display", &name)))
                     .unwrap()
             });
-            window_frame(&mut app, &context, size, pointer(rect.center(), true));
-            window_frame(&mut app, &context, size, pointer(rect.center(), false));
+            toolbar_frame(&mut app, &context, size, pointer(rect.center(), true));
+            toolbar_frame(&mut app, &context, size, pointer(rect.center(), false));
             assert_eq!(app.controller.workspace.views[&target].mode, mode, "{name}");
             for (id, view) in &original {
                 if *id != target {
@@ -3635,7 +3661,7 @@ mod chrome_tests {
         let size = Vec2::new(1280., 720.);
         app.toolbar_tab = TABS.iter().position(|tab| *tab == "Display").unwrap();
         for _ in 0..3 {
-            window_frame(&mut app, &context, size, vec![]);
+            toolbar_frame(&mut app, &context, size, vec![]);
         }
         for name in [
             "Display Rendered Viewport",
@@ -3653,8 +3679,8 @@ mod chrome_tests {
                     .get_temp(egui::Id::new(("toolbar-test", "Display", &name)))
                     .unwrap()
             });
-            window_frame(&mut app, &context, size, pointer(rect.center(), true));
-            window_frame(&mut app, &context, size, pointer(rect.center(), false));
+            toolbar_frame(&mut app, &context, size, pointer(rect.center(), true));
+            toolbar_frame(&mut app, &context, size, pointer(rect.center(), false));
             assert!(!app.controller.is_running(), "{name}");
             assert!(app.controller.document().entities.is_empty(), "{name}");
         }
@@ -3676,10 +3702,10 @@ mod chrome_tests {
         let size = Vec2::new(1280., 720.);
         app.toolbar_tab = TABS.iter().position(|tab| *tab == "Standard").unwrap();
         for _ in 0..3 {
-            window_frame(&mut app, &context, size, vec![]);
+            toolbar_frame(&mut app, &context, size, vec![]);
         }
         app.toolbar_tab = TABS.iter().position(|tab| *tab == "Emboss").unwrap();
-        window_frame(&mut app, &context, size, vec![]);
+        toolbar_frame(&mut app, &context, size, vec![]);
         let rects: Vec<Rect> = toolbar_palette("Emboss")
             .iter()
             .map(|name| {
@@ -3696,8 +3722,8 @@ mod chrome_tests {
                 assert!(Controller::availability(feature).is_err(), "{name}");
             }
             let at = rect.center();
-            window_frame(&mut app, &context, size, pointer(at, true));
-            window_frame(&mut app, &context, size, pointer(at, false));
+            toolbar_frame(&mut app, &context, size, pointer(at, true));
+            toolbar_frame(&mut app, &context, size, pointer(at, false));
             assert!(
                 !app.controller.is_running(),
                 "{name} dispatched unexpectedly"
@@ -3714,7 +3740,7 @@ mod chrome_tests {
         let size = Vec2::new(1280., 720.);
         app.toolbar_tab = TABS.iter().position(|tab| *tab == "Sculpt").unwrap();
         for _ in 0..3 {
-            window_frame(&mut app, &context, size, vec![]);
+            toolbar_frame(&mut app, &context, size, vec![]);
         }
         let rects: Vec<Rect> = toolbar_palette("Sculpt")
             .iter()
@@ -3756,7 +3782,7 @@ mod chrome_tests {
         let size = Vec2::new(1280., 720.);
         app.toolbar_tab = TABS.iter().position(|tab| *tab == "SubD").unwrap();
         for _ in 0..3 {
-            window_frame(&mut app, &context, size, vec![]);
+            toolbar_frame(&mut app, &context, size, vec![]);
         }
         for name in names {
             let rect: Rect = context.memory(|m| {
@@ -3764,12 +3790,12 @@ mod chrome_tests {
                     .get_temp(egui::Id::new(("toolbar-test", "SubD", &name)))
                     .unwrap()
             });
-            window_frame(&mut app, &context, size, pointer(rect.center(), true));
-            window_frame(&mut app, &context, size, pointer(rect.center(), false));
+            toolbar_frame(&mut app, &context, size, pointer(rect.center(), true));
+            toolbar_frame(&mut app, &context, size, pointer(rect.center(), false));
             assert!(egui::Popup::is_any_open(&context), "{name} opens a flyout");
             assert!(!app.controller.is_running());
             egui::Popup::close_all(&context);
-            window_frame(&mut app, &context, size, vec![]);
+            toolbar_frame(&mut app, &context, size, vec![]);
         }
     }
 
@@ -3780,7 +3806,7 @@ mod chrome_tests {
         let size = Vec2::new(1280., 720.);
         app.toolbar_tab = TABS.iter().position(|tab| *tab == "Set View").unwrap();
         for _ in 0..3 {
-            window_frame(&mut app, &context, size, vec![]);
+            toolbar_frame(&mut app, &context, size, vec![]);
         }
         let rects: Vec<Rect> = toolbar_palette("Set View")
             .iter()
@@ -3796,8 +3822,8 @@ mod chrome_tests {
             if let Some(feature) = crate::icons::feature_for(name) {
                 assert!(Controller::availability(feature).is_err(), "{name}");
             }
-            window_frame(&mut app, &context, size, pointer(rect.center(), true));
-            window_frame(&mut app, &context, size, pointer(rect.center(), false));
+            toolbar_frame(&mut app, &context, size, pointer(rect.center(), true));
+            toolbar_frame(&mut app, &context, size, pointer(rect.center(), false));
             assert!(!app.controller.is_running(), "{name}");
             assert!(app.controller.document().entities.is_empty(), "{name}");
         }
@@ -4094,7 +4120,12 @@ mod chrome_tests {
         let pos = egui::pos2(screen[0] as f32, screen[1] as f32);
         window_frame(&mut app, &context, size, pointer(pos, true));
         window_frame(&mut app, &context, size, pointer(pos, false));
-        assert!(!app.controller.document().entities.contains_key(&id));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.controller.isocurve_face_verification_pending() || app.controller.isocurve_build_worker_pending() {
+            assert!(std::time::Instant::now() < deadline);
+            window_frame(&mut app, &context, size, vec![]);
+        }
+        assert!(!app.controller.document().entities.contains_key(&id), "{} / {}",app.status_line(),app.controller.prompt());
         assert_eq!(app.controller.document().entities.len(), 2);
         for entity in app.controller.document().entities.values() {
             let Geometry::Surface(surface) = &entity.geometry else {
@@ -4124,11 +4155,12 @@ mod chrome_tests {
         ])
         .unwrap();
         let face = creation::planar(&profile, creation::DEFAULT_DEFLECTION_MM, &limits).unwrap();
-        let target = Entity::new("face", Geometry::Brep(face), None);
+        let mut fixtures = crate::session::TestBreps::default();
+        let target = Entity::new("face", fixtures.body(face), None);
         let id = target.id;
         let mut doc = Document::with_template_tolerance("brep isocurve viewport");
         doc.entities.insert(id, target);
-        let mut app = MatrixApp::new(doc).unwrap();
+        let mut app = fixtures.app(doc).unwrap();
         app.controller.select_objects(&[id]).unwrap();
         app.controller
             .top11_invoke(om9_core::top11::Top11Action::Split)
@@ -4220,11 +4252,12 @@ mod chrome_tests {
                     < 1e-5
             })
             .unwrap();
-        let target = Entity::new("cylinder side", Geometry::Brep(side), None);
+        let mut fixtures = crate::session::TestBreps::default();
+        let target = Entity::new("cylinder side", fixtures.body(side), None);
         let id = target.id;
         let mut doc = Document::with_template_tolerance("curved isocurve viewport");
         doc.entities.insert(id, target);
-        let mut app = MatrixApp::new(doc).unwrap();
+        let mut app = fixtures.app(doc).unwrap();
         app.controller.select_objects(&[id]).unwrap();
         app.controller.submit("Split").unwrap();
         app.controller.submit("Isocurve").unwrap();
@@ -4290,7 +4323,8 @@ mod chrome_tests {
         ])
         .unwrap();
         let face = creation::planar(&profile, creation::DEFAULT_DEFLECTION_MM, &limits).unwrap();
-        let target = Entity::new("face", Geometry::Brep(face), None);
+        let mut fixtures = crate::session::TestBreps::default();
+        let target = Entity::new("face", fixtures.body(face), None);
         let cutter = Entity::new(
             "cutter",
             Geometry::Curve(Curve::Line {
@@ -4305,7 +4339,7 @@ mod chrome_tests {
         for entity in [target, cutter] {
             doc.entities.insert(entity.id, entity);
         }
-        let mut app = MatrixApp::new(doc).unwrap();
+        let mut app = fixtures.app(doc).unwrap();
         app.controller.select_objects(&[ids[0]]).unwrap();
         app.controller.submit("Split").unwrap();
         app.controller.submit("Shrink=Yes").unwrap();
@@ -4398,7 +4432,8 @@ mod chrome_tests {
                 &limits,
             )
             .unwrap();
-            let target = Entity::new("joined", Geometry::Brep(joined), None);
+            let mut fixtures = crate::session::TestBreps::default();
+            let target = Entity::new("joined", fixtures.body(joined), None);
             let (start, end, pick) = if along_seam {
                 ([0., -15., 0.], [0., 15., 0.], [0., 13., 0.])
             } else {
@@ -4418,7 +4453,7 @@ mod chrome_tests {
             for entity in [target, cutter] {
                 doc.entities.insert(entity.id, entity);
             }
-            let mut app = MatrixApp::new(doc).unwrap();
+            let mut app = fixtures.app(doc).unwrap();
             app.controller.select_objects(&[ids[0]]).unwrap();
             app.controller
                 .top11_invoke(om9_core::top11::Top11Action::Split)
@@ -4506,7 +4541,8 @@ mod chrome_tests {
             &om9_core::budget::Limits::default(),
         )
         .unwrap();
-        let target = Entity::new("face", Geometry::Brep(face), None);
+        let mut fixtures = crate::session::TestBreps::default();
+        let target = Entity::new("face", fixtures.body(face), None);
         let line = |name, start, end| {
             Entity::new(
                 name,
@@ -4525,7 +4561,7 @@ mod chrome_tests {
         for entity in [target, a, b] {
             doc.entities.insert(entity.id, entity);
         }
-        let mut app = MatrixApp::new(doc).unwrap();
+        let mut app = fixtures.app(doc).unwrap();
         app.controller.select_objects(&ids).unwrap();
         app.controller.submit("Trim").unwrap();
         let context = egui::Context::default();
@@ -4598,7 +4634,8 @@ mod chrome_tests {
             &om9_core::budget::Limits::default(),
         )
         .unwrap();
-        let target = Entity::new("face", Geometry::Brep(face), None);
+        let mut fixtures = crate::session::TestBreps::default();
+        let target = Entity::new("face", fixtures.body(face), None);
         let line = |name, start, end| {
             Entity::new(
                 name,
@@ -4617,7 +4654,7 @@ mod chrome_tests {
         for entity in [target, a, b] {
             doc.entities.insert(entity.id, entity);
         }
-        let mut app = MatrixApp::new(doc).unwrap();
+        let mut app = fixtures.app(doc).unwrap();
         app.controller.select_objects(&ids).unwrap();
         app.controller.submit("Trim").unwrap();
         let context = egui::Context::default();
@@ -4692,16 +4729,17 @@ mod chrome_tests {
             [-10., 0., 10.],
         ])
         .unwrap();
+        let mut fixtures = crate::session::TestBreps::default();
         let a = Entity::new(
             "horizontal",
-            Geometry::Brep(
+            fixtures.body(
                 creation::planar(&horizontal, creation::DEFAULT_DEFLECTION_MM, &limits).unwrap(),
             ),
             None,
         );
         let b = Entity::new(
             "vertical",
-            Geometry::Brep(
+            fixtures.body(
                 creation::planar(&vertical, creation::DEFAULT_DEFLECTION_MM, &limits).unwrap(),
             ),
             None,
@@ -4711,7 +4749,7 @@ mod chrome_tests {
         for entity in [a, b] {
             doc.entities.insert(entity.id, entity);
         }
-        let mut app = MatrixApp::new(doc).unwrap();
+        let mut app = fixtures.app(doc).unwrap();
         app.controller.select_objects(&ids).unwrap();
         app.controller.submit("Trim").unwrap();
         let context = egui::Context::default();
@@ -4781,16 +4819,17 @@ mod chrome_tests {
             [-10., 0., 10.],
         ])
         .unwrap();
+        let mut fixtures = crate::session::TestBreps::default();
         let a = Entity::new(
             "horizontal",
-            Geometry::Brep(
+            fixtures.body(
                 creation::planar(&horizontal, creation::DEFAULT_DEFLECTION_MM, &limits).unwrap(),
             ),
             None,
         );
         let b = Entity::new(
             "vertical",
-            Geometry::Brep(
+            fixtures.body(
                 creation::planar(&vertical, creation::DEFAULT_DEFLECTION_MM, &limits).unwrap(),
             ),
             None,
@@ -4809,7 +4848,7 @@ mod chrome_tests {
         for entity in [a, b, curve] {
             doc.entities.insert(entity.id, entity);
         }
-        let mut app = MatrixApp::new(doc).unwrap();
+        let mut app = fixtures.app(doc).unwrap();
         app.controller.select_objects(&ids).unwrap();
         app.controller.submit("Trim").unwrap();
         let context = egui::Context::default();
@@ -4893,7 +4932,8 @@ mod chrome_tests {
             &limits,
         )
         .unwrap();
-        let target = Entity::new("face", Geometry::Brep(joined), None);
+        let mut fixtures = crate::session::TestBreps::default();
+        let target = Entity::new("face", fixtures.body(joined), None);
         let line = |name, start, end| {
             Entity::new(
                 name,
@@ -4912,7 +4952,7 @@ mod chrome_tests {
         for entity in [target, a, b] {
             doc.entities.insert(entity.id, entity);
         }
-        let mut app = MatrixApp::new(doc).unwrap();
+        let mut app = fixtures.app(doc).unwrap();
         app.controller.select_objects(&ids).unwrap();
         app.controller.submit("Trim").unwrap();
         let context = egui::Context::default();
@@ -5010,8 +5050,9 @@ mod chrome_tests {
                 [0., 0., 10.],
             ]),
         );
-        let a = Entity::new("horizontal", Geometry::Brep(a), None);
-        let b = Entity::new("vertical", Geometry::Brep(b), None);
+        let mut fixtures = crate::session::TestBreps::default();
+        let a = Entity::new("horizontal", fixtures.body(a), None);
+        let b = Entity::new("vertical", fixtures.body(b), None);
         let curve = Entity::new(
             "curve",
             Geometry::Curve(Curve::Line {
@@ -5026,7 +5067,7 @@ mod chrome_tests {
         for entity in [a, b, curve] {
             doc.entities.insert(entity.id, entity);
         }
-        let mut app = MatrixApp::new(doc).unwrap();
+        let mut app = fixtures.app(doc).unwrap();
         app.controller.select_objects(&ids).unwrap();
         app.controller.submit("Trim").unwrap();
         let context = egui::Context::default();
@@ -5111,14 +5152,15 @@ mod chrome_tests {
         ])
         .unwrap();
         let cutter = creation::planar(&profile, creation::DEFAULT_DEFLECTION_MM, &limits).unwrap();
-        let a = Entity::new("solid", Geometry::Brep(solid), None);
-        let b = Entity::new("cutter", Geometry::Brep(cutter), None);
+        let mut fixtures = crate::session::TestBreps::default();
+        let a = Entity::new("solid", fixtures.body(solid), None);
+        let b = Entity::new("cutter", fixtures.body(cutter), None);
         let ids = [a.id, b.id];
         let mut doc = Document::with_template_tolerance("solid trim viewport");
         for entity in [a, b] {
             doc.entities.insert(entity.id, entity);
         }
-        let mut app = MatrixApp::new(doc).unwrap();
+        let mut app = fixtures.app(doc).unwrap();
         app.controller.select_objects(&ids).unwrap();
         app.controller.submit("Trim").unwrap();
         let context = egui::Context::default();
@@ -5190,14 +5232,15 @@ mod chrome_tests {
         ])
         .unwrap();
         let cutter = creation::planar(&profile, creation::DEFAULT_DEFLECTION_MM, &limits).unwrap();
-        let a = Entity::new("sphere", Geometry::Brep(sphere), None);
-        let b = Entity::new("cutter", Geometry::Brep(cutter), None);
+        let mut fixtures = crate::session::TestBreps::default();
+        let a = Entity::new("sphere", fixtures.body(sphere), None);
+        let b = Entity::new("cutter", fixtures.body(cutter), None);
         let ids = [a.id, b.id];
         let mut doc = Document::with_template_tolerance("sphere trim viewport");
         for entity in [a, b] {
             doc.entities.insert(entity.id, entity);
         }
-        let mut app = MatrixApp::new(doc).unwrap();
+        let mut app = fixtures.app(doc).unwrap();
         app.controller.select_objects(&ids).unwrap();
         app.controller.submit("Trim").unwrap();
         let context = egui::Context::default();

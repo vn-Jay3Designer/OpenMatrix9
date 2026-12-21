@@ -238,9 +238,8 @@ inline int om9_emit_brep_snapshot(const TopoDS_Shape& input_shape,
    parameters.MeshAlgo = IMeshTools_MeshAlgoType_Delabella;
    mesh.emplace(shape, parameters);
   } else {
-   // In parallel: a long body (rope, knot) has many faces to mesh.
    Om9Prof p("snapshot mesh");
-   mesh.emplace(shape, deflection, false, angular_deflection, true);
+   mesh.emplace(shape, deflection, false, angular_deflection, false);
   }
   if (!mesh->IsDone()) throw std::runtime_error("BRep tessellation failed");
   std::vector<std::array<double, 3>> points;

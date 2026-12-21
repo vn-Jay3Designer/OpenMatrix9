@@ -119,11 +119,11 @@ fn generate() -> Generated {
          [[settings]]\n\
          key = \"language\"\n\
          type = \"enum\"\n\
-         label = \"Ngôn ngữ / Language\"\n\
-         description = \"Tên menu, lệnh, lệnh con và câu nhắc. Tên tiếng Anh luôn gõ được.\"\n\
+         label = \"Language / Ngôn ngữ\"\n\
+         description = \"Choose the language for menus, commands, options and prompts. English command names always work.\"\n\
          choices = [\"vi\", \"en\"]\n\
          choice_labels = [\"Tiếng Việt\", \"English\"]\n\
-         default = \"vi\"\n\
+         default = \"en\"\n\
          scope = \"addon\"\n"
     );
     let positions = menu_positions();
@@ -132,6 +132,15 @@ fn generate() -> Generated {
     let mut setting_keys = std::collections::BTreeSet::new();
     for (menu, dir) in om9_matrix::SOURCES {
         let text = fs::read_to_string(root().join(format!("addons/{dir}/addon/om9_addon.toml"))).unwrap();
+        // The standalone Builder package keeps its mesh fallback. The full
+        // Matrix package ships the cage provider and its own ring settings.
+        let text = if *dir == "builders" {
+            blocks(&text).into_iter().filter(|(_, body)| {
+                !body.lines().any(|line| matches!(line.trim(),
+                    "id = \"ClayooCreationRing\"" | "id = \"ClayooCreationSignetRing\"" |
+                    "commands = [\"ClayooCreationRing\"]" | "commands = [\"ClayooCreationSignetRing\"]"))
+            }).map(|(kind, body)| format!("[[{kind}]]\n{body}")).collect()
+        } else { text };
         let parsed = toml::parse(&text).unwrap();
         let commands: Vec<&Table> = match parsed.get("commands") {
             Some(Value::Array(a)) => a.iter().filter_map(Value::as_table).collect(),
@@ -409,7 +418,7 @@ fn vietnamese_table_covers_the_package() {
         .find(|t| s(t, "key") == Some("language"))
         .expect("language setting");
     assert_eq!(s(lang, "scope"), Some("addon"));
-    assert_eq!(s(lang, "default"), Some("vi"));
+    assert_eq!(s(lang, "default"), Some("en"));
 }
 
 /// Every prompt and message of the Curve commands reworked to the Matrix 9 sub-options has a
@@ -477,4 +486,49 @@ fn curve_prompts_have_vietnamese() {
         }
     }
     assert!(missing.is_empty(), "no Vietnamese text: {missing:#?}");
+}
+
+
+/// Verify Tools independently of unrelated layout changes in other menus.
+/// A scoped refresh preserves all pages and manifest sections outside Tools.
+#[test]
+fn tools_package_matches_sources() {
+    let g = generate();
+    let addon = Path::new(env!("CARGO_MANIFEST_DIR")).join("addon");
+    let refresh = std::env::var_os("OM9_REFRESH_TOOLS").is_some();
+    let check = |path: &Path, expected: &str| {
+        if refresh {
+            fs::write(path, expected).unwrap();
+        }
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            expected,
+            "{}",
+            path.display()
+        );
+    };
+    for (p, content) in &g.pages {
+        if p.starts_with("commands/Tools") || p.ends_with("BuilderBooleanBuilder.md") {
+            check(&addon.join(p), content);
+        }
+    }
+    fn span(text: &str, marker: &str, end: &str) -> std::ops::Range<usize> {
+        let start = text.find(marker).unwrap();
+        let stop = text[start..].find(end).map_or(text.len(), |i| start + i);
+        start..stop
+    }
+    let manifest = addon.join("om9_addon.toml");
+    let mut current = fs::read_to_string(&manifest).unwrap();
+    for marker in ["(addons/tools) ----", "(addons/setting_tools/boolean) ----"] {
+        let replace = span(&current, marker, "\n# ---- ");
+        current.replace_range(replace, &g.manifest[span(&g.manifest, marker, "\n# ---- ")]);
+    }
+    check(&manifest, &current);
+    let readme = addon.join("README.md");
+    let mut index = fs::read_to_string(&readme).unwrap();
+    for (marker, end) in [("## Tools (", "\n## "), ("Tổng cộng: ", "\n")] {
+        let replace = span(&index, marker, end);
+        index.replace_range(replace, &g.readme[span(&g.readme, marker, end)]);
+    }
+    check(&readme, &index);
 }

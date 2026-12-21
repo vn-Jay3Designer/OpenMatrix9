@@ -21,10 +21,10 @@ the icon table and the bundled add-on manifests. Do not edit by hand; regenerate
 | Top 11 buttons | 11 | 11 | 0 | 11 |
 | Curve | 58 | 58 | 0 | 58 |
 | Surface | 38 | 40 | 0 | 40 |
-| Solid | 0 | 30 | 13 | 43 |
+| Solid | 35 | 9 | 0 | 43 |
 | Transform | 37 | 40 | 0 | 40 |
 | SubD (Clayoo) | 3 | 58 | 0 | 58 |
-| Builder | 0 | 13 | 0 | 13 |
+| Builder | 0 | 16 | 0 | 16 |
 | Tools | 11 | 31 | 0 | 31 |
 | Gems | 8 | 35 | 0 | 35 |
 | Settings | 11 | 12 | 0 | 12 |
@@ -162,31 +162,31 @@ Menu colour: Green. OM9 built in: 38, OM9 Matrix add-on: 40, neither: 0 of 40.
 
 ## Solid
 
-Menu colour: Purple. OM9 built in: 0, OM9 Matrix add-on: 30, neither: 13 of 43.
+Menu colour: Purple. OM9 built in: 35, OM9 Matrix add-on: 9, neither: 0 of 43.
 
 | Position | Code | Name | Icon | Runs |
 |---|---|---|---|---|
-| 1 | `SolidUnion` | Boolean Union | `solid-minimal/SolidUnion.svg` | add-on `om9_matrix` |
-| 2 | `SolidDifference` | Boolean Difference | `solid-minimal/SolidDifference.svg` | add-on `om9_matrix` |
-| 3 | `SolidIntersection` | Boolean Intersection | `solid-minimal/SolidIntersection.svg` | add-on `om9_matrix` |
-| 4 | `SolidBooleanTwoObjects` | Boolean Two Objects | `solid-minimal/SolidBooleanTwoObjects.svg` | add-on `om9_matrix` |
-| 5 | `SolidCapPlanarHoles` | Cap Planar | `solid-minimal/SolidCapPlanarHoles.svg` | add-on `om9_matrix` |
-| 6 | `SolidExtractSurface` | Extract Surface | `solid-minimal/SolidExtractSurface.svg` | add-on `om9_matrix` |
-| 7 | `SolidFilletEdgeFilletEdge` | Fillet Edge | `solid-minimal/SolidFilletEdgeFilletEdge.svg` | add-on `om9_matrix` |
-| 8 | `SolidText` | Text | `solid-minimal/SolidText.svg` | add-on `om9_matrix` |
-| 9 | `SolidExtrudePlanarCurveStraight` | Extrude Curve Straight | `solid-minimal/SolidExtrudePlanarCurveStraight.svg` | add-on `om9_matrix` |
-| 10 | `SolidGVDAllExtrude` | Solid Extrude All | `solid-minimal/SolidGVDAllExtrude.svg` | add-on `om9_matrix` |
-| 11 | `SolidPipe` | Pipe | `solid-minimal/SolidPipe.svg` | add-on `om9_matrix` |
-| 12 | `SolidBoxCornertoCornerHeight` | Box | `solid-minimal/SolidBoxCornertoCornerHeight.svg` | add-on `om9_matrix` |
-| 13 | `SolidSphereCenterRadius` | Sphere | `solid-minimal/SolidSphereCenterRadius.svg` | add-on `om9_matrix` |
-| 14 | `SolidEllipsoidFromCenter` | Ellipsoid | `solid-minimal/SolidEllipsoidFromCenter.svg` | add-on `om9_matrix` |
-| 15 | `SolidTorus` | Torus | `solid-minimal/SolidTorus.svg` | add-on `om9_matrix` |
-| 16 | `SolidCylinder` | Cylinder | `solid-minimal/SolidCylinder.svg` | add-on `om9_matrix` |
-| 17 | `SolidTube` | Tube | `solid-minimal/SolidTube.svg` | add-on `om9_matrix` |
-| 18 | `SolidPyramid` | Pyramid | `solid-minimal/SolidPyramid.svg` | add-on `om9_matrix` |
-| 19 | `SolidCone` | Cone | `solid-minimal/SolidCone.svg` | add-on `om9_matrix` |
-| 20 | `SolidTruncatedCone` | Truncated Cone | `solid-minimal/SolidTruncatedCone.svg` | add-on `om9_matrix` |
-| 21 | `SolidBoss` | Boss | `solid-minimal/SolidBoss.svg` | add-on `om9_matrix` |
+| 1 | `SolidUnion` | Boolean Union | `solid-minimal/SolidUnion.svg` | OM9 |
+| 2 | `SolidDifference` | Boolean Difference | `solid-minimal/SolidDifference.svg` | OM9 |
+| 3 | `SolidIntersection` | Boolean Intersection | `solid-minimal/SolidIntersection.svg` | OM9 |
+| 4 | `SolidBooleanTwoObjects` | Boolean Two Objects | `solid-minimal/SolidBooleanTwoObjects.svg` | OM9 |
+| 5 | `SolidCapPlanarHoles` | Cap Planar | `solid-minimal/SolidCapPlanarHoles.svg` | OM9 |
+| 6 | `SolidExtractSurface` | Extract Surface | `solid-minimal/SolidExtractSurface.svg` | OM9 |
+| 7 | `SolidFilletEdgeFilletEdge` | Fillet Edge | `solid-minimal/SolidFilletEdgeFilletEdge.svg` | OM9 |
+| 8 | `SolidText` | Text | `solid-minimal/SolidText.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 9 | `SolidExtrudePlanarCurveStraight` | Extrude Curve Straight | `solid-minimal/SolidExtrudePlanarCurveStraight.svg` | OM9 |
+| 10 | `SolidGVDAllExtrude` | Solid Extrude All | `solid-minimal/SolidGVDAllExtrude.svg` | OM9 |
+| 11 | `SolidPipe` | Pipe | `solid-minimal/SolidPipe.svg` | OM9 |
+| 12 | `SolidBoxCornertoCornerHeight` | Box | `solid-minimal/SolidBoxCornertoCornerHeight.svg` | OM9 |
+| 13 | `SolidSphereCenterRadius` | Sphere | `solid-minimal/SolidSphereCenterRadius.svg` | OM9 |
+| 14 | `SolidEllipsoidFromCenter` | Ellipsoid | `solid-minimal/SolidEllipsoidFromCenter.svg` | OM9 |
+| 15 | `SolidTorus` | Torus | `solid-minimal/SolidTorus.svg` | OM9 |
+| 16 | `SolidCylinder` | Cylinder | `solid-minimal/SolidCylinder.svg` | OM9 |
+| 17 | `SolidTube` | Tube | `solid-minimal/SolidTube.svg` | OM9 |
+| 18 | `SolidPyramid` | Pyramid | `solid-minimal/SolidPyramid.svg` | OM9 |
+| 19 | `SolidCone` | Cone | `solid-minimal/SolidCone.svg` | OM9 |
+| 20 | `SolidTruncatedCone` | Truncated Cone | `solid-minimal/SolidTruncatedCone.svg` | OM9 |
+| 21 | `SolidBoss` | Boss | `solid-minimal/SolidBoss.svg` | OM9 |
 | 22 | `SolidRib` | Rib | `solid-minimal/SolidRib.svg` | add-on `om9_matrix` |
 | 23 | `SolidSlab` | Slab | `solid-minimal/SolidSlab.svg` | add-on `om9_matrix` |
 | 24 | `SolidSolidEditToolsHolesMakeHole` | Make Hole | `solid-minimal/SolidSolidEditToolsHolesMakeHole.svg` | add-on `om9_matrix` |
@@ -194,21 +194,21 @@ Menu colour: Purple. OM9 built in: 0, OM9 Matrix add-on: 30, neither: 13 of 43.
 | 26 | `SolidSolidEditToolsHolesArrayHolePolar` | Array Hole Polar | `solid-minimal/SolidSolidEditToolsHolesArrayHolePolar.svg` | add-on `om9_matrix` |
 | 27 | `SolidSolidEditToolsHolesMoveHole` | Move Hole | `solid-minimal/SolidSolidEditToolsHolesMoveHole.svg` | add-on `om9_matrix` |
 | 28 | `SolidSolidEditToolsFacesMoveFace` | Move Face | `solid-minimal/SolidSolidEditToolsFacesMoveFace.svg` | add-on `om9_matrix` |
-| 29 | `SolidShell` | Shell | `solid-minimal/SolidShell.svg` | add-on `om9_matrix` |
+| 29 | `SolidShell` | Shell | `solid-minimal/SolidShell.svg` | OM9 |
 | 30 | `SolidPtOn` | Solid Points ON | `solid-minimal/SolidPtOn.svg` | add-on `om9_matrix` |
-| 31 | `SolidBooleanSplit` | SolidBooleanSplit | `solid-minimal/SolidBooleanSplit.svg` | — |
-| 32 | `SolidCreateSolid` | SolidCreateSolid | `solid-minimal/SolidCreateSolid.svg` | — |
-| 33 | `SolidGVDMultiPipe` | SolidGVDMultiPipe | `solid-minimal/SolidGVDMultiPipe.svg` | — |
-| 34 | `SolidBoxDiagonal` | SolidBoxDiagonal | `solid-minimal/SolidBoxDiagonal.svg` | — |
-| 35 | `SolidBox3PointsHeight` | SolidBox3PointsHeight | `solid-minimal/SolidBox3PointsHeight.svg` | — |
-| 36 | `SolidBoxVerticalBase` | SolidBoxVerticalBase | `solid-minimal/SolidBoxVerticalBase.svg` | — |
-| 37 | `SolidBoxCenterofBaseCornerHeight` | SolidBoxCenterofBaseCornerHeight | `solid-minimal/SolidBoxCenterofBaseCornerHeight.svg` | — |
-| 38 | `SolidSphere2Points` | SolidSphere2Points | `solid-minimal/SolidSphere2Points.svg` | — |
-| 39 | `SolidSphere3Points` | SolidSphere3Points | `solid-minimal/SolidSphere3Points.svg` | — |
-| 40 | `SolidSphere4Points` | SolidSphere4Points | `solid-minimal/SolidSphere4Points.svg` | — |
-| 41 | `SolidSphereAroundCurve` | SolidSphereAroundCurve | `solid-minimal/SolidSphereAroundCurve.svg` | — |
-| 42 | `SolidSphereTangenttoCurves` | SolidSphereTangenttoCurves | `solid-minimal/SolidSphereTangenttoCurves.svg` | — |
-| 43 | `SolidSphereFitSpheretoPoints` | SolidSphereFitSpheretoPoints | `solid-minimal/SolidSphereFitSpheretoPoints.svg` | — |
+| 31 | `SolidBooleanSplit` | SolidBooleanSplit | `solid-minimal/SolidBooleanSplit.svg` | OM9 |
+| 32 | `SolidCreateSolid` | SolidCreateSolid | `solid-minimal/SolidCreateSolid.svg` | OM9 |
+| 33 | `SolidGVDMultiPipe` | SolidGVDMultiPipe | `solid-minimal/SolidGVDMultiPipe.svg` | OM9 |
+| 34 | `SolidBoxDiagonal` | SolidBoxDiagonal | `solid-minimal/SolidBoxDiagonal.svg` | OM9 |
+| 35 | `SolidBox3PointsHeight` | SolidBox3PointsHeight | `solid-minimal/SolidBox3PointsHeight.svg` | OM9 |
+| 36 | `SolidBoxVerticalBase` | SolidBoxVerticalBase | `solid-minimal/SolidBoxVerticalBase.svg` | OM9 |
+| 37 | `SolidBoxCenterofBaseCornerHeight` | SolidBoxCenterofBaseCornerHeight | `solid-minimal/SolidBoxCenterofBaseCornerHeight.svg` | OM9 |
+| 38 | `SolidSphere2Points` | SolidSphere2Points | `solid-minimal/SolidSphere2Points.svg` | OM9 |
+| 39 | `SolidSphere3Points` | SolidSphere3Points | `solid-minimal/SolidSphere3Points.svg` | OM9 |
+| 40 | `SolidSphere4Points` | SolidSphere4Points | `solid-minimal/SolidSphere4Points.svg` | OM9 |
+| 41 | `SolidSphereAroundCurve` | SolidSphereAroundCurve | `solid-minimal/SolidSphereAroundCurve.svg` | OM9 |
+| 42 | `SolidSphereTangenttoCurves` | SolidSphereTangenttoCurves | `solid-minimal/SolidSphereTangenttoCurves.svg` | OM9 |
+| 43 | `SolidSphereFitSpheretoPoints` | SolidSphereFitSpheretoPoints | `solid-minimal/SolidSphereFitSpheretoPoints.svg` | OM9 |
 
 ## Transform
 
@@ -324,7 +324,7 @@ Menu colour: tred. OM9 built in: 3, OM9 Matrix add-on: 58, neither: 0 of 58.
 
 ## Builder
 
-Menu colour: Red. OM9 built in: 0, OM9 Matrix add-on: 13, neither: 0 of 13.
+Menu colour: Red. OM9 built in: 0, OM9 Matrix add-on: 16, neither: 0 of 16.
 
 | Position | Code | Name | Icon | Runs |
 |---|---|---|---|---|
@@ -341,6 +341,9 @@ Menu colour: Red. OM9 built in: 0, OM9 Matrix add-on: 13, neither: 0 of 13.
 | 11 | `BuilderKnot` | Knot Builder | `builder-minimal/BuilderKnot.svg` | add-on `om9_matrix` |
 | 12 | `BuilderPatternBuilder` | Pattern Builder | `builder-minimal/BuilderPatternBuilder.svg` | add-on `om9_matrix` |
 | 13 | `BuilderNautilusBuilder` | Nautilus Builder | `builder-minimal/BuilderNautilusBuilder.svg` | add-on `om9_matrix` |
+| 14 | `BuilderMillWork` | BuilderMillWork | `builder-minimal/BuilderMillWork.svg` | add-on `om9_matrix` |
+| 15 | `BuilderMillArea` | BuilderMillArea | `builder-minimal/BuilderMillArea.svg` | add-on `om9_matrix` |
+| 16 | `BuilderMillWorkC` | BuilderMillWorkC | `builder-minimal/BuilderMillWorkC.svg` | add-on `om9_matrix` |
 
 ## Tools
 

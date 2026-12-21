@@ -251,13 +251,47 @@ fn run_sharp(e: &Event, label: &str, p: Poly, what: String, sharp: Sharpness) ->
         return Reply::finish(vec![out_geo_sharp(&p, 0, label, &sharp)])
             .say(format!("{label}: {what}, {faces} cage faces"));
     }
-    Reply::ask(format!("{label}: {what}. Adjust in the panel, Enter (OK) to create"), json!({}))
+    let (key, id, label_width, width) = if e.command == CLAY_RING {
+        ("clr_top_width", "sdr_top_width", "Top width", e.number("clr_top_width", 4.0))
+    } else {
+        ("cls_seal_width", "sds_seal_width", "Seal width", e.number("cls_seal_width", 15.0))
+    };
+    let top = p.verts.iter().copied().max_by(|a,b| a[2].total_cmp(&b[2]).then(a[1].total_cmp(&b[1]))).unwrap();
+    let state = json!({"can_accept":true, "builder_handles":[{
+        "id":id,"key":key,"label":label_width,"pos":top,"axis":AXIS,"value":width,
+        "min":0.1,"max":50.0,"scale":2.0,"color":[255,190,50],"kind":"arrow"
+    }]});
+    Reply::ask(format!("{label}: {what}. Adjust in the panel, Enter (OK) to create"), state)
         .want(Want::Objects)
         .preview(preview_sharp(&p, label, &sharp))
 }
 
+// Only use an explicitly selected finger circle, in world millimetres.
+fn finger_rail(e: &Event) -> Result<Option<(Vec3, f64)>, String> {
+    let mut rail = None;
+    for item in &e.selection {
+        if item.kind != "curve" || !item.closed { continue; }
+        let Some(Geo::Circle { center, radius, x, y }) = &item.exact else {
+            if item.name.eq_ignore_ascii_case("Ring Rail") {
+                return Err("Select a circular Ring Rail".into());
+            }
+            continue;
+        };
+        if dot(unit(cross(*x, *y)), AXIS).abs() < 0.999 || !radius.is_finite() || *radius <= 0.0 {
+            return Err("Select a circular Ring Rail in the Front plane".into());
+        }
+        if rail.replace((*center, 2.0 * radius)).is_some() {
+            return Err("Select only one Ring Rail".into());
+        }
+    }
+    Ok(rail)
+}
+
 pub fn clay_ring(e: &Event) -> Reply {
-    let d = diameter(e, "clr");
+    let (center, d) = match finger_rail(e) {
+        Ok(rail) => rail.unwrap_or_else(|| ([0.; 3], diameter(e, "clr"))),
+        Err(reason) => return Reply::ask("Ring Rail", json!({})).refuse(reason),
+    };
     let segments = count(e, "clr_segments", 16.0, 4.0, 64.0);
     let n = Segs {
         outer: count(e, "clr_outer_segments", 3.0, 1.0, 12.0),
@@ -269,7 +303,8 @@ pub fn clay_ring(e: &Event) -> Reply {
     let h = |k: &str| e.number(&format!("clr_{k}_height"), 1.7);
     let width = [w("top"), w("middle"), w("bottom")];
     let height = [h("top"), h("middle"), h("bottom")];
-    let p = ring_cage(d / 2.0, segments, n, width, height);
+    let mut p = ring_cage(d / 2.0, segments, n, width, height);
+    for point in &mut p.verts { *point = add(*point, center); }
     run(
         e,
         "TSClay Ring",
@@ -279,7 +314,10 @@ pub fn clay_ring(e: &Event) -> Reply {
 }
 
 pub fn clay_signet(e: &Event) -> Reply {
-    let d = diameter(e, "cls");
+    let (center, d) = match finger_rail(e) {
+        Ok(rail) => rail.unwrap_or_else(|| ([0.; 3], diameter(e, "cls"))),
+        Err(reason) => return Reply::ask("Ring Rail", json!({})).refuse(reason),
+    };
     let n = |k: &str, v: f64| e.number(&format!("cls_{k}"), v);
     let g = Signet {
         r: d / 2.0,
@@ -296,7 +334,8 @@ pub fn clay_signet(e: &Event) -> Reply {
         bottom_width: n("bottom_width", 4.0),
         bottom_thickness: n("bottom_thickness", 2.0),
     };
-    let p = signet_cage(&g);
+    let mut p = signet_cage(&g);
+    for point in &mut p.verts { *point = add(*point, center); }
     let sharp = signet_sharpness(&p);
     run_sharp(
         e,

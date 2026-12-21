@@ -1,6 +1,6 @@
-# Raised Band Builder
+# Raised Band
 
-Nhẫn dải chữ nổi/chìm (Raised Band): thân nhẫn có dải nâng mang chữ nổi hoặc khắc chìm.
+Nhẫn chữ nổi / chìm: chữ hoặc đường cong kín chạy quanh đai nhẫn.
 
 - **Mã lệnh:** `BuilderRaised`
 - **Vị trí:** menu Builder, ô số 6
@@ -10,26 +10,29 @@ Nhẫn dải chữ nổi/chìm (Raised Band): thân nhẫn có dải nâng mang 
 
 ## Cách dùng
 
-1. Chọn cỡ nhẫn và tiết diện thân (tuỳ chọn chọn đường cong chữ/biên dạng).
-2. Gõ chữ và chỉnh cao/rộng dải, cao chữ (+ nổi / − chìm), cách mép.
-3. Enter.
+1. Chọn Ring Rail hoặc cỡ nhẫn (và đường cong kín tuỳ chọn).
+2. Hoặc bật Pick Surface và chọn một mặt NURBS chưa cắt.
+3. Gõ chữ và chỉnh lề, bấm Update Text rồi Update Ring. Chiều cao âm trên mặt riêng tạo khối cắt.
+4. Enter.
 
 ## Tuỳ chọn (lệnh phụ)
 
 
 | Dòng lệnh | Ý nghĩa | Mặc định | Khoảng |
 |---|---|---|---|
-| `SizeSystem=` | Region | us | us, iso, diameter |
-| `RingSize=` | Ring Size | 7 | 0 … 80 |
-| `RaisedBandHeight=` | Raised Band Height | 1.5 | 0.1 … 6 |
-| `RaisedBandWidth=` | Raised Band Width | 5 | 2 … 10 |
-| `TextRaisedHeight=` | Text Raised Height | 0.6 | -3 … 3 |
-| `TextEdgeOffset=` | Text Edge Offset | 0.5 | 0 … 4 |
-| `Text=` | Text | OM9 |  |
-| `Font=` | Font | Arial | Arial, Arial Black, Bahnschrift, Calibri, Cambria, Candara, Comic Sans MS, Consolas, Constantia, Corbel, Courier New, Franklin Gothic Medium, Gabriola, Georgia, Impact, Lucida Console, Palatino Linotype, Segoe Print, Segoe Script, Segoe UI, Tahoma, Times New Roman, Trebuchet MS, Verdana |
-| `FontName=` | Other installed font |  |  |
-| `Bold=` | Bold | No |  |
-| `Italic=` | Italic | No |  |
-| `ShankWidth=` | Shank Width | 6 | 2 … 20 |
-| `ShankThickness=` | Shank Thickness | 1.8 | 0.5 … 6 |
-| `Profile=` | Shank Profile | d | d, comfort, flat, knife |
+| `PickSurface=` | Chọn mặt | No |  |
+| `SizeSystem=` | Hệ cỡ nhẫn | us | us, iso, diameter |
+| `RingSize=` | Cỡ nhẫn | 7 | 0 … 80 |
+| `ShankProfile=` | Tiết diện đai | comfort | comfort, flat, d, bevel |
+| `TextProfile=` | Tiết diện chữ | flat | flat, dome, bevel |
+| `Font=` | Phông chữ | Arial | Arial, Arial Black, Bahnschrift, Calibri, Cambria, Georgia, Impact, Segoe UI, Tahoma, Times New Roman, Verdana, single_stroke |
+| `FontName=` | Phông khác |  |  |
+| `Bold=` | Chữ đậm | No |  |
+| `Italic=` | Chữ nghiêng | No |  |
+| `Width=` | Rộng đai | 5 | 1 … 20 |
+| `Height=` | Dày đai | 2 | 0.5 … 10 |
+| `Text=` | Chữ trên đai | OM9 |  |
+| `TextEdgeOffset=` | Cách mép đai | 0.6 | 0 … 8 |
+| `TextRaisedHeight=` | Cao nổi (+)/chìm (-) | 0.6 | -2 … 3 |
+| `CenterText=` | Căn giữa chữ | Yes |  |
+| `ShowGuide=` | Hiện khung UV | No |  |

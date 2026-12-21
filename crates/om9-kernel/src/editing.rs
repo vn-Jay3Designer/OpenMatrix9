@@ -1552,11 +1552,18 @@ pub fn boolean_binary_captured_groups_cancellable(
         let sources: Vec<&str> = cutters.iter().zip(&placed)
             .map(|((source, _), owned)| owned.as_deref().unwrap_or_else(|| source.source())).collect();
         let remaining = limits.remaining_after(held)?;
-        let outcome = cut_tool_sources(target.source(), &sources, deflection, &remaining)
-            .map_err(|error| match error {
+        let mut refusal = None;
+        let outcome = cut_tool_sources(target.source(), &sources, deflection, &remaining, Some(&mut |live, pending| {
+            let result = if cancel.is_canceled() { Err(Error::Canceled) } else {
+                held.bytes.checked_add(live).ok_or(Error::Overflow("Boolean output admission"))
+                    .and_then(|total| admit(total, pending))
+            };
+            if let Err(error) = &result { refusal = Some(error.clone()); }
+            result
+        })).map_err(|error| refusal.unwrap_or_else(|| match error {
                 EditingError::Budget(_) => Error::Budget("bytes"),
                 other => Error::Io(format!("Boolean: {other}")),
-            })?;
+            }))?;
         if cancel.is_canceled() { return Err(Error::Canceled); }
         if let BooleanOutcome::Body(body) = &outcome { held.add(body.storage_usage(&remaining)?, limits)?; }
         admit(held.bytes, 0)?;
@@ -1634,12 +1641,13 @@ pub fn cut_tools(
         tool.validate(limits).map_err(|e| EditingError::Invalid(e.to_string()))?;
     }
     let sources: Vec<&str> = tools.iter().map(|t| t.source()).collect();
-    cut_tool_sources(target.source(), &sources, deflection_mm, limits)
+    cut_tool_sources(target.source(), &sources, deflection_mm, limits, None)
 }
 
 /// [`cut_tools`] on canonical sources the caller has already validated.
 fn cut_tool_sources(
     target: &str, tools: &[&str], deflection_mm: f64, limits: &Limits,
+    admission: Option<&mut dyn FnMut(u64,u64) -> om9_core::Result<()>>,
 ) -> Result<BooleanOutcome, EditingError> {
     let deflection = checked_deflection(deflection_mm)?;
     if tools.is_empty() || tools.len() > 128 {
@@ -1654,12 +1662,16 @@ fn cut_tool_sources(
         lengths.push(tool.len());
     }
     let budget = snapshot_budget(limits);
-    let result = snapshot_via_optional(deflection, limits, |sink, context, message, capacity| {
+    let invoke = |sink, context, message, capacity| {
         // SAFETY: all sources, pointer arrays and callback context live through this synchronous call.
         unsafe { om9_occt_cut_tools(target.as_ptr(), target.len(),
             pointers.as_ptr(), lengths.as_ptr(), pointers.len(), deflection, budget.points,
             budget.nodes, budget.bytes, sink, context, message, capacity) }
-    }).map_err(EditingError::from)?;
+    };
+    let result = match admission {
+        Some(admit) => crate::brep::snapshot_via_optional_with_admission(deflection, limits, admit, invoke),
+        None => snapshot_via_optional(deflection, limits, invoke),
+    }.map_err(EditingError::from)?;
     Ok(match result { Some(body) => BooleanOutcome::Body(body), None => BooleanOutcome::Empty })
 }
 
@@ -3926,8 +3938,14 @@ pub fn verify_captured_face_display_cancellable(source: &om9_core::transaction::
         Ok(()) => Ok(()),
         Err(FaceCheckError::Canceled) => Err(om9_core::Error::Canceled),
         Err(FaceCheckError::Editing(EditingError::Kernel(message)))
-            if message.contains("source face display: triangle crosses trim boundary") => {
-                verify_captured_face_exact_remesh(source, display, face, witness, tolerance, limits, canonical, cancel, &mut admit)
+            if message.contains("source face display: triangle crosses trim boundary")
+                || message.contains("source face display: triangle does not match selected face") => {
+                // Curved facets may fail the chord-centre check. Accept only
+                // an exact regeneration plus an independently verified witness.
+                let light_chord = display.deflection_mm == 0.1
+                    && message.contains("source face display: triangle does not match selected face");
+                let angle = if light_chord { 0.5 } else { 0.3 };
+                verify_captured_face_exact_remesh(source, display, face, witness, tolerance, limits, canonical, cancel, angle, &mut admit)
             }
         Err(FaceCheckError::Editing(other)) => Err(om9_core::Error::Io(other.to_string())),
     }
@@ -3938,7 +3956,7 @@ pub fn verify_captured_face_display_cancellable(source: &om9_core::transaction::
 /// exact source geometry. Callers must still refine the actual picked point.
 fn verify_captured_face_exact_remesh(source: &om9_core::transaction::CapturedBrepSource,
     display: &om9_core::brep::BrepDisplay, face: usize, witness: [Point3; 3], tolerance: f64,
-    limits: &Limits, canonical: om9_core::budget::Usage, cancel: &om9_core::transaction::Cancellation,
+    limits: &Limits, canonical: om9_core::budget::Usage, cancel: &om9_core::transaction::Cancellation, angle: f64,
     admit: &mut dyn FnMut(u64, u64) -> om9_core::Result<()>) -> om9_core::Result<()> {
     use om9_core::Error;
     if cancel.is_canceled() { return Err(Error::Canceled); }
@@ -3948,7 +3966,7 @@ fn verify_captured_face_exact_remesh(source: &om9_core::transaction::CapturedBre
     }
     let remaining = limits.remaining_after(canonical)?;
     let mut admission_error = None;
-    let remesh = crate::brep::capture_source_topology(source.source(), display.deflection_mm, 0.3, &remaining,
+    let remesh = crate::brep::capture_source_topology(source.source(), display.deflection_mm, angle, &remaining,
         |live, pending| {
             let result = if cancel.is_canceled() { Err(Error::Canceled) } else {
                 canonical.bytes.checked_add(live).ok_or(Error::Overflow("face remesh admission"))

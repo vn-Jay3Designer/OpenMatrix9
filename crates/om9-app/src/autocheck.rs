@@ -44,7 +44,7 @@ impl CheckRow {
     }
 }
 
-/// The Builder menu: Matrix 9's 13 builders and the two Matrix Gold additions.
+/// The Builder menu: Matrix 9's 16 builders and the two Matrix Gold additions.
 pub const BUILDER_MENU: &[&str] = &[
     "BuilderEternity",
     "BuilderSignet",
@@ -59,6 +59,9 @@ pub const BUILDER_MENU: &[&str] = &[
     "BuilderKnot",
     "BuilderPatternBuilder",
     "BuilderNautilusBuilder",
+    "BuilderMillWork",
+    "BuilderMillArea",
+    "BuilderMillWorkC",
     "BuilderBailCreator",
     "BuilderGallery",
 ];
@@ -84,7 +87,7 @@ const FROM_CURVES: &[(&str, usize)] = &[
 ];
 
 /// TSClay commands that work on a cage and a curve together.
-const CAGE_AND_CURVE: &[&str] = &["TSClayExtrudeAlongCurve", "TSClayMatch", "TSClayWrap"];
+const CAGE_AND_CURVE: &[&str] = &["TSClayExtrudeAlongCurve", "TSClayMatch"];
 
 /// TSClay commands that build a new cage with their own panel.
 const PRIMITIVES: &[&str] = &[
@@ -358,7 +361,7 @@ fn polyline(points: &[[f64; 3]]) -> Vec<[f64; 3]> {
 fn curve_for(code: &str) -> Option<Vec<[f64; 3]>> {
     let tau = std::f64::consts::TAU;
     let pts: Vec<[f64; 3]> = match code {
-        "TextOnCurve" | "Builder_Rope" => (0..12).map(|i| [i as f64 * 3.0 - 18.0, 4.0 * (i as f64 * 0.6).sin(), 0.0]).collect(),
+        "TextOnCurve" | "Builder_Rope" | "BuilderMillWork" | "BuilderMillWorkC" => (0..12).map(|i| [i as f64 * 3.0 - 18.0, 4.0 * (i as f64 * 0.6).sin(), 0.0]).collect(),
         "BuilderFreeFormKnot" => (0..=64).map(|i| { let t = 0.3 + i as f64 / 64.0 * tau; [24.0 * t.sin(), 16.0 * (2.0 * t).sin(), 0.0] }).collect(),
         "BuilderNautilusBuilder" | "BuilderPatternBuilder" => (0..=24).map(|i| { let t = i as f64 / 24.0 * tau; [t.cos(), t.sin(), 0.0] }).collect(),
         "BuilderGallery" => (0..=48).map(|i| { let t = i as f64 / 48.0 * tau; [5.0 * t.cos(), 3.5 * t.sin(), 0.0] }).collect(),
@@ -425,13 +428,20 @@ fn drive(c: &mut Controller, points: &[[f64; 3]]) -> (f64, f64, Option<String>) 
     let mut last_prompt = String::new();
     let mut same = 0;
     for _ in 0..12 {
+        if c.addon_session().is_some_and(|s| s.reply.state["awaiting_start"] == true)
+            && let Err(e) = c.start_ring_preview() {
+            return (preview_ms, finish_ms, Some(e.to_string()));
+        }
         if let Some(b) = c.addon_builder() {
             // Preview time = what a value change costs (dragging a value): the first
             // dimension moved by one step, then the preview redrawn.
             let nudge = b.specs.iter().find_map(|spec| {
+                // Zero is the automatic value for profile overrides. A 0.01 mm
+                // override collapses the Jump Ring rail instead of testing its default.
+                if !b.active(spec) { return None; }
                 let v = b.values.get(&spec.key)?;
                 match (&spec.kind, v) {
-                    (om9_addons::settings::Kind::Float { max, step, .. }, om9_addons::settings::SettingValue::Float(x)) => {
+                    (om9_addons::settings::Kind::Float { max, step, .. }, om9_addons::settings::SettingValue::Float(x)) if *x != 0.0 => {
                         let st = step.unwrap_or(0.1);
                         let next = if max.is_some_and(|m| x + st > m) { x - st } else { x + st };
                         Some((spec.key.clone(), om9_addons::settings::SettingValue::Float(next)))
@@ -441,7 +451,16 @@ fn drive(c: &mut Controller, points: &[[f64; 3]]) -> (f64, f64, Option<String>) 
             });
             let t = Instant::now();
             if preview_ms == 0.0 && let Some((key, value)) = nudge {
-                let _ = c.set_builder_value(&key, value);
+                if let Err(e) = c.set_builder_value(&key, value) {
+                    return (preview_ms, finish_ms, Some(e.to_string()));
+                }
+            }
+            if c.addon_builder().is_some_and(|b| b.code == "BuilderRaised") {
+                for update in ["UpdateText", "UpdateRing"] {
+                    if let Err(e) = c.submit(update) {
+                        return (preview_ms, finish_ms, Some(e.to_string()));
+                    }
+                }
             }
             c.refresh_builder_preview();
             preview_ms += t.elapsed().as_secs_f64() * 1000.0;
@@ -502,6 +521,20 @@ fn wants_point(prompt: &str) -> bool {
             .any(|w| p.contains(w))
 }
 
+fn waiting_for_input(reason: &str) -> bool {
+    let lower = reason.to_lowercase();
+    ["select ", "pick ", "chọn ", "bấm ", "nothing is selected", "needs two openings",
+     "start of the axis", "no creases there", "không có cạnh sắc", "dừng ở:"]
+        .iter().any(|word| lower.contains(word))
+}
+
+#[cfg(test)]
+#[test]
+fn geometry_refusal_is_not_a_selection_prompt() {
+    assert!(!waiting_for_input("Jump Ring Builder: wire thickness is too large for the tightest ring bend"));
+    assert!(waiting_for_input("I/O: SubD from Surface: nothing is selected"));
+}
+
 /// One attempt at a command in a fresh scratch document prepared by `prepare`.
 fn attempt(
     host: &SharedHost,
@@ -539,8 +572,7 @@ fn attempt(
         if let Err(e) = started {
             row.detail = e.to_string();
             // A refusal that asks for a pick is a command waiting for input, not a fault.
-            let lower = row.detail.to_lowercase();
-            if ["select", "pick", "chọn", "bấm"].iter().any(|w| lower.contains(w)) {
+            if waiting_for_input(&row.detail) {
                 row.outcome = Outcome::NeedsInput;
             }
             return Ok((row, c));
@@ -567,7 +599,12 @@ fn attempt(
                 row.detail = "chạy xong nhưng không thay đổi gì".into();
             }
             Some(why) => {
-                row.outcome = if changed { Outcome::Pass } else { Outcome::NeedsInput };
+                // Never count a refused or partially committed operation as successful.
+                row.outcome = if !changed && waiting_for_input(&why) {
+                    Outcome::NeedsInput
+                } else {
+                    Outcome::Fail
+                };
                 row.detail = why;
             }
         }
@@ -619,6 +656,43 @@ pub fn check_command(host: &SharedHost, names: &[FeatureName<'_>], group: &'stat
             c.select_objects(&ids).map_err(|e| e.to_string())
         });
     }
+    if code == "TSClayRemoveCreases" {
+        return attempt(host, names, group, code, &|c| {
+            let id = make_cage(c)?;
+            let om9_core::geometry::Geometry::Mesh(mesh) = &c.document().entities[&id].geometry else {
+                return Err("missing cage".into());
+            };
+            let [a, b] = [mesh.faces[0][0], mesh.faces[0][1]];
+            c.select_objects(&[id]).map_err(|e| e.to_string())?;
+            c.select_subobject(id, Subelement::MeshEdge { a: a.min(b), b: a.max(b) }).map_err(|e| e.to_string())?;
+            c.submit("TSClayCrease").map_err(|e| e.to_string())?;
+            c.refresh_addon_session();
+            Ok(())
+        });
+    }
+    if matches!(code, "TSClayFromMesh" | "TSClayFromTSplines" | "TSClayWrap") {
+        return attempt(host, names, group, code, &|c| {
+            let id = make_cage(c)?;
+            let mut ids = vec![id];
+            if code == "TSClayWrap" {
+                c.select_objects(&[]).map_err(|e| e.to_string())?;
+                ids.push(make_plane(c)?);
+            }
+            c.select_objects(&ids).map_err(|e| e.to_string())
+        });
+    }
+    if code == "TSClayFromSurface" {
+        return attempt(host, names, group, code, &|c| {
+            let id = make_plane(c)?;
+            c.select_objects(&[id]).map_err(|e| e.to_string())?;
+            c.submit("TSClayToNurbs").map_err(|e| e.to_string())?;
+            if let Some(reason) = drive(c, &[]).2 { return Err(reason); }
+            let surface = c.document().entities.iter().find_map(|(id, entity)| {
+                matches!(entity.geometry, om9_core::geometry::Geometry::Surface(_)).then_some(*id)
+            }).ok_or("TSClayToNurbs did not create a surface")?;
+            c.select_objects(&[surface]).map_err(|e| e.to_string())
+        });
+    }
     if CAGE_AND_CURVE.contains(&code) {
         return attempt(host, names, group, code, &|c| {
             // Match fits an open border to the curve: a TSClay plane has one.
@@ -642,7 +716,7 @@ pub fn check_command(host: &SharedHost, names: &[FeatureName<'_>], group: &'stat
     if let Some(pts) = curve_for(code) {
         return attempt(host, names, group, code, &move |c| draw_curve(c, &pts));
     }
-    if group == "Builder" || PRIMITIVES.contains(&code) || code == "TSClayFromMesh" || code == "TSClayFromSurface" || code == "TSClayFromTSplines" {
+    if group == "Builder" || PRIMITIVES.contains(&code) {
         return attempt(host, names, group, code, &|_| Ok(()));
     }
     use om9_scene::scene::Subelement;

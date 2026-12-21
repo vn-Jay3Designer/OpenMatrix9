@@ -37,6 +37,8 @@
 #include <GeomAPI_ProjectPointOnCurve.hxx>
 #include <GCPnts_AbscissaPoint.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
+#include <BRepLib.hxx>
+#include <TopoDS_Solid.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
@@ -2682,7 +2684,11 @@ extern "C" int om9_occt_sew(const char* source_a, size_t length_a, const char* s
   if (closed && shells.Extent() == 1) {
    BRepBuilderAPI_MakeSolid solid(TopoDS::Shell(shells(1)));
    if (!solid.IsDone()) throw std::runtime_error("sew: closed shell cannot become a solid");
-   return emit(solid.Solid(), deflection, max_points, max_nodes, max_bytes, sink, context, message,
+   // Sewing makes adjacent faces consistent but the shell may still face
+   // inward. Such a cutting tool removes the exterior of a letter.
+   TopoDS_Solid body = solid.Solid();
+   if (!BRepLib::OrientClosedSolid(body)) throw std::runtime_error("sew: cannot orient closed solid");
+   return emit(body, deflection, max_points, max_nodes, max_bytes, sink, context, message,
                capacity);
   }
   return emit(sewed, deflection, max_points, max_nodes, max_bytes, sink, context, message,

@@ -254,8 +254,8 @@ impl GemCutterParams {
         let profile = profile_points(spec)?;
         let girdle = reference.min_radius_mm();
         let at = |z: f64| reference.radius_at(&profile, z, 1.0);
-        let percent = |radius: f64, margin: f64| ((radius / girdle) * 100.0 + margin).max(20.0);
         let mut params = Self::default();
+        let percent = |radius: f64, margin: f64| ((radius / girdle) * 100.0 + margin).max(20.0);
         // The percentage margins are relative, so on a small stone (round 1.0–2.4 mm) they
         // leave less air than the clearance asked: each ring also keeps the clearance in mm
         // (plus 0.01 mm for the polygon of the loft).

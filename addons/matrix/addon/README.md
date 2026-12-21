@@ -7,23 +7,26 @@ gọi được từ icon trên menu, từ dòng lệnh (tên lệnh hoặc tên 
 
 Mỗi lệnh có một trang trong `commands/<Menu>/`.
 
-Tổng cộng: 349 lệnh.
+Tổng cộng: 353 lệnh.
 
-## Builder (13 lệnh)
+## Builder (16 lệnh)
 
 | Mã lệnh | Lệnh | Vị trí menu |
 |---|---|---|
-| `BuilderEternity` | [Eternity](commands/Builder/BuilderEternity.md) | Builder #1 |
-| `BuilderSignet` | [Signet Builder](commands/Builder/BuilderSignet.md) | Builder #2 |
+| `BuilderEternity` | [Eternity Band](commands/Builder/BuilderEternity.md) | Builder #1 |
+| `BuilderSignet` | [Signet](commands/Builder/BuilderSignet.md) | Builder #2 |
 | `TextOnCurve` | [Text on Curve](commands/Builder/TextOnCurve.md) | Builder #5 |
-| `BuilderRaised` | [Raised Band Builder](commands/Builder/BuilderRaised.md) | Builder #6 |
-| `BuilderAwardRingBuilder` | [Award Ring Builder](commands/Builder/BuilderAwardRingBuilder.md) | Builder #7 |
+| `BuilderRaised` | [Raised Band](commands/Builder/BuilderRaised.md) | Builder #6 |
+| `BuilderAwardRingBuilder` | [Award Ring Top](commands/Builder/BuilderAwardRingBuilder.md) | Builder #7 |
 | `Builder_Rope` | [Rope](commands/Builder/Builder_Rope.md) | Builder #8 |
-| `BuilderJump` | [Jump Ring Builder](commands/Builder/BuilderJump.md) | Builder #9 |
-| `BuilderFreeFormKnot` | [Freeform Knot Builder](commands/Builder/BuilderFreeFormKnot.md) | Builder #10 |
+| `BuilderJump` | [Jump Ring](commands/Builder/BuilderJump.md) | Builder #9 |
+| `BuilderFreeFormKnot` | [Freeform Knot](commands/Builder/BuilderFreeFormKnot.md) | Builder #10 |
 | `BuilderKnot` | [Knot Builder](commands/Builder/BuilderKnot.md) | Builder #11 |
 | `BuilderPatternBuilder` | [Pattern Builder](commands/Builder/BuilderPatternBuilder.md) | Builder #12 |
 | `BuilderNautilusBuilder` | [Nautilus Builder](commands/Builder/BuilderNautilusBuilder.md) | Builder #13 |
+| `BuilderMillWork` | [Mill Work](commands/Builder/BuilderMillWork.md) | Builder #14 |
+| `BuilderMillArea` | [Mill Area](commands/Builder/BuilderMillArea.md) | Builder #15 |
+| `BuilderMillWorkC` | [Mill Work Across](commands/Builder/BuilderMillWorkC.md) | Builder #16 |
 | `BuilderBailCreator` | [Bail Creator](commands/Builder/BuilderBailCreator.md) | — |
 | `BuilderGallery` | [Gallery](commands/Builder/BuilderGallery.md) | — |
 
@@ -317,7 +320,7 @@ Tổng cộng: 349 lệnh.
 | `SurfaceSurfaceEditToolsSetSurfaceTangent` | [Set Surface Tangent](commands/Surface/SurfaceSurfaceEditToolsSetSurfaceTangent.md) | Surface #39 |
 | `SurfaceSurfaceEditToolsRefittoTolerance` | [Refit to Tolerance](commands/Surface/SurfaceSurfaceEditToolsRefittoTolerance.md) | Surface #40 |
 
-## Tools (30 lệnh)
+## Tools (31 lệnh)
 
 | Mã lệnh | Lệnh | Vị trí menu |
 |---|---|---|
@@ -329,14 +332,14 @@ Tổng cộng: 349 lệnh.
 | `BuilderMetalWeights` | [Metal Weights](commands/Tools/BuilderMetalWeights.md) | Tools #6 |
 | `BuilderResize` | [Ring Resizer](commands/Tools/BuilderResize.md) | Tools #7 |
 | `BuilderSurfacePullback` | [Surface Pullback](commands/Tools/BuilderSurfacePullback.md) | Tools #8 |
-| `BuilderBermarkLibrary` | [Settings Library](commands/Tools/BuilderBermarkLibrary.md) | Tools #9 |
-| `BuilderStullerFindingsLibrary` | [Findings Library](commands/Tools/BuilderStullerFindingsLibrary.md) | Tools #10 |
+| `BuilderBermarkLibrary` | [Bermark Library](commands/Tools/BuilderBermarkLibrary.md) | Tools #9 |
+| `BuilderStullerFindingsLibrary` | [Stuller Findings Library](commands/Tools/BuilderStullerFindingsLibrary.md) | Tools #10 |
 | `gvSmartTarget` | [Smart Target](commands/Tools/gvSmartTarget.md) | Tools #11 |
 | `gvSmartTargetAdd` | [Smart Target Add](commands/Tools/gvSmartTargetAdd.md) | Tools #12 |
 | `gvSmartTargetOnCrvEnd` | [Smart Target on Curve End](commands/Tools/gvSmartTargetOnCrvEnd.md) | Tools #13 |
 | `gvSmartBlend` | [Smart Blend](commands/Tools/gvSmartBlend.md) | Tools #14 |
 | `gvSmartMSR` | [Smart MSR](commands/Tools/gvSmartMSR.md) | Tools #15 |
-| `gvJoinHistory` | [Join](commands/Tools/gvJoinHistory.md) | Tools #16 |
+| `gvJoinHistory` | [Join History](commands/Tools/gvJoinHistory.md) | Tools #16 |
 | `BuilderImageTrace` | [Image Trace](commands/Tools/BuilderImageTrace.md) | Tools #17 |
 | `BuilderObjectChecker` | [Object Checker](commands/Tools/BuilderObjectChecker.md) | Tools #18 |
 | `BuilderMeshRepair` | [Mesh Repair](commands/Tools/BuilderMeshRepair.md) | Tools #19 |
@@ -348,7 +351,8 @@ Tổng cộng: 349 lệnh.
 | `BuilderObjectOnCrv` | [Object on Curve](commands/Tools/BuilderObjectOnCrv.md) | Tools #25 |
 | `BuilderSurfaceInset` | [Surface Inset](commands/Tools/BuilderSurfaceInset.md) | Tools #26 |
 | `BuilderMeshReducer` | [Mesh Reducer](commands/Tools/BuilderMeshReducer.md) | Tools #27 |
-| `BuilderMesh` | [Mesh](commands/Tools/BuilderMesh.md) | Tools #28 |
+| `BuilderMesh` | [Mesh Mapper](commands/Tools/BuilderMesh.md) | Tools #28 |
+| `MeshFromNURBSObject` | [Convert to Mesh](commands/Tools/MeshFromNURBSObject.md) | Utilities #19 |
 | `BuilderCurveTransformTool` | [Curve Transform](commands/Tools/BuilderCurveTransformTool.md) | Tools #29 |
 | `BuilderCenterLine` | [Center Line](commands/Tools/BuilderCenterLine.md) | Tools #30 |
 

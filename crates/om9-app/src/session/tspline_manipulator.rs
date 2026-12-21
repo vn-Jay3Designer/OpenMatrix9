@@ -487,18 +487,22 @@ impl Controller {
         if !length.is_finite() || length < 1e-9 {
             return Ok(());
         }
-        let normal = self.cage_face_normal().unwrap_or([0.0, 0.0, 1.0]);
-        let along: f64 = (0..3).map(|i| moved[i] * normal[i]).sum();
-        // A short step along the normal makes the walls; the end faces then go the rest of
-        // the way along the drag.
-        let step = (length * 0.01).max(1e-4) * if along < 0.0 { -1.0 } else { 1.0 };
-        self.extrude_cage_faces(step)?;
-        if self.cage_component_mode() != Some(om9_scene::scene::PickKind::Face) || self.subselection().is_empty() {
-            return Ok(());
+        if self.cage_component_mode() != Some(om9_scene::scene::PickKind::Face)
+            || self.subselection().is_empty()
+        {
+            return Err(Error::Missing("picked cage faces"));
         }
-        let rest: [f64; 3] = std::array::from_fn(|i| moved[i] - normal[i] * step);
-        let delta = om9_core::geometry::Transform::translation(rest);
-        self.commit_cage_vertices(delta, "Extrude")
+        // Submit the full displacement to the topology edit. There is no intermediate
+        // short extrusion to publish or undo if the final position is invalid.
+        self.run_addon_command("TSClayExtrude")?;
+        self.refresh_addon_session();
+        let result = self.session_step_with_drag(Input::Enter, Some(moved));
+        if self.addon_session().is_some() {
+            self.cancel();
+            result?;
+            return Err(Error::Invalid("TSClay Extrude did not finish"));
+        }
+        result
     }
 
     /// Points on Surface: for each cage being edited (the selection, or the cages of the

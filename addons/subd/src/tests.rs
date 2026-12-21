@@ -1027,3 +1027,25 @@ fn clayoo_rings_to_obj() {
         }
     }
 }
+
+#[test]
+fn tsclay_ring_commands_take_the_explicit_rail_in_world_mm() {
+    let center = [12.0, -3.0, 4.0];
+    let rail = Selected {
+        id: "rail".into(), name: "Ring Rail".into(), kind: "curve".into(), closed: true,
+        exact: Some(Geo::Circle { center, radius: 10., x: [1.,0.,0.], y: [0.,0.,1.] }),
+        ..Default::default()
+    };
+    for code in [clay_rings::CLAY_RING, clay_rings::CLAY_SIGNET] {
+        let settings = json!({ "_om9_host_cages": true });
+        let result = run(code, vec![rail.clone()], settings.clone(), vec![Input::Enter]);
+        let Geo::Cage { vertices, .. } = &result.create[0] else { panic!("expected a cage") };
+        let inner = vertices.iter().map(|p| (p[0]-center[0]).hypot(p[2]-center[2])).fold(f64::INFINITY, f64::min);
+        assert!((inner-10.).abs() < 1e-6, "{code} inner radius {inner}");
+        let mut second = rail.clone();
+        second.id = "rail-2".into();
+        let bad = event(code, Input::Enter, vec![rail.clone(), second], settings);
+        let refused = SubD::step(&bad).unwrap();
+        assert!(refused.error.is_some() && refused.create.is_empty());
+    }
+}

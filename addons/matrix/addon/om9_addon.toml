@@ -3,7 +3,7 @@
 # tools/ci/build-addons-windows.ps1 fills @ENTRY@/@PLATFORM@.
 schema_version = "1.0.0"
 id = "om9_matrix"
-version = "0.9.33"
+version = "0.9.34"
 name = "OM9 Matrix"
 tagline = "Lệnh kiểu Matrix 9 cho 11 menu: Curve, Surface, SubD, Gems …"
 maintainer = "OpenMatrix9 contributors"
@@ -23,11 +23,11 @@ path = "lang"
 [[settings]]
 key = "language"
 type = "enum"
-label = "Ngôn ngữ / Language"
-description = "Tên menu, lệnh, lệnh con và câu nhắc. Tên tiếng Anh luôn gõ được."
+label = "Language / Ngôn ngữ"
+description = "Choose the language for menus, commands, options and prompts. English command names always work."
 choices = ["vi", "en"]
 choice_labels = ["Tiếng Việt", "English"]
-default = "vi"
+default = "en"
 scope = "addon"
 
 # ---- Top11 (addons/top11) ----
@@ -1943,6 +1943,7 @@ interactive = true
 aliases = ["Pipe"]
 summary = "Tạo ống tròn theo đường cong."
 steps = ["Chọn đường cong.", "Gõ bán kính."]
+options = ["Multiple: chọn nhiều đường tâm trong một lần.", "Bật Record History trước khi tạo Pipe trên đường cong nguyên vẹn. Bật Update để ống tự đổi theo đường tâm."]
 
 [[commands]]
 id = "SolidBoxCornertoCornerHeight"
@@ -2324,7 +2325,7 @@ interactive = true
 aliases = ["Mirror"]
 summary = "Lấy đối xứng vật qua một đường."
 steps = ["Chọn vật.", "Bấm hai điểm của đường đối xứng (hoặc XAxis / YAxis)."]
-options = ["Copy: giữ bản gốc (mặc định Yes).", "XAxis / YAxis: trục CPlane."]
+options = ["Copy: giữ bản gốc (mặc định Yes).", "History=Yes: liên kết bản sao của đường cong khi Copy=Yes và Record History bật. Mặc định No.", "XAxis / YAxis: trục CPlane."]
 
 [[commands]]
 id = "TransformRotate3D"
@@ -3376,7 +3377,7 @@ label = "TSClay Ring"
 handler = "om9_addon_session"
 interactive = true
 builder = true
-aliases = ["ClayooCreationRing", "ClayooRing", "SubDRing"]
+aliases = ["ClayooCreationRing", "ClayooRing", "SubDRing", "ClayRing"]
 summary = "Nhẫn trơn dạng lồng SubD như Clayoo Ring: số đoạn quanh vòng, số đoạn trong/ngoài/trái/phải, rộng và cao ở đỉnh, giữa, đáy. Ra lồng mịn, kéo điểm bằng gumball T-Splines."
 steps = ["Chọn cỡ (Sizes) hoặc gõ Diameter.", "Chỉnh số đoạn và rộng/cao trong bảng, xem trước trên màn hình.", "Enter (OK) để tạo."]
 
@@ -3388,7 +3389,7 @@ label = "TSClay Signet Ring"
 handler = "om9_addon_session"
 interactive = true
 builder = true
-aliases = ["ClayooCreationSignetRing", "ClayooSignetRing", "ClaySignetRing", "TSClaySignet", "SubDSignet"]
+aliases = ["ClayooCreationSignetRing", "ClayooSignet", "ClayooSignetRing", "ClaySignetRing", "TSClaySignet", "SubDSignet"]
 summary = "Nhẫn signet dạng lồng SubD như Clayoo Signet Ring: mặt dấu (Seal) phẳng có vát góc, gờ dưới mặt dấu, vai, giữa, đáy. Ra lồng mịn, kéo điểm bằng gumball T-Splines."
 steps = ["Chọn cỡ (Sizes) hoặc gõ Diameter.", "Chỉnh Seal, Corner, Top, Shoulder, Middle, Bottom trong bảng.", "Enter (OK) để tạo."]
 
@@ -4404,23 +4405,23 @@ commands = ["TSClaySignetRing"]
 
 [[commands]]
 id = "BuilderEternity"
-label = "Eternity"
+label = "Eternity Band"
 handler = "om9_addon_session"
 interactive = true
 builder = true
-aliases = ["Eternity", "gvEternity"]
+aliases = ["Eternity", "gvEternity", "EternityBand", "EternityRing"]
 summary = "Nhẫn eternity kênh: đá chạy quanh cả vòng, có kênh giữ đá và dao cắt cho từng viên."
-steps = ["Chọn cỡ nhẫn, kiểu đá, kích thước (dùng dấu chấm thập phân, vd. 1.5 hoặc 1.5,1.2 xen kẽ).", "Chỉnh rộng, khoảng cách, phủ kênh, culet tới ngón, cao thêm.", "Enter."]
+steps = ["Chọn Ring Rail hoặc cỡ nhẫn, kiểu đá, kích thước (vd. 1.5 hoặc 1.5,1.2 xen kẽ).", "Chỉnh rộng, khoảng cách, phủ kênh, sâu kênh, chiều cao thêm, culet tới ngón hoặc kéo tay nắm trên khung nhìn.", "Enter."]
 
 [[commands]]
 id = "BuilderSignet"
-label = "Signet Builder"
+label = "Signet"
 handler = "om9_addon_session"
 interactive = true
 builder = true
-aliases = ["Signet", "gvSignet"]
-summary = "Nhẫn signet: bản rộng và dày dần lên đỉnh, mặt trên phẳng."
-steps = ["Chọn cỡ nhẫn.", "Chỉnh rộng/dày đáy và đỉnh, cao mặt phẳng.", "Enter."]
+aliases = ["Signet", "gvSignet", "SignetRing"]
+summary = "Nhẫn signet: mặt ấn Cross-Section / 2-Shape, tuỳ chọn Cut Bottom và tay nắm khung nhìn."
+steps = ["Chọn Ring Rail hoặc cỡ nhẫn.", "Chỉnh kiểu mặt, rộng/dài/dày đỉnh, dày thân, đáy hoặc kéo tay nắm.", "Enter."]
 
 [[commands]]
 id = "TextOnCurve"
@@ -4428,31 +4429,30 @@ label = "Text on Curve"
 handler = "om9_addon_session"
 interactive = true
 builder = true
-mesh_data = true
 aliases = ["TextOnCurve", "ClayEmbossTextOnCurve"]
-summary = "Chữ theo đường cong bằng font đã cài trong Windows: viền chữ là curve chính xác; Extrusion > 0 thành khối chữ."
-steps = ["Chọn đường cong.", "Gõ chữ, chọn font (Bold/Italic), chỉnh Text Height, Text Spacing, Alignment, Orientation, Angle.", "Extrusion = 0: chỉ viền curve; > 0: khối chữ (Both Sides: hai phía).", "Enter."]
+summary = "Chữ chạy theo đường cong: căn lề, đậm/nghiêng, lật, đùn khối và kéo chấm đỏ đầu/cuối."
+steps = ["Chọn đường cong.", "Gõ chữ, chỉnh cao, khoảng cách, căn lề, đùn khối hoặc kéo chấm đỏ Start/End.", "Enter."]
 
 [[commands]]
 id = "BuilderRaised"
-label = "Raised Band Builder"
+label = "Raised Band"
 handler = "om9_addon_session"
 interactive = true
 builder = true
 aliases = ["RaisedBand", "gvBuilderRaisedBand"]
-summary = "Nhẫn dải chữ nổi/chìm (Raised Band): thân nhẫn có dải nâng mang chữ nổi hoặc khắc chìm."
-steps = ["Chọn cỡ nhẫn và tiết diện thân (tuỳ chọn chọn đường cong chữ/biên dạng).", "Gõ chữ và chỉnh cao/rộng dải, cao chữ (+ nổi / − chìm), cách mép.", "Enter."]
+summary = "Nhẫn chữ nổi / chìm: chữ hoặc đường cong kín chạy quanh đai nhẫn."
+steps = ["Chọn Ring Rail hoặc cỡ nhẫn (và đường cong kín tuỳ chọn).", "Hoặc bật Pick Surface và chọn một mặt NURBS chưa cắt.", "Gõ chữ và chỉnh lề, bấm Update Text rồi Update Ring. Chiều cao âm trên mặt riêng tạo khối cắt.", "Enter."]
 
 [[commands]]
 id = "BuilderAwardRingBuilder"
-label = "Award Ring Builder"
+label = "Award Ring Top"
 handler = "om9_addon_session"
 interactive = true
 builder = true
 mesh_data = true
-aliases = ["AwardRing"]
-summary = "Tạo mặt nhẫn Award (Bezel / Flutes / Starburst / Text) đặt trên signet hoặc CPlane; hỗ trợ đá giữa."
-steps = ["Chọn signet hoặc đường ray (tuỳ chọn).", "Chọn chế độ (Bezel, Flutes, Starburst, Text) và chỉnh kích thước.", "Enter."]
+aliases = ["AwardRing", "gvAwardRing", "AwardRingBuilder"]
+summary = "Mặt nhẫn kỷ niệm 3 bước: khung trên/trong, mặt vát hoặc starburst + bezel khía, chữ và đá giữa."
+steps = ["Chọn signet (tuỳ chọn).", "Chỉnh bước 1 Biên dạng và kích thước, bước 2 Tiết diện, tia và viền, bước 3 Chữ và họa tiết.", "Enter."]
 
 [[commands]]
 id = "Builder_Rope"
@@ -4460,29 +4460,29 @@ label = "Rope"
 handler = "om9_addon_session"
 interactive = true
 builder = true
-aliases = ["Rope", "gvRopeBuilder"]
-summary = "Dây xoắn: nhiều sợi xoắn theo đường cong (hoặc thành vòng nhẫn)."
-steps = ["Chọn đường cong (hoặc không chọn để tạo vòng nhẫn).", "Chỉnh số sợi, dày sợi, bước xoắn.", "Enter."]
+aliases = ["Rope", "gvRopeBuilder", "RopeBuilder"]
+summary = "Dây xoắn: nhiều sợi xoắn theo đường cong (hoặc vòng nhẫn) với kiểu bịt đầu."
+steps = ["Chọn đường cong, hoặc bật Ring để tạo vòng khi không có đường dẫn.", "Chỉnh số sợi, cỡ dây, số vòng xoắn, khoảng cách sợi, kiểu đầu.", "Enter."]
 
 [[commands]]
 id = "BuilderJump"
-label = "Jump Ring Builder"
+label = "Jump Ring"
 handler = "om9_addon_session"
 interactive = true
 builder = true
-aliases = ["JumpRing"]
-summary = "Khoen (jump ring) tròn / oval, dây tròn hoặc vuông."
-steps = ["Chỉnh đường kính, dây, tỉ lệ, kiểu.", "Enter."]
+aliases = ["JumpRing", "JumpRingBuilder"]
+summary = "Khoen (jump ring) tròn / oval / uốn cong, tiết diện tròn, vuông hoặc bán nguyệt."
+steps = ["Chọn kiểu đường dẫn (phẳng hoặc uốn cong) và tiết diện dây.", "Chỉnh đường kính, tỉ lệ, cỡ dây.", "Enter."]
 
 [[commands]]
 id = "BuilderFreeFormKnot"
-label = "Freeform Knot Builder"
+label = "Freeform Knot"
 handler = "om9_addon_session"
 interactive = true
 builder = true
-aliases = ["FreeformKnot"]
-summary = "Biến đường cong tự cắt thành nút dây đan trên/dưới."
-steps = ["Chọn đường cong (vẽ ở Top).", "Chỉnh rộng, dày, chiều cao vượt.", "Enter."]
+aliases = ["FreeformKnot", "FreeformKnotBuilder"]
+summary = "Biến một hoặc nhiều đường cong giao nhau thành nút dây đan trên/dưới."
+steps = ["Chọn các đường cong giao nhau (vẽ ở Top).", "Chỉnh rộng, dày, chiều cao vượt, giữ hoặc xoá đường gốc.", "Enter."]
 
 [[commands]]
 id = "BuilderKnot"
@@ -4490,9 +4490,9 @@ label = "Knot Builder"
 handler = "om9_addon_session"
 interactive = true
 builder = true
-aliases = ["KnotBuilder"]
-summary = "Nút Celtic (Lissajous) theo số cột / hàng."
-steps = ["Chỉnh cột, hàng, kích thước.", "Bấm tâm nút."]
+aliases = ["KnotBuilder", "Knot"]
+summary = "Nút Celtic theo lưới tương tác: bấm trái để đan chéo, bấm phải để vòng lại."
+steps = ["Chỉnh số cột, hàng và bấm các ô trên lưới nút.", "Chỉnh kích thước X, Y, dây, nắp vát và chiều cao vượt.", "Enter hoặc bấm tâm."]
 
 [[commands]]
 id = "BuilderPatternBuilder"
@@ -4500,9 +4500,9 @@ label = "Pattern Builder"
 handler = "om9_addon_session"
 interactive = true
 builder = true
-aliases = ["PatternBuilder"]
-summary = "Lặp vật thể (vẽ trong tam giác gốc) thành ô vuông đối xứng rồi lưới X × Y."
-steps = ["Chọn vật thể (quanh gốc CPlane).", "Chỉnh lặp X, Y, cỡ ô.", "Enter."]
+aliases = ["PatternBuilder", "Pattern"]
+summary = "40 kiểu lặp hoa văn từ hai tam giác dẫn hướng quanh gốc CPlane thành lưới X × Y."
+steps = ["Đặt vật thể vào hai tam giác dẫn hướng quanh gốc CPlane và chọn vật thể.", "Chọn mẫu 1–40, lặp X, Y, tỉ lệ và cỡ ô.", "Enter."]
 
 [[commands]]
 id = "BuilderNautilusBuilder"
@@ -4510,9 +4510,41 @@ label = "Nautilus Builder"
 handler = "om9_addon_session"
 interactive = true
 builder = true
-aliases = ["Nautilus", "gvNatBuilder", "gvNatBuiler"]
-summary = "Rải vật thể theo xoắn ốc nautilus, nhỏ dần."
-steps = ["Chọn vật thể (ở gốc CPlane).", "Chỉnh số lượng, số vòng, bán kính, thu nhỏ.", "Enter."]
+aliases = ["Nautilus", "gvNatBuiler", "gvNatBuilder", "NautilusBuilder"]
+summary = "Rải vật thể theo xoắn ốc nautilus, nhỏ dần; có tay nắm bán kính và góc."
+steps = ["Chọn vật thể (ở gốc CPlane).", "Chỉnh số lượng, số vòng, bán kính, thu nhỏ hoặc kéo tay nắm.", "Enter."]
+
+[[commands]]
+id = "BuilderMillWork"
+label = "Mill Work"
+handler = "om9_addon_session"
+interactive = true
+builder = true
+aliases = ["MillWork", "ToolpathBuilder"]
+summary = "Dao cắt trang trí dọc đường cong: hạt (milgrain) hoặc rãnh V."
+steps = ["Chọn đường cong.", "Chỉnh kiểu, cỡ, khoảng cách, sâu hoặc kéo tay nắm.", "Enter."]
+
+[[commands]]
+id = "BuilderMillArea"
+label = "Mill Area"
+handler = "om9_addon_session"
+interactive = true
+builder = true
+aliases = ["MillArea", "MillLargeFixtureArea"]
+summary = "Đường bao đồ gá theo kích thước nhập hoặc dao cắt vùng kín."
+steps = ["Chọn Fixture Outline và nhập kích thước đồ gá, hoặc chọn đường cong kín cho chế độ dao cắt.", "Kiểm tra bản xem trước rồi Enter."]
+
+[[commands]]
+id = "BuilderMillWorkC"
+label = "Mill Work Across"
+handler = "om9_addon_session"
+interactive = true
+builder = true
+aliases = ["MillWorkC", "ToolpathBuilderC"]
+summary = "Dao cắt khía ngang dọc đường cong (knurl)."
+steps = ["Chọn đường cong.", "Chỉnh cỡ, dài khía, khoảng cách, sâu.", "Enter."]
+
+# ---- Eternity Band ----
 
 [[commands]]
 id = "BuilderBailCreator"
@@ -4544,9 +4576,9 @@ steps = ["Vẽ đường kín ở khung Top/Right, chọn đường (và Ring Ra
 key = "et_size_system"
 type = "enum"
 option = "SizeSystem"
-label = "Region"
+label = "Hệ cỡ nhẫn"
 choices = ["us", "iso", "diameter"]
-choice_labels = ["US / Canada", "ISO (circumference mm)", "Diameter (mm)"]
+choice_labels = ["US / Canada", "ISO (chu vi mm)", "Đường kính mm"]
 default = "us"
 commands = ["BuilderEternity"]
 
@@ -4554,7 +4586,7 @@ commands = ["BuilderEternity"]
 key = "et_ring_size"
 type = "float"
 option = "RingSize"
-label = "Ring Size"
+label = "Cỡ nhẫn"
 default = 7.0
 min = 0.0
 max = 80.0
@@ -4562,56 +4594,88 @@ step = 0.25
 commands = ["BuilderEternity"]
 
 [[settings]]
+key = "et_edge_profile"
+type = "enum"
+option = "EdgeProfile"
+label = "Tiết diện mép"
+choices = ["flat", "comfort", "d", "bevel"]
+choice_labels = ["Phẳng", "Comfort", "Chữ D", "Vát cạnh"]
+default = "flat"
+commands = ["BuilderEternity"]
+
+[[settings]]
 key = "et_width"
 type = "length"
 option = "RingWidth"
-label = "Ring Width"
+label = "Rộng bản"
 default = 3.0
 min = 1.0
 max = 20.0
-step = 0.1
+step = 0.05
 commands = ["BuilderEternity"]
 
 [[settings]]
 key = "et_culet_to_finger"
 type = "length"
 option = "CuletToFinger"
-label = "Culet To Finger"
+label = "Culet tới ngón"
 default = 0.3
 min = 0.0
-max = 3.0
-step = 0.1
+max = 5.0
+step = 0.02
 commands = ["BuilderEternity"]
 
 [[settings]]
 key = "et_spacing"
 type = "length"
 option = "GemSpacing"
-label = "Gem Spacing"
+label = "Khoảng cách đá"
 default = 0.1
 min = 0.0
-max = 5.0
-step = 0.1
+max = 3.0
+step = 0.01
 commands = ["BuilderEternity"]
 
 [[settings]]
 key = "et_channel"
 type = "percent"
 option = "ChannelWidth"
-label = "Channel Width"
+label = "Kênh phủ đá"
 default = 85.0
 min = 50.0
-max = 300.0
+max = 120.0
 step = 1.0
+commands = ["BuilderEternity"]
+
+[[settings]]
+key = "et_channel_depth"
+type = "length"
+option = "ChannelDepth"
+label = "Độ sâu kênh"
+default = 0.35
+min = 0.1
+max = 5.0
+step = 0.05
+commands = ["BuilderEternity"]
+
+[[settings]]
+key = "et_extra_height"
+type = "length"
+option = "ExtraHeight"
+label = "Chiều cao thêm"
+default = 0.35
+min = 0.0
+max = 5.0
+step = 0.05
 commands = ["BuilderEternity"]
 
 [[settings]]
 key = "et_cut"
 type = "enum"
 option = "Cut"
-label = "Gem Cut"
+label = "Kiểu cắt"
 choices = ["round", "oval", "princess", "cushion", "emerald", "asscher", "baguette", "marquise", "pear", "heart", "trillion", "radiant", "cabochon_round", "cabochon_oval"]
-choice_labels = ["Round", "Oval", "Princess", "Cushion", "Emerald", "Asscher", "Baguette", "Marquise", "Pear", "Heart", "Trillion", "Radiant", "Cabochon Round", "Cabochon Oval"]
+choice_labels = ["Round", "Oval", "Princess", "Cushion", "Emerald", "Asscher", "Baguette", "Marquise", "Pear", "Heart", "Trillion", "Radiant", "Cabochon tròn", "Cabochon oval"]
 default = "round"
 commands = ["BuilderEternity"]
 
@@ -4619,7 +4683,7 @@ commands = ["BuilderEternity"]
 key = "et_sizes"
 type = "string"
 option = "Sizes"
-label = "Gem Sizes"
+label = "Cỡ đá (xen kẽ: 1.5,1.2)"
 default = "1.5"
 commands = ["BuilderEternity"]
 
@@ -4627,9 +4691,8 @@ commands = ["BuilderEternity"]
 key = "et_material"
 type = "enum"
 option = "Material"
-label = "Material"
+label = "Chất liệu"
 choices = ["diamond", "moissanite", "cz", "ruby", "sapphire", "emerald", "amethyst", "topaz", "garnet", "aquamarine", "peridot", "tanzanite"]
-choice_labels = ["Diamond", "Moissanite", "CZ", "Ruby", "Sapphire", "Emerald", "Amethyst", "Topaz", "Garnet", "Aquamarine", "Peridot", "Tanzanite"]
 default = "diamond"
 commands = ["BuilderEternity"]
 
@@ -4637,17 +4700,19 @@ commands = ["BuilderEternity"]
 key = "et_band"
 type = "bool"
 option = "DrawBand"
-label = "Draw Band"
+label = "Vẽ bản nhẫn"
 default = true
 commands = ["BuilderEternity"]
+
+# ---- Signet Ring ----
 
 [[settings]]
 key = "sg_size_system"
 type = "enum"
 option = "SizeSystem"
-label = "Region"
+label = "Hệ cỡ nhẫn"
 choices = ["us", "iso", "diameter"]
-choice_labels = ["US / Canada", "ISO (circumference mm)", "Diameter (mm)"]
+choice_labels = ["US / Canada", "ISO (chu vi mm)", "Đường kính mm"]
 default = "us"
 commands = ["BuilderSignet"]
 
@@ -4655,7 +4720,7 @@ commands = ["BuilderSignet"]
 key = "sg_ring_size"
 type = "float"
 option = "RingSize"
-label = "Ring Size"
+label = "Cỡ nhẫn"
 default = 7.0
 min = 0.0
 max = 80.0
@@ -4663,35 +4728,65 @@ step = 0.25
 commands = ["BuilderSignet"]
 
 [[settings]]
-key = "sg_bottom_width"
+key = "sg_mode"
+type = "enum"
+option = "SignetType"
+label = "Chế độ Signet"
+choices = ["cross_section", "two_shape"]
+choice_labels = ["Cross-Section", "2 Shape"]
+default = "cross_section"
+commands = ["BuilderSignet"]
+
+[[settings]]
+key = "sg_top_profile"
+type = "enum"
+option = "TopProfile"
+label = "Hình mặt đỉnh"
+choices = ["oval", "round", "cushion", "square", "octagonal", "shield"]
+choice_labels = ["Oval", "Tròn", "Cushion", "Vuông", "Bát giác", "Khiên"]
+default = "oval"
+commands = ["BuilderSignet"]
+
+[[settings]]
+key = "sg_edge_profile"
+type = "enum"
+option = "EdgeProfile"
+label = "Tiết diện thân"
+choices = ["comfort", "flat", "d", "knife"]
+choice_labels = ["Comfort", "Phẳng", "Chữ D", "Knife"]
+default = "comfort"
+commands = ["BuilderSignet"]
+
+[[settings]]
+key = "sg_middle_profile"
+type = "enum"
+option = "MiddleProfile"
+label = "Tiết diện giữa"
+choices = ["d", "comfort", "flat", "knife"]
+choice_labels = ["Chữ D", "Comfort", "Phẳng", "Knife"]
+default = "d"
+enabled_when = "sg_mode=two_shape"
+commands = ["BuilderSignet"]
+
+[[settings]]
+key = "sg_top_length"
 type = "length"
-option = "BottomWidth"
-label = "Bottom Width"
-default = 3.0
-min = 0.0
-max = 20.0
-step = 0.01
+option = "TopLength"
+label = "Dài mặt đỉnh"
+default = 14.0
+min = 2.0
+max = 35.0
+step = 0.1
 commands = ["BuilderSignet"]
 
 [[settings]]
 key = "sg_top_width"
 type = "length"
 option = "TopWidth"
-label = "Top Width"
+label = "Rộng đỉnh"
 default = 12.0
-min = 0.0
-max = 40.0
-step = 0.01
-commands = ["BuilderSignet"]
-
-[[settings]]
-key = "sg_bottom_thickness"
-type = "length"
-option = "BottomThickness"
-label = "Bottom Thickness"
-default = 1.6
-min = 0.5
-max = 10.0
+min = 1.0
+max = 30.0
 step = 0.05
 commands = ["BuilderSignet"]
 
@@ -4699,28 +4794,111 @@ commands = ["BuilderSignet"]
 key = "sg_top_thickness"
 type = "length"
 option = "TopThickness"
-label = "Top Thickness"
+label = "Dày đỉnh"
 default = 4.0
-min = 0.0
-max = 10.0
-step = 0.01
+min = 0.5
+max = 20.0
+step = 0.05
 commands = ["BuilderSignet"]
 
 [[settings]]
-key = "toc_text"
-type = "string"
-option = "Text"
-label = "Text"
-default = "OM9"
-commands = ["TextOnCurve"]
+key = "sg_shank_thickness"
+type = "length"
+option = "ShankThickness"
+label = "Dày vai 3/9h"
+default = 2.2
+min = 0.5
+max = 12.0
+step = 0.05
+commands = ["BuilderSignet"]
+
+[[settings]]
+key = "sg_middle_width"
+type = "length"
+option = "MiddleWidth"
+label = "Rộng vai giữa (2 Shape)"
+default = 6.0
+min = 1.0
+max = 25.0
+step = 0.1
+enabled_when = "sg_mode=two_shape"
+commands = ["BuilderSignet"]
+
+[[settings]]
+key = "sg_bottom_width"
+type = "length"
+option = "BottomWidth"
+label = "Rộng đáy"
+default = 3.0
+min = 1.0
+max = 20.0
+step = 0.05
+commands = ["BuilderSignet"]
+
+[[settings]]
+key = "sg_bottom_thickness"
+type = "length"
+option = "BottomThickness"
+label = "Dày đáy"
+default = 1.6
+min = 0.5
+max = 10.0
+step = 0.05
+commands = ["BuilderSignet"]
+
+[[settings]]
+key = "sg_cut_bottom"
+type = "bool"
+option = "CutBottom"
+label = "Cắt bo đáy (Cut Bottom)"
+default = true
+commands = ["BuilderSignet"]
+
+[[settings]]
+key = "sg_bottom_width_scale"
+type = "percent"
+option = "BottomWidthScale"
+label = "Tỉ lệ rộng đáy"
+default = 100.0
+min = 40.0
+max = 200.0
+step = 1.0
+enabled_when = "sg_cut_bottom=true"
+commands = ["BuilderSignet"]
+
+[[settings]]
+key = "sg_bottom_length_scale"
+type = "percent"
+option = "BottomLengthScale"
+label = "Tỉ lệ dài đáy"
+default = 100.0
+min = 40.0
+max = 200.0
+step = 1.0
+enabled_when = "sg_cut_bottom=true"
+commands = ["BuilderSignet"]
+
+[[settings]]
+key = "sg_bottom_cut_angle"
+type = "angle"
+option = "BottomCutAngle"
+label = "Góc cắt đáy"
+default = 45.0
+min = 10.0
+max = 85.0
+step = 1.0
+enabled_when = "sg_cut_bottom=true"
+commands = ["BuilderSignet"]
+
+# ---- SubD Signet Ring (Clayoo Signet Ring) ----
 
 [[settings]]
 key = "toc_font"
 type = "enum"
 option = "Font"
-label = "Font"
-choices = ["Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria", "Candara", "Comic Sans MS", "Consolas", "Constantia", "Corbel", "Courier New", "Franklin Gothic Medium", "Gabriola", "Georgia", "Impact", "Lucida Console", "Palatino Linotype", "Segoe Print", "Segoe Script", "Segoe UI", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"]
-choice_labels = ["Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria", "Candara", "Comic Sans MS", "Consolas", "Constantia", "Corbel", "Courier New", "Franklin Gothic Medium", "Gabriola", "Georgia", "Impact", "Lucida Console", "Palatino Linotype", "Segoe Print", "Segoe Script", "Segoe UI", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"]
+label = "Phông chữ"
+choices = ["Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria", "Candara", "Consolas", "Courier New", "Georgia", "Impact", "Segoe UI", "Tahoma", "Times New Roman", "Verdana", "single_stroke"]
+choice_labels = ["Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria", "Candara", "Consolas", "Courier New", "Georgia", "Impact", "Segoe UI", "Tahoma", "Times New Roman", "Verdana", "Nét đơn (Stroke)"]
 default = "Arial"
 commands = ["TextOnCurve"]
 
@@ -4728,70 +4906,65 @@ commands = ["TextOnCurve"]
 key = "toc_font_other"
 type = "string"
 option = "FontName"
-label = "Other installed font"
+label = "Phông khác (trống = ô trên)"
 default = ""
 commands = ["TextOnCurve"]
 
 [[settings]]
-key = "toc_bold"
-type = "bool"
-option = "Bold"
-label = "Bold"
-default = false
+key = "toc_text"
+type = "string"
+option = "Text"
+label = "Chữ"
+default = "OM9"
 commands = ["TextOnCurve"]
 
 [[settings]]
-key = "toc_italic"
-type = "bool"
-option = "Italic"
-label = "Italic"
-default = false
+key = "toc_height"
+type = "length"
+option = "Height"
+label = "Cao chữ"
+default = 2.0
+min = 0.2
+max = 50.0
+step = 0.05
+commands = ["TextOnCurve"]
+
+[[settings]]
+key = "toc_spacing"
+type = "percent"
+option = "Spacing"
+label = "Khoảng cách chữ"
+default = 20.0
+min = 0.0
+max = 200.0
+step = 1.0
 commands = ["TextOnCurve"]
 
 [[settings]]
 key = "toc_align"
 type = "enum"
 option = "Alignment"
-label = "Alignment"
+label = "Căn lề"
 choices = ["left", "center", "right", "justify"]
-choice_labels = ["Align Left", "Align Center", "Align Right", "Justify"]
+choice_labels = ["Trái", "Giữa", "Phải", "Giãn đều"]
 default = "left"
 commands = ["TextOnCurve"]
 
 [[settings]]
-key = "toc_valign"
+key = "toc_orientation"
 type = "enum"
 option = "Orientation"
-label = "Orientation"
-choices = ["top", "center", "bottom"]
-choice_labels = ["Top", "Center", "Bottom"]
+label = "Neo chữ"
+choices = ["bottom", "center", "top"]
+choice_labels = ["Chân chữ", "Giữa chữ", "Đỉnh chữ"]
 default = "bottom"
 commands = ["TextOnCurve"]
 
 [[settings]]
-key = "toc_depth"
-type = "length"
-option = "Extrusion"
-label = "Extrusion"
-default = 0.5
-min = 0.0
-max = 50.0
-step = 0.05
-commands = ["TextOnCurve"]
-
-[[settings]]
-key = "toc_both_sides"
-type = "bool"
-option = "BothSides"
-label = "Both Sides"
-default = false
-commands = ["TextOnCurve"]
-
-[[settings]]
-key = "toc_roll"
+key = "toc_angle"
 type = "angle"
 option = "Angle"
-label = "Angle"
+label = "Góc chữ"
 default = 0.0
 min = -180.0
 max = 180.0
@@ -4799,80 +4972,105 @@ step = 1.0
 commands = ["TextOnCurve"]
 
 [[settings]]
-key = "toc_mirror_lr"
+key = "toc_bold"
 type = "bool"
-option = "MirrorLR"
-label = "Mirror Left/Right"
+option = "Bold"
+label = "Chữ đậm"
 default = false
 commands = ["TextOnCurve"]
 
 [[settings]]
-key = "toc_mirror_tb"
+key = "toc_italic"
 type = "bool"
-option = "MirrorTB"
-label = "Mirror Top/Bottom"
+option = "Italic"
+label = "Chữ nghiêng"
 default = false
 commands = ["TextOnCurve"]
 
 [[settings]]
-key = "toc_height"
+key = "toc_mirror_x"
+type = "bool"
+option = "MirrorLeftRight"
+label = "Lật trái / phải"
+default = false
+commands = ["TextOnCurve"]
+
+[[settings]]
+key = "toc_mirror_y"
+type = "bool"
+option = "MirrorTopBottom"
+label = "Lật trên / dưới"
+default = false
+commands = ["TextOnCurve"]
+
+[[settings]]
+key = "toc_extrusion"
 type = "length"
-option = "TextHeight"
-label = "Text Height"
-default = 2.0
-min = 0.1
-max = 100.0
+option = "Extrusion"
+label = "Đùn khối (0 = nét 2D)"
+default = 0.4
+min = 0.0
+max = 20.0
 step = 0.05
 commands = ["TextOnCurve"]
 
 [[settings]]
-key = "toc_spacing"
-type = "length"
-option = "TextSpacing"
-label = "Text Spacing"
-default = 0.2
-min = -5.0
-max = 50.0
-step = 0.05
+key = "toc_both_sides"
+type = "bool"
+option = "BothSides"
+label = "Đùn hai phía"
+default = false
 commands = ["TextOnCurve"]
 
 [[settings]]
-key = "toc_start"
-type = "length"
+key = "toc_facing"
+type = "enum"
+option = "Facing"
+label = "Hướng chữ"
+choices = ["cplane", "outward"]
+choice_labels = ["Nằm trên CPlane", "Đứng hướng ra ngoài"]
+default = "cplane"
+commands = ["TextOnCurve"]
+
+[[settings]]
+key = "toc_start_frac"
+type = "float"
 option = "Start"
-label = "Start"
+label = "Điểm đầu (0–1)"
 default = 0.0
 min = 0.0
-max = 10000.0
-step = 0.1
+max = 0.98
+step = 0.01
 commands = ["TextOnCurve"]
 
 [[settings]]
-key = "toc_end"
-type = "length"
+key = "toc_end_frac"
+type = "float"
 option = "End"
-label = "End"
-default = 0.0
-min = 0.0
-max = 10000.0
-step = 0.1
+label = "Điểm cuối (0–1)"
+default = 1.0
+min = 0.02
+max = 1.0
+step = 0.01
 commands = ["TextOnCurve"]
 
+# ---- Raised Band ----
+
 [[settings]]
-key = "toc_flip"
+key = "rb_pick_surface"
 type = "bool"
-option = "Flip"
-label = "Flip"
+option = "PickSurface"
+label = "Chọn mặt"
 default = false
-commands = ["TextOnCurve"]
+commands = ["BuilderRaised"]
 
 [[settings]]
 key = "rb_size_system"
 type = "enum"
 option = "SizeSystem"
-label = "Region"
+label = "Hệ cỡ nhẫn"
 choices = ["us", "iso", "diameter"]
-choice_labels = ["US / Canada", "ISO (circumference mm)", "Diameter (mm)"]
+choice_labels = ["US / Canada", "ISO (chu vi mm)", "Đường kính mm"]
 default = "us"
 commands = ["BuilderRaised"]
 
@@ -4880,7 +5078,7 @@ commands = ["BuilderRaised"]
 key = "rb_ring_size"
 type = "float"
 option = "RingSize"
-label = "Ring Size"
+label = "Cỡ nhẫn"
 default = 7.0
 min = 0.0
 max = 80.0
@@ -4888,43 +5086,598 @@ step = 0.25
 commands = ["BuilderRaised"]
 
 [[settings]]
+key = "rb_shank_profile"
+type = "enum"
+option = "ShankProfile"
+label = "Tiết diện đai"
+choices = ["comfort", "flat", "d", "bevel"]
+choice_labels = ["Comfort", "Phẳng", "Chữ D", "Vát cạnh"]
+default = "comfort"
+commands = ["BuilderRaised"]
+
+[[settings]]
+key = "rb_text_profile"
+type = "enum"
+option = "TextProfile"
+label = "Tiết diện chữ"
+choices = ["flat", "dome", "bevel"]
+choice_labels = ["Phẳng", "Vòm", "Vát"]
+default = "flat"
+commands = ["BuilderRaised"]
+
+[[settings]]
+key = "rb_font"
+type = "enum"
+option = "Font"
+label = "Phông chữ"
+choices = ["Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria", "Georgia", "Impact", "Segoe UI", "Tahoma", "Times New Roman", "Verdana", "single_stroke"]
+choice_labels = ["Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria", "Georgia", "Impact", "Segoe UI", "Tahoma", "Times New Roman", "Verdana", "Nét đơn (Stroke)"]
+default = "Arial"
+commands = ["BuilderRaised"]
+
+[[settings]]
+key = "rb_font_other"
+type = "string"
+option = "FontName"
+label = "Phông khác"
+default = ""
+commands = ["BuilderRaised"]
+
+[[settings]]
+key = "rb_bold"
+type = "bool"
+option = "Bold"
+label = "Chữ đậm"
+default = false
+commands = ["BuilderRaised"]
+
+[[settings]]
+key = "rb_italic"
+type = "bool"
+option = "Italic"
+label = "Chữ nghiêng"
+default = false
+commands = ["BuilderRaised"]
+
+[[settings]]
+key = "rb_width"
+type = "length"
+option = "Width"
+label = "Rộng đai"
+default = 5.0
+min = 1.0
+max = 20.0
+step = 0.05
+commands = ["BuilderRaised"]
+
+[[settings]]
+key = "rb_height"
+type = "length"
+option = "Height"
+label = "Dày đai"
+default = 2.0
+min = 0.5
+max = 10.0
+step = 0.05
+commands = ["BuilderRaised"]
+
+[[settings]]
+key = "rb_text"
+type = "string"
+option = "Text"
+label = "Chữ trên đai"
+default = "OM9"
+commands = ["BuilderRaised"]
+
+[[settings]]
+key = "rb_edge_offset"
+type = "length"
+option = "TextEdgeOffset"
+label = "Cách mép đai"
+default = 0.6
+min = 0.0
+max = 8.0
+step = 0.05
+commands = ["BuilderRaised"]
+
+[[settings]]
+key = "rb_raised_height"
+type = "length"
+option = "TextRaisedHeight"
+label = "Cao nổi (+)/chìm (-)"
+default = 0.6
+min = -2.0
+max = 3.0
+step = 0.05
+commands = ["BuilderRaised"]
+
+[[settings]]
+key = "rb_center_text"
+type = "bool"
+option = "CenterText"
+label = "Căn giữa chữ"
+default = true
+commands = ["BuilderRaised"]
+
+[[settings]]
+key = "rb_show_guide"
+type = "bool"
+option = "ShowGuide"
+label = "Hiện khung UV"
+default = false
+commands = ["BuilderRaised"]
+
+# ---- Award Ring Builder ----
+
+[[settings]]
+key = "aw_outer_rail"
+type = "enum"
+option = "OuterRail"
+label = "Viền ngoài"
+choices = ["oval", "cushion", "rect", "round", "octagonal"]
+choice_labels = ["Oval", "Cushion", "Chữ nhật", "Tròn", "Bát giác"]
+default = "oval"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_inner_rail"
+type = "enum"
+option = "InnerRail"
+label = "Viền trong"
+choices = ["oval", "round", "cushion", "rect"]
+choice_labels = ["Oval", "Tròn", "Cushion", "Chữ nhật"]
+default = "oval"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
 key = "aw_x"
 type = "length"
 option = "OuterX"
-label = "Outer X Size"
+label = "Kích thước X"
 default = 14.0
-min = 1.0
-max = 30.0
-step = 0.01
+min = 2.0
+max = 40.0
+step = 0.1
 commands = ["BuilderAwardRingBuilder"]
 
 [[settings]]
 key = "aw_y"
 type = "length"
 option = "OuterY"
-label = "Outer Y Size"
+label = "Kích thước Y"
 default = 12.0
-min = 1.0
-max = 30.0
-step = 0.01
+min = 2.0
+max = 40.0
+step = 0.1
 commands = ["BuilderAwardRingBuilder"]
 
 [[settings]]
 key = "aw_z"
 type = "length"
 option = "OuterZ"
-label = "Outer Z Height"
+label = "Cao Z ngoài"
 default = 2.0
+min = 0.2
+max = 10.0
+step = 0.05
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_z_offset"
+type = "length"
+option = "ZOffset"
+label = "Dịch Z"
+default = 0.0
+min = -5.0
+max = 10.0
+step = 0.05
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_inner_x"
+type = "length"
+option = "InnerX"
+label = "Rộng trong X"
+default = 10.0
+min = 1.0
+max = 35.0
+step = 0.1
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_inner_y"
+type = "length"
+option = "InnerY"
+label = "Dài trong Y"
+default = 8.0
+min = 1.0
+max = 35.0
+step = 0.1
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_inner_z"
+type = "length"
+option = "InnerZ"
+label = "Cao trong Z"
+default = 1.2
 min = 0.0
+max = 10.0
+step = 0.05
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_bevel"
+type = "length"
+option = "Bevel"
+label = "Vát vào"
+default = 1.5
+min = 0.0
+max = 10.0
+step = 0.05
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_bevel_height"
+type = "length"
+option = "BevelHeight"
+label = "Cao vát"
+default = 1.2
+min = 0.0
+max = 10.0
+step = 0.05
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_top_mode"
+type = "enum"
+option = "TopMode"
+label = "Kiểu mặt trên"
+choices = ["profile", "starburst"]
+choice_labels = ["Profiles", "Starburst"]
+default = "profile"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_base_profile"
+type = "enum"
+option = "BaseProfile"
+label = "Tiết diện đáy"
+choices = ["flat", "dome", "bevel", "step"]
+choice_labels = ["Phẳng", "Vòm", "Vát", "Bậc"]
+default = "flat"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_star_count"
+type = "int"
+option = "StarburstCount"
+label = "Số tia Starburst"
+default = 16
+min = 4
+max = 48
+enabled_when = "aw_top_mode=starburst"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_star_inner_h"
+type = "length"
+option = "StarInnerHeight"
+label = "Cao đỉnh trong"
+default = 0.4
+min = -2.0
 max = 5.0
-step = 0.01
+step = 0.05
+enabled_when = "aw_top_mode=starburst"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_star_outer_h"
+type = "length"
+option = "StarOuterHeight"
+label = "Cao đỉnh ngoài"
+default = 0.1
+min = -2.0
+max = 5.0
+step = 0.05
+enabled_when = "aw_top_mode=starburst"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_bezel"
+type = "bool"
+option = "Bezel"
+label = "Thêm Bezel"
+default = false
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_bezel_shape"
+type = "enum"
+option = "BezelShape"
+label = "Kiểu mặt Bezel"
+choices = ["flat", "round", "bevel"]
+choice_labels = ["Phẳng", "Tròn", "Vát cạnh"]
+default = "flat"
+enabled_when = "aw_bezel=true"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_bezel_width"
+type = "length"
+option = "BezelWidth"
+label = "Rộng Bezel"
+default = 1.6
+min = 0.3
+max = 6.0
+step = 0.05
+enabled_when = "aw_bezel=true"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_bezel_height"
+type = "length"
+option = "BezelHeight"
+label = "Cao Bezel"
+default = 1.0
+min = 0.2
+max = 6.0
+step = 0.05
+enabled_when = "aw_bezel=true"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_flutes"
+type = "bool"
+option = "Flutes"
+label = "Khía Flutes"
+default = false
+enabled_when = "aw_bezel=true"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_flute_shape"
+type = "enum"
+option = "FluteShape"
+label = "Kiểu rãnh Flutes"
+choices = ["square", "round", "v"]
+choice_labels = ["Vuông", "Tròn", "Chữ V"]
+default = "square"
+enabled_when = "aw_flutes=true"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_flutes_count"
+type = "int"
+option = "FlutesCount"
+label = "Số rãnh Flutes"
+default = 24
+min = 4
+max = 72
+enabled_when = "aw_flutes=true"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_flutes_width"
+type = "length"
+option = "FlutesWidth"
+label = "Rộng rãnh"
+default = 0.4
+min = 0.1
+max = 3.0
+step = 0.05
+enabled_when = "aw_flutes=true"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_flutes_height"
+type = "length"
+option = "FlutesHeight"
+label = "Sâu rãnh"
+default = 0.5
+min = 0.1
+max = 3.0
+step = 0.05
+enabled_when = "aw_flutes=true"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_flutes_z_angle"
+type = "angle"
+option = "FlutesZAngle"
+label = "Xoay Z rãnh"
+default = 0.0
+min = -60.0
+max = 60.0
+step = 1.0
+enabled_when = "aw_flutes=true"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_flutes_x_angle"
+type = "angle"
+option = "FlutesXAngle"
+label = "Nghiêng X rãnh"
+default = 0.0
+min = -45.0
+max = 45.0
+step = 1.0
+enabled_when = "aw_flutes=true"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_flutes_z_offset"
+type = "length"
+option = "FlutesZOffset"
+label = "Dịch Z rãnh"
+default = 0.0
+min = -2.0
+max = 2.0
+step = 0.05
+enabled_when = "aw_flutes=true"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_artwork_mode"
+type = "bool"
+option = "ArtworkMode"
+label = "Dùng hình vẽ (Artwork)"
+default = false
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_text"
+type = "string"
+option = "AwardText"
+label = "Chữ mặt nhẫn"
+default = ""
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_font"
+type = "enum"
+option = "Font"
+label = "Phông chữ"
+choices = ["Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria", "Georgia", "Impact", "Segoe UI", "Tahoma", "Times New Roman", "Verdana", "single_stroke"]
+choice_labels = ["Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria", "Georgia", "Impact", "Segoe UI", "Tahoma", "Times New Roman", "Verdana", "Nét đơn (Stroke)"]
+default = "Arial"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_font_other"
+type = "string"
+option = "FontName"
+label = "Phông khác"
+default = ""
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_bold"
+type = "bool"
+option = "Bold"
+label = "Chữ đậm"
+default = false
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_italic"
+type = "bool"
+option = "Italic"
+label = "Chữ nghiêng"
+default = false
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_text_profile"
+type = "enum"
+option = "TextProfile"
+label = "Mặt cắt chữ"
+choices = ["flat", "dome", "bevel"]
+choice_labels = ["Phẳng", "Vòm", "Vát"]
+default = "flat"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_text_orient"
+type = "enum"
+option = "Orientation"
+label = "Hướng chữ"
+choices = ["normal_top", "normal_bottom", "mirror_top", "mirror_bottom"]
+choice_labels = ["Thuận trên", "Thuận dưới", "Ngược trên", "Ngược dưới"]
+default = "normal_top"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_text_height"
+type = "length"
+option = "TextHeight"
+label = "Cao chữ"
+default = 0.4
+min = -2.0
+max = 3.0
+step = 0.05
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_mirror_angle"
+type = "bool"
+option = "MirrorAngle"
+label = "Đối xứng góc chữ"
+default = false
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_start_angle"
+type = "angle"
+option = "TextStartAngle"
+label = "Góc bắt đầu"
+default = -60.0
+min = -180.0
+max = 180.0
+step = 1.0
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_end_angle"
+type = "angle"
+option = "TextEndAngle"
+label = "Góc kết thúc"
+default = 60.0
+min = -180.0
+max = 180.0
+step = 1.0
+enabled_when = "aw_mirror_angle=false"
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_text_top_offset"
+type = "length"
+option = "TextTopOffset"
+label = "Cách mép trong"
+default = 0.0
+min = -3.0
+max = 3.0
+step = 0.05
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_text_bottom_offset"
+type = "length"
+option = "TextBottomOffset"
+label = "Cách mép ngoài"
+default = 0.0
+min = -3.0
+max = 3.0
+step = 0.05
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_text_left_offset"
+type = "angle"
+option = "LeftTextOffset"
+label = "Bù góc trái"
+default = 0.0
+min = -45.0
+max = 45.0
+step = 1.0
+commands = ["BuilderAwardRingBuilder"]
+
+[[settings]]
+key = "aw_text_right_offset"
+type = "angle"
+option = "RightTextOffset"
+label = "Bù góc phải"
+default = 0.0
+min = -45.0
+max = 45.0
+step = 1.0
 commands = ["BuilderAwardRingBuilder"]
 
 [[settings]]
 key = "aw_stone"
 type = "length"
 option = "Stone"
-label = "Center Stone"
+label = "Đá giữa (0 = không)"
 default = 0.0
 min = 0.0
 max = 20.0
@@ -4935,17 +5688,27 @@ commands = ["BuilderAwardRingBuilder"]
 key = "aw_union"
 type = "bool"
 option = "Union"
-label = "Union With Signet"
+label = "Gộp vào signet đã chọn"
 default = false
 commands = ["BuilderAwardRingBuilder"]
+
+# ---- Rope ----
+
+[[settings]]
+key = "rope_ring"
+type = "bool"
+option = "Ring"
+label = "Tạo vòng khi thiếu đường dẫn"
+default = false
+commands = ["Builder_Rope"]
 
 [[settings]]
 key = "rope_size_system"
 type = "enum"
 option = "SizeSystem"
-label = "Region"
+label = "Hệ cỡ nhẫn"
 choices = ["us", "iso", "diameter"]
-choice_labels = ["US / Canada", "ISO (circumference mm)", "Diameter (mm)"]
+choice_labels = ["US / Canada", "ISO (chu vi mm)", "Đường kính mm"]
 default = "us"
 commands = ["Builder_Rope"]
 
@@ -4953,7 +5716,7 @@ commands = ["Builder_Rope"]
 key = "rope_ring_size"
 type = "float"
 option = "RingSize"
-label = "Ring Size"
+label = "Cỡ nhẫn"
 default = 7.0
 min = 0.0
 max = 80.0
@@ -4963,8 +5726,8 @@ commands = ["Builder_Rope"]
 [[settings]]
 key = "rope_strands"
 type = "int"
-option = "Strands"
-label = "Threads"
+option = "Threads"
+label = "Số sợi"
 default = 3
 min = 1
 max = 6
@@ -4973,8 +5736,8 @@ commands = ["Builder_Rope"]
 [[settings]]
 key = "rope_wire"
 type = "length"
-option = "Wire"
-label = "Thread Size"
+option = "ThreadSize"
+label = "Cỡ sợi"
 default = 0.6
 min = 0.1
 max = 5.0
@@ -4982,65 +5745,88 @@ step = 0.02
 commands = ["Builder_Rope"]
 
 [[settings]]
-key = "rope_pitch"
-type = "length"
-option = "Pitch"
-label = "Pitch"
-default = 3.0
-min = 0.3
-max = 30.0
-step = 0.05
+key = "rope_twists"
+type = "float"
+option = "Twists"
+label = "Số vòng xoắn"
+default = 12.0
+min = 0.5
+max = 120.0
+step = 0.5
 commands = ["Builder_Rope"]
+
+[[settings]]
+key = "rope_spacing"
+type = "length"
+option = "ThreadSpacing"
+label = "Khoảng cách sợi"
+default = 0.0
+min = 0.0
+max = 5.0
+step = 0.02
+commands = ["Builder_Rope"]
+
+[[settings]]
+key = "rope_cap"
+type = "enum"
+option = "Cap"
+label = "Bịt đầu sợi"
+choices = ["flat", "round", "none"]
+choice_labels = ["Phẳng", "Tròn (vòm)", "Hở"]
+default = "flat"
+commands = ["Builder_Rope"]
+
+# ---- Jump Ring ----
+
+[[settings]]
+key = "jr_rail_profile"
+type = "enum"
+option = "RailProfile"
+label = "Kiểu đường dẫn"
+choices = ["round", "oval", "curved_round", "curved_oval"]
+choice_labels = ["Tròn phẳng", "Oval phẳng", "Tròn uốn cong", "Oval uốn cong"]
+default = "round"
+commands = ["BuilderJump"]
+
+[[settings]]
+key = "jr_curve_bend"
+type = "length"
+option = "CurveBend"
+label = "Độ uốn Z"
+default = 0.6
+min = -5.0
+max = 5.0
+step = 0.05
+enabled_when = "jr_rail_profile=curved_round|curved_oval"
+commands = ["BuilderJump"]
 
 [[settings]]
 key = "jr_rail_height"
 type = "length"
 option = "RailProfileHeight"
-label = "Rail Profile Height"
-default = 0.0
-min = 0.0
-max = 20.0
-step = 0.01
+label = "Cao lòng X"
+default = 5.0
+min = 0.5
+max = 50.0
+step = 0.05
 commands = ["BuilderJump"]
 
 [[settings]]
 key = "jr_rail_width"
 type = "length"
 option = "RailProfileWidth"
-label = "Rail Profile Width"
-default = 0.0
-min = 0.0
-max = 20.0
-step = 0.01
-commands = ["BuilderJump"]
-
-[[settings]]
-key = "jr_shape_depth"
-type = "length"
-option = "ShapeProfileDepth"
-label = "Shape Profile Depth"
-default = 0.0
-min = 0.0
-max = 20.0
-step = 0.01
-commands = ["BuilderJump"]
-
-[[settings]]
-key = "jr_shape_width"
-type = "length"
-option = "ShapeProfileWidth"
-label = "Shape Profile Width"
-default = 0.0
-min = 0.0
-max = 20.0
-step = 0.01
+label = "Rộng lòng Y"
+default = 5.0
+min = 0.5
+max = 50.0
+step = 0.05
 commands = ["BuilderJump"]
 
 [[settings]]
 key = "jr_diameter"
 type = "length"
 option = "Diameter"
-label = "Diameter"
+label = "Đường kính"
 default = 5.0
 min = 0.5
 max = 50.0
@@ -5051,9 +5837,9 @@ commands = ["BuilderJump"]
 key = "jr_ratio"
 type = "percent"
 option = "Ratio"
-label = "Oval Ratio"
+label = "Tỉ lệ oval"
 default = 100.0
-min = 30.0
+min = 20.0
 max = 300.0
 step = 1.0
 commands = ["BuilderJump"]
@@ -5061,8 +5847,8 @@ commands = ["BuilderJump"]
 [[settings]]
 key = "jr_wire"
 type = "length"
-option = "Wire"
-label = "Wire Thickness"
+option = "ShapeProfileDepth"
+label = "Dày dây"
 default = 0.8
 min = 0.1
 max = 5.0
@@ -5072,8 +5858,8 @@ commands = ["BuilderJump"]
 [[settings]]
 key = "jr_width"
 type = "length"
-option = "Width"
-label = "Wire Width"
+option = "ShapeProfileWidth"
+label = "Rộng dây"
 default = 0.8
 min = 0.1
 max = 5.0
@@ -5081,23 +5867,12 @@ step = 0.02
 commands = ["BuilderJump"]
 
 [[settings]]
-key = "jr_gap"
-type = "length"
-option = "Gap"
-label = "Gap"
-default = 0.0
-min = 0.0
-max = 5.0
-step = 0.05
-commands = ["BuilderJump"]
-
-[[settings]]
 key = "jr_shape"
 type = "enum"
 option = "Shape"
-label = "Size Reference"
+label = "Kích thước là"
 choices = ["inside", "outside"]
-choice_labels = ["Inside Diameter", "Outside Diameter"]
+choice_labels = ["Đường kính trong", "Đường kính ngoài"]
 default = "inside"
 commands = ["BuilderJump"]
 
@@ -5105,39 +5880,124 @@ commands = ["BuilderJump"]
 key = "jr_profile"
 type = "enum"
 option = "Profile"
-label = "Wire Profile"
-choices = ["round", "square"]
-choice_labels = ["Round", "Square"]
+label = "Tiết diện dây"
+choices = ["round", "square", "half_round"]
+choice_labels = ["Tròn", "Vuông", "Bán nguyệt"]
 default = "round"
 commands = ["BuilderJump"]
+
+# ---- Freeform Knot ----
 
 [[settings]]
 key = "ffk_width"
 type = "length"
 option = "Width"
-label = "Profile Width"
+label = "Rộng dây"
 default = 1.0
-min = 0.0
-max = 22.0
-step = 0.1
+min = 0.1
+max = 10.0
+step = 0.05
 commands = ["BuilderFreeFormKnot"]
 
 [[settings]]
 key = "ffk_height"
 type = "length"
 option = "Height"
-label = "Profile Height"
+label = "Dày dây"
 default = 0.8
-min = 0.0
-max = 5.0
-step = 0.1
+min = 0.1
+max = 10.0
+step = 0.05
 commands = ["BuilderFreeFormKnot"]
+
+[[settings]]
+key = "ffk_knot_height"
+type = "length"
+option = "ProfileHeightAtKnot"
+label = "Dày tại giao điểm"
+default = 0.8
+min = 0.1
+max = 10.0
+step = 0.05
+commands = ["BuilderFreeFormKnot"]
+
+[[settings]]
+key = "ffk_spacing"
+type = "length"
+option = "ProfileSpacing"
+label = "Bước lấy mẫu"
+default = 0.35
+min = 0.08
+max = 2.0
+step = 0.05
+commands = ["BuilderFreeFormKnot"]
+
+[[settings]]
+key = "ffk_pass"
+type = "length"
+option = "PassHeight"
+label = "Cao vượt"
+default = 1.0
+min = 0.0
+max = 10.0
+step = 0.05
+commands = ["BuilderFreeFormKnot"]
+
+[[settings]]
+key = "ffk_nurbs"
+type = "bool"
+option = "NurbsProfile"
+label = "Tiết diện bo mịn"
+default = false
+commands = ["BuilderFreeFormKnot"]
+
+[[settings]]
+key = "ffk_keep_curve"
+type = "bool"
+option = "KeepCurve"
+label = "Giữ đường gốc"
+default = true
+commands = ["BuilderFreeFormKnot"]
+
+[[settings]]
+key = "ffk_cross_segs"
+type = "string"
+option = "CrossSegments"
+label = "Nhóm đan chéo"
+default = "all"
+commands = ["BuilderFreeFormKnot"]
+
+[[settings]]
+key = "ffk_loop_x_segs"
+type = "string"
+option = "LoopXSegments"
+label = "Nhóm vòng X"
+default = ""
+commands = ["BuilderFreeFormKnot"]
+
+[[settings]]
+key = "ffk_loop_y_segs"
+type = "string"
+option = "LoopYSegments"
+label = "Nhóm vòng Y"
+default = ""
+commands = ["BuilderFreeFormKnot"]
+
+[[settings]]
+key = "ffk_show_split"
+type = "bool"
+option = "ShowSplit"
+label = "Hiện điểm cắt"
+default = true
+commands = ["BuilderFreeFormKnot"]
+
+# ---- Knot Builder ----
 
 [[settings]]
 key = "knot_columns"
 type = "int"
 option = "Columns"
-label = "Columns"
+label = "Số cột"
 default = 3
 min = 1
 max = 12
@@ -5147,17 +6007,25 @@ commands = ["BuilderKnot"]
 key = "knot_rows"
 type = "int"
 option = "Rows"
-label = "Rows"
+label = "Số hàng"
 default = 2
 min = 1
 max = 12
 commands = ["BuilderKnot"]
 
 [[settings]]
+key = "knot_grid"
+type = "string"
+option = "Grid"
+label = "Mẫu lưới (X/L/.)"
+default = ""
+commands = ["BuilderKnot"]
+
+[[settings]]
 key = "knot_size_x"
 type = "length"
 option = "SizeX"
-label = "Size X"
+label = "Rộng X"
 default = 15.0
 min = 2.0
 max = 100.0
@@ -5168,7 +6036,7 @@ commands = ["BuilderKnot"]
 key = "knot_size_y"
 type = "length"
 option = "SizeY"
-label = "Size Y"
+label = "Cao Y"
 default = 10.0
 min = 2.0
 max = 100.0
@@ -5179,60 +6047,143 @@ commands = ["BuilderKnot"]
 key = "knot_width"
 type = "length"
 option = "Width"
-label = "Knot Width"
-default = 0.8
-min = 0.0
-max = 1.5
-step = 0.01
+label = "Rộng dây"
+default = 1.0
+min = 0.1
+max = 10.0
+step = 0.05
 commands = ["BuilderKnot"]
 
 [[settings]]
 key = "knot_height"
 type = "length"
 option = "Height"
-label = "Knot Height"
+label = "Dày dây"
 default = 0.8
+min = 0.1
+max = 10.0
+step = 0.05
+commands = ["BuilderKnot"]
+
+[[settings]]
+key = "knot_cap_height"
+type = "length"
+option = "CapHeight"
+label = "Cao nắp vát"
+default = 0.2
 min = 0.0
-max = 3.0
-step = 0.01
+max = 5.0
+step = 0.05
+commands = ["BuilderKnot"]
+
+[[settings]]
+key = "knot_corner_scale"
+type = "float"
+option = "CornerScale"
+label = "Tỉ lệ góc bo"
+default = 1.0
+min = 0.1
+max = 1.5
+step = 0.05
+commands = ["BuilderKnot"]
+
+[[settings]]
+key = "knot_corner_angle"
+type = "angle"
+option = "CornerAngle"
+label = "Góc bo"
+default = 45.0
+min = 10.0
+max = 80.0
+step = 1.0
+commands = ["BuilderKnot"]
+
+[[settings]]
+key = "knot_cross_height"
+type = "length"
+option = "CrossKnotHeight"
+label = "Dày tại điểm chéo"
+default = 0.8
+min = 0.1
+max = 10.0
+step = 0.05
+commands = ["BuilderKnot"]
+
+[[settings]]
+key = "knot_cross_cap_height"
+type = "length"
+option = "CrossCapHeight"
+label = "Cao nắp tại chéo"
+default = 0.2
+min = 0.0
+max = 5.0
+step = 0.05
 commands = ["BuilderKnot"]
 
 [[settings]]
 key = "knot_pass"
 type = "length"
 option = "PassHeight"
-label = "Cross Over Pass Height"
+label = "Cao vượt"
 default = 1.0
 min = 0.0
-max = 3.0
-step = 0.01
+max = 10.0
+step = 0.05
 commands = ["BuilderKnot"]
+
+[[settings]]
+key = "knot_nurbs"
+type = "bool"
+option = "NurbsProfile"
+label = "Tiết diện bo mịn"
+default = false
+commands = ["BuilderKnot"]
+
+[[settings]]
+key = "knot_center"
+type = "bool"
+option = "CenterKnot"
+label = "Đặt tâm tại F4"
+default = true
+commands = ["BuilderKnot"]
+
+# ---- Pattern Builder ----
+
+[[settings]]
+key = "pat_pattern"
+type = "int"
+option = "Pattern"
+label = "Mẫu hoa văn (1–40)"
+default = 1
+min = 1
+max = 40
+commands = ["BuilderPatternBuilder"]
 
 [[settings]]
 key = "pat_x_repeat"
 type = "int"
 option = "XRepeat"
-label = "X Repeat"
+label = "Lặp X"
 default = 3
 min = 1
-max = 20
+max = 50
 commands = ["BuilderPatternBuilder"]
 
 [[settings]]
 key = "pat_y_repeat"
 type = "int"
 option = "YRepeat"
-label = "Y Repeat"
+label = "Lặp Y"
 default = 3
 min = 1
-max = 20
+max = 50
 commands = ["BuilderPatternBuilder"]
 
 [[settings]]
 key = "pat_size"
 type = "length"
 option = "TileSize"
-label = "Tile Size"
+label = "Nửa cỡ ô"
 default = 5.0
 min = 0.2
 max = 100.0
@@ -5240,29 +6191,94 @@ step = 0.1
 commands = ["BuilderPatternBuilder"]
 
 [[settings]]
+key = "pat_x_scale"
+type = "percent"
+option = "XScale"
+label = "Tỉ lệ X"
+default = 100.0
+min = 20.0
+max = 300.0
+step = 5.0
+commands = ["BuilderPatternBuilder"]
+
+[[settings]]
+key = "pat_y_scale"
+type = "percent"
+option = "YScale"
+label = "Tỉ lệ Y"
+default = 100.0
+min = 20.0
+max = 300.0
+step = 5.0
+commands = ["BuilderPatternBuilder"]
+
+[[settings]]
 key = "pat_mirror"
 type = "bool"
 option = "Mirror"
-label = "Mirror Tile"
+label = "Đối xứng thành ô"
 default = true
 commands = ["BuilderPatternBuilder"]
 
 [[settings]]
-key = "nau_amount"
-type = "float"
-option = "Amount"
-label = "Amount"
-default = 0.5
-min = 0.0
-max = 2.0
-step = 0.01
+key = "pat_show_triangles"
+type = "bool"
+option = "ShowTriangles"
+label = "Hiện tam giác mẫu"
+default = true
+commands = ["BuilderPatternBuilder"]
+
+[[settings]]
+key = "pat_auto_split_triangles"
+type = "bool"
+option = "AutoSplitTriangles"
+label = "Tự tách 2 tam giác"
+default = true
+commands = ["BuilderPatternBuilder"]
+
+[[settings]]
+key = "pat_set1_ids"
+type = "string"
+option = "Triangle1Objects"
+label = "Vật tam giác 1"
+default = ""
+commands = ["BuilderPatternBuilder"]
+
+[[settings]]
+key = "pat_set2_ids"
+type = "string"
+option = "Triangle2Objects"
+label = "Vật tam giác 2"
+default = ""
+commands = ["BuilderPatternBuilder"]
+
+# ---- Nautilus Builder ----
+
+[[settings]]
+key = "nau_mode"
+type = "enum"
+option = "NautilusMode"
+label = "Chế độ"
+choices = ["auto", "nautilus_curve", "array_copies"]
+choice_labels = ["Tự động (theo đối tượng)", "Đường xoắn Nautilus", "Nhân bản theo xoắn"]
+default = "auto"
 commands = ["BuilderNautilusBuilder"]
 
 [[settings]]
-key = "nau_count"
+key = "nau_chambers"
 type = "int"
-option = "Copies"
-label = "Copies"
+option = "Chambers"
+label = "Số khoang xoắn"
+default = 12
+min = 0
+max = 64
+commands = ["BuilderNautilusBuilder"]
+
+[[settings]]
+key = "nau_amount"
+type = "int"
+option = "Amount"
+label = "Số lượng"
 default = 24
 min = 2
 max = 400
@@ -5272,29 +6288,29 @@ commands = ["BuilderNautilusBuilder"]
 key = "nau_length"
 type = "float"
 option = "Length"
-label = "Length"
+label = "Số vòng"
 default = 2.0
-min = 0.0
-max = 50.0
-step = 1.0
+min = 0.1
+max = 20.0
+step = 0.1
 commands = ["BuilderNautilusBuilder"]
 
 [[settings]]
 key = "nau_rotation"
 type = "angle"
 option = "Rotation"
-label = "Rotation"
+label = "Góc bắt đầu"
 default = 0.0
 min = -180.0
 max = 180.0
-step = 0.1
+step = 1.0
 commands = ["BuilderNautilusBuilder"]
 
 [[settings]]
 key = "nau_shrink"
 type = "percent"
 option = "Shrink"
-label = "Shrink"
+label = "Tỉ lệ mỗi bước"
 default = 92.0
 min = 50.0
 max = 100.0
@@ -5305,7 +6321,7 @@ commands = ["BuilderNautilusBuilder"]
 key = "nau_radius"
 type = "length"
 option = "Radius"
-label = "Start Radius"
+label = "Bán kính đầu"
 default = 10.0
 min = 0.5
 max = 200.0
@@ -5316,728 +6332,280 @@ commands = ["BuilderNautilusBuilder"]
 key = "nau_flip"
 type = "bool"
 option = "Flip"
-label = "Flip"
+label = "Đảo chiều"
 default = false
 commands = ["BuilderNautilusBuilder"]
 
 [[settings]]
-key = "et_channel_depth"
+key = "nau_spiral_curve"
+type = "bool"
+option = "SpiralCurve"
+label = "Tạo đường xoắn ốc"
+default = false
+commands = ["BuilderNautilusBuilder"]
+
+# ---- Mill Work / Mill Work Across ----
+
+[[settings]]
+key = "mw_mode"
+type = "enum"
+option = "Mode"
+label = "Chế độ"
+choices = ["cutter", "toolpath"]
+choice_labels = ["Dao cắt hình học", "Đường chạy dao CAM"]
+default = "cutter"
+commands = ["BuilderMillWork", "BuilderMillWorkC"]
+
+[[settings]]
+key = "mw_shape"
+type = "enum"
+option = "Shape"
+label = "Kiểu"
+choices = ["bead", "v"]
+choice_labels = ["Hạt (milgrain)", "Rãnh V"]
+default = "bead"
+enabled_when = "mw_mode=cutter"
+commands = ["BuilderMillWork"]
+
+[[settings]]
+key = "mw_size"
 type = "length"
-option = "ChannelDepth"
-label = "Channel Depth"
+option = "Size"
+label = "Cỡ"
 default = 0.5
-min = 0.0
-max = 6.0
-step = 0.1
-commands = ["BuilderEternity"]
-
-[[settings]]
-key = "et_extra_height"
-type = "length"
-option = "ExtraHeight"
-label = "Extra Height"
-default = 0.0
-min = 0.0
-max = 3.0
-step = 0.1
-commands = ["BuilderEternity"]
-
-# --- Signet ---
-
-[[settings]]
-key = "sg_top_length"
-type = "length"
-option = "TopLength"
-label = "Top Length"
-default = 12.0
-min = 0.0
-max = 40.0
-step = 0.01
-commands = ["BuilderSignet"]
-
-[[settings]]
-key = "sg_middle_width"
-enabled_when = "sg_type=two_shape"
-type = "length"
-option = "MiddleWidth"
-label = "Middle Width"
-default = 7.5
-min = 0.0
-max = 40.0
-step = 0.01
-commands = ["BuilderSignet"]
-
-[[settings]]
-key = "sg_shank_thickness"
-type = "length"
-option = "ShankThickness"
-label = "Shank Thickness"
-default = 1.6
-min = 0.0
+min = 0.05
 max = 5.0
 step = 0.01
-commands = ["BuilderSignet"]
+enabled_when = "mw_mode=cutter"
+commands = ["BuilderMillWork", "BuilderMillWorkC"]
 
 [[settings]]
-key = "sg_bottom_width_scale"
-enabled_when = "sg_bottom_cut=true"
-type = "percent"
-option = "BottomWidthScale"
-label = "Bottom Width Scale"
-default = 100.0
-min = 10.0
-max = 130.0
-step = 0.1
-commands = ["BuilderSignet"]
-
-[[settings]]
-key = "sg_bottom_length_scale"
-enabled_when = "sg_bottom_cut=true"
-type = "percent"
-option = "BottomLengthScale"
-label = "Bottom Length Scale"
-default = 100.0
-min = 10.0
-max = 130.0
-step = 0.1
-commands = ["BuilderSignet"]
-
-[[settings]]
-key = "sg_bottom_cut_angle"
-enabled_when = "sg_bottom_cut=true"
-type = "angle"
-option = "BottomCutAngle"
-label = "Bottom Cut Angle"
-default = 0.0
-min = 0.0
-max = 90.0
-step = 0.1
-commands = ["BuilderSignet"]
-
-# --- Raised Band (nhẫn dải chữ nổi/chìm Matrix) ---
-
-[[settings]]
-key = "rb_band_height"
+key = "mw_length"
 type = "length"
-option = "RaisedBandHeight"
-label = "Raised Band Height"
+option = "Length"
+label = "Dài khía ngang"
 default = 1.5
 min = 0.1
-max = 6.0
-step = 0.01
-commands = ["BuilderRaised"]
+max = 10.0
+step = 0.05
+enabled_when = "mw_mode=cutter"
+commands = ["BuilderMillWorkC"]
 
 [[settings]]
-key = "rb_band_width"
+key = "mw_spacing"
 type = "length"
-option = "RaisedBandWidth"
-label = "Raised Band Width"
+option = "Spacing"
+label = "Khoảng cách"
+default = 0.1
+min = 0.0
+max = 5.0
+step = 0.01
+enabled_when = "mw_mode=cutter"
+commands = ["BuilderMillWork", "BuilderMillWorkC"]
+
+[[settings]]
+key = "mw_depth"
+type = "length"
+option = "Depth"
+label = "Sâu"
+default = 0.25
+min = 0.0
+max = 5.0
+step = 0.01
+commands = ["BuilderMillWork", "BuilderMillWorkC"]
+
+[[settings]]
+key = "mw_tool_diameter"
+type = "length"
+option = "ToolDiameter"
+label = "Đường kính dao"
+default = 1.0
+min = 0.1
+max = 10.0
+step = 0.05
+enabled_when = "mw_mode=toolpath"
+commands = ["BuilderMillWork", "BuilderMillWorkC"]
+
+[[settings]]
+key = "mw_stepdown"
+type = "length"
+option = "Stepdown"
+label = "Bước cắt Z"
+default = 0.25
+min = 0.02
+max = 2.0
+step = 0.02
+enabled_when = "mw_mode=toolpath"
+commands = ["BuilderMillWork", "BuilderMillWorkC"]
+
+[[settings]]
+key = "mw_safe_z"
+type = "length"
+option = "SafeZ"
+label = "Z an toàn"
 default = 5.0
-min = 2.0
-max = 10.0
-step = 0.01
-commands = ["BuilderRaised"]
-
-[[settings]]
-key = "rb_text_height"
-type = "length"
-option = "TextRaisedHeight"
-label = "Text Raised Height"
-default = 0.6
-min = -3.0
-max = 3.0
-step = 0.01
-commands = ["BuilderRaised"]
-
-[[settings]]
-key = "rb_text_edge_offset"
-type = "length"
-option = "TextEdgeOffset"
-label = "Text Edge Offset"
-default = 0.5
-min = 0.0
-max = 4.0
-step = 0.01
-commands = ["BuilderRaised"]
-
-[[settings]]
-key = "rb_text"
-type = "string"
-option = "Text"
-label = "Text"
-default = "OM9"
-commands = ["BuilderRaised"]
-
-[[settings]]
-key = "rb_font"
-type = "enum"
-option = "Font"
-label = "Font"
-choices = ["Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria", "Candara", "Comic Sans MS", "Consolas", "Constantia", "Corbel", "Courier New", "Franklin Gothic Medium", "Gabriola", "Georgia", "Impact", "Lucida Console", "Palatino Linotype", "Segoe Print", "Segoe Script", "Segoe UI", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"]
-choice_labels = ["Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria", "Candara", "Comic Sans MS", "Consolas", "Constantia", "Corbel", "Courier New", "Franklin Gothic Medium", "Gabriola", "Georgia", "Impact", "Lucida Console", "Palatino Linotype", "Segoe Print", "Segoe Script", "Segoe UI", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"]
-default = "Arial"
-commands = ["BuilderRaised"]
-
-[[settings]]
-key = "rb_font_other"
-type = "string"
-option = "FontName"
-label = "Other installed font"
-default = ""
-commands = ["BuilderRaised"]
-
-[[settings]]
-key = "rb_bold"
-type = "bool"
-option = "Bold"
-label = "Bold"
-default = false
-commands = ["BuilderRaised"]
-
-[[settings]]
-key = "rb_italic"
-type = "bool"
-option = "Italic"
-label = "Italic"
-default = false
-commands = ["BuilderRaised"]
-
-[[settings]]
-key = "rb_shank_width"
-type = "length"
-option = "ShankWidth"
-label = "Shank Width"
-default = 6.0
-min = 2.0
-max = 20.0
-step = 0.05
-commands = ["BuilderRaised"]
-
-[[settings]]
-key = "rb_shank_thickness"
-type = "length"
-option = "ShankThickness"
-label = "Shank Thickness"
-default = 1.8
-min = 0.5
-max = 6.0
-step = 0.05
-commands = ["BuilderRaised"]
-
-[[settings]]
-key = "rb_profile"
-type = "enum"
-option = "Profile"
-label = "Shank Profile"
-choices = ["d", "comfort", "flat", "knife"]
-choice_labels = ["D Shape", "Comfort", "Flat", "Knife Edge"]
-default = "d"
-commands = ["BuilderRaised"]
-
-# --- Award Ring ---
-
-[[settings]]
-key = "aw_mode"
-type = "enum"
-option = "AwardMode"
-label = "Award Mode"
-choices = ["bezel", "flutes", "starburst", "text"]
-choice_labels = ["Bezel", "Flutes", "Starburst", "Text"]
-default = "bezel"
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_inner_x"
-type = "length"
-option = "InnerX"
-label = "Inner X Size"
-default = 11.0
-min = 1.0
-max = 25.0
-step = 0.01
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_inner_y"
-type = "length"
-option = "InnerY"
-label = "Inner Y Size"
-default = 9.0
-min = 1.0
-max = 25.0
-step = 0.01
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_inner_z"
-type = "length"
-option = "InnerZ"
-label = "Inner Z Height"
-default = 1.2
-min = 0.0
-max = 5.0
-step = 0.01
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_z_offset"
-type = "length"
-option = "ZOffset"
-label = "Z Offset"
-default = 0.0
-min = -40.0
-max = 40.0
-step = 0.01
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_bezel_width"
-type = "length"
-option = "BezelWidth"
-label = "Bezel Width"
-default = 0.8
-min = 0.1
-max = 3.0
-step = 0.01
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_bezel_height"
-type = "length"
-option = "BezelHeight"
-label = "Bezel Height"
-default = 0.8
-min = 0.1
-max = 3.0
-step = 0.01
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_flutes_count"
-type = "int"
-option = "FlutesCount"
-label = "Flutes Count"
-default = 16
-min = 1
-max = 40
-step = 1
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_flutes_width"
-type = "length"
-option = "FlutesWidth"
-label = "Flutes Width"
-default = 0.6
-min = 0.1
-max = 3.0
-step = 0.01
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_flutes_height"
-type = "length"
-option = "FlutesHeight"
-label = "Flutes Height"
-default = 0.8
-min = 0.1
-max = 10.0
-step = 0.01
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_flutes_x_angle"
-type = "angle"
-option = "FlutesXAngle"
-label = "Flutes X Angle"
-default = 0.0
-min = -45.0
-max = 45.0
-step = 1.0
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_flutes_z_angle"
-type = "angle"
-option = "FlutesZAngle"
-label = "Flutes Z Angle"
-default = 0.0
-min = -60.0
-max = 60.0
-step = 1.0
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_flutes_z_offset"
-type = "length"
-option = "FlutesZOffset"
-label = "Flutes Z Offset"
-default = 0.2
-min = 0.0
-max = 3.0
-step = 0.01
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_star_count"
-type = "int"
-option = "StarburstCount"
-label = "Starburst Count"
-default = 12
-min = 4
-max = 40
-step = 1
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_star_inner_h"
-type = "length"
-option = "StarburstInnerHeight"
-label = "Inner Height"
-default = 0.3
-min = 0.1
-max = 3.0
-step = 0.01
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_star_outer_h"
-type = "length"
-option = "StarburstOuterHeight"
-label = "Outer Height"
-default = 0.9
-min = 0.1
-max = 3.0
-step = 0.01
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_text"
-type = "string"
-option = "AwardText"
-label = "Award Text"
-default = "OM9"
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_font"
-type = "enum"
-option = "AwardFont"
-label = "Font"
-choices = ["Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria", "Candara", "Comic Sans MS", "Consolas", "Constantia", "Corbel", "Courier New", "Franklin Gothic Medium", "Gabriola", "Georgia", "Impact", "Lucida Console", "Palatino Linotype", "Segoe Print", "Segoe Script", "Segoe UI", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"]
-choice_labels = ["Arial", "Arial Black", "Bahnschrift", "Calibri", "Cambria", "Candara", "Comic Sans MS", "Consolas", "Constantia", "Corbel", "Courier New", "Franklin Gothic Medium", "Gabriola", "Georgia", "Impact", "Lucida Console", "Palatino Linotype", "Segoe Print", "Segoe Script", "Segoe UI", "Tahoma", "Times New Roman", "Trebuchet MS", "Verdana"]
-default = "Arial"
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_font_other"
-type = "string"
-option = "AwardFontName"
-label = "Other installed font"
-default = ""
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_bold"
-type = "bool"
-option = "AwardBold"
-label = "Bold"
-default = false
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_italic"
-type = "bool"
-option = "AwardItalic"
-label = "Italic"
-default = false
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_text_height"
-type = "length"
-option = "AwardTextHeight"
-label = "Text Height"
-default = 0.6
-min = -3.0
-max = 3.0
-step = 0.01
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_text_start_angle"
-type = "angle"
-option = "TextStartAngle"
-label = "Text Starting Angle"
-default = 0.0
-min = 0.0
-max = 360.0
-step = 5.0
-enabled_when = "aw_mirror_angle=false"
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_text_end_angle"
-type = "angle"
-option = "TextEndAngle"
-label = "Text Ending Angle"
-default = 180.0
-min = 0.0
-max = 360.0
-step = 5.0
-enabled_when = "aw_mirror_angle=false"
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_text_orientation"
-type = "enum"
-option = "TextOrientation"
-label = "Orientation"
-choices = ["normal_top", "mirror_top", "normal_bottom", "mirror_bottom"]
-choice_labels = ["Normal Top", "Mirror Top", "Normal Bottom", "Mirror Bottom"]
-default = "normal_top"
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_mirror_angle"
-type = "bool"
-option = "MirrorAngle"
-label = "Mirror Angle"
-default = false
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_text_mirror_angle"
-type = "angle"
-option = "TextMirrorAngle"
-label = "Text Angle Mirrored"
-default = 15.0
-min = 0.0
-max = 85.0
-step = 5.0
-enabled_when = "aw_mirror_angle=true"
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_text_top_offset"
-type = "length"
-option = "TextTopOffset"
-label = "Text Top Offset"
-default = 0.3
-min = 0.0
-max = 3.0
-step = 0.01
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_text_bottom_offset"
-type = "length"
-option = "TextBottomOffset"
-label = "Text Bottom Offset"
-default = 0.3
-min = 0.0
-max = 3.0
-step = 0.01
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_text_left_offset"
-type = "length"
-option = "TextLeftOffset"
-label = "Text Left Offset"
-default = 0.3
-min = 0.0
-max = 3.0
-step = 0.01
-commands = ["BuilderAwardRingBuilder"]
-
-[[settings]]
-key = "aw_text_right_offset"
-type = "length"
-option = "TextRightOffset"
-label = "Text Right Offset"
-default = 0.3
-min = 0.0
-max = 3.0
-step = 0.01
-commands = ["BuilderAwardRingBuilder"]
-
-
-# --- Knot Builder ---
-
-[[settings]]
-key = "knot_crossover_height"
-type = "length"
-option = "CrossOverKnotHeight"
-label = "Cross Over Knot Height"
-default = 0.8
-min = 0.0
-max = 2.0
-step = 0.01
-commands = ["BuilderKnot"]
-
-[[settings]]
-key = "knot_cap_height"
-type = "length"
-option = "CapHeight"
-label = "Cap Height"
-default = 0.2
-min = 0.0
-max = 1.0
-step = 0.01
-commands = ["BuilderKnot"]
-
-[[settings]]
-key = "knot_crossover_cap_height"
-type = "length"
-option = "CrossOverCapHeight"
-label = "Cross Over Cap Height"
-default = 0.2
-min = 0.0
-max = 1.0
-step = 0.01
-commands = ["BuilderKnot"]
-
-[[settings]]
-key = "knot_corner_angle"
-type = "angle"
-option = "CornerAngle"
-label = "Corner Angle"
-default = 0.0
-min = -45.0
-max = 135.0
-step = 1.0
-commands = ["BuilderKnot"]
-
-[[settings]]
-key = "knot_corner_scale"
-type = "float"
-option = "CornerScale"
-label = "Corner Scale"
-default = 1.0
-min = 0.0
-max = 2.0
-step = 0.01
-commands = ["BuilderKnot"]
-
-# --- Freeform Knot ---
-
-[[settings]]
-key = "ffk_spacing"
-type = "length"
-option = "ProfileSpacing"
-label = "Profile Spacing"
-default = 0.0
-min = 0.0
-max = 25.0
-step = 0.1
-commands = ["BuilderFreeFormKnot"]
-
-[[settings]]
-key = "ffk_height_at_knot"
-type = "length"
-option = "ProfileHeightAtKnot"
-label = "Profile Height At Knot"
-default = 0.8
-min = 0.0
-max = 5.0
-step = 0.1
-commands = ["BuilderFreeFormKnot"]
-
-[[settings]]
-key = "ffk_center_height"
-type = "length"
-option = "CenterHeightAtKnot"
-label = "Center Height At Knot"
-default = 1.0
-min = 0.0
-max = 4.0
-step = 0.1
-commands = ["BuilderFreeFormKnot"]
-
-# --- Pattern Builder ---
-
-[[settings]]
-key = "pat_x_scale"
-type = "float"
-option = "XScale"
-label = "X Scale"
-default = 1.0
-min = 0.1
-max = 20.0
-step = 0.01
-commands = ["BuilderPatternBuilder"]
-
-[[settings]]
-key = "pat_y_scale"
-type = "float"
-option = "YScale"
-label = "Y Scale"
-default = 1.0
-min = 0.1
-max = 20.0
-step = 0.01
-commands = ["BuilderPatternBuilder"]
-
-# ---- Bổ sung thanh trượt MT9 Vòng 2 (V11) ----
-
-[[settings]]
-key = "sg_type"
-type = "enum"
-option = "SignetType"
-label = "Signet Type"
-choices = ["cross_section", "two_shape"]
-choice_labels = ["Cross Section", "Two Shape"]
-default = "cross_section"
-commands = ["BuilderSignet"]
-
-[[settings]]
-key = "sg_bottom_cut"
-type = "bool"
-option = "BottomCut"
-label = "Cut Bottom"
-default = true
-commands = ["BuilderSignet"]
-
-[[settings]]
-key = "rope_twists"
-type = "float"
-option = "Twists"
-label = "Twists"
-default = 0.0
-min = 0.0
-max = 200.0
+min = 0.2
+max = 30.0
 step = 0.5
-commands = ["Builder_Rope"]
+enabled_when = "mw_mode=toolpath"
+commands = ["BuilderMillWork", "BuilderMillWorkC"]
 
 [[settings]]
-key = "rope_spacing"
-type = "length"
-option = "ThreadSpacing"
-label = "Thread Spacing"
-default = 0.0
-min = 0.0
-max = 10.0
-step = 0.05
-commands = ["Builder_Rope"]
-
-[[settings]]
-key = "rope_cap"
-type = "enum"
-option = "Cap"
-label = "Cap"
-choices = ["flat", "round", "none"]
-choice_labels = ["Flat", "Round", "None"]
-default = "flat"
-commands = ["Builder_Rope"]
-
-[[settings]]
-key = "knot_center"
+key = "mw_rotary_axis"
 type = "bool"
-option = "CenterKnot"
-label = "Center Knot"
+option = "RotaryAxis"
+label = "Trục xoay C"
+default = false
+enabled_when = "mw_mode=toolpath"
+commands = ["BuilderMillWork", "BuilderMillWorkC"]
+
+# ---- Mill Area ----
+
+[[settings]]
+key = "mla_mode"
+type = "enum"
+option = "Mode"
+label = "Chế độ"
+choices = ["cutter", "fixture_cam", "fixture_outline"]
+choice_labels = ["Dao cắt hình học", "Phay vùng Fixture CAM", "Đường bao đồ gá"]
+default = "cutter"
+commands = ["BuilderMillArea"]
+
+[[settings]]
+key = "mla_fixture_x"
+type = "length"
+option = "FixtureX"
+label = "Rộng đồ gá X"
+default = 40.0
+min = 0.1
+max = 1000.0
+step = 0.1
+commands = ["BuilderMillArea"]
+
+[[settings]]
+key = "mla_fixture_y"
+type = "length"
+option = "FixtureY"
+label = "Dài đồ gá Y"
+default = 30.0
+min = 0.1
+max = 1000.0
+step = 0.1
+commands = ["BuilderMillArea"]
+
+[[settings]]
+key = "mla_spacing"
+type = "length"
+option = "Spacing"
+label = "Khoảng cách rãnh"
+default = 0.4
+min = 0.05
+max = 5.0
+step = 0.01
+enabled_when = "mla_mode=cutter"
+commands = ["BuilderMillArea"]
+
+[[settings]]
+key = "mla_width"
+type = "length"
+option = "Width"
+label = "Rộng rãnh"
+default = 0.3
+min = 0.02
+max = 5.0
+step = 0.01
+enabled_when = "mla_mode=cutter"
+commands = ["BuilderMillArea"]
+
+[[settings]]
+key = "mla_tool_diameter"
+type = "length"
+option = "ToolDiameter"
+label = "Đường kính dao"
+default = 1.5
+min = 0.1
+max = 12.0
+step = 0.05
+enabled_when = "mla_mode=fixture_cam"
+commands = ["BuilderMillArea"]
+
+[[settings]]
+key = "mla_stepover"
+type = "percent"
+option = "Stepover"
+label = "Bước dịch ngang"
+default = 50.0
+min = 5.0
+max = 100.0
+step = 5.0
+enabled_when = "mla_mode=fixture_cam"
+commands = ["BuilderMillArea"]
+
+[[settings]]
+key = "mla_stepdown"
+type = "length"
+option = "Stepdown"
+label = "Bước cắt Z"
+default = 0.3
+min = 0.02
+max = 2.0
+step = 0.02
+enabled_when = "mla_mode=fixture_cam"
+commands = ["BuilderMillArea"]
+
+[[settings]]
+key = "mla_safe_z"
+type = "length"
+option = "SafeZ"
+label = "Z an toàn"
+default = 5.0
+min = 0.2
+max = 30.0
+step = 0.5
+enabled_when = "mla_mode=fixture_cam"
+commands = ["BuilderMillArea"]
+
+[[settings]]
+key = "mla_fixture_margin"
+type = "length"
+option = "FixtureMargin"
+label = "Lề vùng gá (mm)"
+default = 2.0
+min = 0.0
+max = 20.0
+step = 0.25
+enabled_when = "mla_mode=fixture_cam"
+commands = ["BuilderMillArea"]
+
+[[settings]]
+key = "mla_depth"
+type = "length"
+option = "Depth"
+label = "Sâu"
+default = 0.15
+min = 0.01
+max = 5.0
+step = 0.01
+commands = ["BuilderMillArea"]
+
+[[settings]]
+key = "mla_angle"
+type = "angle"
+option = "Angle"
+label = "Góc"
+default = 45.0
+min = -90.0
+max = 90.0
+step = 1.0
+commands = ["BuilderMillArea"]
+
+[[settings]]
+key = "mla_cross"
+type = "bool"
+option = "Cross"
+label = "Đan chéo"
 default = true
-commands = ["BuilderKnot"]
+commands = ["BuilderMillArea"]
 
 [[settings]]
 key = "bl_style"
@@ -6265,8 +6833,9 @@ handler = "om9_addon_session"
 interactive = true
 builder = true
 aliases = ["ProfilePlacer", "gvProfilePlacer"]
-summary = "Đặt các profile kín lên ring rail (đỉnh, hai bên, đáy) để quét Sweep."
-steps = ["Chọn ring rail (hoặc dùng cỡ).", "Chỉnh kiểu, rộng/cao từng vị trí.", "Enter."]
+summary = "Đặt các profile đa dụng (14 biên dạng) lên ring rail hoặc đường cong; kéo tay nắm trực tiếp trên khung nhìn."
+steps = ["Chọn ring rail (hoặc thêm rail ngoài thứ 2).", "Chọn kiểu đặt (Theo bộ ni / Đặt tự do) và hình biên dạng.", "Kéo tay nắm trên khung nhìn hoặc chỉnh thông số, Enter."]
+options = ["Mode=RingSet/FreePlace.", "Shape=Flat/D/Comfort/Court/Knife/DoubleKnife/Round/Beveled/Concave/Cathedral/Cushion/EuroShank/Channel/Signet.", "Orientation=YAxis/Origin/Flat.", "Mirror: thêm profile đối xứng."]
 
 [[commands]]
 id = "BuilderOutsideRingRail"
@@ -6275,8 +6844,9 @@ handler = "om9_addon_session"
 interactive = true
 builder = true
 aliases = ["OutsideRingRail", "gvOutsideRingRail"]
-summary = "Tạo đường rail ngoài quanh ring rail theo độ dày đỉnh / bên / đáy (cho Sweep 2)."
-steps = ["Chọn ring rail (hoặc dùng cỡ).", "Chỉnh độ dày.", "Enter."]
+summary = "Tạo đường rail ngoài quanh ring rail với 7 kiểu dáng và tay nắm trực tiếp trên đỉnh / bên / đáy."
+steps = ["Chọn ring rail (hoặc dùng cỡ nhẫn).", "Chọn dáng rail ngoài và kéo mũi tên trên khung nhìn.", "Enter."]
+options = ["Shape=Smooth/Cathedral/EuroShank/Square/Peaked/Oval/BypassTaper.", "Lock: giữ cố định hai bên khi chỉnh đỉnh/đáy."]
 
 [[commands]]
 id = "BuilderCustomRail"
@@ -6285,9 +6855,9 @@ handler = "om9_addon_session"
 interactive = true
 builder = true
 aliases = ["CustomRail"]
-summary = "Tạo rail 3D (bypass…) từ ring rail và đường dáng vẽ ở Top view."
-steps = ["Chọn ring rail và đường dáng Top view.", "Enter."]
-options = ["Mirror: thêm rail đối xứng."]
+summary = "Tạo rail 3D (bypass…) từ ring rail và đường dáng vẽ ở Top view, kèm đường tham chiếu và chia nửa."
+steps = ["Chọn ring rail và đường dáng vẽ ở Top view.", "Bật/tắt đường tham chiếu, Mirror/Rotate/Split nếu cần, Enter."]
+options = ["RingSizeRef / RingWidthRef: hiện đường gióng Top view.", "Mirror: đối xứng trục Y.", "Rotate: xoay 180° quanh F4.", "SplitHalves: tách nửa trên/dưới.", "DeleteCurves: xoá đường gốc."]
 
 [[commands]]
 id = "BuilderFourProfile"
@@ -6296,9 +6866,9 @@ handler = "om9_addon_session"
 interactive = true
 builder = true
 aliases = ["FourRailProfile"]
-summary = "Tạo profile kín đi qua bốn đường rail tại đường cắt bấm."
-steps = ["Chọn bốn đường cong.", "Bấm đầu và cuối đường cắt."]
-options = ["DeleteCurves: xoá đường gốc."]
+summary = "Đặt profile từ thư viện qua bốn đường rail theo vị trí/góc hoặc hai điểm bấm, tuỳ chọn quét mặt Sweep 4."
+steps = ["Chọn đúng 4 đường ray.", "Chỉnh biên dạng, vị trí, Rotate Z/Y trên khung nhìn (hoặc bấm 2 điểm cắt).", "Enter."]
+options = ["Shape: 14 biên dạng trang sức.", "Position / RotateZ / RotateY: kéo trực tiếp trên khung nhìn.", "CreateSweep: tạo mặt NURBS Sweep 4 qua các tiết diện.", "DeleteCurves: xoá đường gốc."]
 
 [[commands]]
 id = "BuilderMetalWeights"
@@ -6319,37 +6889,39 @@ builder = true
 mesh_data = true
 aliases = ["RingResizer", "Resize"]
 summary = "Tạo các cỡ nhẫn khác từ nhẫn đã làm (giữ độ dày bản)."
-steps = ["Chọn nhẫn (không chọn đá).", "Gõ cỡ gốc và danh sách cỡ mới.", "Enter."]
+steps = ["Chọn thân kim loại và Ring Rail gốc, bỏ đá.", "Nhập các cỡ mới. Bật ManualSize khi muốn nhập cỡ gốc bằng tay.", "Enter."]
 
 [[commands]]
 id = "BuilderSurfacePullback"
 label = "Surface Pullback"
 handler = "om9_addon_session"
 interactive = true
+builder = true
 mesh_data = true
 aliases = ["SurfacePullback"]
-summary = "Kéo thiết kế phẳng (đường cong, lưới) lên mặt, giữ chiều cao theo pháp tuyến."
-steps = ["Chọn thiết kế phẳng, Enter.", "Chọn mặt đích, Enter."]
+summary = "Khoét hốc bề mặt theo đường cong kín (Drop Depth, Bevel Edge, Insert Only / Cap) hoặc kéo thiết kế phẳng lên mặt."
+steps = ["Chọn khối và đường cong kín trên/gần mặt (hoặc thiết kế phẳng rồi Enter chọn mặt).", "Chọn Insert Only / Insert + Cap, chỉnh Drop Depth & Bevel Edge.", "Enter để tạo."]
+options = ["Mode=InsertOnly/Cap/Project.", "DropDepth: độ sâu hốc.", "BevelEdge + ExtrudeDistance: vát mép hốc.", "KeepOriginal: giữ khối gốc."]
 
 [[commands]]
 id = "BuilderBermarkLibrary"
-label = "Settings Library"
+label = "Bermark Library"
 handler = "om9_addon_session"
 interactive = true
 builder = true
 aliases = ["BermarkLibrary"]
-summary = "Thư viện head / ổ đá tham số của OM9 (peg head, basket, cup)."
-steps = ["Chọn loại và kích thước.", "Bấm vị trí."]
+summary = "Duyệt thư viện Bermark 3DM cục bộ hoặc dùng mẫu tham số OM9."
+steps = ["Chọn thư mục và tệp 3DM, xem trước và nhấn Add.", "Với mẫu tham số OM9, chọn loại, kích thước và bấm vị trí."]
 
 [[commands]]
 id = "BuilderStullerFindingsLibrary"
-label = "Findings Library"
+label = "Stuller Findings Library"
 handler = "om9_addon_session"
 interactive = true
 builder = true
 aliases = ["FindingsLibrary"]
-summary = "Thư viện phụ kiện tham số của OM9 (chốt bông tai, bail, khoen, chặn, khoá)."
-steps = ["Chọn loại và kích thước.", "Bấm vị trí."]
+summary = "Duyệt thư viện Stuller Findings 3DM cục bộ hoặc dùng mẫu tham số OM9."
+steps = ["Chọn thư mục và tệp 3DM, xem trước và nhấn Add.", "Với mẫu tham số OM9, chọn loại, kích thước và bấm vị trí."]
 
 [[commands]]
 id = "gvSmartTarget"
@@ -6402,12 +6974,12 @@ steps = ["Chọn smart target, Enter.", "Gõ góc, tỉ lệ; bấm điểm dờ
 
 [[commands]]
 id = "gvJoinHistory"
-label = "Join"
+label = "Join History"
 handler = "om9_addon_session"
 interactive = true
 builder = true
 aliases = ["JoinHistory"]
-summary = "Nối các đường cong chạm nhau thành một."
+summary = "Giữ đường cha và tạo đường con liên kết qua History."
 steps = ["Chọn đường cong.", "Enter."]
 
 [[commands]]
@@ -6438,9 +7010,9 @@ handler = "om9_addon_session"
 interactive = true
 builder = true
 mesh_data = true
-aliases = ["MeshRepair"]
-summary = "Sửa lưới: hàn điểm, bỏ tam giác hỏng, lấp lỗ, lật pháp tuyến ra ngoài."
-steps = ["Chọn lưới.", "Enter."]
+aliases = ["MeshRepair", "gvMeshRepair"]
+summary = "Sửa lưới & gộp nhiều khối rời (chấu, ổ đá, đai) thành 1 khối kín bằng Voxel/SDF đa luồng."
+steps = ["Chọn một hoặc nhiều khối/lưới.", "Chọn chế độ & độ phân giải.", "Enter."]
 
 [[commands]]
 id = "Builder3dPrinting"
@@ -6449,9 +7021,9 @@ handler = "om9_addon_session"
 interactive = true
 builder = true
 mesh_data = true
-aliases = ["3dPrinting", "RingSupportSprue"]
-summary = "Thêm sprue và đế đỡ để in 3D."
-steps = ["Chọn vật.", "Chỉnh số sprue, đường kính.", "Enter."]
+aliases = ["3dPrinting", "RingSupportSprue", "gvRPSupportSprue"]
+summary = "Phân tích vùng treo, tự động cắm chân đỡ (BelSupport / Matrix RP) và đặt đế in 3D."
+steps = ["Chọn vật cần in.", "Chỉnh kiểu chân đỡ, góc treo, mật độ.", "Bấm lên mẫu để thêm trụ tay (tuỳ chọn), Enter."]
 
 [[commands]]
 id = "BuilderProfile"
@@ -6460,7 +7032,7 @@ handler = "om9_addon_session"
 interactive = true
 builder = true
 aliases = ["Profile", "gvProfile"]
-summary = "Đặt profile thư viện (phẳng, D, comfort, knife, tròn) ở Top view."
+summary = "Tạo profile từ đường kín đồng phẳng hoặc chọn mẫu trong thư viện."
 steps = ["Chọn kiểu, rộng, cao.", "Bấm vị trí."]
 
 [[commands]]
@@ -6490,9 +7062,9 @@ handler = "om9_addon_session"
 interactive = true
 builder = true
 aliases = ["CustomRailAdvanced"]
-summary = "Custom rail từ hai đường dáng (Top và Side) hoà theo góc."
-steps = ["Chọn ring rail, đường dáng Top và Side.", "Enter."]
-options = ["Mirror."]
+summary = "Custom rail nâng cao từ 1–2 ring rail (trong/ngoài) và hai đường dáng (Top + Side), kéo tay nắm hoà trộn."
+steps = ["Chọn ring rail (có thể kèm outside ring rail), đường dáng Top và đường Side.", "Kéo tay nắm Side Blend và chỉnh thông số, Enter."]
+options = ["SideBlend: tỉ lệ hoà dáng Side view.", "Mirror / Rotate / SplitHalves / DeleteCurves."]
 
 [[commands]]
 id = "BuilderObjectOnCrv"
@@ -6511,9 +7083,9 @@ handler = "om9_addon_session"
 interactive = true
 builder = true
 mesh_data = true
-aliases = ["SurfaceInset"]
-summary = "Khoét lõm vùng trong đường cong kín trên mặt vật."
-steps = ["Chọn vật và đường cong kín trên mặt.", "Chỉnh sâu, thụt.", "Enter."]
+aliases = ["SurfaceInset", "gvInset"]
+summary = "Dựng thành lõm NURBS từ đường kín trên mặt."
+steps = ["Chọn vật và đường cong kín trên mặt.", "Chỉnh góc, chiều dài thành và hướng.", "Enter."]
 
 [[commands]]
 id = "BuilderMeshReducer"
@@ -6528,7 +7100,18 @@ steps = ["Chọn lưới.", "Chỉnh %.", "Enter."]
 
 [[commands]]
 id = "BuilderMesh"
-label = "Mesh"
+label = "Mesh Mapper"
+handler = "om9_addon_session"
+interactive = true
+builder = true
+mesh_data = true
+aliases = ["MeshMapper"]
+summary = "Ánh xạ bản sao lưới theo hai đường dẫn."
+steps = ["Chọn lưới và hai đường dẫn trên/dưới hoặc trái/phải.", "Chọn hướng và Maintain Z.", "Enter."]
+
+[[commands]]
+id = "MeshFromNURBSObject"
+label = "Convert to Mesh"
 handler = "om9_addon_session"
 interactive = true
 builder = true
@@ -6553,9 +7136,11 @@ id = "BuilderCenterLine"
 label = "Center Line"
 handler = "om9_addon_session"
 interactive = true
+builder = true
+mesh_data = true
 aliases = ["CenterLine"]
-summary = "Đường giữa hai đường cong, hoặc chữ thập tâm của một đường kín."
-steps = ["Chọn hai đường (hoặc một đường kín).", "Enter."]
+summary = "Dựng đường giữa trên mặt theo hai đường dẫn."
+steps = ["Chọn mặt và hai đường hở trên mặt.", "Enter."]
 
 [[settings]]
 key = "rr_size_system"
@@ -6612,12 +7197,22 @@ step = 0.1
 commands = ["BuilderRingRail"]
 
 [[settings]]
+key = "pp_mode"
+type = "enum"
+option = "Mode"
+label = "Chế độ đặt"
+choices = ["ring_set", "free_place"]
+choice_labels = ["Bộ quanh ni (4/6 điểm)", "Đặt tự do theo đường"]
+default = "ring_set"
+commands = ["BuilderProfilePlacer"]
+
+[[settings]]
 key = "pp_size_system"
 type = "enum"
 option = "SizeSystem"
 label = "Hệ cỡ nhẫn"
-choices = ["us", "iso", "diameter"]
-choice_labels = ["US / Canada", "ISO (chu vi mm)", "Đường kính mm"]
+choices = ["us", "iso", "vnm", "diameter"]
+choice_labels = ["US / Canada", "ISO (chu vi mm)", "VNM (mm)", "Đường kính mm"]
 default = "us"
 commands = ["BuilderProfilePlacer"]
 
@@ -6637,8 +7232,8 @@ key = "pp_shape"
 type = "enum"
 option = "Shape"
 label = "Kiểu profile"
-choices = ["flat", "d", "comfort", "knife", "round"]
-choice_labels = ["Phẳng", "D", "Comfort", "Knife", "Tròn / oval"]
+choices = ["flat", "d", "comfort", "court", "knife", "double_knife", "round", "beveled", "concave", "cathedral", "cushion", "euro_shank", "channel", "signet"]
+choice_labels = ["Phẳng", "D", "Comfort", "Court", "Knife", "Double Knife", "Tròn / oval", "Vát cạnh", "Lõm trên", "Cathedral", "Cushion", "Euro Shank", "Rãnh Channel", "Mặt ấn Signet"]
 default = "comfort"
 commands = ["BuilderProfilePlacer"]
 
@@ -6651,6 +7246,19 @@ default = 3
 min = 3
 max = 5
 commands = ["BuilderProfilePlacer"]
+enabled_when = "pp_mode=ring_set"
+
+[[settings]]
+key = "pp_position"
+type = "angle"
+option = "Position"
+label = "Vị trí trên ray (°)"
+default = 0.0
+min = 0.0
+max = 360.0
+step = 1.0
+commands = ["BuilderProfilePlacer"]
+enabled_when = "pp_mode=free_place"
 
 [[settings]]
 key = "pp_top_width"
@@ -6684,6 +7292,7 @@ min = 0.5
 max = 30.0
 step = 0.05
 commands = ["BuilderProfilePlacer"]
+enabled_when = "pp_mode=ring_set"
 
 [[settings]]
 key = "pp_side_height"
@@ -6695,6 +7304,7 @@ min = 0.2
 max = 20.0
 step = 0.05
 commands = ["BuilderProfilePlacer"]
+enabled_when = "pp_mode=ring_set"
 
 [[settings]]
 key = "pp_bottom_width"
@@ -6706,6 +7316,7 @@ min = 0.5
 max = 30.0
 step = 0.05
 commands = ["BuilderProfilePlacer"]
+enabled_when = "pp_mode=ring_set"
 
 [[settings]]
 key = "pp_bottom_height"
@@ -6717,14 +7328,97 @@ min = 0.2
 max = 20.0
 step = 0.05
 commands = ["BuilderProfilePlacer"]
+enabled_when = "pp_mode=ring_set"
+
+[[settings]]
+key = "pp_tilt"
+type = "angle"
+option = "Tilt"
+label = "Nghiêng Tilt (°)"
+default = 0.0
+min = -85.0
+max = 85.0
+step = 1.0
+commands = ["BuilderProfilePlacer"]
+
+[[settings]]
+key = "pp_twist"
+type = "angle"
+option = "Twist"
+label = "Xoắn Twist (°)"
+default = 0.0
+min = -85.0
+max = 85.0
+step = 1.0
+commands = ["BuilderProfilePlacer"]
+
+[[settings]]
+key = "pp_roll"
+type = "angle"
+option = "Roll"
+label = "Lăn Roll (°)"
+default = 0.0
+min = -85.0
+max = 85.0
+step = 1.0
+commands = ["BuilderProfilePlacer"]
+
+[[settings]]
+key = "pp_offset_x"
+type = "length"
+option = "XOffset"
+label = "Dịch X (mm)"
+default = 0.0
+min = -10.0
+max = 10.0
+step = 0.05
+commands = ["BuilderProfilePlacer"]
+
+[[settings]]
+key = "pp_offset_y"
+type = "length"
+option = "YOffset"
+label = "Dịch Y / Cao (mm)"
+default = 0.0
+min = -10.0
+max = 10.0
+step = 0.05
+commands = ["BuilderProfilePlacer"]
+
+[[settings]]
+key = "pp_orient"
+type = "enum"
+option = "Orientation"
+label = "Hướng mặt cắt"
+choices = ["y_axis", "origin", "flat"]
+choice_labels = ["Trục Y", "Hướng tâm F4", "Phẳng ngang"]
+default = "y_axis"
+commands = ["BuilderProfilePlacer"]
+
+[[settings]]
+key = "pp_mirror"
+type = "bool"
+option = "Mirror"
+label = "Đối xứng profile"
+default = false
+commands = ["BuilderProfilePlacer"]
+enabled_when = "pp_mode=free_place"
+
+[[settings]]
+key = "pp_added_stations"
+type = "string"
+option = "AddedStations"
+label = "Các điểm đã đặt"
+default = ""
+commands = ["BuilderProfilePlacer"]
 
 [[settings]]
 key = "orr_size_system"
 type = "enum"
 option = "SizeSystem"
 label = "Hệ cỡ nhẫn"
-choices = ["us", "iso", "diameter"]
-choice_labels = ["US / Canada", "ISO (chu vi mm)", "Đường kính mm"]
+choices = ["us", "iso", "vnm", "diameter"]
+choice_labels = ["US / Canada", "ISO (chu vi mm)", "VNM (mm)", "Đường kính mm"]
 default = "us"
 commands = ["BuilderOutsideRingRail"]
 
@@ -6737,6 +7431,16 @@ default = 7.0
 min = 0.0
 max = 80.0
 step = 0.25
+commands = ["BuilderOutsideRingRail"]
+
+[[settings]]
+key = "orr_shape"
+type = "enum"
+option = "Shape"
+label = "Dáng rail ngoài"
+choices = ["smooth", "cathedral", "euro_shank", "square", "peaked", "oval", "bypass_taper"]
+choice_labels = ["Trơn chuẩn", "Cathedral", "Euro Shank", "Vuông bo", "Nhọn đỉnh", "Oval", "Vuốt lệch Bypass"]
+default = "smooth"
 commands = ["BuilderOutsideRingRail"]
 
 [[settings]]
@@ -6773,12 +7477,144 @@ step = 0.05
 commands = ["BuilderOutsideRingRail"]
 
 [[settings]]
+key = "orr_lock"
+type = "bool"
+option = "Lock"
+label = "Khoá hai bên (Lock)"
+default = true
+commands = ["BuilderOutsideRingRail"]
+
+[[settings]]
 key = "cr_mirror"
 type = "bool"
 option = "Mirror"
 label = "Thêm rail đối xứng (Y)"
 default = false
 commands = ["BuilderCustomRail", "BuilderCustomRailAdvanced"]
+
+[[settings]]
+key = "cr_rotate"
+type = "bool"
+option = "Rotate"
+label = "Xoay 180° quanh F4"
+default = false
+commands = ["BuilderCustomRail", "BuilderCustomRailAdvanced"]
+
+[[settings]]
+key = "cr_ring_size_ref"
+type = "bool"
+option = "RingSizeRef"
+label = "Đường gióng cỡ ni"
+default = true
+commands = ["BuilderCustomRail", "BuilderCustomRailAdvanced"]
+
+[[settings]]
+key = "cr_ring_width_ref"
+type = "bool"
+option = "RingWidthRef"
+label = "Đường gióng rộng đai"
+default = false
+commands = ["BuilderCustomRail", "BuilderCustomRailAdvanced"]
+
+[[settings]]
+key = "cr_ring_width"
+type = "length"
+option = "RingWidth"
+label = "Bề rộng gióng (mm)"
+default = 6.0
+min = 1.0
+max = 30.0
+step = 0.2
+commands = ["BuilderCustomRail", "BuilderCustomRailAdvanced"]
+enabled_when = "cr_ring_width_ref=true"
+
+[[settings]]
+key = "cr_split_halves"
+type = "bool"
+option = "SplitHalves"
+label = "Tách nửa trên/dưới"
+default = true
+commands = ["BuilderCustomRail"]
+
+[[settings]]
+key = "cr_delete_curves"
+type = "bool"
+option = "DeleteCurves"
+label = "Xoá đường gốc"
+default = false
+commands = ["BuilderCustomRail", "BuilderCustomRailAdvanced"]
+
+[[settings]]
+key = "cr_side_blend"
+type = "float"
+option = "SideBlend"
+label = "Hoà dáng Side (%)"
+default = 50.0
+min = 0.0
+max = 100.0
+step = 5.0
+commands = ["BuilderCustomRailAdvanced"]
+
+[[settings]]
+key = "frp_shape"
+type = "enum"
+option = "Shape"
+label = "Kiểu profile"
+choices = ["flat", "d", "comfort", "court", "knife", "double_knife", "round", "beveled", "concave", "cathedral", "cushion", "euro_shank", "channel", "signet"]
+choice_labels = ["Phẳng", "D", "Comfort", "Court", "Knife", "Double Knife", "Tròn / oval", "Vát cạnh", "Lõm trên", "Cathedral", "Cushion", "Euro Shank", "Rãnh Channel", "Mặt ấn Signet"]
+default = "comfort"
+commands = ["BuilderFourProfile"]
+
+[[settings]]
+key = "frp_position"
+type = "float"
+option = "Position"
+label = "Vị trí dọc ray (%)"
+default = 50.0
+min = 2.0
+max = 98.0
+step = 1.0
+commands = ["BuilderFourProfile"]
+
+[[settings]]
+key = "frp_rotate_z"
+type = "angle"
+option = "RotateZ"
+label = "Nghiêng Z (°)"
+default = 0.0
+min = -60.0
+max = 60.0
+step = 1.0
+commands = ["BuilderFourProfile"]
+
+[[settings]]
+key = "frp_rotate_y"
+type = "angle"
+option = "RotateY"
+label = "Xoay Y (°)"
+default = 0.0
+min = -180.0
+max = 180.0
+step = 5.0
+commands = ["BuilderFourProfile"]
+
+[[settings]]
+key = "frp_count"
+type = "int"
+option = "Count"
+label = "Số mặt cắt"
+default = 1
+min = 1
+max = 5
+commands = ["BuilderFourProfile"]
+
+[[settings]]
+key = "frp_create_sweep"
+type = "bool"
+option = "CreateSweep"
+label = "Tạo mặt Sweep 4"
+default = false
+commands = ["BuilderFourProfile"]
 
 [[settings]]
 key = "frp_delete"
@@ -6789,12 +7625,72 @@ default = false
 commands = ["BuilderFourProfile"]
 
 [[settings]]
+key = "frp_extra_positions"
+type = "string"
+option = "ExtraPositions"
+label = "Các điểm thêm (%)"
+default = ""
+commands = ["BuilderFourProfile"]
+
+[[settings]]
+key = "sp_mode"
+type = "enum"
+option = "Mode"
+label = "Chế độ Pullback"
+choices = ["insert_only", "cap", "project"]
+choice_labels = ["Chỉ khoét hốc (Insert)", "Khoét + Nắp (Cap)", "Chiếu thiết kế phẳng"]
+default = "insert_only"
+commands = ["BuilderSurfacePullback"]
+
+[[settings]]
+key = "sp_drop_depth"
+type = "length"
+option = "DropDepth"
+label = "Độ sâu (Drop Depth)"
+default = 0.8
+min = 0.05
+max = 20.0
+step = 0.05
+commands = ["BuilderSurfacePullback"]
+enabled_when = "sp_mode=insert_only|cap"
+
+[[settings]]
+key = "sp_bevel_edge"
+type = "bool"
+option = "BevelEdge"
+label = "Vát cạnh (Bevel Edge)"
+default = false
+commands = ["BuilderSurfacePullback"]
+enabled_when = "sp_mode=insert_only|cap"
+
+[[settings]]
+key = "sp_extrude_distance"
+type = "length"
+option = "ExtrudeDistance"
+label = "Độ thu côn (Extrude)"
+default = 4.0
+min = 0.15
+max = 50.0
+step = 0.1
+commands = ["BuilderSurfacePullback"]
+enabled_when = "sp_bevel_edge=true"
+
+[[settings]]
+key = "sp_keep_original"
+type = "bool"
+option = "KeepOriginal"
+label = "Giữ khối gốc"
+default = false
+commands = ["BuilderSurfacePullback"]
+enabled_when = "sp_mode=insert_only|cap"
+
+[[settings]]
 key = "rs_size_system"
 type = "enum"
 option = "SizeSystem"
 label = "Hệ cỡ"
-choices = ["us", "iso", "diameter"]
-choice_labels = ["US / Canada", "ISO", "Đường kính mm"]
+choices = ["us", "iso", "vnm", "diameter"]
+choice_labels = ["US / Canada", "ISO", "VNM (mm)", "Đường kính mm"]
 default = "us"
 commands = ["BuilderResize"]
 
@@ -6826,6 +7722,67 @@ default = 30.0
 min = 0.0
 max = 200.0
 step = 1.0
+commands = ["BuilderResize"]
+
+[[settings]]
+key = "rs_protect_head"
+type = "bool"
+option = "ProtectHead"
+label = "Bảo vệ chấu / đầu nhẫn"
+default = true
+commands = ["BuilderResize"]
+
+[[settings]]
+key = "rs_symmetrical"
+type = "bool"
+option = "Symmetrical"
+label = "Đối xứng Trái/Phải"
+default = true
+enabled_when = "rs_protect_head=true"
+commands = ["BuilderResize"]
+
+[[settings]]
+key = "rs_left_angle"
+type = "angle"
+option = "LeftAngle"
+label = "Góc bảo vệ trái"
+default = 35.0
+min = 0.0
+max = 120.0
+step = 1.0
+enabled_when = "rs_protect_head=true"
+commands = ["BuilderResize"]
+
+[[settings]]
+key = "rs_right_angle"
+type = "angle"
+option = "RightAngle"
+label = "Góc bảo vệ phải"
+default = 35.0
+min = 0.0
+max = 120.0
+step = 1.0
+enabled_when = "rs_symmetrical=false"
+commands = ["BuilderResize"]
+
+[[settings]]
+key = "rs_transition_angle"
+type = "angle"
+option = "TransitionAngle"
+label = "Vùng chuyển mượt"
+default = 25.0
+min = 5.0
+max = 60.0
+step = 1.0
+enabled_when = "rs_protect_head=true"
+commands = ["BuilderResize"]
+
+[[settings]]
+key = "rs_keep_original"
+type = "bool"
+option = "KeepOriginal"
+label = "Giữ nhẫn gốc"
+default = true
 commands = ["BuilderResize"]
 
 [[settings]]
@@ -6893,17 +7850,6 @@ step = 0.05
 commands = ["gvSmartBlend"]
 
 [[settings]]
-key = "jh_tolerance"
-type = "length"
-option = "Tolerance"
-label = "Dung sai nối"
-default = 0.01
-min = 0.0001
-max = 1.0
-step = 0.001
-commands = ["gvJoinHistory"]
-
-[[settings]]
 key = "it_file"
 type = "path"
 option = "File"
@@ -6942,6 +7888,62 @@ default = true
 commands = ["BuilderImageTrace"]
 
 [[settings]]
+key = "mr_mode"
+type = "enum"
+option = "Mode"
+label = "Chế độ"
+choices = ["auto", "voxel_union", "clean_each"]
+choice_labels = ["Tự động (≥2 khối gộp 1)", "Gộp thành 1 khối (Voxel)", "Sửa từng lưới rời"]
+default = "auto"
+commands = ["BuilderMeshRepair"]
+
+[[settings]]
+key = "mr_preset"
+type = "enum"
+option = "Preset"
+label = "Chất lượng gộp"
+choices = ["fast", "standard", "fine", "custom"]
+choice_labels = ["Nhanh (0.15 mm)", "Chuẩn (0.08 mm)", "Mịn (0.05 mm)", "Tuỳ chỉnh"]
+default = "standard"
+enabled_when = "mr_mode=auto|voxel_union"
+commands = ["BuilderMeshRepair"]
+
+[[settings]]
+key = "mr_resolution"
+type = "length"
+option = "Resolution"
+label = "Độ phân giải (mm)"
+default = 0.08
+min = 0.03
+max = 0.50
+step = 0.01
+enabled_when = "mr_preset=custom"
+commands = ["BuilderMeshRepair"]
+
+[[settings]]
+key = "mr_smooth_iters"
+type = "int"
+option = "SmoothIters"
+label = "Làm mượt bề mặt"
+default = 1
+min = 0
+max = 5
+enabled_when = "mr_mode=auto|voxel_union"
+commands = ["BuilderMeshRepair"]
+
+[[settings]]
+key = "mr_simplify_percent"
+type = "percent"
+option = "Simplify"
+label = "Giữ lại lưới (%)"
+default = 100.0
+min = 10.0
+max = 100.0
+step = 5.0
+enabled_when = "mr_mode=auto|voxel_union"
+commands = ["BuilderMeshRepair"]
+
+[[settings]]
 key = "mr_tolerance"
 type = "length"
 option = "Tolerance"
@@ -6953,6 +7955,67 @@ step = 0.0005
 commands = ["BuilderMeshRepair"]
 
 [[settings]]
+key = "mr_delete_input"
+type = "bool"
+option = "DeleteInput"
+label = "Xoá vật gốc"
+default = false
+commands = ["BuilderMeshRepair"]
+
+[[settings]]
+key = "pr_support_type"
+type = "enum"
+option = "SupportType"
+label = "Kiểu chân đỡ"
+choices = ["tapered", "cylinder", "tree", "ring_sprue"]
+choice_labels = ["Côn BelSupport", "Trụ thẳng", "Nhánh cây (Tree)", "Sprue gốc (MT9)"]
+default = "tapered"
+commands = ["Builder3dPrinting"]
+
+[[settings]]
+key = "pr_auto_supports"
+type = "bool"
+option = "AutoSupports"
+label = "Tự động cắm chân đỡ"
+default = true
+commands = ["Builder3dPrinting"]
+
+[[settings]]
+key = "pr_overhang_angle"
+type = "angle"
+option = "OverhangAngle"
+label = "Góc treo tối đa"
+default = 45.0
+min = 15.0
+max = 80.0
+step = 1.0
+enabled_when = "pr_auto_supports=true"
+commands = ["Builder3dPrinting"]
+
+[[settings]]
+key = "pr_density_spacing"
+type = "length"
+option = "DensitySpacing"
+label = "Khoảng cách chân đỡ"
+default = 3.5
+min = 1.0
+max = 15.0
+step = 0.25
+enabled_when = "pr_auto_supports=true"
+commands = ["Builder3dPrinting"]
+
+[[settings]]
+key = "pr_tip_diameter"
+type = "length"
+option = "TipDiameter"
+label = "Đường kính đầu chạm"
+default = 0.55
+min = 0.2
+max = 2.0
+step = 0.05
+commands = ["Builder3dPrinting"]
+
+[[settings]]
 key = "pr_sprues"
 type = "int"
 option = "Sprues"
@@ -6960,15 +8023,16 @@ label = "Số sprue"
 default = 3
 min = 1
 max = 12
+enabled_when = "pr_support_type=ring_sprue"
 commands = ["Builder3dPrinting"]
 
 [[settings]]
 key = "pr_diameter"
 type = "length"
 option = "Diameter"
-label = "Đường kính sprue"
+label = "Đường kính thân"
 default = 1.2
-min = 0.2
+min = 0.3
 max = 5.0
 step = 0.05
 commands = ["Builder3dPrinting"]
@@ -6977,19 +8041,74 @@ commands = ["Builder3dPrinting"]
 key = "pr_length"
 type = "length"
 option = "Length"
-label = "Dài sprue"
+label = "Chiều cao nâng đế"
 default = 4.0
 min = 0.5
 max = 30.0
-step = 0.1
+step = 0.25
 commands = ["Builder3dPrinting"]
 
 [[settings]]
 key = "pr_base"
 type = "bool"
 option = "Base"
-label = "Đế"
+label = "Tạo đế"
 default = true
+commands = ["Builder3dPrinting"]
+
+[[settings]]
+key = "pr_base_shape"
+type = "enum"
+option = "BaseShape"
+label = "Hình dạng đế"
+choices = ["oval", "rectangle", "outline"]
+choice_labels = ["Oval", "Chữ nhật", "Theo viền mẫu"]
+default = "oval"
+enabled_when = "pr_base=true"
+commands = ["Builder3dPrinting"]
+
+[[settings]]
+key = "pr_base_thickness"
+type = "length"
+option = "BaseThickness"
+label = "Độ dày đế"
+default = 1.2
+min = 0.4
+max = 5.0
+step = 0.1
+enabled_when = "pr_base=true"
+commands = ["Builder3dPrinting"]
+
+[[settings]]
+key = "pr_mirror_x"
+type = "bool"
+option = "MirrorX"
+label = "Đối xứng X"
+default = false
+commands = ["Builder3dPrinting"]
+
+[[settings]]
+key = "pr_mirror_y"
+type = "bool"
+option = "MirrorY"
+label = "Đối xứng Y"
+default = false
+commands = ["Builder3dPrinting"]
+
+[[settings]]
+key = "pr_auto_repair"
+type = "bool"
+option = "AutoRepair"
+label = "Tự sửa & gộp lỗi file"
+default = false
+commands = ["Builder3dPrinting"]
+
+[[settings]]
+key = "pr_manual_points"
+type = "string"
+option = "ManualPoints"
+label = "Điểm trụ tay"
+default = ""
 commands = ["Builder3dPrinting"]
 
 [[settings]]
@@ -6997,8 +8116,8 @@ key = "prof_shape"
 type = "enum"
 option = "Shape"
 label = "Kiểu profile"
-choices = ["flat", "d", "comfort", "knife", "round"]
-choice_labels = ["Phẳng", "D", "Comfort", "Knife", "Tròn / oval"]
+choices = ["flat", "d", "comfort", "court", "knife", "double_knife", "round", "beveled", "concave", "cathedral", "cushion", "euro_shank", "channel", "signet"]
+choice_labels = ["Phẳng", "D", "Comfort", "Court", "Knife", "Double Knife", "Tròn / oval", "Vát cạnh", "Lõm trên", "Cathedral", "Cushion", "Euro Shank", "Rãnh Channel", "Mặt ấn Signet"]
 default = "comfort"
 commands = ["BuilderProfile"]
 
@@ -7099,8 +8218,8 @@ commands = ["BuilderObjectOnCrv"]
 [[settings]]
 key = "si_depth"
 type = "length"
-option = "Depth"
-label = "Sâu"
+option = "Length"
+label = "Chiều dài thành (mm)"
 default = 0.5
 min = 0.01
 max = 20.0
@@ -7135,7 +8254,7 @@ type = "bool"
 option = "DeleteInput"
 label = "Xoá vật gốc"
 default = false
-commands = ["BuilderMesh"]
+commands = ["MeshFromNURBSObject"]
 
 [[settings]]
 key = "ct_hold"
@@ -7167,6 +8286,280 @@ label = "Góc uốn"
 default = 30.0
 min = -360.0
 max = 360.0
+step = 1.0
+commands = ["BuilderCurveTransformTool"]
+
+[[settings]]
+key = "pp_offset_z"
+type = "length"
+option = "ZOffset"
+label = "Dịch theo tiếp tuyến (mm)"
+default = 0.0
+min = -10.0
+max = 10.0
+step = 0.05
+commands = ["BuilderProfilePlacer"]
+
+[[settings]]
+key = "rs_manual_source"
+type = "bool"
+option = "ManualSize"
+label = "Dùng ni gốc nhập tay thay cho Ring Rail"
+default = false
+commands = ["BuilderResize"]
+
+[[settings]]
+key = "mred_delete"
+type = "bool"
+option = "Delete"
+label = "Xóa lưới gốc sau khi giảm thành công"
+default = false
+commands = ["BuilderMeshReducer"]
+
+[[settings]]
+key = "map_lines"
+type = "enum"
+option = "Lines"
+label = "Thứ tự đường dẫn"
+choices = ["top_bottom", "left_right"]
+default = "top_bottom"
+commands = ["BuilderMesh"]
+
+[[settings]]
+key = "map_maintain_z"
+type = "bool"
+option = "MaintainZ"
+label = "Giữ chiều cao Z"
+default = true
+commands = ["BuilderMesh"]
+
+[[settings]]
+key = "cl_mean_only"
+type = "bool"
+option = "MeanOnly"
+label = "Lấy đường trung bình khi không chọn mặt"
+default = false
+commands = ["BuilderCenterLine"]
+
+[[settings]]
+key = "si_mode"
+type = "enum"
+option = "Mode"
+label = "Kiểu tạo lõm"
+choices = ["surface", "pocket"]
+default = "surface"
+commands = ["BuilderSurfaceInset"]
+
+[[settings]]
+key = "si_angle"
+type = "angle"
+option = "Angle"
+label = "Góc nghiêng thành"
+default = 0.0
+min = -85.0
+max = 85.0
+step = 1.0
+enabled_when = "si_mode=surface"
+commands = ["BuilderSurfaceInset"]
+
+[[settings]]
+key = "si_tolerance"
+type = "length"
+option = "Tolerance"
+label = "Dung sai (mm)"
+default = 0.01
+min = 0.01
+max = 0.1
+step = 0.01
+enabled_when = "si_mode=surface"
+commands = ["BuilderSurfaceInset"]
+
+[[settings]]
+key = "si_splits"
+type = "int"
+option = "Splits"
+label = "Số đoạn"
+default = 64
+min = 8
+max = 512
+step = 1
+enabled_when = "si_mode=surface"
+commands = ["BuilderSurfaceInset"]
+
+[[settings]]
+key = "si_surface"
+type = "enum"
+option = "Surface"
+label = "Cách dựng mặt"
+choices = ["sweep", "loft"]
+default = "sweep"
+enabled_when = "si_mode=surface"
+commands = ["BuilderSurfaceInset"]
+
+[[settings]]
+key = "si_reverse"
+type = "bool"
+option = "Direction"
+label = "Đảo hướng góc nghiêng"
+default = false
+enabled_when = "si_mode=surface"
+commands = ["BuilderSurfaceInset"]
+
+[[settings]]
+key = "ooc_start"
+type = "percent"
+option = "StartPosition"
+label = "Vị trí đầu"
+default = 0.0
+min = 0.0
+max = 99.9
+step = 0.1
+commands = ["BuilderObjectOnCrv"]
+
+[[settings]]
+key = "ooc_end"
+type = "percent"
+option = "EndPosition"
+label = "Vị trí cuối"
+default = 100.0
+min = 0.1
+max = 100.0
+step = 0.1
+commands = ["BuilderObjectOnCrv"]
+
+[[settings]]
+key = "ooc_roll"
+type = "angle"
+option = "Roll"
+label = "Góc quay"
+default = 0.0
+min = -360.0
+max = 360.0
+step = 1.0
+commands = ["BuilderObjectOnCrv"]
+
+[[settings]]
+key = "ooc_z"
+type = "length"
+option = "ZOffset"
+label = "Dịch theo pháp tuyến"
+default = 0.0
+min = -100.0
+max = 100.0
+step = 0.1
+commands = ["BuilderObjectOnCrv"]
+
+[[settings]]
+key = "ooc_start_scale"
+type = "percent"
+option = "StartScale"
+label = "Tỷ lệ đầu"
+default = 100.0
+min = 1.0
+max = 500.0
+step = 1.0
+commands = ["BuilderObjectOnCrv"]
+
+[[settings]]
+key = "ooc_mirror"
+type = "bool"
+option = "Mirror"
+label = "Đối xứng tỷ lệ và góc tại giữa"
+default = false
+commands = ["BuilderObjectOnCrv"]
+
+[[settings]]
+key = "ooc_flip"
+type = "bool"
+option = "Flip"
+label = "Lật hướng"
+default = false
+commands = ["BuilderObjectOnCrv"]
+
+[[settings]]
+key = "it_invert"
+type = "bool"
+option = "Invert"
+label = "Đảo màu"
+default = false
+commands = ["BuilderImageTrace"]
+
+[[settings]]
+key = "it_blur"
+type = "int"
+option = "Blur"
+label = "Làm mờ"
+default = 0
+min = 0
+max = 8
+step = 1
+commands = ["BuilderImageTrace"]
+
+[[settings]]
+key = "it_despeckle"
+type = "int"
+option = "Despeckle"
+label = "Số điểm tối thiểu của đường bao"
+default = 6
+min = 3
+max = 1000
+step = 1
+commands = ["BuilderImageTrace"]
+
+[[settings]]
+key = "prof_fit"
+type = "bool"
+option = "Fit"
+label = "Đổi kích thước đường được chọn"
+default = false
+commands = ["BuilderProfile"]
+
+[[settings]]
+key = "prof_origin"
+type = "bool"
+option = "Origin"
+label = "Đặt giữa đáy tại gốc mặt phẳng"
+default = false
+commands = ["BuilderProfile"]
+
+[[settings]]
+key = "lib_procedural"
+type = "bool"
+option = "Parametric"
+label = "Mẫu tham số OM9"
+default = false
+commands = ["BuilderBermarkLibrary", "BuilderStullerFindingsLibrary"]
+
+[[settings]]
+key = "ct_scale"
+type = "percent"
+option = "Scale"
+label = "Độ giãn"
+default = 100.0
+min = 1.0
+max = 500.0
+step = 1.0
+commands = ["BuilderCurveTransformTool"]
+
+[[settings]]
+key = "ct_straighten"
+type = "percent"
+option = "Straighten"
+label = "Nắn thẳng"
+default = 0.0
+min = 0.0
+max = 100.0
+step = 1.0
+commands = ["BuilderCurveTransformTool"]
+
+[[settings]]
+key = "ct_blend"
+type = "percent"
+option = "Blend"
+label = "Độ chuyển tiếp góc"
+default = 0.0
+min = 0.0
+max = 100.0
 step = 1.0
 commands = ["BuilderCurveTransformTool"]
 
@@ -10440,4 +11833,21 @@ type = "bool"
 option = "KeepCutters"
 label = "Giữ dao cắt"
 default = false
+commands = ["BuilderBooleanBuilder"]
+
+[[settings]]
+key = "bb_one_by_one"
+type = "bool"
+option = "OneByOne"
+label = "Xử lý lần lượt, giữ dao cắt bị lỗi"
+default = false
+commands = ["BuilderBooleanBuilder"]
+
+[[settings]]
+key = "bb_force"
+type = "bool"
+option = "ForceBoolean"
+label = "Thử lại bằng bản sao dao cắt dịch nhẹ và phóng 1,001 lần"
+default = false
+enabled_when = "bb_one_by_one=true"
 commands = ["BuilderBooleanBuilder"]

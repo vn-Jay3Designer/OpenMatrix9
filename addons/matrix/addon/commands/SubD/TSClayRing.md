@@ -4,7 +4,7 @@ Nhẫn trơn dạng lồng SubD như Clayoo Ring: số đoạn quanh vòng, số
 
 - **Mã lệnh:** `TSClayRing`
 - **Vị trí:** menu TSClay, ô số 12
-- **Gọi bằng dòng lệnh:** `TSClayRing`, `ClayooRing`, `SubDRing`
+- **Gọi bằng dòng lệnh:** `TSClayRing`, `ClayooRing`, `SubDRing`, `ClayRing`
 - **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
 
 ## Cách dùng

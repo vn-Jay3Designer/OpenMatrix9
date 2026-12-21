@@ -486,13 +486,9 @@ pub fn poly_of(s: &Selected) -> Option<Poly> {
             let mut ids = ids.borrow_mut();
             if shown_smooth(s) { ids.insert(s.id.clone()) } else { ids.remove(&s.id) }
         });
-        if let Some(v) = sh {
-            let stored = sharp_from_json(v, &p);
-            // OM9's copy wins when the add-on has none for it (after a restart, or a copy).
-            if sharpness(&s.id, &p).is_empty() {
-                set_sharpness(&s.id, &p, &stored);
-            }
-        }
+        // Undo, reload and host-side edits can all invalidate the last add-on operation.
+        let stored = sh.as_ref().map(|v| sharp_from_json(v, &p)).unwrap_or_default();
+        set_sharpness(&s.id, &p, &stored);
         return Some(p);
     }
     s.mesh
@@ -1337,6 +1333,29 @@ fn work_faces(id: &str, poly: &Poly, pick: Option<Vec3>, e: &Event) -> BTreeSet<
 
 /// Inset, Extrude, Collapse and Extract: on the selected faces, or on a picked face.
 fn face_edit(e: &Event) -> Reply {
+    if e.command == EXTRUDE && let Some(value) = e.settings.get(om9_addon_abi::session::CAGE_DRAG_MM) {
+        let refuse = || ask_target("Extrude").refuse("Select faces and drag by a finite distance");
+        let Ok(delta) = serde_json::from_value::<Vec3>(value.clone()) else { return refuse() };
+        if !matches!(e.input, Input::Enter) || !delta.iter().all(|d| d.is_finite()) || norm(delta) < 1e-12 {
+            return refuse();
+        }
+        let mut reply = Reply::finish(Vec::new());
+        for item in &e.selection {
+            let Some(p) = poly_of(item) else { continue };
+            let faces = selected_faces(&item.id, &p);
+            if faces.is_empty() { continue; }
+            let (mut q, caps) = subd::extrude_faces(&p, &faces, 0.0);
+            let mut copies = Vec::new();
+            for (i, v) in p.face_verts(&faces).into_iter().enumerate() {
+                let next = p.verts.len() + i;
+                q.verts[next] = add(p.verts[v as usize], delta);
+                copies.push((v, next as u32));
+            }
+            let edit = commit(&item.id, &p, &q, Carry::Index(copies), Some(caps), "Extrude", String::new());
+            reply.replace.extend(edit.replace);
+        }
+        return if reply.replace.is_empty() { refuse() } else { reply };
+    }
     let cmd = e.command.as_str();
     let label = match cmd {
         INSET => "Inset",

@@ -24,7 +24,7 @@ pub(crate) fn cage_delete_parts(
     faces: &BTreeSet<u32>,
     verts: &BTreeSet<u32>,
     edges: &BTreeSet<(u32, u32)>,
-) -> Option<Mesh> {
+) -> Option<(Mesh, BTreeMap<u32, u32>)> {
     let key = |a: u32, b: u32| (a.min(b), a.max(b));
     let face_edges = |f: &[u32]| (0..f.len()).map(|k| key(f[k], f[(k + 1) % f.len()])).collect::<Vec<_>>();
     let mut work: Vec<Option<Vec<u32>>> = mesh.faces.iter().cloned().map(Some).collect();
@@ -81,7 +81,32 @@ pub(crate) fn cage_delete_parts(
         .collect();
     if normals.len() != vertices.len() { normals.clear(); }
     if colors.len() != vertices.len() { colors.clear(); }
-    Some(Mesh { vertices, faces, normals, colors, corner_uvs: Vec::new() })
+    Some((Mesh { vertices, faces, normals, colors, corner_uvs: Vec::new() }, map))
+}
+
+/// Deletion compacts the control points. Keep crease indices bound to the
+/// surviving points and edges, including coincident but topologically distinct ones.
+fn remap_cage_sharpness(ext: &mut Extension, indices: &BTreeMap<u32, u32>, mesh: &Mesh) -> Result<()> {
+    use om9_addon_geom::subd::{Poly, sharp};
+    let mut payload: serde_json::Value = serde_json::from_str(&ext.payload)
+        .map_err(|_| Error::Invalid("T-Spline cage payload"))?;
+    let Some(data) = payload.get_mut("sharpness") else { return Ok(()); };
+    for (key, count) in [("verts", 1), ("edges", 2)] {
+        if let Some(rows) = data[key].as_array_mut() {
+            rows.retain_mut(|row| {
+                for k in 0..count {
+                    let Some(next) = row[k].as_u64().and_then(|n| u32::try_from(n).ok())
+                        .and_then(|n| indices.get(&n)) else { return false; };
+                    row[k] = (*next).into();
+                }
+                true
+            });
+        }
+    }
+    let poly = Poly { verts: mesh.vertices.clone(), faces: mesh.faces.clone() };
+    *data = sharp::sharp_json(&sharp::sharp_from_json(data, &poly));
+    ext.payload = payload.to_string();
+    Ok(())
 }
 
 fn cage_component(subset: &Subelement) -> Option<Component> {
@@ -598,10 +623,14 @@ impl Controller {
             let source = self.document().stamp(id)?;
             match cage_delete_parts(mesh, &faces, &verts, &edges) {
                 None => mutations.push(Mutation::Delete { source }),
-                Some(new_mesh) => {
+                Some((new_mesh, remap)) => {
                     // The point / face layout changed: an old texture mapping no longer fits.
                     let mut extensions = entity.extensions.clone();
-                    if extensions.remove(MESH_UV_EXTENSION_SLOT).is_some() {
+                    extensions.remove(MESH_UV_EXTENSION_SLOT);
+                    if let Some(ext) = extensions.get_mut(TSPLINE_BOX_CAGE_SLOT) {
+                        remap_cage_sharpness(ext, &remap, &new_mesh)?;
+                    }
+                    if extensions != entity.extensions {
                         mutations.push(Mutation::Extensions { source, extensions });
                     }
                     mutations.push(Mutation::Geometry { source, geometry: Geometry::Mesh(new_mesh) });

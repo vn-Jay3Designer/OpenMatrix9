@@ -11,11 +11,11 @@ publish = false
 name = "om9_builders"
 
 [dependencies]
+om9-addon-solid = { path = "../solid" }
+om9-core = { path = "../../crates/om9-core" }
 om9-addon-abi = { path = "../../crates/om9-addon-abi", features = ["session"] }
 om9-addon-geom = { path = "../geom" }
-om9-core = { path = "../../crates/om9-core" }
-# Installed fonts (Text on Curve reads them like Solid > Text) and extruded letter solids.
-om9-addon-solid = { path = "../solid" }
-om9-addon-surfaces = { path = "../surfaces" }
+om9-addon-gem-cutter = { path = "../gem_cutter", default-features = false }
+ttf-parser = "=0.25.1"
 serde = { workspace = true }
 serde_json = { workspace = true }

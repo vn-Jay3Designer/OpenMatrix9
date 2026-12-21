@@ -1,14 +1,19 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! The add-on builder in the BUILDERS area below the Project Manager, and its viewport preview.
 //!
-//! The layout follows a Matrix builder: the name and picture, the Input it is built on (Ring
-//! Rail size), the Options list (toggles, choices, typed text), the Editing Dimensions (one
-//! row per dimension, each typable) with one full-width slider for the dimension picked, and
-//! Enter / Esc / Reset. The same values are on the command line (`TopWidth=12 …`); both edit
-//! the one builder state owned by the controller.
+//! The layout follows the Matrix builder idea (thumbnail on top, parameters below, one slider
+//! for the parameter being tuned) but every parameter stays visible as a draggable/typable
+//! field, so no parameter is hidden behind an icon. The same values are on the command line
+//! (`Size=1.5 …`); both edit the one builder state owned by the controller.
+mod styles;
 use super::MatrixApp;
+#[path="tools_catalog.rs"]
+mod tools_catalog;
 use super::chrome::PANEL_INK;
-use crate::session::{AddonBuilder, display_value};
+use crate::session::{
+    AddonBuilder, display_value_tr, humanize_ident, localize_choice_label,
+    localize_command_title, localize_description, localize_field_label,
+};
 use eframe::egui::{self, Color32, Rect, RichText, Sense, Stroke, Vec2};
 use om9_addons::settings::{Kind, SettingSpec, SettingValue, Unit};
 use om9_scene::camera::{Camera, Viewport};
@@ -21,6 +26,7 @@ const WARN: Color32 = Color32::from_rgb(255, 150, 120);
 
 #[derive(Default)]
 pub(crate) struct BuilderUi {
+    catalog: Option<tools_catalog::Catalog>,
     pub rail_toolbar: Option<super::ring_rail_toolbar::RailToolbar>,
     pub rail_library_open: bool,
     pub rail_name: String,
@@ -40,6 +46,11 @@ pub(crate) struct BuilderUi {
     pub metal_user_provenance: String,
     pub metal_user_uncertainty: String,
     pub metal_editing: Option<String>,
+    /// Quick-add stone size text for Eternity Band Gem List.
+    pub et_add_size: String,
+    /// Quick-add stone shape for Eternity Band Gem List.
+    pub et_add_cut: String,
+    libraries: std::collections::BTreeMap<String, styles::Library>,
 }
 
 fn numeric_range(spec: &SettingSpec) -> Option<(f64, f64, f64, Unit)> {
@@ -63,8 +74,6 @@ fn numeric_range(spec: &SettingSpec) -> Option<(f64, f64, f64, Unit)> {
     }
 }
 
-/// Pixels of drag for one step of a value: whole numbers (segments, counts) move slower so
-/// one count is easy to hit; Shift is five times finer, Ctrl five times coarser.
 fn pixels_per_step(step: f64, modifiers: egui::Modifiers) -> f32 {
     let base = if step >= 1.0 { 8.0 } else { 3.0 };
     if modifiers.shift {
@@ -267,11 +276,7 @@ impl MatrixApp {
     /// Per frame while the application runs: keep the preview and the prompt current, and
     /// echo the command name when a builder opens from a menu or icon.
     pub(super) fn builder_frame(&mut self) {
-        let metal_open = self.controller.metal_panel_open();
-        if metal_open && !self.builder_ui.seen_metal {
-            self.sidebar_scroll = self.sidebar_content_size.map_or(10_000.0, |size| size.y + 200.0);
-        }
-        self.builder_ui.seen_metal = metal_open;
+        self.builder_ui.seen_metal = self.controller.metal_panel_open();
         self.controller.refresh_addon_session();
         self.controller.refresh_builder_preview();
         let code = self
@@ -280,8 +285,15 @@ impl MatrixApp {
             .map(|b| b.code.clone())
             .or_else(|| self.controller.addon_session().map(|s| s.code.clone()));
         if code != self.builder_ui.seen {
+            self.builder_ui.catalog=None;
             if code.is_some() {
+                if let Some(id @ ("BuilderKnot" | "BuilderSignet" | "BuilderEternity")) = code.as_deref() {
+                    let path = self.dock_layout_path().map(|p| p.with_file_name(format!("{id}-styles.json")));
+                    self.builder_ui.libraries.entry(id.into()).or_default().open(path.as_deref(), id);
+                }
                 self.builder_ui.focus = None;
+                self.builder_ui.et_add_cut.clear();
+                self.builder_ui.et_add_size.clear();
                 // Enter ends the builder wherever the command was started from (icon, menu):
                 // the command line takes the keyboard, as after typing the command.
                 self.focus_cmd = true;
@@ -395,15 +407,19 @@ impl MatrixApp {
     }
 
     pub(super) fn metal_binding_ui(&mut self, ui: &mut egui::Ui, id: om9_core::identity::MaterialId, name: &str, materials: &[(String,String)]) {
+        let vi = self.controller.tr().lang() == om9_addons::i18n::Lang::Vi;
+        let unassigned = if vi { "Chưa gán" } else { "Unassigned" };
         let mut binding = self.controller.bound_metal_material(id).map(str::to_owned);
         let selected = binding.as_ref().and_then(|value|
             materials.iter().find(|(candidate, _)| candidate.eq_ignore_ascii_case(value)))
-            .map(|(_, name)| name.as_str()).unwrap_or("Unassigned");
+            .map(|(_, name)| name.as_str()).unwrap_or(unassigned);
         ui.horizontal_wrapped(|ui| {
             ui.label(format!("{name} [{id}]"));
             egui::ComboBox::from_id_salt(("metal-render-binding", id))
-                .selected_text(selected).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut binding, None, "Unassigned");
+                .selected_text(selected)
+                .height(360.)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut binding, None, unassigned);
                     for (material_id, material_name) in materials {
                         ui.selectable_value(&mut binding, Some(material_id.clone()), material_name);
                     }
@@ -417,160 +433,7 @@ impl MatrixApp {
 
     /// The builder panel. Returns false when no builder is open (the reserved slot shows).
     pub(super) fn builder_panel_ui(&mut self, ui: &mut egui::Ui) -> bool {
-        if self.controller.metal_panel_open() {
-            ui.label(RichText::new("Metal Weights").strong().color(PANEL_INK));
-            ui.label("Select closed solids, then calculate.");
-            let materials: Vec<_> = self.controller.metal_registry().iter()
-                .map(|material| (material.id.clone(), material.name.clone())).collect();
-            let mut use_object_materials = self.controller.metal_panel_object_materials();
-            if ui.checkbox(&mut use_object_materials, "Use Object Materials").changed() {
-                self.controller.set_metal_panel_object_materials(use_object_materials);
-            }
-            if use_object_materials {
-                ui.label(if self.metal_catalog_path.is_some() {
-                    "Assign a density to each render material (saved for this document)."
-                } else { "Assign a density to each render material (this session)." });
-                let render_materials: Vec<_> = self.controller.document().exchange.materials.values()
-                    .map(|material| (material.id, material.name.clone())).collect();
-                if render_materials.is_empty() { ui.label("No render materials in this document."); }
-                for (id, name) in render_materials {
-                    self.metal_binding_ui(ui, id, &name, &materials);
-                }
-            } else {
-            let (mut reference, mut user) = self.controller.metal_panel_filters();
-            ui.horizontal_wrapped(|ui| {
-                let mut gv = false;
-                ui.add_enabled(false, egui::Checkbox::new(&mut gv, "GV"))
-                    .on_disabled_hover_text("Gemvision material catalog is not available");
-                ui.checkbox(&mut reference, "OM9 reference");
-                ui.checkbox(&mut user, "User");
-            });
-            self.controller.set_metal_panel_filters(reference, user);
-            let visible: Vec<_> = materials.iter().filter(|(id, _)| {
-                if self.controller.metal_registry().is_reference(id) { reference } else { user }
-            }).collect();
-            let mut material = self.controller.metal_panel_material().map(str::to_owned);
-            if material.as_ref().is_some_and(|id|
-                !visible.iter().any(|(candidate, _)| candidate.eq_ignore_ascii_case(id))) {
-                material = None;
-                let _ = self.controller.set_metal_panel_material(None);
-            }
-            let selected = material.as_ref()
-                .and_then(|id| visible.iter().find(|(candidate, _)| candidate.eq_ignore_ascii_case(id)))
-                .map(|(_, name)| name.as_str()).unwrap_or("All visible materials");
-            egui::ComboBox::from_id_salt("metal-weight-material")
-                .selected_text(selected)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut material, None, "All visible materials");
-                    for (id, name) in visible {
-                        ui.selectable_value(&mut material, Some(id.clone()), name);
-                    }
-                });
-            if material.as_deref() != self.controller.metal_panel_material() {
-                let result = self.controller.set_metal_panel_material(material.as_deref());
-                self.feedback(result);
-            }
-            let mut add_user = false;
-            let mut cancel_edit = false;
-            let mut edit_user = None;
-            let mut delete_user = None;
-            let entries = self.user_metal_catalog.materials.clone();
-            egui::CollapsingHeader::new("Add user material").show(ui, |ui| {
-                for entry in &entries {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(format!("{} ({})", entry.name, entry.id));
-                        let edit = ui.small_button("Edit");
-                        let delete = ui.small_button("Delete");
-                        ui.ctx().memory_mut(|memory| {
-                            memory.data.insert_temp(egui::Id::new(("metal-user-edit", &entry.id)), edit.rect);
-                            memory.data.insert_temp(egui::Id::new(("metal-user-delete", &entry.id)), delete.rect);
-                        });
-                        if edit.clicked() { edit_user = Some(entry.clone()); }
-                        if delete.clicked() { delete_user = Some(entry.id.clone()); }
-                    });
-                }
-                ui.label("ID"); let id = ui.add_enabled(self.builder_ui.metal_editing.is_none(), egui::TextEdit::singleline(&mut self.builder_ui.metal_user_id));
-                ui.label("Name"); let name = ui.text_edit_singleline(&mut self.builder_ui.metal_user_name);
-                ui.label("Density (g/cm³)"); let density = ui.text_edit_singleline(&mut self.builder_ui.metal_user_density);
-                ui.label("Density source"); let provenance = ui.text_edit_singleline(&mut self.builder_ui.metal_user_provenance);
-                ui.label("Uncertainty (%)"); ui.text_edit_singleline(&mut self.builder_ui.metal_user_uncertainty);
-                for (key, rect) in [("id", id.rect), ("name", name.rect), ("density", density.rect), ("provenance", provenance.rect)] {
-                    ui.ctx().memory_mut(|memory| memory.data.insert_temp(egui::Id::new(("metal-user-field", key)), rect));
-                }
-                if self.metal_catalog_path.is_none() { ui.label("Available for this session only"); }
-                add_user = ui.button(if self.builder_ui.metal_editing.is_some() { "Save changes" } else { "Save material" }).clicked();
-                if self.builder_ui.metal_editing.is_some() { cancel_edit = ui.button("Cancel edit").clicked(); }
-            });
-            if let Some(entry) = edit_user {
-                self.builder_ui.metal_user_id = entry.id.clone();
-                self.builder_ui.metal_user_name = entry.name;
-                self.builder_ui.metal_user_density = entry.density_g_cm3.to_string();
-                self.builder_ui.metal_user_provenance = entry.provenance;
-                self.builder_ui.metal_user_uncertainty = entry.uncertainty_percent.to_string();
-                self.builder_ui.metal_editing = Some(entry.id);
-            }
-            if let Some(id) = delete_user {
-                let result = self.delete_user_metal(&id);
-                if result.is_ok() && self.builder_ui.metal_editing.as_deref() == Some(id.as_str()) { cancel_edit = true; }
-                self.feedback(result);
-            }
-            if cancel_edit {
-                self.builder_ui.metal_user_id.clear(); self.builder_ui.metal_user_name.clear();
-                self.builder_ui.metal_user_density.clear(); self.builder_ui.metal_user_provenance.clear();
-                self.builder_ui.metal_user_uncertainty.clear(); self.builder_ui.metal_editing = None;
-            }
-            if add_user {
-                let editing = self.builder_ui.metal_editing.is_some();
-                let result = self.builder_ui.metal_user_density.parse::<f64>()
-                    .map_err(|_| om9_core::Error::Invalid("metal material density"))
-                    .and_then(|density| om9_core::metal_weight::MetalMaterial::new(
-                        &self.builder_ui.metal_user_id, &self.builder_ui.metal_user_name, density,
-                        om9_core::metal_weight::DensityUnit::GramsPerCubicCentimeter,
-                        &self.builder_ui.metal_user_provenance))
-                    .and_then(|material| {
-                        let text = self.builder_ui.metal_user_uncertainty.trim();
-                        let uncertainty = if text.is_empty() { Ok(0.) } else {
-                            text.parse::<f64>().map_err(|_| om9_core::Error::Invalid("metal material uncertainty"))
-                        }?;
-                        material.with_uncertainty_percent(uncertainty)
-                    })
-                    .and_then(|material| if editing { self.update_user_metal(material) } else { self.add_user_metal(material) });
-                if result.is_ok() {
-                    self.builder_ui.metal_user_id.clear(); self.builder_ui.metal_user_name.clear();
-                    self.builder_ui.metal_user_density.clear(); self.builder_ui.metal_user_provenance.clear();
-                    self.builder_ui.metal_user_uncertainty.clear(); self.builder_ui.metal_editing = None;
-                }
-                self.feedback(result);
-            }
-            }
-            let mut calculate = false;
-            let mut close = false;
-            #[cfg(feature = "occt-brep")]
-            let mut cancel_calculation = false;
-            ui.horizontal_wrapped(|ui| {
-                #[cfg(feature = "occt-brep")]
-                { calculate = ui.add_enabled(!self.controller.metal_worker_pending() && !self.controller.metal_worker_active(), egui::Button::new("Calculate")).clicked(); }
-                #[cfg(not(feature = "occt-brep"))]
-                { calculate = ui.button("Calculate").clicked(); }
-                #[cfg(feature = "occt-brep")]
-                if self.controller.metal_worker_pending() { cancel_calculation = ui.button("Cancel calculation").clicked(); }
-                close = ui.button("Close").clicked();
-            });
-            #[cfg(feature = "occt-brep")]
-            if cancel_calculation { self.controller.cancel_metal_worker(); }
-            #[cfg(feature = "occt-brep")]
-            if self.controller.metal_worker_pending() { ui.label("Calculating…"); }
-            #[cfg(feature = "occt-brep")]
-            if self.controller.metal_worker_active() && !self.controller.metal_worker_pending() { ui.label("Canceling…"); }
-            if calculate {
-                let result = self.controller.calculate_metal_panel();
-                self.feedback(result);
-                ui.ctx().request_repaint();
-            }
-            if close { self.controller.close_metal_panel(); }
-            return true;
-        }
-        let Some(b) = self.controller.addon_builder().cloned() else {
+        let Some(mut b) = self.controller.addon_builder().cloned() else {
             return false;
         };
         if matches!(
@@ -580,117 +443,354 @@ impl MatrixApp {
             self.clayoo_panel_ui(ui, &b);
             return true;
         }
+        let tr = self.controller.tr().clone();
+        let vi = tr.lang() == om9_addons::i18n::Lang::Vi;
+        let title = localize_command_title(&tr, &b.code, &b.label);
         let mut changes: Vec<(String, SettingValue)> = Vec::new();
         let (mut accept, mut cancel, mut reset) = (false, false, false);
-        // Matrix builder layout (Matrix 8 Book 1 ch. 5, Book 2 ch. 25): the builder's name, its
-        // Input (what it is built on), the Options list (toggles, styles, Reset), the Editing
-        // Dimensions (one row per dimension) with one slider below for the dimension picked,
-        // and Enter / Esc to end it.
-        ui.label(RichText::new(&b.label).strong().color(PANEL_INK))
-            .on_hover_text(format!("Add-on: {}", b.addon_name));
-        self.builder_thumbnail(ui, &b);
+        ui.label(RichText::new(&title).strong().color(PANEL_INK))
+            .on_hover_text(if vi {
+                format!("Tiện ích: {}", b.addon_name)
+            } else {
+                format!("Add-on: {}", b.addon_name)
+            });
+        if matches!(b.code.as_str(),"BuilderBermarkLibrary"|"BuilderStullerFindingsLibrary") {
+            let procedural=b.value("lib_procedural")==Some(&SettingValue::Bool(true));
+            if !procedural {
+                self.tool_catalog_ui(ui,&b.code,vi);
+                return true;
+            }
+            self.builder_ui.catalog=None;
+        }
+        self.builder_thumbnail(ui, &b, &tr);
         if matches!(b.code.as_str(), "BuilderRingRail" | "TopIconRingRail") { self.ring_rail_shape_ui(ui); }
-        let value_of = |k: &str| {
-            b.value(k).cloned().or_else(|| b.specs.iter().find(|s| s.key == k).map(|s| s.default.clone()))
-        };
-        let is_input = |s: &SettingSpec| matches!(s.option.as_str(), "SizeSystem" | "RingSize" | "Size" | "Region")
-            && (s.key.ends_with("size_system") || s.key.ends_with("ring_size"));
-        let inputs: Vec<&SettingSpec> = b.specs.iter().filter(|s| is_input(s)).collect();
-        let options: Vec<&SettingSpec> =
-            b.specs.iter().filter(|s| !is_input(s) && numeric_range(s).is_none() && !s.key.ends_with("_font_other")).collect();
-        let dimensions: Vec<&SettingSpec> =
-            b.specs.iter().filter(|s| !is_input(s) && numeric_range(s).is_some()).collect();
-        // Enter / Esc / Reset stay at the top, visible however short the column is.
+        let waiting = self.controller.addon_session().is_some_and(|s| s.reply.state["awaiting_start"] == true);
+        // Accept / Cancel stay at the top so they are visible however short the column is.
         ui.horizontal_wrapped(|ui| {
             let can = b.preview.count > 0;
-            accept = ui
-                .add_enabled(can, egui::Button::new(RichText::new("✔ Enter").strong()))
-                .on_hover_text("Create the result shown in the viewports (Enter)")
-                .on_disabled_hover_text("Nothing to create yet: see the message above")
-                .clicked();
-            cancel = ui.button("✖ Esc").on_hover_text("Close the builder without creating anything (Esc)").clicked();
-            reset = ui.button("↺ Reset").on_hover_text("Return the builder to its default settings").clicked();
-        });
-        // Status line: what Enter makes for these values, or why it cannot.
-        match &b.preview.error {
-            Some(e) => { ui.colored_label(WARN, RichText::new(e).small()); }
-            None => { ui.label(RichText::new(b.preview.messages.join("\n")).small()); }
-        }
-        let mut row = |ui: &mut egui::Ui, spec: &SettingSpec, changes: &mut Vec<(String, SettingValue)>| {
-            let value = value_of(&spec.key).unwrap_or_else(|| spec.default.clone());
-            let enabled = spec.enabled(|k| value_of(k));
-            ui.add_enabled(enabled, egui::Label::new(RichText::new(&spec.label).small()))
-                .on_hover_text(spec_hover(spec));
-            if let Some(change) = ui.add_enabled_ui(enabled, |ui| param_widget(ui, &b, spec, &value)).inner {
-                changes.push((spec.key.clone(), change));
-            }
-            ui.end_row();
-        };
-        if !inputs.is_empty() {
-            section(ui, "Input", |ui| {
-                ui.label(RichText::new("Ring Rail: select one before starting, or set the size here").small().weak());
-                egui::Grid::new(("builder-input", &b.code)).num_columns(2).spacing([4., 2.]).show(ui, |ui| {
-                    for spec in &inputs { row(ui, spec, &mut changes); }
+            let accept_label = match (b.code.as_str(), vi) {
+                ("BuilderJump", false) => "✔ Make Ring",
+                ("BuilderJump", true) => "✔ Tạo vòng",
+                ("ClayooCreationRing" | "ClayooCreationSignetRing", _) => "✔ OK",
+                (_, true) => "✔ Tạo",
+                _ => "✔ Apply",
+            };
+            let accept_hover = if vi {
+                "Tạo đối tượng theo bản xem trước (Enter)"
+            } else {
+                "Create geometry from preview (Enter)"
+            };
+            let disabled_hover = self
+                .controller
+                .addon_session()
+                .map(|s| s.reply.prompt.clone())
+                .unwrap_or_else(|| {
+                    if vi {
+                        "Chọn đầu vào để có bản xem trước"
+                    } else {
+                        "Select input to preview"
+                    }
+                    .into()
                 });
-            });
-        }
-        // Matrix's Gem Picker: the cut as OM9 gem pictures, the sizes of OM9's gem library on a
-        // dial around the stone (click = that size, Shift+click = add it), its carats and size.
-        let cut_spec = b.specs.iter().find(|s| s.key.ends_with("_cut") && matches!(s.kind, Kind::Enum { .. }));
-        let sizes_spec = b.specs.iter().find(|s| s.key.ends_with("_sizes") && matches!(s.kind, Kind::Str { .. }));
-        if let (Some(cs), Some(ss)) = (cut_spec, sizes_spec) {
-            let cut = match value_of(&cs.key) { Some(SettingValue::Str(c)) => c, _ => "round".into() };
-            let sizes = match value_of(&ss.key) { Some(SettingValue::Str(c)) => c, _ => String::new() };
-            section(ui, "Gem Picker", |ui| {
-                if let Some((k, v)) = gem_picker_ui(ui, &b.code, cs, &cut, &ss.key, &sizes) {
-                    changes.push((k, v));
+            if waiting {
+                if ui.button(if vi { "Bắt đầu" } else { "Start" }).clicked()
+                    && let Err(e) = self.controller.start_ring_preview()
+                {
+                    self.status.error(&e.to_string());
+                }
+            } else {
+                accept = ui
+                    .add_enabled(can, egui::Button::new(RichText::new(accept_label).strong()))
+                    .on_hover_text(accept_hover)
+                    .on_disabled_hover_text(disabled_hover)
+                    .clicked();
+            }
+            cancel = ui
+                .button(if vi { "✖ Huỷ" } else { "✖ Cancel" })
+                .on_hover_text(if vi { "Đóng builder (Esc)" } else { "Close builder (Esc)" })
+                .clicked();
+            reset = ui
+                .button("↺")
+                .on_hover_text(if vi { "Về thông số gốc của add-on" } else { "Reset to defaults" })
+                .clicked();
+        });
+        if b.code == "BuilderRaised" {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(if vi { "Cập nhật chữ" } else { "Update Text" }).clicked()
+                    && let Err(e) = self.controller.update_raised(true)
+                {
+                    self.status.error(&e.to_string());
+                }
+                let button = egui::Button::new(if vi { "Cập nhật nhẫn" } else { "Update Ring" });
+                if ui.add_enabled(b.raised_update != Some("text"), button).clicked()
+                    && let Err(e) = self.controller.update_raised(false)
+                {
+                    self.status.error(&e.to_string());
                 }
             });
+            if b.value("rb_pick_surface") == Some(&SettingValue::Bool(true)) {
+                ui.label(if vi { "Chọn một mặt NURBS chưa cắt. Chiều cao âm tạo khối cắt riêng." }
+                         else { "Select one untrimmed NURBS surface. Negative height creates a separate cutter." });
+            }
         }
-        let options: Vec<&SettingSpec> = options.into_iter()
-            .filter(|s| !(s.key.ends_with("_cut") && sizes_spec.is_some() && cut_spec.is_some_and(|c| c.key == s.key)))
-            .collect();
-        if !options.is_empty() {
-            section(ui, "Options", |ui| {
-                egui::Grid::new(("builder-options", &b.code)).num_columns(2).spacing([4., 2.]).show(ui, |ui| {
-                    for spec in &options { row(ui, spec, &mut changes); }
-                });
-            });
-        }
-        let focus = self.builder_ui.focus.clone()
-            .filter(|k| dimensions.iter().any(|s| &s.key == k))
-            .or_else(|| dimensions.first().map(|s| s.key.clone()));
-        if !dimensions.is_empty() {
-            section(ui, "Editing Dimensions", |ui| {
-                egui::Grid::new(("builder-dims", &b.code)).num_columns(2).spacing([4., 1.]).show(ui, |ui| {
-                    for spec in &dimensions {
-                        let value = value_of(&spec.key).unwrap_or_else(|| spec.default.clone());
-                        let enabled = spec.enabled(|k| value_of(k));
-                        let selected = focus.as_deref() == Some(spec.key.as_str());
-                        let pick = ui
-                            .add_enabled(enabled, egui::Button::selectable(selected, RichText::new(&spec.label).small()))
-                            .on_hover_text(spec_hover(spec));
-                        if pick.clicked() { self.builder_ui.focus = Some(spec.key.clone()); }
-                        if let Some(change) = ui.add_enabled_ui(enabled, |ui| param_widget(ui, &b, spec, &value)).inner {
-                            self.builder_ui.focus = Some(spec.key.clone());
-                            changes.push((spec.key.clone(), change));
-                        }
-                        ui.end_row();
+        if matches!(b.code.as_str(), "BuilderEternity" | "BuilderSignet" | "BuilderRaised")
+            && b.value("rb_pick_surface") != Some(&SettingValue::Bool(true))
+        {
+            if let Some(d) = b.rail_diameter {
+                ui.label(format!("Ring Rail   Ø {d:.2} mm"));
+            } else {
+                ui.menu_button("+ Ring Rail", |ui| {
+                    for spec in b.specs.iter().filter(|s| s.key.ends_with("_size_system") || s.key.ends_with("_ring_size")) {
+                        ui.horizontal(|ui| {
+                            ui.label(localize_field_label(&tr, spec));
+                            if let Some(change) = param_widget(ui, &tr, &b, spec, b.value(&spec.key).unwrap_or(&spec.default), &mut None) {
+                                changes.push((spec.key.clone(), change));
+                            }
+                        });
                     }
                 });
-                // One slider, full width, for the dimension picked above.
-                if let Some(spec) = focus.as_deref().and_then(|k| dimensions.iter().find(|s| s.key == k))
-                    && let Some((lo, hi, step, _)) = numeric_range(spec)
-                {
-                    let mut v = as_f64(b.value(&spec.key).unwrap_or(&spec.default));
-                    ui.add_space(2.);
-                    ui.label(RichText::new(format!("{}  {}", spec.label, display_value(spec, &number_value(spec, v)))).small().strong());
-                    ui.spacing_mut().slider_width = (ui.available_width() - 8.).max(60.);
-                    let r = range_slider(ui, &mut v, lo, hi, step);
-                    if r.changed() { changes.push((spec.key.clone(), number_value(spec, on_step(v, lo, step)))); }
+            }
+        }
+        let style_path = self.dock_layout_path().map(|p| p.with_file_name(format!("{}-styles.json", b.code)));
+        if matches!(b.code.as_str(), "BuilderSignet" | "BuilderEternity") {
+            ui.collapsing(if vi { "Mẫu nhẫn" } else { "Styles" }, |ui| {
+                self.builder_ui.libraries.entry(b.code.clone()).or_default()
+                    .show(ui, style_path.as_deref(), &b, &mut changes, vi);
+            });
+        }
+        let mut select_last_knot = false;
+        let mut select_last_ffk = false;
+        if b.code == "BuilderEternity" {
+            eternity_gem_list_ui(
+                ui,
+                &tr,
+                &b,
+                &mut self.builder_ui.et_add_size,
+                &mut self.builder_ui.et_add_cut,
+                &mut changes,
+            );
+        } else if b.code == "BuilderKnot" {
+            let has_last = self.controller.has_last_addon_created("BuilderKnot");
+            select_last_knot = knot_grid_ui(
+                ui,
+                &b,
+                self.builder_ui.libraries.entry(b.code.clone()).or_default(),
+                style_path.as_deref(),
+                has_last,
+                &mut changes,
+                vi,
+            );
+        } else if b.code == "BuilderPatternBuilder" {
+            let mut sel_ids: Vec<String> = self
+                .controller
+                .selected()
+                .iter()
+                .map(|id| id.to_string())
+                .collect();
+            sel_ids.sort();
+            pattern_triangles_ui(ui, &b, &sel_ids, &mut changes, vi);
+        } else if b.code == "BuilderFreeFormKnot" {
+            let (split_count, crossing_count) = self
+                .controller
+                .addon_session()
+                .map(|s| {
+                    (
+                        s.reply.state["ffk_split_count"].as_u64().unwrap_or(0) as usize,
+                        s.reply.state["ffk_crossing_count"].as_u64().unwrap_or(0) as usize,
+                    )
+                })
+                .unwrap_or((0, 0));
+            let has_last = self.controller.has_last_addon_created("BuilderFreeFormKnot");
+            select_last_ffk =
+                freeform_knot_ui(ui, &b, split_count, crossing_count, has_last, &mut changes, vi);
+        } else if b.code == "BuilderAwardRingBuilder" {
+            award_steps_ui(ui, &mut b.award_step, vi);
+            // Mode switches stay above their dependent values in a short dock.
+            b.specs.sort_by_key(|s| match s.key.as_str() {
+                "aw_artwork_mode" => 0,
+                "aw_text" => 1,
+                "aw_font" => 2,
+                "aw_mirror_angle" => 3,
+                "aw_start_angle" => 4,
+                "aw_end_angle" => 5,
+                _ => 6,
+            });
+            self.controller.set_award_step(b.award_step);
+            if b.award_step == 2 && b.value("aw_artwork_mode") == Some(&SettingValue::Bool(true)) {
+                ui.label(if vi { "Họa tiết · Chọn đường kín phẳng ở hình chiếu trên" }
+                         else { "Artwork · Select closed planar curves in Top view" });
+            }
+        } else if b.code == "BuilderResize" {
+            let state = self
+                .controller
+                .addon_session()
+                .map(|s| s.reply.state.clone())
+                .unwrap_or(serde_json::Value::Null);
+            resize_panel_ui(ui, &b, &state, &mut changes, vi);
+        } else if b.code == "BuilderMeshRepair" {
+            let state = self
+                .controller
+                .addon_session()
+                .map(|s| s.reply.state.clone())
+                .unwrap_or(serde_json::Value::Null);
+            mesh_repair_panel_ui(ui, &b, &state, &mut changes, vi);
+        } else if b.code == "Builder3dPrinting" {
+            let state = self
+                .controller
+                .addon_session()
+                .map(|s| s.reply.state.clone())
+                .unwrap_or(serde_json::Value::Null);
+            printing_panel_ui(ui, &b, &state, &mut changes, vi);
+        } else if b.code == "BuilderProfilePlacer" {
+            let state = self
+                .controller
+                .addon_session()
+                .map(|s| s.reply.state.clone())
+                .unwrap_or(serde_json::Value::Null);
+            profile_placer_panel_ui(ui, &b, &state, &mut changes, vi);
+        } else if b.code == "BuilderOutsideRingRail" {
+            let state = self
+                .controller
+                .addon_session()
+                .map(|s| s.reply.state.clone())
+                .unwrap_or(serde_json::Value::Null);
+            outside_rail_panel_ui(ui, &b, &state, &mut changes, vi);
+            self.ring_rail_shape_ui(ui);
+        } else if b.code == "BuilderCustomRail" || b.code == "BuilderCustomRailAdvanced" {
+            let state = self
+                .controller
+                .addon_session()
+                .map(|s| s.reply.state.clone())
+                .unwrap_or(serde_json::Value::Null);
+            custom_rail_panel_ui(ui, &b, &state, &mut changes, vi);
+        } else if b.code == "BuilderFourProfile" {
+            let state = self
+                .controller
+                .addon_session()
+                .map(|s| s.reply.state.clone())
+                .unwrap_or(serde_json::Value::Null);
+            four_profile_panel_ui(ui, &b, &state, &mut changes, vi);
+        } else if b.code == "BuilderSurfacePullback" {
+            surface_pullback_panel_ui(ui, &b, &mut changes, vi);
+        } else if b.code == "BuilderProfile" {
+            let selected_shape = match b.values.get("prof_shape") {
+                Some(SettingValue::Str(s)) => s.as_str(),
+                _ => "comfort",
+            };
+            profile_shape_grid_ui(ui, "prof_shape", selected_shape, &mut changes, vi);
+        }
+        if select_last_knot {
+            let _ = self.controller.select_last_addon_created("BuilderKnot");
+        }
+        if select_last_ffk {
+            let _ = self.controller.select_last_addon_created("BuilderFreeFormKnot");
+        }
+        match &b.preview.error {
+            Some(e) => {
+                ui.colored_label(WARN, RichText::new(tr.text(e)).small());
+            }
+            None => {
+                let summary: String = b
+                    .preview
+                    .messages
+                    .iter()
+                    .map(|m| tr.text(m))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                ui.label(RichText::new(summary).small());
+            }
+        }
+        ui.separator();
+        let mut hovered_profile = None;
+        let focus = self.builder_ui.focus.clone()
+            .filter(|key| b.specs.iter().any(|s| s.key == *key && b.on_page(s)))
+            .or_else(|| {
+                b.specs.iter()
+                    .find(|s| b.on_page(s) && numeric_range(s).is_some())
+                    .map(|s| s.key.clone())
+            });
+        egui::Grid::new(("builder-params", &b.code))
+            .num_columns(2)
+            .spacing([4., 2.])
+            .show(ui, |ui| {
+                for spec in &b.specs {
+                    if !b.on_page(spec) {
+                        continue;
+                    }
+                    if b.code == "Builder3dPrinting" && spec.key == "pr_manual_points" {
+                        continue;
+                    }
+                    if b.code == "BuilderProfilePlacer" && spec.key == "pp_added_stations" {
+                        continue;
+                    }
+                    if b.code == "BuilderFourProfile" && spec.key == "frp_extra_positions" {
+                        continue;
+                    }
+                    let value = b.value(&spec.key).unwrap_or(&spec.default).clone();
+                    // Greyed out while it means nothing (Fillet radius with Create=Curves).
+                    let enabled = spec.enabled(|k| {
+                        b.value(k)
+                            .cloned()
+                            .or_else(|| b.specs.iter().find(|s| s.key == k).map(|s| s.default.clone()))
+                    });
+                    let selected = focus.as_deref() == Some(spec.key.as_str());
+                    let field_label = if b.mirrored_angle(spec) {
+                        if vi { "Góc chữ đối xứng" } else { "Text Angle Mirrored" }.to_owned()
+                    } else { localize_field_label(&tr, spec) };
+                    let field_desc = localize_description(&tr, spec);
+                    let cmd_opt = if vi { tr.option(&spec.option) } else { spec.option.clone() };
+                    let label = ui
+                        .add_enabled(enabled, egui::Button::selectable(selected, RichText::new(&field_label).small()))
+                        .on_hover_text(format!(
+                            "{}{}  ·  CMD: {}=…",
+                            field_label,
+                            field_desc
+                                .as_deref()
+                                .map(|d| format!(" — {d}"))
+                                .unwrap_or_default(),
+                            cmd_opt
+                        ));
+                    if label.clicked() && numeric_range(spec).is_some() {
+                        self.builder_ui.focus = Some(spec.key.clone());
+                    }
+                    if matches!(spec.key.as_str(), "toc_font" | "aw_font" | "rb_font") {
+                        let families = self.controller.addon_session()
+                            .and_then(|s| s.reply.state["font_families"].as_array());
+                        font_picker(ui, &tr, &b, spec, families, &mut changes);
+                    } else if let Some(change) = ui.add_enabled_ui(enabled, |ui| {
+                        param_widget(ui, &tr, &b, spec, &value, &mut hovered_profile)
+                    }).inner {
+                        if numeric_range(spec).is_some() {
+                            self.builder_ui.focus = Some(spec.key.clone());
+                        }
+                        changes.push((spec.key.clone(), change));
+                    }
+                    ui.end_row();
+                }
+            });
+        // One slider for the parameter being tuned, full width (Matrix-style quick tuning).
+        if let Some(spec) = focus
+            .as_deref()
+            .and_then(|k| b.specs.iter().find(|s| s.key == k))
+            && let Some((lo, hi, step, _)) = numeric_range(spec)
+        {
+            let mut v = as_f64(b.value(&spec.key).unwrap_or(&spec.default));
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(localize_field_label(&tr, spec)).small());
+                ui.spacing_mut().slider_width = (ui.available_width() - 8.).max(60.);
+                let r = ui.add(
+                    egui::Slider::new(&mut v, lo..=hi)
+                        // An idle frame must not snap CMD/MCP input to the slider step.
+                        .clamping(egui::SliderClamping::Edits)
+                        .step_by(step)
+                        .show_value(false),
+                );
+                if r.changed() {
+                    changes.push((spec.key.clone(), number_value(spec, v)));
                 }
             });
         }
+        self.controller.preview_profile(hovered_profile);
         for (key, value) in changes {
             if let Err(e) = self.controller.set_builder_value(&key, value) {
                 self.status.error(&e.to_string());
@@ -698,12 +798,17 @@ impl MatrixApp {
         }
         if reset {
             self.controller.reset_builder_defaults();
+            self.controller.refresh_builder_preview();
         }
         if cancel {
             // Closes the builder and, for an interactive command, its session.
             self.controller.cancel();
-            self.transcript
-                .append_history(&format!("{}: đã huỷ", b.label));
+            let msg = if vi {
+                format!("{title}: đã huỷ")
+            } else {
+                format!("{title}: canceled")
+            };
+            self.transcript.append_history(&msg);
             self.feedback(Ok(()));
         } else if accept {
             let result = self.controller.accept_addon_builder();
@@ -712,9 +817,7 @@ impl MatrixApp {
         true
     }
 
-    /// Clayoo's own panel (Clayoo Ring, Clayoo Signet Ring): one row per value, its name, a
-    /// box to type it and a slider beside it; OK and Cancel under the rows. The viewport shows
-    /// the smooth ring with its cage while the values change.
+    /// The thumbnail: the command's menu picture and a live sketch of the current layout.
     fn clayoo_panel_ui(&mut self, ui: &mut egui::Ui, b: &AddonBuilder) {
         let mut changes: Vec<(String, SettingValue)> = Vec::new();
         ui.label(RichText::new(&b.label).strong().color(PANEL_INK))
@@ -734,7 +837,7 @@ impl MatrixApp {
                             spec.option
                         ));
                     });
-                    if let Some(change) = param_widget(ui, b, spec, &value) {
+                    if let Some(change) = param_widget(ui, self.controller.tr(), b, spec, &value, &mut None) {
                         changes.push((spec.key.clone(), change));
                     }
                     if let Some((lo, hi, step, _)) = numeric_range(spec) {
@@ -776,8 +879,8 @@ impl MatrixApp {
         }
     }
 
-    /// The thumbnail: the command's menu picture and a live sketch of the current layout.
-    fn builder_thumbnail(&mut self, ui: &mut egui::Ui, b: &AddonBuilder) {
+    fn builder_thumbnail(&mut self, ui: &mut egui::Ui, b: &AddonBuilder, tr: &om9_addons::i18n::Tr) {
+        let vi = tr.lang() == om9_addons::i18n::Lang::Vi;
         let width = ui.available_width().clamp(120., 220.);
         let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 52.), Sense::hover());
         let painter = ui.painter_at(rect);
@@ -790,112 +893,146 @@ impl MatrixApp {
             egui::pos2(icon.max.x + 6., rect.min.y + 6.),
             rect.max - Vec2::new(6., 6.),
         );
-        paint_layout_sketch(&painter, sketch, b);
-        response.on_hover_text(
-            "Xem trước hiện trong khung nhìn. Chỉnh thông số ở đây hoặc trên thanh Command.",
-        );
+        paint_layout_sketch(&painter, sketch, b, tr);
+        response.on_hover_text(if vi {
+            "Xem trước hiện trong khung nhìn. Chỉnh thông số ở đây hoặc trên thanh Command."
+        } else {
+            "Preview is shown in the viewport. Adjust parameters here or in the Command bar."
+        });
     }
 }
 
-/// A titled group of the builder (Input, Options, Editing Dimensions).
-fn section(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui)) {
-    ui.add_space(3.);
-    egui::Frame::group(ui.style())
-        .inner_margin(egui::Margin::same(4))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new(title).small().strong().color(Color32::from_rgb(240, 200, 90)));
-            body(ui);
-        });
+fn profile_icon(ui: &mut egui::Ui, kind: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(38., 26.), Sense::click());
+    let p = ui.painter_at(rect);
+    p.rect_filled(rect, 2, Color32::from_gray(17));
+    let shape = match kind {
+        "oval" | "curved_oval" | "curved_round" => "round",
+        "bevel" => "beveled",
+        "half_round" | "dome" => "d",
+        _ => kind,
+    };
+    let outline = match shape {
+        "octagonal" => vec![[-0.5,0.], [0.5,0.], [1.,0.25], [1.,0.75], [0.5,1.], [-0.5,1.], [-1.,0.75], [-1.,0.25]],
+        "shield" => vec![[0.,0.], [0.85,0.35], [1.,1.], [-1.,1.], [-0.85,0.35]],
+        _ => thumb_profile_points(shape),
+    };
+    let width = if kind.ends_with("round") && kind != "half_round" { 10. } else { 15. };
+    let points = outline.iter().map(|[x,y]| {
+        let bend = if kind.starts_with("curved_") { 6. * (x*x-0.5) } else { 0. };
+        rect.center() + egui::vec2(width*x, (0.5-y)*16. + bend)
+    }).collect();
+    p.add(egui::Shape::closed_line(points, Stroke::new(1.3, Color32::GOLD)));
+    response
 }
 
-fn spec_hover(spec: &SettingSpec) -> String {
-    format!(
-        "{}{}  ·  CMD: {}=…",
-        spec.label,
-        spec.description.as_deref().map(|d| format!(" — {d}")).unwrap_or_default(),
-        spec.option
-    )
+fn font_picker(
+    ui: &mut egui::Ui, tr: &om9_addons::i18n::Tr, b: &AddonBuilder, spec: &SettingSpec,
+    families: Option<&Vec<serde_json::Value>>, changes: &mut Vec<(String, SettingValue)>,
+) {
+    let Kind::Enum { choices } = &spec.kind else { return };
+    let other = format!("{}_other", spec.key);
+    let selected = match b.value(&other) {
+        Some(SettingValue::Str(s)) if !s.is_empty() => s.clone(),
+        _ => display_value_tr(tr, spec, b.value(&spec.key).unwrap_or(&spec.default)),
+    };
+    egui::ComboBox::from_id_salt(("builder-font", &spec.key))
+        .selected_text(&selected).width(110.).show_ui(ui, |ui| {
+            for (i, name) in choices.iter().enumerate() {
+                let label = localize_choice_label(tr, spec, i, name);
+                if ui.selectable_label(selected == label, label).clicked() {
+                    changes.push((spec.key.clone(), SettingValue::Str(name.clone())));
+                    changes.push((other.clone(), SettingValue::Str(String::new())));
+                }
+            }
+            for name in families.into_iter().flatten().filter_map(|v| v.as_str()) {
+                if !choices.iter().any(|c| c.eq_ignore_ascii_case(name))
+                    && ui.selectable_label(name == selected, name).clicked()
+                {
+                    changes.push((other.clone(), SettingValue::Str(name.into())));
+                }
+            }
+        });
 }
 
 /// A row's editor. Returns the new value when the user changed it.
 fn param_widget(
     ui: &mut egui::Ui,
+    tr: &om9_addons::i18n::Tr,
     b: &AddonBuilder,
     spec: &SettingSpec,
     value: &SettingValue,
+    hovered_profile: &mut Option<(String, String)>,
 ) -> Option<SettingValue> {
     match (&spec.kind, value) {
+        (_, SettingValue::Int(n)) if spec.key == "pat_pattern" => {
+            let mut id = *n;
+            egui::ComboBox::from_id_salt("pattern-number")
+                .selected_text(id.to_string()).width(84.).show_ui(ui, |ui| {
+                    for i in 1..=40 { ui.selectable_value(&mut id, i, i.to_string()); }
+                });
+            (id != *n).then_some(SettingValue::Int(id))
+        }
         (Kind::Bool, SettingValue::Bool(v)) => {
             let mut on = *v;
             ui.checkbox(&mut on, "")
                 .changed()
                 .then_some(SettingValue::Bool(on))
         }
-        (Kind::Enum { choices }, SettingValue::Str(current)) if spec.key.ends_with("_font") => {
-            // Every font installed on this computer (Matrix lists them all); one outside the
-            // add-on's list goes in its "other installed font" value (see set_builder_value).
-            let other = b.value(&format!("{}_other", spec.key)).and_then(|v| match v {
-                SettingValue::Str(s) if !s.trim().is_empty() => Some(s.trim().to_owned()),
-                _ => None,
-            });
-            let shown = other.clone().unwrap_or_else(|| current.clone());
-            let installed = crate::fonts::installed_families();
-            let mut list: Vec<&str> = if installed.is_empty() {
-                choices.iter().map(String::as_str).collect()
-            } else {
-                installed.iter().map(String::as_str).collect()
-            };
-            if !list.iter().any(|f| f.eq_ignore_ascii_case(&shown)) {
-                list.insert(0, shown.as_str());
-            }
-            let mut chosen = shown.clone();
-            egui::ComboBox::from_id_salt(("builder-font", &b.code, &spec.key))
-                .selected_text(&shown)
-                .width(120.)
-                .height(360.)
-                .show_ui(ui, |ui| {
-                    for f in &list {
-                        ui.selectable_value(&mut chosen, (*f).to_owned(), *f);
-                    }
-                });
-            (chosen != shown).then_some(SettingValue::Str(chosen))
-        }
         (Kind::Enum { choices }, SettingValue::Str(current)) => {
             let mut chosen = current.clone();
             egui::ComboBox::from_id_salt(("builder-enum", &b.code, &spec.key))
-                .selected_text(display_value(spec, value))
+                .selected_text(display_value_tr(tr, spec, value))
                 .width(84.)
                 .show_ui(ui, |ui| {
                     for (i, c) in choices.iter().enumerate() {
-                        let text = spec.choice_labels.get(i).unwrap_or(c);
-                        ui.selectable_value(&mut chosen, c.clone(), text);
+                        let text = localize_choice_label(tr, spec, i, c);
+                        if matches!(spec.key.as_str(), "et_edge_profile" | "sg_top_profile" | "sg_edge_profile"
+                            | "sg_middle_profile" | "jr_rail_profile" | "jr_profile" | "aw_inner_rail"
+                            | "aw_outer_rail" | "rb_shank_profile" | "rb_text_profile") {
+                            ui.horizontal(|ui| {
+                                let icon = profile_icon(ui, c);
+                                let row = ui.selectable_value(&mut chosen, c.clone(), text);
+                                if icon.clicked() { chosen = c.clone(); ui.close(); }
+                                if (icon.hovered() || row.hovered()) && chosen == *current && c != current {
+                                    *hovered_profile = Some((spec.key.clone(), c.clone()));
+                                }
+                            });
+                        } else {
+                            ui.selectable_value(&mut chosen, c.clone(), text);
+                        }
                     }
                 });
             (&chosen != current).then_some(SettingValue::Str(chosen))
         }
         (Kind::Str { max_len }, SettingValue::Str(current)) => {
-            // Typed text (Raised Band, Award and Text on Curve letters).
             let mut text = current.clone();
-            let r = ui.add(egui::TextEdit::singleline(&mut text).char_limit((*max_len).max(1)).desired_width(110.));
-            (r.changed() && &text != current).then_some(SettingValue::Str(text))
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut text)
+                    .id_salt(("builder-str", &b.code, &spec.key))
+                    .desired_width(110.0),
+            );
+            if r.changed() {
+                if *max_len > 0 && text.chars().count() > *max_len {
+                    text = text.chars().take(*max_len).collect();
+                }
+                Some(SettingValue::Str(text))
+            } else {
+                None
+            }
         }
         _ => {
             let (lo, hi, step, unit) = numeric_range(spec)?;
-            let int = matches!(spec.kind, Kind::Int { .. });
-            super::value_drag::value_field(
-                ui,
-                ("builder-value", &b.code, &spec.key),
-                as_f64(value),
-                lo,
-                hi,
-                step,
-                int,
-                decimals(step),
-                unit.suffix(),
-                84.,
-            )
-            .map(|v| number_value(spec, v))
+            let mut v = as_f64(value);
+            let r = ui.add(
+                egui::DragValue::new(&mut v)
+                    .range(lo..=hi)
+                    .speed(step)
+                    .min_decimals(decimals(step))
+                    .max_decimals(6)
+                    .suffix(unit.suffix()),
+            );
+            r.changed().then(|| number_value(spec, v))
         }
     }
 }
@@ -908,20 +1045,28 @@ fn number_value(spec: &SettingSpec, v: f64) -> SettingValue {
 }
 
 /// Three stones on a rail, drawn to the current diameter/spacing ratio, with the values.
-fn paint_layout_sketch(painter: &egui::Painter, rect: Rect, b: &AddonBuilder) {
+fn paint_layout_sketch(
+    painter: &egui::Painter,
+    rect: Rect,
+    b: &AddonBuilder,
+    tr: &om9_addons::i18n::Tr,
+) {
+    let vi = tr.lang() == om9_addons::i18n::Lang::Vi;
     let num = |key: &str| b.value(key).map(as_f64);
     let (Some(d), gap) = (num("diameter"), num("spacing").unwrap_or(0.0)) else {
-        // Not a gem layout: the preview is in the viewports; say how many objects Enter makes.
-        let text = match b.preview.count {
-            0 => "No preview yet".to_owned(),
-            1 => "Preview: 1 object".to_owned(),
-            n => format!("Preview: {n} objects"),
-        };
+        // Not a gem layout: show the option summary instead.
+        let text = b
+            .tokens_tr(tr)
+            .into_iter()
+            .take(3)
+            .map(|(_, t)| t)
+            .collect::<Vec<_>>()
+            .join("\n");
         painter.text(
-            rect.left_center(),
-            egui::Align2::LEFT_CENTER,
+            rect.left_top(),
+            egui::Align2::LEFT_TOP,
             text,
-            egui::FontId::proportional(11.),
+            egui::FontId::proportional(10.),
             PANEL_INK,
         );
         return;
@@ -965,14 +1110,22 @@ fn paint_layout_sketch(painter: &egui::Painter, rect: Rect, b: &AddonBuilder) {
     painter.text(
         egui::pos2(rect.right(), rect.top()),
         egui::Align2::RIGHT_TOP,
-        format!("khe {}", trim(gap)),
+        if vi {
+            format!("khe {}", trim(gap))
+        } else {
+            format!("gap {}", trim(gap))
+        },
         font.clone(),
         PANEL_INK,
     );
     painter.text(
         egui::pos2(rect.left(), rect.bottom()),
         egui::Align2::LEFT_BOTTOM,
-        format!("{} viên", b.preview.count),
+        if vi {
+            format!("{} viên", b.preview.count)
+        } else {
+            format!("{} stones", b.preview.count)
+        },
         font,
         PANEL_INK,
     );
@@ -983,117 +1136,1274 @@ fn trim(v: f64) -> String {
     t.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-/// OM9's gem (shape, cut) for a builder cut name.
-fn builder_gem(cut: &str) -> (om9_core::gem::GemShape, om9_core::gem::GemCut) {
-    use om9_core::gem::{GemCut as C, GemShape as S};
-    match cut {
-        "oval" => (S::Oval, C::Diamond),
-        "princess" => (S::Princess, C::Diamond),
-        "cushion" => (S::CushionSquare, C::Diamond),
-        "emerald" => (S::Emerald, C::Diamond),
-        "asscher" => (S::EmeraldSquare, C::Diamond),
-        "baguette" => (S::Baguette, C::Diamond),
-        "marquise" => (S::Marquise, C::Diamond),
-        "pear" => (S::Pear, C::Diamond),
-        "heart" => (S::Heart, C::Diamond),
-        "trillion" => (S::Trillion, C::Diamond),
-        "radiant" => (S::RadiantSquare, C::Diamond),
-        "cabochon_round" => (S::Round, C::Cabochon),
-        "cabochon_oval" => (S::Oval, C::Cabochon),
-        _ => (S::Round, C::Diamond),
+fn eternity_gem_list_ui(
+    ui: &mut egui::Ui,
+    tr: &om9_addons::i18n::Tr,
+    b: &AddonBuilder,
+    add_size: &mut String,
+    add_cut: &mut String,
+    changes: &mut Vec<(String, SettingValue)>,
+) {
+    let vi = tr.lang() == om9_addons::i18n::Lang::Vi;
+    let cut_label = |cut: &str| {
+        if vi {
+            let v = tr.value(cut);
+            if v != cut {
+                return v;
+            }
+        }
+        humanize_ident(cut)
+    };
+    let default_cut = match b.values.get("et_cut") {
+        Some(SettingValue::Str(s)) => s.clone(),
+        _ => "round".to_owned(),
+    };
+    if add_cut.is_empty() {
+        *add_cut = default_cut.clone();
+    }
+    let raw = match b.values.get("et_sizes") {
+        Some(SettingValue::Str(s)) => s.clone(),
+        _ => "2.5,2.5,2.5,2.5".to_owned(),
+    };
+    let mut items: Vec<String> = raw
+        .split([',', ';'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect();
+
+    ui.group(|ui| {
+        ui.label(
+            egui::RichText::new(if vi { "Danh sách đá (mm)" } else { "Gem List (mm)" }).strong(),
+        );
+        let mut modified = false;
+        let len = items.len();
+        let mut i = 0;
+        while i < items.len() {
+            let mut removed = false;
+            ui.horizontal(|ui| {
+                let display = if let Some((cut_s, size_s)) = items[i].split_once(':') {
+                    format!("#{}  {} {} mm", i + 1, cut_label(cut_s.trim()), size_s.trim())
+                } else {
+                    format!("#{}  {} mm", i + 1, items[i])
+                };
+                ui.label(display);
+                if ui
+                    .push_id(("eternity-gem-up", i), |ui| ui.add_enabled(i > 0, egui::Button::new("↑").small()))
+                    .inner
+                    .clicked()
+                {
+                    items.swap(i, i - 1);
+                    modified = true;
+                }
+                if ui
+                    .push_id(
+                        ("eternity-gem-down", i),
+                        |ui| ui.add_enabled(i + 1 < len, egui::Button::new("↓").small()),
+                    )
+                    .inner
+                    .clicked()
+                {
+                    items.swap(i, i + 1);
+                    modified = true;
+                }
+                if ui
+                    .push_id(
+                        ("eternity-gem-del", i),
+                        |ui| ui.add_enabled(items.len() > 1, egui::Button::new("×").small()),
+                    )
+                    .inner
+                    .clicked()
+                {
+                    items.remove(i);
+                    removed = true;
+                    modified = true;
+                }
+            });
+            if !removed {
+                i += 1;
+            }
+        }
+        ui.horizontal(|ui| {
+            let cuts = [
+                "round",
+                "princess",
+                "oval",
+                "emerald",
+                "cushion",
+                "asscher",
+                "baguette",
+                "marquise",
+                "pear",
+                "radiant",
+                "heart",
+            ];
+            egui::ComboBox::from_id_salt("eternity-gem-cut-picker")
+                .selected_text(cut_label(add_cut.as_str()))
+                .width(74.0)
+                .show_ui(ui, |ui| {
+                    for c in cuts {
+                        ui.selectable_value(add_cut, c.to_owned(), cut_label(c));
+                    }
+                });
+            ui.add(egui::TextEdit::singleline(add_size).desired_width(52.0));
+            if ui
+                .push_id("eternity-gem-add", |ui| {
+                    ui.button(if vi { "+ Thêm đá" } else { "+ Add Gem" })
+                })
+                .inner
+                .clicked()
+            {
+                let parsed = add_size.trim().parse::<f64>().unwrap_or(2.5).clamp(0.4, 20.0);
+                items.push(format!("{}:{}", add_cut.trim(), trim(parsed)));
+                modified = true;
+            }
+        });
+        if modified {
+            changes.push(("et_sizes".to_owned(), SettingValue::Str(items.join(","))));
+        }
+    });
+}
+
+fn knot_grid_ui(
+    ui: &mut egui::Ui,
+    b: &AddonBuilder,
+    library: &mut styles::Library,
+    style_path: Option<&std::path::Path>,
+    has_last: bool,
+    changes: &mut Vec<(String, SettingValue)>,
+    vi: bool,
+) -> bool {
+    let cols = match b.values.get("knot_columns") {
+        Some(SettingValue::Int(n)) => (*n).clamp(1, 12) as usize,
+        _ => 4,
+    };
+    let rows = match b.values.get("knot_rows") {
+        Some(SettingValue::Int(n)) => (*n).clamp(1, 12) as usize,
+        _ => 3,
+    };
+    let raw = match b.values.get("knot_grid") {
+        Some(SettingValue::Str(s)) => s.clone(),
+        _ => String::new(),
+    };
+    let mut row_strs: Vec<Vec<char>> = raw
+        .split('/')
+        .map(|r| r.chars().collect())
+        .collect();
+    row_strs.resize_with(rows, || vec!['X'; cols]);
+    for r in &mut row_strs {
+        r.resize(cols, 'X');
+    }
+    let corner_scale = b.values.get("knot_corner_scale").map_or(0.35, as_f64).clamp(0.05, 1.0);
+    let corner_angle = b.values.get("knot_corner_angle").map_or(45.0, as_f64);
+    let mut select_last = false;
+
+    ui.group(|ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(if vi { "Lưới nút thắt (Trái: X, Phải: L)" } else { "Knot Grid (Left: X, Right: L)" })
+                    .strong(),
+            );
+            if ui
+                .button(if vi { "Mặc định lưới" } else { "Reset Grid" })
+                .clicked()
+            {
+                for r in &mut row_strs {
+                    for c in r.iter_mut() {
+                        *c = 'X';
+                    }
+                }
+                let encoded: String = row_strs
+                    .iter()
+                    .map(|r| r.iter().collect::<String>())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                changes.push(("knot_grid".to_owned(), SettingValue::Str(encoded)));
+            }
+            if ui
+                .add_enabled(
+                    has_last,
+                    egui::Button::new(if vi { "Chọn nút vừa tạo" } else { "Select" }).small(),
+                )
+                .clicked()
+            {
+                select_last = true;
+            }
+        });
+
+        let mut changed = false;
+        egui::ScrollArea::both().id_salt("knot-grid-scroll")
+            .max_height(180.).auto_shrink([false, true]).show(ui, |ui| {
+                for r in 0..rows {
+                    ui.horizontal(|ui| {
+                        for c in 0..cols {
+                            let ch = row_strs[r][c];
+                            let fill = match ch {
+                                'X' => egui::Color32::from_rgb(56, 128, 196),
+                                'L' => egui::Color32::from_rgb(196, 140, 56),
+                                _ => egui::Color32::WHITE,
+                            };
+                            let btn = egui::Button::new(
+                                egui::RichText::new(ch.to_string())
+                                    .color(if ch == '.' { Color32::BLACK } else { Color32::WHITE })
+                                    .strong(),
+                            )
+                            .fill(fill)
+                            .min_size(egui::vec2(24.0, 24.0))
+                            .sense(egui::Sense::click());
+                            let resp = ui.push_id(("knot-grid-cell", c, r), |ui| ui.add(btn)).inner;
+                            if resp.clicked() {
+                                row_strs[r][c] = if ch == 'X' { '.' } else { 'X' };
+                                changed = true;
+                            } else if resp.secondary_clicked() {
+                                row_strs[r][c] = if ch == 'L' { '.' } else { 'L' };
+                                changed = true;
+                            }
+                        }
+                    });
+                }
+            });
+        let encoded: String = row_strs
+            .iter()
+            .map(|r| r.iter().collect::<String>())
+            .collect::<Vec<_>>()
+            .join("/");
+        if changed {
+            changes.push(("knot_grid".to_owned(), SettingValue::Str(encoded.clone())));
+        }
+
+        library.show(ui, style_path, b, changes, vi);
+
+        // Compact 2D strand + corner bevel preview box below grid (Matrix 8 p.127-128)
+        ui.horizontal(|ui| {
+            let (corner_rect, _) = ui.allocate_exact_size(egui::vec2(52.0, 44.0), Sense::hover());
+            let p = ui.painter_at(corner_rect);
+            p.rect_filled(corner_rect, 3.0, egui::Color32::from_rgb(28, 30, 34));
+            let rad = (corner_angle as f32).to_radians();
+            let cs = corner_scale as f32 * 16.0;
+            let o = corner_rect.left_bottom() + egui::vec2(8.0, -8.0);
+            let p1 = o + egui::vec2(0.0, -26.0);
+            let p2 = o + egui::vec2(cs * rad.cos().abs(), -26.0 + cs * rad.sin().abs());
+            let p3 = o + egui::vec2(32.0, 0.0);
+            p.line_segment([o, p1], Stroke::new(1.5, egui::Color32::LIGHT_BLUE));
+            p.line_segment([p1, p2], Stroke::new(1.5, egui::Color32::YELLOW));
+            p.line_segment([p2, p3], Stroke::new(1.5, egui::Color32::LIGHT_BLUE));
+
+            let (prev_rect, _) = ui.allocate_exact_size(egui::vec2(140.0, 44.0), Sense::hover());
+            let pp = ui.painter_at(prev_rect);
+            pp.rect_filled(prev_rect, 3.0, egui::Color32::from_rgb(24, 26, 30));
+            let cw = (prev_rect.width() - 8.0) / cols as f32;
+            let ch = (prev_rect.height() - 8.0) / rows as f32;
+            let x0 = prev_rect.min.x + 4.0;
+            let y0 = prev_rect.min.y + 4.0;
+            for r in 0..rows {
+                for c in 0..cols {
+                    let cx0 = x0 + c as f32 * cw;
+                    let cy0 = y0 + r as f32 * ch;
+                    match row_strs[r][c] {
+                        'X' => {
+                            pp.line_segment(
+                                [egui::pos2(cx0, cy0), egui::pos2(cx0 + cw, cy0 + ch)],
+                                Stroke::new(1.3, egui::Color32::from_rgb(96, 175, 250)),
+                            );
+                            pp.line_segment(
+                                [egui::pos2(cx0, cy0 + ch), egui::pos2(cx0 + cw, cy0)],
+                                Stroke::new(1.3, egui::Color32::from_rgb(96, 175, 250)),
+                            );
+                        }
+                        'L' => {
+                            pp.rect_stroke(
+                                egui::Rect::from_min_size(egui::pos2(cx0 + 1.0, cy0 + 1.0), egui::vec2(cw - 2.0, ch - 2.0)),
+                                3.0,
+                                Stroke::new(1.2, egui::Color32::from_rgb(245, 180, 90)),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        });
+    });
+    select_last
+}
+
+fn award_steps_ui(ui: &mut egui::Ui, step: &mut u8, vi: bool) {
+    let labels = if vi {
+        ["1. Biên dạng và kích thước", "2. Tiết diện, tia và viền", "3. Chữ và họa tiết"]
+    } else {
+        ["1. Rail Shapes and Dimensions", "2. Profile, Starburst & Bezel", "3. Text and Artwork"]
+    };
+    ui.vertical(|ui| {
+        for (idx, label) in labels.iter().enumerate() {
+            ui.selectable_value(step, idx as u8, *label);
+        }
+    });
+    ui.horizontal(|ui| {
+        if ui.add_enabled(*step > 0, egui::Button::new(if vi { "◀ Trước" } else { "◀ Back" })).clicked() {
+            *step -= 1;
+        }
+        if ui.add_enabled(*step < 2, egui::Button::new(if vi { "Tiếp ▶" } else { "Next ▶" })).clicked() {
+            *step += 1;
+        }
+    });
+}
+
+fn pattern_triangles_ui(
+    ui: &mut egui::Ui,
+    b: &AddonBuilder,
+    selected_ids: &[String],
+    changes: &mut Vec<(String, SettingValue)>,
+    vi: bool,
+) {
+    let cur1 = match b.values.get("pat_set1_ids") {
+        Some(SettingValue::Str(s)) => s.clone(),
+        _ => String::new(),
+    };
+    let cur2 = match b.values.get("pat_set2_ids") {
+        Some(SettingValue::Str(s)) => s.clone(),
+        _ => String::new(),
+    };
+    let joined = selected_ids.join(",");
+    ui.group(|ui| {
+        ui.label(
+            RichText::new(if vi {
+                "2 Tập vật tam giác (Pattern)"
+            } else {
+                "Two Guide Triangles (Set 1 & Set 2)"
+            })
+            .strong(),
+        );
+        ui.horizontal(|ui| {
+            ui.label(if vi { "Tam giác 1:" } else { "Triangle 1:" });
+            let count1 = cur1.split(',').filter(|s| !s.trim().is_empty()).count();
+            ui.label(RichText::new(if vi { format!("{count1} vật") } else { format!("{count1} obj") }).small());
+            if ui
+                .add_enabled(
+                    !selected_ids.is_empty(),
+                    egui::Button::new(if vi { "+ Gán" } else { "+ Assign" }).small(),
+                )
+                .clicked()
+            {
+                changes.push(("pat_set1_ids".to_owned(), SettingValue::Str(joined.clone())));
+            }
+            if ui
+                .add_enabled(!cur1.trim().is_empty(), egui::Button::new("×").small())
+                .clicked()
+            {
+                changes.push(("pat_set1_ids".to_owned(), SettingValue::Str(String::new())));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.label(if vi { "Tam giác 2:" } else { "Triangle 2:" });
+            let count2 = cur2.split(',').filter(|s| !s.trim().is_empty()).count();
+            ui.label(RichText::new(if vi { format!("{count2} vật") } else { format!("{count2} obj") }).small());
+            if ui
+                .add_enabled(
+                    !selected_ids.is_empty(),
+                    egui::Button::new(if vi { "+ Gán" } else { "+ Assign" }).small(),
+                )
+                .clicked()
+            {
+                changes.push(("pat_set2_ids".to_owned(), SettingValue::Str(joined)));
+            }
+            if ui
+                .add_enabled(!cur2.trim().is_empty(), egui::Button::new("×").small())
+                .clicked()
+            {
+                changes.push(("pat_set2_ids".to_owned(), SettingValue::Str(String::new())));
+            }
+        });
+    });
+}
+
+fn freeform_knot_ui(
+    ui: &mut egui::Ui,
+    b: &AddonBuilder,
+    split_count: usize,
+    crossing_count: usize,
+    has_last: bool,
+    changes: &mut Vec<(String, SettingValue)>,
+    vi: bool,
+) -> bool {
+    let parse_idx = |key: &str| -> Vec<usize> {
+        let raw = match b.values.get(key) {
+            Some(SettingValue::Str(s)) => s.trim().to_owned(),
+            _ => String::new(),
+        };
+        if raw.eq_ignore_ascii_case("all") {
+            return (1..=split_count).collect();
+        }
+        raw.split(|c: char| c == ',' || c.is_whitespace())
+            .filter_map(|t| t.trim().parse::<usize>().ok())
+            .filter(|&n| n >= 1 && n <= split_count.max(1))
+            .collect()
+    };
+    let mut cross_list = parse_idx("ffk_cross_segs");
+    let mut lx_list = parse_idx("ffk_loop_x_segs");
+    let mut ly_list = parse_idx("ffk_loop_y_segs");
+    let mut select_last = false;
+
+    ui.group(|ui| {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new(if vi {
+                    format!("Phân đoạn giao ({split_count} đoạn, {crossing_count} điểm cắt)")
+                } else {
+                    format!("Split Curves ({split_count} segs, {crossing_count} crossings)")
+                })
+                .strong(),
+            );
+            if ui
+                .button(if vi { "Tất cả Cross" } else { "All Cross" })
+                .clicked()
+            {
+                changes.push(("ffk_cross_segs".to_owned(), SettingValue::Str("all".into())));
+                changes.push(("ffk_loop_x_segs".to_owned(), SettingValue::Str(String::new())));
+                changes.push(("ffk_loop_y_segs".to_owned(), SettingValue::Str(String::new())));
+            }
+            if ui
+                .add_enabled(
+                    has_last,
+                    egui::Button::new(if vi { "Chọn nút" } else { "Select" }).small(),
+                )
+                .clicked()
+            {
+                select_last = true;
+            }
+        });
+        if split_count > 0 {
+            let shown = split_count.min(12);
+            for idx in 1..=shown {
+                let role = if lx_list.contains(&idx) {
+                    1
+                } else if ly_list.contains(&idx) {
+                    2
+                } else if cross_list.contains(&idx) {
+                    0
+                } else {
+                    3
+                };
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("#{idx}")).small());
+                    let roles = if vi {
+                        [(0, "Giao"), (1, "Vòng X"), (2, "Vòng Y"), (3, "Tắt")]
+                    } else {
+                        [(0, "Cross"), (1, "Loop X"), (2, "Loop Y"), (3, "Off")]
+                    };
+                    for (code, lbl) in roles {
+                        if ui.selectable_label(role == code, lbl).clicked() && role != code {
+                            cross_list.retain(|&v| v != idx);
+                            lx_list.retain(|&v| v != idx);
+                            ly_list.retain(|&v| v != idx);
+                            match code {
+                                0 => cross_list.push(idx),
+                                1 => lx_list.push(idx),
+                                2 => ly_list.push(idx),
+                                _ => {}
+                            }
+                            let fmt_list = |v: &Vec<usize>| {
+                                let mut s = v.clone();
+                                s.sort_unstable();
+                                s.dedup();
+                                s.iter()
+                                    .map(ToString::to_string)
+                                    .collect::<Vec<_>>()
+                                    .join(",")
+                            };
+                            changes.push(("ffk_cross_segs".to_owned(), SettingValue::Str(fmt_list(&cross_list))));
+                            changes.push(("ffk_loop_x_segs".to_owned(), SettingValue::Str(fmt_list(&lx_list))));
+                            changes.push(("ffk_loop_y_segs".to_owned(), SettingValue::Str(fmt_list(&ly_list))));
+                        }
+                    }
+                });
+            }
+        }
+    });
+    select_last
+}
+
+fn resize_panel_ui(
+    ui: &mut egui::Ui,
+    b: &AddonBuilder,
+    state: &serde_json::Value,
+    changes: &mut Vec<(String, SettingValue)>,
+    vi: bool,
+) {
+    let protect = match b.values.get("rs_protect_head") {
+        Some(SettingValue::Bool(v)) => *v,
+        _ => true,
+    };
+    let detected = state.get("rs_detected_diameter").and_then(|v| v.as_f64());
+    let skipped_gems = state.get("rs_skipped_gems").and_then(|v| v.as_u64()).unwrap_or(0);
+    ui.group(|ui| {
+        if let Some(d) = detected {
+            ui.label(
+                RichText::new(if vi {
+                    format!("Vòng ni phát hiện: Ø{d:.2} mm")
+                } else {
+                    format!("Detected Ring Rail: Ø{d:.2} mm")
+                })
+                .small()
+                .color(super::theme::ACCENT),
+            );
+        }
+        if skipped_gems > 0 {
+            ui.label(
+                RichText::new(if vi {
+                    format!("Đã tự bỏ qua {skipped_gems} viên đá quý")
+                } else {
+                    format!("Auto-excluded {skipped_gems} gem(s)")
+                })
+                .small()
+                .color(super::theme::MUTED),
+            );
+        }
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .selectable_label(protect, if vi { "Bảo vệ chấu / đầu" } else { "Protect Head" })
+                .clicked()
+                && !protect
+            {
+                changes.push(("rs_protect_head".to_owned(), SettingValue::Bool(true)));
+            }
+            if ui
+                .selectable_label(!protect, if vi { "Đai trơn đều" } else { "Plain Band" })
+                .clicked()
+                && protect
+            {
+                changes.push(("rs_protect_head".to_owned(), SettingValue::Bool(false)));
+            }
+        });
+    });
+}
+
+fn mesh_repair_panel_ui(
+    ui: &mut egui::Ui,
+    b: &AddonBuilder,
+    state: &serde_json::Value,
+    changes: &mut Vec<(String, SettingValue)>,
+    vi: bool,
+) {
+    let mode = match b.values.get("mr_mode") {
+        Some(SettingValue::Str(s)) => s.as_str(),
+        _ => "auto",
+    };
+    let preset = match b.values.get("mr_preset") {
+        Some(SettingValue::Str(s)) => s.as_str(),
+        _ => "standard",
+    };
+    let in_parts = state.get("mr_input_parts").and_then(|v| v.as_u64()).unwrap_or(0);
+    let in_tris = state.get("mr_input_tris").and_then(|v| v.as_u64()).unwrap_or(0);
+    let will_merge = state.get("mr_will_merge").and_then(|v| v.as_bool()).unwrap_or(false);
+    ui.group(|ui| {
+        if in_parts > 0 {
+            ui.label(
+                RichText::new(if vi {
+                    format!("Đầu vào: {in_parts} khối ({in_tris} tam giác)")
+                } else {
+                    format!("Input: {in_parts} part(s) ({in_tris} tris)")
+                })
+                .small()
+                .color(super::theme::INK),
+            );
+        }
+        ui.horizontal_wrapped(|ui| {
+            let modes = if vi {
+                [("auto", "Tự động"), ("voxel_union", "Gộp 1 khối"), ("clean_each", "Sửa từng lưới")]
+            } else {
+                [("auto", "Auto"), ("voxel_union", "Merge 1 Solid"), ("clean_each", "Clean Each")]
+            };
+            for (val, lbl) in modes {
+                if ui.selectable_label(mode == val, lbl).clicked() && mode != val {
+                    changes.push(("mr_mode".to_owned(), SettingValue::Str(val.to_owned())));
+                }
+            }
+        });
+        if mode != "clean_each" {
+            ui.horizontal_wrapped(|ui| {
+                let presets = if vi {
+                    [("fast", "Nhanh 0.15"), ("standard", "Chuẩn 0.08"), ("fine", "Mịn 0.05")]
+                } else {
+                    [("fast", "Fast 0.15"), ("standard", "Standard 0.08"), ("fine", "Fine 0.05")]
+                };
+                for (val, lbl) in presets {
+                    if ui.selectable_label(preset == val, lbl).clicked() && preset != val {
+                        changes.push(("mr_preset".to_owned(), SettingValue::Str(val.to_owned())));
+                    }
+                }
+            });
+        }
+        if will_merge {
+            ui.label(
+                RichText::new(if vi {
+                    "Xem trước nhanh bằng lưới thô — nhấn ✔ Tạo để gộp kín độ phân giải đầy đủ."
+                } else {
+                    "Coarse preview active — click ✔ Apply to fuse at full resolution."
+                })
+                .small()
+                .color(super::theme::ACCENT),
+            );
+        }
+    });
+}
+
+fn printing_panel_ui(
+    ui: &mut egui::Ui,
+    b: &AddonBuilder,
+    state: &serde_json::Value,
+    changes: &mut Vec<(String, SettingValue)>,
+    vi: bool,
+) {
+    let support_type = match b.values.get("pr_support_type") {
+        Some(SettingValue::Str(s)) => s.as_str(),
+        _ => "tapered",
+    };
+    let mut auto_repair = match b.values.get("pr_auto_repair") {
+        Some(SettingValue::Bool(v)) => *v,
+        _ => false,
+    };
+    let health = state.get("pr_health");
+    let ready = health.and_then(|h| h.get("ready")).and_then(|v| v.as_bool()).unwrap_or(false);
+    let open = health.and_then(|h| h.get("open_edges")).and_then(|v| v.as_u64()).unwrap_or(0);
+    let nm = health.and_then(|h| h.get("non_manifold")).and_then(|v| v.as_u64()).unwrap_or(0);
+    let parts = health.and_then(|h| h.get("parts")).and_then(|v| v.as_u64()).unwrap_or(0);
+    let auto_c = health.and_then(|h| h.get("auto_count")).and_then(|v| v.as_u64()).unwrap_or(0);
+    let manual_c = health.and_then(|h| h.get("manual_count")).and_then(|v| v.as_u64()).unwrap_or(0);
+    let overhang_c = health.and_then(|h| h.get("overhang_faces")).and_then(|v| v.as_u64()).unwrap_or(0);
+
+    let manual_pts: Vec<[f64; 3]> = state
+        .get("pr_manual_list")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+
+    ui.group(|ui| {
+        if parts > 0 {
+            ui.horizontal_wrapped(|ui| {
+                if ready {
+                    ui.label(
+                        RichText::new(if vi {
+                            "File đạt chuẩn in (1 khối kín)"
+                        } else {
+                            "Print Ready (1 watertight solid)"
+                        })
+                        .small()
+                        .strong()
+                        .color(super::theme::ACCENT),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new(if vi {
+                            format!("Cảnh báo: {parts} khối · {open} cạnh hở · {nm} phi đa tạp")
+                        } else {
+                            format!("Check: {parts} parts · {open} open · {nm} non-manifold")
+                        })
+                        .small()
+                        .color(WARN),
+                    );
+                    if ui
+                        .checkbox(
+                            &mut auto_repair,
+                            if vi { "Tự sửa & gộp" } else { "Auto-Fix & Merge" },
+                        )
+                        .changed()
+                    {
+                        changes.push(("pr_auto_repair".to_owned(), SettingValue::Bool(auto_repair)));
+                    }
+                }
+            });
+        }
+        ui.horizontal_wrapped(|ui| {
+            let kinds = if vi {
+                [
+                    ("tapered", "Côn BelSupport"),
+                    ("cylinder", "Trụ"),
+                    ("tree", "Cây Tree"),
+                    ("ring_sprue", "Sprue MT9"),
+                ]
+            } else {
+                [
+                    ("tapered", "Tapered"),
+                    ("cylinder", "Cylinder"),
+                    ("tree", "Tree"),
+                    ("ring_sprue", "Ring Sprue"),
+                ]
+            };
+            for (val, lbl) in kinds {
+                if ui.selectable_label(support_type == val, lbl).clicked() && support_type != val {
+                    changes.push(("pr_support_type".to_owned(), SettingValue::Str(val.to_owned())));
+                }
+            }
+        });
+        if parts > 0 {
+            ui.label(
+                RichText::new(if vi {
+                    format!("Tự động: {auto_c} trụ · Thủ công: {manual_c} trụ · Vùng treo: {overhang_c} mặt")
+                } else {
+                    format!("Auto: {auto_c} · Manual: {manual_c} · Overhangs: {overhang_c} faces")
+                })
+                .small()
+                .color(super::theme::MUTED),
+            );
+        }
+        ui.horizontal_wrapped(|ui| {
+            let serialize_pts = |pts: &[[f64; 3]]| -> String {
+                let body = pts
+                    .iter()
+                    .map(|p| format!("{:.4},{:.4},{:.4}", p[0], p[1], p[2]))
+                    .collect::<Vec<_>>()
+                    .join(";");
+                format!("set:{body}")
+            };
+            if ui
+                .add_enabled(
+                    !manual_pts.is_empty(),
+                    egui::Button::new(if vi { "Xoá trụ tay cuối" } else { "Undo Manual" }).small(),
+                )
+                .clicked()
+            {
+                let trimmed = &manual_pts[..manual_pts.len() - 1];
+                changes.push((
+                    "pr_manual_points".to_owned(),
+                    SettingValue::Str(serialize_pts(trimmed)),
+                ));
+            }
+            if ui
+                .add_enabled(
+                    !manual_pts.is_empty(),
+                    egui::Button::new(if vi { "Xoá hết trụ tay" } else { "Clear Manual" }).small(),
+                )
+                .clicked()
+            {
+                changes.push((
+                    "pr_manual_points".to_owned(),
+                    SettingValue::Str("set:".to_owned()),
+                ));
+            }
+        });
+        ui.label(
+            RichText::new(if vi {
+                "Bấm lên mẫu trong khung nhìn để cắm thêm trụ tay."
+            } else {
+                "Click model in viewport to place extra manual supports."
+            })
+            .small()
+            .color(super::theme::MUTED),
+        );
+    });
+}
+
+fn thumb_profile_points(kind: &str) -> Vec<[f32; 2]> {
+    let n = 12usize;
+    match kind {
+        "d" => {
+            let mut p = vec![[1.0, 0.0]];
+            for k in 0..=n {
+                let a = std::f32::consts::PI * k as f32 / n as f32;
+                p.push([a.cos(), a.sin()]);
+            }
+            p.push([-1.0, 0.0]);
+            p
+        }
+        "comfort" => (0..2 * n)
+            .map(|k| {
+                let a = std::f32::consts::TAU * k as f32 / (2 * n) as f32;
+                let (c, s) = (a.cos(), a.sin());
+                let y = if s >= 0.0 { 0.15 + 0.85 * s } else { 0.15 * (1.0 + s) };
+                [c.signum() * c.abs().powf(0.6), y]
+            })
+            .collect(),
+        "court" => (0..2 * n)
+            .map(|k| {
+                let a = std::f32::consts::TAU * k as f32 / (2 * n) as f32;
+                let (c, s) = (a.cos(), a.sin());
+                let y = if s >= 0.0 { 0.25 + 0.75 * s } else { 0.25 * (1.0 + s) };
+                [c, y]
+            })
+            .collect(),
+        "knife" => vec![[1.0, 0.0], [1.0, 0.4], [0.0, 1.0], [-1.0, 0.4], [-1.0, 0.0]],
+        "double_knife" => vec![[1.0, 0.0], [1.0, 0.35], [0.52, 1.0], [0.0, 0.62], [-0.52, 1.0], [-1.0, 0.35], [-1.0, 0.0]],
+        "round" => (0..2 * n)
+            .map(|k| {
+                let a = std::f32::consts::TAU * k as f32 / (2 * n) as f32;
+                [a.cos(), 0.5 + 0.5 * a.sin()]
+            })
+            .collect(),
+        "beveled" => vec![[1.0, 0.0], [1.0, 0.68], [0.72, 1.0], [-0.72, 1.0], [-1.0, 0.68], [-1.0, 0.0]],
+        "concave" => vec![[1.0, 0.0], [1.0, 1.0], [0.55, 0.78], [0.0, 0.62], [-0.55, 0.78], [-1.0, 1.0], [-1.0, 0.0]],
+        "cathedral" => vec![[1.0, 0.0], [1.0, 0.26], [0.68, 0.38], [0.42, 0.90], [0.0, 1.0], [-0.42, 0.90], [-0.68, 0.38], [-1.0, 0.26], [-1.0, 0.0]],
+        "cushion" => (0..2 * n)
+            .map(|k| {
+                let a = std::f32::consts::TAU * k as f32 / (2 * n) as f32;
+                let (c, s) = (a.cos(), a.sin());
+                [c.signum() * c.abs().powf(0.55), 0.5 + 0.5 * s.signum() * s.abs().powf(0.55)]
+            })
+            .collect(),
+        "euro_shank" => (0..2 * n)
+            .map(|k| {
+                let a = std::f32::consts::TAU * k as f32 / (2 * n) as f32;
+                let (c, s) = (a.cos(), a.sin());
+                let y = if s < -0.55 { 0.0 } else { 0.5 + 0.5 * s.signum() * s.abs().powf(0.45) };
+                [c.signum() * c.abs().powf(0.42), y]
+            })
+            .collect(),
+        "channel" => vec![[1.0, 0.0], [1.0, 1.0], [0.54, 1.0], [0.54, 0.50], [-0.54, 0.50], [-0.54, 1.0], [-1.0, 1.0], [-1.0, 0.0]],
+        "signet" => vec![[0.70, 0.0], [1.0, 0.72], [0.80, 0.92], [0.0, 1.0], [-0.80, 0.92], [-1.0, 0.72], [-0.70, 0.0]],
+        _ => vec![[1.0, 0.0], [1.0, 1.0], [-1.0, 1.0], [-1.0, 0.0]],
     }
 }
 
-/// The Gem Picker of a builder with a cut and a size list. Returns the setting it changed.
-fn gem_picker_ui(
+fn profile_shape_grid_ui(
     ui: &mut egui::Ui,
-    code: &str,
-    cut_spec: &SettingSpec,
-    cut: &str,
-    sizes_key: &str,
-    sizes: &str,
-) -> Option<(String, SettingValue)> {
-    let library = crate::session::gem::gem_library();
-    let mut out = None;
-    let Kind::Enum { choices } = &cut_spec.kind else { return None };
-    // Cut type: ◀ name ▶ and the cuts as pictures.
-    let at = choices.iter().position(|c| c == cut).unwrap_or(0);
-    let label = |i: usize| cut_spec.choice_labels.get(i).cloned().unwrap_or_else(|| choices[i].clone());
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Cut Type").small());
-        if ui.small_button("◀").clicked() {
-            out = Some((cut_spec.key.clone(), SettingValue::Str(choices[(at + choices.len() - 1) % choices.len()].clone())));
-        }
-        ui.label(RichText::new(label(at)).small().strong());
-        if ui.small_button("▶").clicked() {
-            out = Some((cut_spec.key.clone(), SettingValue::Str(choices[(at + 1) % choices.len()].clone())));
-        }
+    setting_key: &str,
+    selected: &str,
+    changes: &mut Vec<(String, SettingValue)>,
+    vi: bool,
+) {
+    let catalog: &[(&str, &str, &str)] = &[
+        ("flat", "Phẳng", "Flat"),
+        ("d", "Chữ D", "D-Shape"),
+        ("comfort", "Comfort", "Comfort"),
+        ("court", "Court", "Court"),
+        ("knife", "Knife", "Knife"),
+        ("double_knife", "Knife Đôi", "Dbl Knife"),
+        ("round", "Tròn", "Round"),
+        ("beveled", "Vát", "Bevel"),
+        ("concave", "Lõm", "Concave"),
+        ("cathedral", "Nhà thờ", "Cathedral"),
+        ("cushion", "Cushion", "Cushion"),
+        ("euro_shank", "Euro", "Euro"),
+        ("channel", "Rãnh", "Channel"),
+        ("signet", "Signet", "Signet"),
+    ];
+    ui.group(|ui| {
+        ui.label(
+            RichText::new(if vi { "Thư viện biên dạng (14 mẫu)" } else { "Profile Library (14 shapes)" })
+                .small()
+                .color(super::theme::MUTED),
+        );
+        ui.horizontal_wrapped(|ui| {
+            for &(key, label_vi, label_en) in catalog {
+                let active = selected == key;
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(40., 36.), Sense::click());
+                let painter = ui.painter_at(rect);
+                let fill = if active {
+                    Color32::from_rgb(56, 76, 98)
+                } else {
+                    Color32::from_gray(42)
+                };
+                let stroke = if active {
+                    Stroke::new(1.5, super::theme::ACCENT)
+                } else {
+                    Stroke::new(1.0, super::theme::EDGE)
+                };
+                painter.rect(rect, 3, fill, stroke, egui::StrokeKind::Inside);
+                let cx = rect.center().x;
+                let base_y = rect.top() + 20.;
+                let pts: Vec<egui::Pos2> = thumb_profile_points(key)
+                    .into_iter()
+                    .map(|[x, y]| egui::pos2(cx + x * 12.0, base_y - y * 14.0))
+                    .collect();
+                painter.add(egui::Shape::closed_line(
+                    pts,
+                    Stroke::new(1.5, Color32::from_rgb(240, 210, 120)),
+                ));
+                let lbl = if vi { label_vi } else { label_en };
+                painter.text(
+                    egui::pos2(rect.center().x, rect.bottom() - 3.),
+                    egui::Align2::CENTER_BOTTOM,
+                    lbl,
+                    egui::FontId::proportional(8.5),
+                    if active { Color32::WHITE } else { super::theme::MUTED },
+                );
+                if resp.on_hover_text(lbl).clicked() && !active {
+                    changes.push((setting_key.to_owned(), SettingValue::Str(key.to_owned())));
+                }
+            }
+        });
     });
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::splat(2.);
-        for (i, c) in choices.iter().enumerate() {
-            let (shape, gcut) = builder_gem(c);
-            let Some(asset) = library.asset(shape, gcut) else { continue };
-            let Some(size) = asset.sizes.iter().min_by(|a, b| (a.span_mm() - 2.0).abs().total_cmp(&(b.span_mm() - 2.0).abs())) else { continue };
-            let Ok(spec) = asset.spec_for(size) else { continue };
-            let r = super::gem::select_gem_thumbnail(ui, &spec, 26., i == at).on_hover_text(label(i));
-            if r.clicked() { out = Some((cut_spec.key.clone(), SettingValue::Str(c.clone()))); }
-        }
-    });
-    // The size dial: the library's sizes up to 4.5 mm span around the stone.
-    let (shape, gcut) = builder_gem(cut);
-    let Some(asset) = library.asset(shape, gcut) else {
-        ui.label(RichText::new("OM9 has no gem of this cut").small().weak());
-        return out;
+}
+
+fn profile_placer_panel_ui(
+    ui: &mut egui::Ui,
+    b: &AddonBuilder,
+    state: &serde_json::Value,
+    changes: &mut Vec<(String, SettingValue)>,
+    vi: bool,
+) {
+    let mode = match b.values.get("pp_mode") {
+        Some(SettingValue::Str(s)) => s.as_str(),
+        _ => "ring_set",
     };
-    let current: Vec<f64> = sizes.split([',', ';', ' ']).filter_map(|t| t.trim().parse().ok()).collect();
-    let mut ladder: Vec<_> = asset.sizes.iter().copied().filter(|g| g.span_mm() <= 4.5 + 1e-9).collect();
-    ladder.dedup_by(|a, b| (a.span_mm() - b.span_mm()).abs() < 1e-6);
-    if ladder.len() > 32 {
-        let step = ladder.len().div_ceil(32);
-        ladder = ladder.into_iter().step_by(step).collect();
-    }
-    let side = ui.available_width().clamp(150., 230.);
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
-    let painter = ui.painter_at(rect);
-    let c = rect.center();
-    let radius = side * 0.40;
-    let first = current.first().copied().unwrap_or(1.5);
-    let chosen = asset.sizes.iter().min_by(|a, b| (a.span_mm() - first).abs().total_cmp(&(b.span_mm() - first).abs())).copied();
-    if let Some(Ok(spec)) = chosen.map(|g| asset.spec_for(&g)) {
-        painter.circle_stroke(c, side * 0.22, Stroke::new(3., Color32::from_rgb(150, 160, 230)));
-        let ct = super::gem::estimate_carats(&spec);
-        painter.text(c - Vec2::new(0., side * 0.08), egui::Align2::CENTER_CENTER, format!("{ct:.3} ct"),
-            egui::FontId::proportional(13.), PANEL_INK);
-        let dims = if (spec.length_mm - spec.width_mm).abs() < 1e-6 { format!("{:.2} D", spec.width_mm) }
-            else { format!("{:.2} × {:.2}", spec.length_mm, spec.width_mm) };
-        painter.text(c + Vec2::new(0., side * 0.05), egui::Align2::CENTER_CENTER, dims, egui::FontId::proportional(11.), PANEL_INK);
-    }
-    let n = ladder.len().max(1);
-    for (i, g) in ladder.iter().enumerate() {
-        // From 7 o'clock clockwise round to 5 o'clock, like Matrix's dial.
-        let t = i as f32 / (n.max(2) - 1) as f32;
-        let a = std::f32::consts::PI * (2. / 3. + t * 5. / 3.);
-        let p = c + Vec2::new(a.cos(), a.sin()) * radius;
-        let span = g.span_mm();
-        let on = current.iter().any(|v| (v - span).abs() < 1e-3);
-        let dot = 3. + 5. * (span / 4.5) as f32;
-        let r = ui.interact(Rect::from_center_size(p, Vec2::splat(dot * 2. + 4.)), ui.id().with((code, "gem-size", i)), Sense::click());
-        let col = if on { Color32::from_rgb(110, 130, 230) } else if r.hovered() { Color32::from_gray(200) } else { Color32::from_gray(150) };
-        painter.circle(p, dot, if on { col } else { Color32::TRANSPARENT }, Stroke::new(1.2, col));
-        let lp = c + Vec2::new(a.cos(), a.sin()) * (radius + dot + 9.);
-        let text = format!("{}", (span * 100.).round() / 100.);
-        painter.text(lp, egui::Align2::CENTER_CENTER, &text, egui::FontId::proportional(9.),
-            if on { Color32::from_rgb(240, 200, 90) } else { PANEL_INK });
-        let tip = if (g.length_mm - g.width_mm).abs() < 1e-6 { format!("{:.2} mm", span) } else { format!("{:.2} × {:.2} mm", g.length_mm, g.width_mm) };
-        let r = r.on_hover_text(format!("{tip}  (Shift+click: add to the list)"));
-        if r.clicked() {
-            let shift = ui.input(|i| i.modifiers.shift);
-            let v = if shift && !sizes.trim().is_empty() { format!("{}, {}", sizes.trim(), text) } else { text };
-            out = Some((sizes_key.to_owned(), SettingValue::Str(v)));
+    let shape = match b.values.get("pp_shape") {
+        Some(SettingValue::Str(s)) => s.as_str(),
+        _ => "comfort",
+    };
+    let pos = match b.values.get("pp_position") {
+        Some(SettingValue::Float(v)) => *v,
+        _ => 0.0,
+    };
+    let tw = match b.values.get("pp_top_width") {
+        Some(SettingValue::Float(v)) => *v,
+        _ => 4.0,
+    };
+    let th = match b.values.get("pp_top_height") {
+        Some(SettingValue::Float(v)) => *v,
+        _ => 2.0,
+    };
+    let added = match b.values.get("pp_added_stations") {
+        Some(SettingValue::Str(s)) => s.as_str(),
+        _ => "",
+    };
+    let rails = state.get("pp_detected_rails").and_then(|v| v.as_u64()).unwrap_or(0);
+    let has_second = state.get("pp_has_second_rail").and_then(|v| v.as_bool()).unwrap_or(false);
+    ui.group(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            let modes = if vi {
+                [("ring_set", "Bộ quanh ni"), ("free_place", "Đặt tự do")]
+            } else {
+                [("ring_set", "Ring Set"), ("free_place", "Free Place")]
+            };
+            for (val, lbl) in modes {
+                if ui.selectable_label(mode == val, lbl).clicked() && mode != val {
+                    changes.push(("pp_mode".to_owned(), SettingValue::Str(val.to_owned())));
+                }
+            }
+            if rails > 0 {
+                ui.label(
+                    RichText::new(if vi {
+                        format!("Ray: {rails}{}", if has_second { " (2 ray)" } else { "" })
+                    } else {
+                        format!("Rails: {rails}{}", if has_second { " (2nd rail)" } else { "" })
+                    })
+                    .small()
+                    .color(super::theme::ACCENT),
+                );
+            }
+        });
+        if mode == "free_place" {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button(if vi { "+ Ghim profile" } else { "+ Add Profile" })
+                    .clicked()
+                {
+                    let entry = format!("{pos:.1},{tw:.2},{th:.2},{shape}");
+                    let next = if added.trim().is_empty() {
+                        entry
+                    } else {
+                        format!("{added};{entry}")
+                    };
+                    changes.push(("pp_added_stations".to_owned(), SettingValue::Str(next)));
+                }
+                if !added.trim().is_empty()
+                    && ui
+                        .button(if vi { "Xoá điểm đã ghim" } else { "Clear Added" })
+                        .clicked()
+                {
+                    changes.push(("pp_added_stations".to_owned(), SettingValue::Str(String::new())));
+                }
+            });
         }
-    }
-    out
+        ui.label(
+            RichText::new(if vi {
+                "Kéo trực tiếp mũi tên/chấm trên khung nhìn để chỉnh Rộng, Cao, Vị trí, Nghiêng."
+            } else {
+                "Drag viewport handles directly to resize width/height, slide position, or tilt."
+            })
+            .small()
+            .color(super::theme::MUTED),
+        );
+    });
+    profile_shape_grid_ui(ui, "pp_shape", shape, changes, vi);
+}
+
+fn outside_rail_panel_ui(
+    ui: &mut egui::Ui,
+    b: &AddonBuilder,
+    state: &serde_json::Value,
+    changes: &mut Vec<(String, SettingValue)>,
+    vi: bool,
+) {
+    let shape = match b.values.get("orr_shape") {
+        Some(SettingValue::Str(s)) => s.as_str(),
+        _ => "smooth",
+    };
+    let mut lock = match b.values.get("orr_lock") {
+        Some(SettingValue::Bool(v)) => *v,
+        _ => true,
+    };
+    let d = state.get("orr_rail_diameter").and_then(|v| v.as_f64());
+    let shapes: &[(&str, &str, &str)] = &[
+        ("smooth", "Trơn", "Smooth"),
+        ("cathedral", "Cathedral", "Cathedral"),
+        ("euro_shank", "Euro", "Euro"),
+        ("square", "Vuông", "Square"),
+        ("peaked", "Nhọn", "Peaked"),
+        ("oval", "Oval", "Oval"),
+        ("bypass_taper", "Bypass", "Bypass"),
+    ];
+    ui.group(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            if let Some(d) = d {
+                ui.label(
+                    RichText::new(if vi {
+                        format!("Ni trong: Ø{d:.2} mm")
+                    } else {
+                        format!("Inner Rail: Ø{d:.2} mm")
+                    })
+                    .small()
+                    .color(super::theme::ACCENT),
+                );
+            }
+            if ui
+                .checkbox(
+                    &mut lock,
+                    if vi { "Khoá 2 bên (Lock)" } else { "Lock Sides" },
+                )
+                .changed()
+            {
+                changes.push(("orr_lock".to_owned(), SettingValue::Bool(lock)));
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            for &(key, lbl_vi, lbl_en) in shapes {
+                let active = shape == key;
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(42., 38.), Sense::click());
+                let painter = ui.painter_at(rect);
+                let fill = if active { Color32::from_rgb(56, 76, 98) } else { Color32::from_gray(42) };
+                let stroke = if active { Stroke::new(1.5, super::theme::ACCENT) } else { Stroke::new(1.0, super::theme::EDGE) };
+                painter.rect(rect, 3, fill, stroke, egui::StrokeKind::Inside);
+                let c = egui::pos2(rect.center().x, rect.top() + 14.);
+                painter.circle_stroke(c, 5.5, Stroke::new(1.0, Color32::from_rgb(200, 90, 90)));
+                let outer_pts: Vec<egui::Pos2> = (0..24)
+                    .map(|k| {
+                        let t = std::f32::consts::TAU * k as f32 / 24.0;
+                        let (cs, sn) = (t.cos(), t.sin());
+                        let th = match key {
+                            "cathedral" if cs > 0.0 => 3.0 + 4.5 * cs,
+                            "euro_shank" if cs < 0.0 => 3.0 + 3.2 * (cs.abs() * sn.abs()),
+                            "square" => {
+                                let p = (cs.abs().powf(3.2) + sn.abs().powf(3.2)).powf(-1.0 / 3.2);
+                                return egui::pos2(c.x + sn * (8.5 * p), c.y - cs * (8.5 * p));
+                            }
+                            "peaked" if cs > 0.0 => 2.5 + 5.0 * cs.powf(3.0),
+                            "oval" => 2.2 + 4.2 * cs.abs(),
+                            "bypass_taper" => 3.2 * (1.0 + 0.25 * sn),
+                            _ => if cs > 0.0 { 2.5 + 3.5 * cs * cs } else { 2.5 + 1.2 * cs * cs },
+                        };
+                        egui::pos2(c.x + sn * (5.5 + th), c.y - cs * (5.5 + th))
+                    })
+                    .collect();
+                painter.add(egui::Shape::closed_line(
+                    outer_pts,
+                    Stroke::new(1.4, Color32::from_rgb(120, 230, 150)),
+                ));
+                let lbl = if vi { lbl_vi } else { lbl_en };
+                painter.text(
+                    egui::pos2(rect.center().x, rect.bottom() - 2.5),
+                    egui::Align2::CENTER_BOTTOM,
+                    lbl,
+                    egui::FontId::proportional(8.5),
+                    if active { Color32::WHITE } else { super::theme::MUTED },
+                );
+                if resp.on_hover_text(lbl).clicked() && !active {
+                    changes.push(("orr_shape".to_owned(), SettingValue::Str(key.to_owned())));
+                }
+            }
+        });
+        ui.label(
+            RichText::new(if vi {
+                "Kéo mũi tên đỉnh/bên/đáy trên khung nhìn Front để chỉnh độ dày."
+            } else {
+                "Drag Top / Side / Bottom arrows directly in the Front viewport."
+            })
+            .small()
+            .color(super::theme::MUTED),
+        );
+    });
+}
+
+fn custom_rail_panel_ui(
+    ui: &mut egui::Ui,
+    b: &AddonBuilder,
+    state: &serde_json::Value,
+    changes: &mut Vec<(String, SettingValue)>,
+    vi: bool,
+) {
+    let status = state.get("cr_status");
+    let has_inner = status.and_then(|s| s.get("has_inner_rail")).and_then(|v| v.as_bool()).unwrap_or(false);
+    let has_outer = status.and_then(|s| s.get("has_outside_rail")).and_then(|v| v.as_bool()).unwrap_or(false);
+    let has_top = status.and_then(|s| s.get("has_top_shape")).and_then(|v| v.as_bool()).unwrap_or(false);
+    let has_side = status.and_then(|s| s.get("has_side_profile")).and_then(|v| v.as_bool()).unwrap_or(false);
+    let advanced = status.and_then(|s| s.get("advanced")).and_then(|v| v.as_bool()).unwrap_or(b.code == "BuilderCustomRailAdvanced");
+
+    ui.group(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            let chip = |ui: &mut egui::Ui, ok: bool, txt: &str| {
+                let col = if ok { super::theme::ACCENT } else { super::theme::MUTED };
+                ui.label(RichText::new(txt).small().color(col));
+            };
+            chip(ui, has_inner, if vi { if has_inner { "✓ Ray trong" } else { "• Chưa có ray" } } else if has_inner { "✓ Inner Rail" } else { "• Need Rail" });
+            if advanced {
+                chip(ui, has_outer, if vi { if has_outer { "✓ Ray ngoài" } else { "○ Ray ngoài" } } else if has_outer { "✓ Outside Rail" } else { "○ Outside Rail" });
+            }
+            chip(ui, has_top, if vi { if has_top { "✓ Dáng Top" } else { "• Chưa có dáng Top" } } else if has_top { "✓ Top Shape" } else { "• Need Top Curve" });
+            if advanced {
+                chip(ui, has_side, if vi { if has_side { "✓ Dáng Side" } else { "○ Dáng Side" } } else if has_side { "✓ Side Curve" } else { "○ Side Curve" });
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            let mut size_ref = match b.values.get("cr_ring_size_ref") {
+                Some(SettingValue::Bool(v)) => *v,
+                _ => true,
+            };
+            let mut mirror = match b.values.get("cr_mirror") {
+                Some(SettingValue::Bool(v)) => *v,
+                _ => false,
+            };
+            let mut rotate = match b.values.get("cr_rotate") {
+                Some(SettingValue::Bool(v)) => *v,
+                _ => false,
+            };
+            let mut split = match b.values.get("cr_split_halves") {
+                Some(SettingValue::Bool(v)) => *v,
+                _ => false,
+            };
+            if ui.checkbox(&mut size_ref, if vi { "Gióng ni" } else { "Size Ref" }).changed() {
+                changes.push(("cr_ring_size_ref".to_owned(), SettingValue::Bool(size_ref)));
+            }
+            if ui.checkbox(&mut mirror, if vi { "Đối xứng Y" } else { "Mirror" }).changed() {
+                changes.push(("cr_mirror".to_owned(), SettingValue::Bool(mirror)));
+            }
+            if ui.checkbox(&mut rotate, if vi { "Xoay 180°" } else { "Rotate 180°" }).changed() {
+                changes.push(("cr_rotate".to_owned(), SettingValue::Bool(rotate)));
+            }
+            if ui.checkbox(&mut split, if vi { "Tách 2 nửa" } else { "Split Halves" }).changed() {
+                changes.push(("cr_split_halves".to_owned(), SettingValue::Bool(split)));
+            }
+        });
+    });
+}
+
+fn four_profile_panel_ui(
+    ui: &mut egui::Ui,
+    b: &AddonBuilder,
+    state: &serde_json::Value,
+    changes: &mut Vec<(String, SettingValue)>,
+    vi: bool,
+) {
+    let shape = match b.values.get("frp_shape") {
+        Some(SettingValue::Str(s)) => s.as_str(),
+        _ => "comfort",
+    };
+    let pos = match b.values.get("frp_position") {
+        Some(SettingValue::Float(v)) => *v,
+        _ => 50.0,
+    };
+    let mut create_sweep = match b.values.get("frp_create_sweep") {
+        Some(SettingValue::Bool(v)) => *v,
+        _ => false,
+    };
+    let extra = match b.values.get("frp_extra_positions") {
+        Some(SettingValue::Str(s)) => s.as_str(),
+        _ => "",
+    };
+    let stations = state.get("frp_stations").and_then(|v| v.as_u64()).unwrap_or(0);
+    ui.group(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            if ui
+                .checkbox(&mut create_sweep, if vi { "Tạo mặt Sweep 4" } else { "Create Sweep 4" })
+                .changed()
+            {
+                changes.push(("frp_create_sweep".to_owned(), SettingValue::Bool(create_sweep)));
+            }
+            if ui
+                .button(if vi { "+ Thêm mặt cắt" } else { "+ Add Profile" })
+                .clicked()
+            {
+                let item = format!("{pos:.1}");
+                let next = if extra.trim().is_empty() { item } else { format!("{extra},{item}") };
+                changes.push(("frp_extra_positions".to_owned(), SettingValue::Str(next)));
+            }
+            if !extra.trim().is_empty()
+                && ui
+                    .button(if vi { "Xoá điểm thêm" } else { "Clear Added" })
+                    .clicked()
+            {
+                changes.push(("frp_extra_positions".to_owned(), SettingValue::Str(String::new())));
+            }
+            if stations > 0 {
+                ui.label(
+                    RichText::new(if vi {
+                        format!("{stations} mặt cắt")
+                    } else {
+                        format!("{stations} profile(s)")
+                    })
+                    .small()
+                    .color(super::theme::ACCENT),
+                );
+            }
+        });
+        ui.label(
+            RichText::new(if vi {
+                "Kéo tay nắm Move / Rotate Z / Rotate Y trên khung nhìn hoặc bấm 2 điểm xác định mặt cắt."
+            } else {
+                "Drag Move / Rotate Z / Rotate Y viewport handles, or click 2 points to set section plane."
+            })
+            .small()
+            .color(super::theme::MUTED),
+        );
+    });
+    profile_shape_grid_ui(ui, "frp_shape", shape, changes, vi);
+}
+
+fn surface_pullback_panel_ui(
+    ui: &mut egui::Ui,
+    b: &AddonBuilder,
+    changes: &mut Vec<(String, SettingValue)>,
+    vi: bool,
+) {
+    let mode = match b.values.get("sp_mode") {
+        Some(SettingValue::Str(s)) => s.as_str(),
+        _ => "insert_only",
+    };
+    let mut bevel = match b.values.get("sp_bevel_edge") {
+        Some(SettingValue::Bool(v)) => *v,
+        _ => false,
+    };
+    ui.group(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            let modes = if vi {
+                [("insert_only", "Khoét hốc"), ("cap", "Khoét + Nắp Cap"), ("project", "Chiếu phẳng")]
+            } else {
+                [("insert_only", "Insert Only"), ("cap", "Insert + Cap"), ("project", "Project")]
+            };
+            for (val, lbl) in modes {
+                if ui.selectable_label(mode == val, lbl).clicked() && mode != val {
+                    changes.push(("sp_mode".to_owned(), SettingValue::Str(val.to_owned())));
+                }
+            }
+        });
+        if mode != "project" {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .checkbox(&mut bevel, if vi { "Vát cạnh (Bevel Edge)" } else { "Bevel Edge" })
+                    .changed()
+                {
+                    changes.push(("sp_bevel_edge".to_owned(), SettingValue::Bool(bevel)));
+                }
+            });
+            ui.label(
+                RichText::new(if vi {
+                    "Chọn đường cong kín trên/gần mặt + khối đích, kéo mũi tên Drop Depth hoặc bấm Tạo."
+                } else {
+                    "Select closed curve + target solid, drag Drop Depth arrow or click Apply."
+                })
+                .small()
+                .color(super::theme::MUTED),
+            );
+        }
+    });
 }
 
 /// A shaded preview body: flat, two-sided Lambert shading lit from the eye, painted far to
@@ -1176,13 +2486,13 @@ impl MatrixApp {
             .fixed_pos(rect.left_top() + Vec2::new(8., 26.))
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).fill(Color32::from_black_alpha(170)).inner_margin(4.).show(ui, |ui| {
-                    ui.label(RichText::new(&b.label).small().strong());
+                    ui.label(RichText::new(localize_command_title(self.controller.tr(), &b.code, &b.label)).small().strong());
                     egui::Grid::new(("builder-view-grid", &b.code)).num_columns(2).spacing([4., 2.]).show(ui, |ui| {
                         for spec in &dims {
                             let value = b.value(&spec.key).cloned().unwrap_or_else(|| spec.default.clone());
                             let enabled = spec.enabled(|k| b.value(k).cloned());
                             let lit = focus.as_deref() == Some(spec.key.as_str());
-                            let text = RichText::new(&spec.label).small();
+                            let text = RichText::new(localize_field_label(self.controller.tr(), spec)).small();
                             ui.add_enabled(enabled, egui::Label::new(if lit { text.color(Color32::from_rgb(255, 120, 110)) } else { text }));
                             let Some((lo, hi, step, unit)) = numeric_range(spec) else { continue };
                             let int = matches!(spec.kind, Kind::Int { .. });

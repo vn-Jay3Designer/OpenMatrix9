@@ -233,4 +233,3 @@ pub fn sharp_from_json(v: &serde_json::Value, p: &Poly) -> Sharpness {
     }
     s
 }
-

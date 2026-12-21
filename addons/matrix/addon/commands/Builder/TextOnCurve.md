@@ -1,6 +1,6 @@
 # Text on Curve
 
-Chữ theo đường cong bằng font đã cài trong Windows: viền chữ là curve chính xác; Extrusion > 0 thành khối chữ.
+Chữ chạy theo đường cong: căn lề, đậm/nghiêng, lật, đùn khối và kéo chấm đỏ đầu/cuối.
 
 - **Mã lệnh:** `TextOnCurve`
 - **Vị trí:** menu Builder, ô số 5
@@ -11,29 +11,28 @@ Chữ theo đường cong bằng font đã cài trong Windows: viền chữ là 
 ## Cách dùng
 
 1. Chọn đường cong.
-2. Gõ chữ, chọn font (Bold/Italic), chỉnh Text Height, Text Spacing, Alignment, Orientation, Angle.
-3. Extrusion = 0: chỉ viền curve; > 0: khối chữ (Both Sides: hai phía).
-4. Enter.
+2. Gõ chữ, chỉnh cao, khoảng cách, căn lề, đùn khối hoặc kéo chấm đỏ Start/End.
+3. Enter.
 
 ## Tuỳ chọn (lệnh phụ)
 
 
 | Dòng lệnh | Ý nghĩa | Mặc định | Khoảng |
 |---|---|---|---|
-| `Text=` | Text | OM9 |  |
-| `Font=` | Font | Arial | Arial, Arial Black, Bahnschrift, Calibri, Cambria, Candara, Comic Sans MS, Consolas, Constantia, Corbel, Courier New, Franklin Gothic Medium, Gabriola, Georgia, Impact, Lucida Console, Palatino Linotype, Segoe Print, Segoe Script, Segoe UI, Tahoma, Times New Roman, Trebuchet MS, Verdana |
-| `FontName=` | Other installed font |  |  |
-| `Bold=` | Bold | No |  |
-| `Italic=` | Italic | No |  |
-| `Alignment=` | Alignment | left | left, center, right, justify |
-| `Orientation=` | Orientation | bottom | top, center, bottom |
-| `Extrusion=` | Extrusion | 0.5 | 0 … 50 |
-| `BothSides=` | Both Sides | No |  |
-| `Angle=` | Angle | 0 | -180 … 180 |
-| `MirrorLR=` | Mirror Left/Right | No |  |
-| `MirrorTB=` | Mirror Top/Bottom | No |  |
-| `TextHeight=` | Text Height | 2 | 0.1 … 100 |
-| `TextSpacing=` | Text Spacing | 0.2 | -5 … 50 |
-| `Start=` | Start | 0 | 0 … 10000 |
-| `End=` | End | 0 | 0 … 10000 |
-| `Flip=` | Flip | No |  |
+| `Font=` | Phông chữ | Arial | Arial, Arial Black, Bahnschrift, Calibri, Cambria, Candara, Consolas, Courier New, Georgia, Impact, Segoe UI, Tahoma, Times New Roman, Verdana, single_stroke |
+| `FontName=` | Phông khác (trống = ô trên) |  |  |
+| `Text=` | Chữ | OM9 |  |
+| `Height=` | Cao chữ | 2 | 0.2 … 50 |
+| `Spacing=` | Khoảng cách chữ | 20 | 0 … 200 |
+| `Alignment=` | Căn lề | left | left, center, right, justify |
+| `Orientation=` | Neo chữ | bottom | bottom, center, top |
+| `Angle=` | Góc chữ | 0 | -180 … 180 |
+| `Bold=` | Chữ đậm | No |  |
+| `Italic=` | Chữ nghiêng | No |  |
+| `MirrorLeftRight=` | Lật trái / phải | No |  |
+| `MirrorTopBottom=` | Lật trên / dưới | No |  |
+| `Extrusion=` | Đùn khối (0 = nét 2D) | 0.4 | 0 … 20 |
+| `BothSides=` | Đùn hai phía | No |  |
+| `Facing=` | Hướng chữ | cplane | cplane, outward |
+| `Start=` | Điểm đầu (0–1) | 0 | 0 … 0.98 |
+| `End=` | Điểm cuối (0–1) | 1 | 0.02 … 1 |
