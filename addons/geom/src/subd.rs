@@ -16,6 +16,7 @@ pub struct Poly {
 pub mod selection;
 pub mod from_lines;
 pub mod sharp;
+pub mod limit;
 pub mod ts;
 
 pub type Edge = (u32, u32);

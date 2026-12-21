@@ -565,3 +565,114 @@ fn profiles_azure_and_every_command_starts() {
         assert!(!r.done && !r.prompt.is_empty(), "{c}");
     }
 }
+
+/// A TSClay ring as OM9 sends it: its cage ([`Geo::Cage`], shown smooth) and, as the mesh, only
+/// the cage's own flat quads (what a stone must NOT sit on).
+fn tsclay_ring(big: f64, r: f64) -> Selected {
+    use om9_addon_geom::subd::grid;
+    let rows: Vec<Vec<Vec3>> = (0..16)
+        .map(|i| {
+            let a = TAU * i as f64 / 16.0;
+            (0..8)
+                .map(|j| {
+                    let b = TAU * j as f64 / 8.0;
+                    let rr = big + r * b.cos();
+                    [rr * a.cos(), rr * a.sin(), r * b.sin()]
+                })
+                .collect()
+        })
+        .collect();
+    let p = grid(&rows, true, true);
+    let mut triangles = Vec::new();
+    for f in &p.faces {
+        triangles.push([f[0], f[1], f[2]]);
+        triangles.push([f[0], f[2], f[3]]);
+    }
+    Selected {
+        id: "ring".into(),
+        kind: "mesh".into(),
+        name: "TSClay Ring".into(),
+        bbox: [[-big - r, -big - r, -r], [big + r, big + r, r]],
+        mesh: Some(SelectedMesh { vertices: p.verts.clone(), triangles }),
+        exact: Some(Geo::Cage {
+            name: "TSClay Ring".into(),
+            vertices: p.verts,
+            faces: p.faces,
+            sharpness: None,
+            smooth: true,
+            layer: None,
+        }),
+        ..Default::default()
+    }
+}
+
+fn axes(r: &Reply) -> Vec<Vec3> {
+    r.create
+        .iter()
+        .filter_map(|g| match g {
+            Geo::Mesh { meta: Some(m), .. } => {
+                let a = m.get("axis")?.as_array()?;
+                Some([a[0].as_f64()?, a[1].as_f64()?, a[2].as_f64()?])
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn gem_on_surface_sits_on_the_tsclay_limit_surface() {
+    let ring = tsclay_ring(10.0, 1.5);
+    let limit = om9_addon_geom::subd::limit::cage_limit(ring.exact.as_ref().unwrap()).unwrap();
+    let smooth = PickedSurface::Limit(limit.clone());
+    // From above (the drop): on the smooth surface, not on the flat cage quads.
+    let top = [10.0 * (0.3f64).cos(), 10.0 * (0.3f64).sin(), 0.0];
+    let r = run(ON_SURFACE, vec![ring.clone()], vec![pt(top), Input::Enter]);
+    let (c, a) = (centers(&r)[0].0, axes(&r)[0]);
+    let (on, n) = smooth.closest(c, Some([0.0, 0.0, 1.0])).unwrap();
+    assert!(dist(on, c) < 1e-6, "stone centre {c:?} is off the limit surface");
+    assert!(dot(a, n) > (0.2f64).to_radians().cos(), "axis {a:?} vs normal {n:?}");
+    // The flat cage would have put it elsewhere: the cage's top is not the smooth top.
+    let cage_top = ring.mesh.as_ref().unwrap().vertices.iter().map(|v| v[2]).fold(f64::MIN, f64::max);
+    assert!(cage_top - c[2] > 0.05, "cage top {cage_top}, stone {c:?}");
+    // A click on the side of the ring (an object snap) puts the stone there, facing out.
+    let side = smooth.closest([12.0, 1.0, 0.4], None).unwrap();
+    let r = run(ON_SURFACE, vec![ring.clone()], vec![pt(side.0), Input::Enter]);
+    let (c, a) = (centers(&r)[0].0, axes(&r)[0]);
+    assert!(dist(c, side.0) < 1e-6, "{c:?} vs {:?}", side.0);
+    assert!(dot(a, side.1) > (0.2f64).to_radians().cos());
+    assert!(a[0] > 0.5, "the outer side faces out: {a:?}");
+    // The normal is the exact limit normal: nearly what a much finer limit surface has there.
+    let fine = om9_addon_geom::subd::limit::limit_mesh(
+        &om9_addon_geom::subd::Poly {
+            verts: match ring.exact.as_ref().unwrap() { Geo::Cage { vertices, .. } => vertices.clone(), _ => unreachable!() },
+            faces: match ring.exact.as_ref().unwrap() { Geo::Cage { faces, .. } => faces.clone(), _ => unreachable!() },
+        },
+        &Default::default(),
+        5,
+    );
+    let (_, nf) = PickedSurface::Limit(std::rc::Rc::new(fine)).closest(c, Some(a)).unwrap();
+    assert!(dot(a, nf) > (0.3f64).to_radians().cos(), "axis {a:?} vs fine normal {nf:?}");
+}
+
+#[test]
+fn pave_builder_rains_stones_on_a_tsclay_ring() {
+    let ring = tsclay_ring(10.0, 1.5);
+    let limit = om9_addon_geom::subd::limit::cage_limit(ring.exact.as_ref().unwrap()).unwrap();
+    let smooth = PickedSurface::Limit(limit);
+    let clicks: Vec<Input> = (0..6)
+        .map(|k| {
+            let a = 0.25 * k as f64;
+            pt([10.0 * a.cos(), 10.0 * a.sin(), 0.0])
+        })
+        .chain([Input::Enter])
+        .collect();
+    let r = run_with(PAVE, vec![ring], json!({"pb_size": 1.2, "pb_spacing": 0.15, "pb_min_size": 0.5}), clicks);
+    let c = centers(&r);
+    assert_eq!(c.len(), 6);
+    assert!(min_gap(&c) > 0.15 - 1e-6, "{}", min_gap(&c));
+    for ((p, _), a) in c.iter().zip(axes(&r)) {
+        let (on, n) = smooth.closest(*p, Some(a)).unwrap();
+        assert!(dist(on, *p) < 1e-6);
+        assert!(dot(a, n) > (0.2f64).to_radians().cos());
+    }
+}

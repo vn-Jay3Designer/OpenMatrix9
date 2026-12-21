@@ -581,7 +581,9 @@ fn on_surface(e: &Event) -> Reply {
             .want(Want::Objects);
     }
     let n = e.plane.normal();
-    let target = Target::new(srf.mesh.as_ref().unwrap(), n);
+    // A TSClay object is its smooth limit surface, with its true normals.
+    let picked = om9_addon_geom::subd::limit::PickedSurface::of(srf);
+    let target = picked.as_ref().and_then(|m| m.target(n));
     let surface_hit = |q: Vec3| target.as_ref().and_then(|t| t.drop(add(q, scale(n, 1e6))));
     let guide = if bead && e.flag("bos_curve", false) {
         let path = e.selection.iter().filter(|s| s.kind == "curve")

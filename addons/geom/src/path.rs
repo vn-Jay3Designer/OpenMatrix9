@@ -152,6 +152,9 @@ pub struct Target<'a> {
     lo: [f64; 2],
     dims: [usize; 2],
     cells: Vec<Vec<u32>>,
+    /// Unit normals at the mesh's vertices: when given, a hit's normal is blended from them
+    /// (a smooth surface, such as a TSClay cage's limit surface) instead of the facet's.
+    normals: Option<&'a [Vec3]>,
 }
 
 impl<'a> Target<'a> {
@@ -214,6 +217,29 @@ impl<'a> Target<'a> {
             lo,
             dims,
             cells,
+            normals: None,
+        })
+    }
+
+    /// [`Target::new`] on a smooth surface: `normals` are the unit normals at the mesh's
+    /// vertices, and every hit reports the normal blended from them.
+    pub fn smooth(mesh: &'a SelectedMesh, axis: Vec3, normals: &'a [Vec3]) -> Option<Target<'a>> {
+        let mut t = Self::new(mesh, axis)?;
+        if normals.len() == mesh.vertices.len() {
+            t.normals = Some(normals);
+        }
+        Some(t)
+    }
+
+    /// The crossing of the axis line through `p` with triangle `ti`: distance along the axis
+    /// and the normal there.
+    fn cross_at(&self, p: Vec3, ti: u32) -> Option<(f64, Vec3)> {
+        let t = self.mesh.triangles[ti as usize];
+        let v = |k: usize| self.mesh.vertices[t[k] as usize];
+        let (h, n, u, w) = ray_triangle_uv(p, self.frame.z, v(0), v(1), v(2))?;
+        Some(match self.normals {
+            Some(ns) => (h, crate::subd::limit::blended_normal(ns, t, u, w, n)),
+            None => (h, n),
         })
     }
 
@@ -231,9 +257,7 @@ impl<'a> Target<'a> {
         let dir = self.frame.z;
         let mut all: Vec<(f64, Vec3, Vec3)> = Vec::new();
         for &ti in &self.cells[i as usize * self.dims[1] + j as usize] {
-            let t = self.mesh.triangles[ti as usize];
-            let v = |k: usize| self.mesh.vertices[t[k] as usize];
-            if let Some((h, n)) = ray_triangle(p, dir, v(0), v(1), v(2)) {
+            if let Some((h, n)) = self.cross_at(p, ti) {
                 let n = if dot(n, dir) < 0.0 { scale(n, -1.0) } else { n };
                 all.push((h, add(p, scale(dir, h)), n));
             }
@@ -254,9 +278,7 @@ impl<'a> Target<'a> {
         let dir = self.frame.z;
         let mut best: Option<(f64, Vec3, Vec3)> = None;
         for &ti in &self.cells[i as usize * self.dims[1] + j as usize] {
-            let t = self.mesh.triangles[ti as usize];
-            let v = |k: usize| self.mesh.vertices[t[k] as usize];
-            if let Some((h, n)) = ray_triangle(p, dir, v(0), v(1), v(2))
+            if let Some((h, n)) = self.cross_at(p, ti)
                 && best.is_none_or(|b| h > b.0)
             {
                 let n = if dot(n, dir) < 0.0 { scale(n, -1.0) } else { n };
@@ -269,6 +291,11 @@ impl<'a> Target<'a> {
 
 /// Signed distance `h` along `dir` from `o` to the triangle (any sign), and its unit normal.
 pub(crate) fn ray_triangle(o: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<(f64, Vec3)> {
+    ray_triangle_uv(o, dir, a, b, c).map(|(h, n, _, _)| (h, n))
+}
+
+/// [`ray_triangle`] with the hit's barycentric `(u, v)` (weights of `b` and `c`).
+pub(crate) fn ray_triangle_uv(o: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<(f64, Vec3, f64, f64)> {
     let e1 = sub(b, a);
     let e2 = sub(c, a);
     let pv = cross(dir, e2);
@@ -287,7 +314,7 @@ pub(crate) fn ray_triangle(o: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Opt
     if v < -1e-9 || u + v > 1.0 + 1e-9 {
         return None;
     }
-    Some((dot(e2, qv) * inv, unit(cross(e1, e2))))
+    Some((dot(e2, qv) * inv, unit(cross(e1, e2)), u, v))
 }
 
 /// The rigid (optionally scaled) matrix taking frame `from` onto frame `to`.

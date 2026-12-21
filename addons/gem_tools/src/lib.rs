@@ -13,7 +13,8 @@ use om9_addon_abi::session::{
 use om9_addon_geom::cmd::{Collected, Flow, Show, load, save, selected_gems, styles_of};
 use om9_addon_geom::gems::{Cut, Gem, PlacedGem};
 use om9_addon_geom::mesh::{self, Frame, Mesh};
-use om9_addon_geom::path::{Path, Target, frame_matrix};
+use om9_addon_geom::path::{Path, frame_matrix};
+use om9_addon_geom::subd::limit::PickedSurface;
 use om9_addon_geom::{sdf, section};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -151,13 +152,13 @@ fn curves(e: &Event) -> Vec<&Selected> {
         .collect()
 }
 
-/// Surfaces, solids and meshes that are not stones.
-fn surfaces(e: &Event) -> Vec<&SelectedMesh> {
+/// Surfaces, solids and meshes that are not stones. A TSClay object is its smooth limit
+/// surface (stones sit on it and face its true normal), not its cage or a display mesh.
+fn surfaces(e: &Event) -> Vec<PickedSurface<'_>> {
     e.selection
         .iter()
         .filter(|s| s.gem.is_none() && s.kind != "curve")
-        .filter_map(|s| s.mesh.as_ref())
-        .filter(|m| !m.triangles.is_empty())
+        .filter_map(PickedSurface::of)
         .collect()
 }
 
@@ -776,12 +777,20 @@ fn on_surface(e: &Event) -> Reply {
             .want(Want::Objects);
     };
     let n = e.plane.normal();
-    let target = Target::new(m, n);
+    let target = m.target(n);
     let (existing, _) = selected_gems(e);
+    // A click that lands on a TSClay object (an object snap, a side view of a ring) places the
+    // stone right there, on its outer normal (an open one: the side facing the CPlane normal).
+    let on_object = match m {
+        PickedSurface::Limit(l) => Some((!l.closed).then_some(n)),
+        _ => None,
+    };
     let place = |q: Vec3, st: &Placed| -> Result<(Frame, Gem), String> {
-        let (hit, nn) = target
-            .as_ref()
-            .and_then(|t| t.drop(add(q, scale(n, 1e6))))
+        let near = on_object
+            .and_then(|toward| m.closest(q, toward))
+            .filter(|(c, _)| dist(*c, q) <= 1e-3);
+        let (hit, nn) = near
+            .or_else(|| target.as_ref().and_then(|t| t.drop(add(q, scale(n, 1e6)))))
             .ok_or("click on the surface")?;
         let z = if flip { scale(nn, -1.0) } else { nn };
         let f = Frame::new(hit, z, e.plane.x)
@@ -1232,7 +1241,7 @@ fn auto_pave(e: &Event) -> Reply {
                 / cs[0].points.len() as f64;
             let n = e.plane.normal();
             let ms = surfaces(e);
-            let target = ms.first().and_then(|m| Target::new(m, n));
+            let target = ms.first().and_then(|m| m.target(n));
             let mut out = Vec::new();
             for (p, size) in pave_fill(&outlines, d, min, gap, margin, angle) {
                 let flat = e.plane.at(p[0], p[1], z0);
@@ -1470,7 +1479,7 @@ pub fn relax(
     gap: f64,
     iterations: usize,
     strength: f64,
-    surface: Option<&SelectedMesh>,
+    surface: Option<&PickedSurface>,
 ) -> Vec<Frame> {
     let mut f: Vec<Frame> = gems.iter().map(|g| g.frame).collect();
     let r: Vec<f64> = gems
@@ -1502,12 +1511,12 @@ pub fn relax(
                 let lift = dot(
                     sub(
                         gems[i].frame.origin,
-                        on_mesh(m, gems[i].frame.origin, Some(z))
+                        m.closest(gems[i].frame.origin, Some(z))
                             .map_or(gems[i].frame.origin, |x| x.0),
                     ),
                     z,
                 );
-                if let Some((q, nn)) = on_mesh(m, o, Some(z)) {
+                if let Some((q, nn)) = m.closest(o, Some(z)) {
                     o = add(q, scale(nn, lift));
                     axis = nn;
                 }
@@ -1536,7 +1545,7 @@ fn springs(e: &Event) -> Reply {
         };
     }
     let ms = surfaces(e);
-    let frames = relax(&gems, gap, it, strength, ms.first().copied());
+    let frames = relax(&gems, gap, it, strength, ms.first());
     finish_moves(
         e,
         "Gem Springs",
@@ -1762,6 +1771,9 @@ struct Splop {
     stones: Vec<Selected>,
     targets: Vec<(Vec3, Vec3)>,
     surface: Option<SelectedMesh>,
+    /// Unit normals at the surface's vertices when it is smooth (a TSClay limit surface).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    normals: Vec<Vec3>,
 }
 
 fn gem_splop(e: &Event) -> Reply {
@@ -1791,7 +1803,8 @@ fn gem_splop(e: &Event) -> Reply {
         if matches!(e.input, Input::Enter)
             && let Some(m) = ms.first()
         {
-            st.surface = Some((*m).clone());
+            st.surface = Some(m.mesh().clone());
+            st.normals = m.normals().map(<[Vec3]>::to_vec).unwrap_or_default();
             return Reply::ask(
                 format!("{label}: pick the splop points on the surface, Enter when done"),
                 save(&st),
@@ -1804,9 +1817,10 @@ fn gem_splop(e: &Event) -> Reply {
         )
         .want(Want::Objects);
     }
-    let m = st.surface.clone().unwrap();
+    let mesh = st.surface.clone().unwrap();
+    let m = PickedSurface::Mesh(&mesh, Some(&st.normals));
     let n = e.plane.normal();
-    let target = Target::new(&m, n);
+    let target = m.target(n);
     let from = Frame::new(e.plane.origin, n, e.plane.x);
     let placed: Vec<PlacedGem> = st
         .stones
@@ -1822,7 +1836,7 @@ fn gem_splop(e: &Event) -> Reply {
             .map(|f| {
                 let o = apply(&mtx, f.0);
                 // Each stone sits on the surface under it, facing out.
-                let o2 = on_mesh(&m, o, Some(hit.1)).map_or((o, hit.1), |x| x);
+                let o2 = m.closest(o, Some(hit.1)).map_or((o, hit.1), |x| x);
                 Frame::new(o2.0, o2.1, sub(apply(&mtx, add(f.0, f.2)), o))
             })
             .collect()
