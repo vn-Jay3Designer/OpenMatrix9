@@ -379,6 +379,9 @@ pub fn pipe(rail: &Nc, r: f64, start: End, end: End) -> Option<Geo> {
         return None;
     }
     let closed = rail.closed(1e-6);
+    if closed {
+        return closed_pipe(rail, r);
+    }
     let (a, b) = domain(rail);
     let p0 = rail.eval(a);
     let t0 = tangent(rail, a);
@@ -410,6 +413,36 @@ pub fn pipe(rail: &Nc, r: f64, start: End, end: End) -> Option<Geo> {
             faces.push(revolve_part(&prof, &turned, PI));
         }
     }
+    Some(Geo::Brep { faces, solid: true, display: None })
+}
+
+/// A round wire along a closed rail (gallery ring, wire ring): two half-tube faces on the
+/// rail's own control net, each control point carrying the half circle square to the rail
+/// there (in the rail's plane: its loop normal), as Rhino's Pipe keeps the rail's structure.
+/// A station-fitted sweep all the way round gave hundreds of uneven spans that the kernel's
+/// mesher could spin on for minutes; this net is regular, and both faces close on themselves
+/// where the rail does.
+fn closed_pipe(rail: &Nc, r: f64) -> Option<Geo> {
+    let q = rail.degree;
+    let up = exact::loop_normal(rail).unwrap_or([0.0, 0.0, 1.0]);
+    let n = rail.points.len();
+    if n < q + 1 {
+        return None;
+    }
+    let mut halves: [Vec<Vec<H>>; 2] = [Vec::with_capacity(n), Vec::with_capacity(n)];
+    let mut kv = Vec::new();
+    for i in 0..n {
+        let t: f64 = (1..=q).map(|k| rail.knots[i + k]).sum::<f64>() / q as f64;
+        let w = rail.points[i][3];
+        let at = exact::euclid(rail.points[i]);
+        let f = Axes::new(at, tangent(rail, t), up);
+        for (h, (from, to)) in [(f.x, f.y), (scale(f.x, -1.0), scale(f.y, -1.0))].into_iter().enumerate() {
+            let arc = exact::arc(at, from, to, r, PI);
+            kv = arc.knots.clone();
+            halves[h].push(arc.points.iter().map(|p| [p[0] * w, p[1] * w, p[2] * w, p[3] * w]).collect());
+        }
+    }
+    let faces = halves.iter().map(|rows| exact::surface(rows, [q, 2], [rail.knots.clone(), kv.clone()])).collect();
     Some(Geo::Brep { faces, solid: true, display: None })
 }
 

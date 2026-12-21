@@ -350,7 +350,7 @@ impl HeadParams {
 /// One prong's centre path, as Matrix's Head Builder draws it: from the tip above the girdle,
 /// down past the girdle, along the pavilion (hugging the stone, one prong radius off it) and
 /// in under the culet to the base ring.
-fn head_prong_path(g: &PlacedGem, p: &HeadParams, angle: f64) -> [Vec3; 4] {
+fn head_prong_path(g: &PlacedGem, p: &HeadParams, angle: f64) -> Vec<Vec3> {
     let d = g.gem.base();
     let pd = (p.prong * d).max(0.4);
     let (_, bottom) = g.gem.top_bottom();
@@ -367,12 +367,29 @@ fn head_prong_path(g: &PlacedGem, p: &HeadParams, angle: f64) -> [Vec3; 4] {
     let pavilion = girdle * (1.0 - mid_z / bottom.min(-1e-9));
     let mid_scale = ((pavilion + pd / 2.0) / along).clamp(p.taper.min(1.0), 1.0);
     let base = [at[0] * p.taper, at[1] * p.taper];
-    [
+    let path = [
         f.point([at[0], at[1], top - pd / 2.0]),
         f.point([at[0], at[1], 0.0]),
         f.point([at[0] * mid_scale, at[1] * mid_scale, mid_z]),
         f.point([base[0], base[1], -depth]),
-    ]
+    ];
+    // A bend tighter than the wire itself folds the tube over (and the solid cannot close): a
+    // point closer than a prong's width to the one kept before it is left out, so a low tip on
+    // a small stone goes straight into the pavilion curve.
+    let mut kept = vec![path[0]];
+    for (i, q) in path.iter().enumerate().skip(1) {
+        let last = *kept.last().unwrap();
+        let gap = ((q[0] - last[0]).powi(2) + (q[1] - last[1]).powi(2) + (q[2] - last[2]).powi(2)).sqrt();
+        if i == path.len() - 1 {
+            if gap < pd * 0.5 && kept.len() > 1 {
+                kept.pop();
+            }
+            kept.push(*q);
+        } else if gap >= pd * 0.5 {
+            kept.push(*q);
+        }
+    }
+    kept
 }
 
 fn head_depth(g: &PlacedGem, p: &HeadParams) -> f64 {

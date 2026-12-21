@@ -6210,9 +6210,14 @@ fn object_summary_counts_carats_heads_cutters_and_rails() {
     assert!(c.addon_session().is_none(), "{}", c.prompt_text());
     assert_eq!(summarize(c.document()).heads, 1, "one head however many parts");
 
+    let before = c.document().entities.len();
     c.select_objects(&[center]).unwrap();
-    c.dispatch_gem_cutter("BuilderGemCutter").unwrap();
-    c.gem_cutter_text("enter").unwrap().unwrap();
+    c.run_addon_command("BuilderGemCutter").unwrap();
+    c.refresh_addon_session();
+    c.refresh_builder_preview();
+    c.refresh_builder_preview();
+    c.accept_addon_builder().unwrap();
+    assert!(c.document().entities.len() > before, "{}", c.prompt_text());
     assert!(summarize(c.document()).cutters > 0, "gem cutters count");
 
     c.select_objects(&[]).unwrap();

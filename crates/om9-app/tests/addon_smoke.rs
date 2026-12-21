@@ -269,6 +269,9 @@ fn a_builder_started_on_a_selection_can_be_accepted() {
     assert!(count > 0, "✔ must be enabled: {}", c.prompt_text());
     c.accept_addon_builder().unwrap();
     assert!(c.addon_builder().is_none() && c.addon_session().is_none());
-    assert_eq!(c.document().entities.len(), 2, "stone + head");
+    // The head is Matrix's parts: 4 prongs and 2 gallery rails, each an exact solid, counted
+    // as one head.
+    assert_eq!(c.document().entities.len(), 1 + 6, "stone + head parts");
+    assert_eq!(om9_app::session::measure::summarize(c.document()).heads, 1);
     fs::remove_dir_all(&tmp).unwrap();
 }

@@ -180,6 +180,7 @@ fn head_prongs_hug_the_pavilion_and_end_in_the_base_ring() {
     let p = HeadParams { count: 4, angle: 45.0, prong: 0.14, height: 0.15, depth: None, taper: 0.55, rails: 2, rail: 0.10 };
     let (_, bottom) = g.gem.top_bottom();
     let path = head_prong_path(&g, &p, 45f64.to_radians());
+    assert_eq!(path.len(), 4, "a 6.5 mm stone keeps the girdle point: {path:?}");
     // Down past the culet, in under the stone.
     assert!(path[3][2] < bottom, "prong foot {:?} above culet {bottom}", path[3]);
     // Halfway down the pavilion the prong stays close to the stone (within a prong width).
