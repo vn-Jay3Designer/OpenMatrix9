@@ -77,7 +77,26 @@ pub fn curve(g: &Geo, f: &dyn Fn(Vec3) -> Vec3, tol: f64) -> Option<Geo> {
             .filter(|w| dist(w[0], w[1]) > 1e-12)
             .map(|w| curve(&Geo::Line { start: w[0], end: w[1] }, f, tol))
             .collect();
-        return join_cubic(&pieces?);
+        let pieces = pieces?;
+        // Every span stayed straight (a move, a scale, a taper along it): still a polyline.
+        if let Some(lines) = pieces.iter().map(|g| match g { Geo::Line { start, end } => Some((*start, *end)), _ => None }).collect::<Option<Vec<_>>>() {
+            let mut pts: Vec<Vec3> = lines.iter().map(|l| l.0).collect();
+            pts.push(lines.last()?.1);
+            let knots = crate::clamped_uniform(pts.len(), 1);
+            return Some(Geo::Nurbs { degree: 1, points: pts, weights: Vec::new(), knots });
+        }
+        // Straight spans among bent ones: each a cubic too, so the pieces join.
+        let cubic: Option<Vec<Geo>> = pieces
+            .into_iter()
+            .map(|g| match g {
+                Geo::Line { start, end } => {
+                    let at = |t: f64| om9_addon_abi::session::add(start, om9_addon_abi::session::scale(om9_addon_abi::session::sub(end, start), t));
+                    Some(Geo::Nurbs { degree: 3, points: vec![start, at(1.0 / 3.0), at(2.0 / 3.0), end], weights: Vec::new(), knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0] })
+                }
+                other => Some(other),
+            })
+            .collect();
+        return join_cubic(&cubic?);
     }    if let Some(moved) = curve_by_points(g, f)
         && curve_error(&target, &moved, 64) <= tol
     {
@@ -265,6 +284,15 @@ pub fn geo(g: &Geo, f: &dyn Fn(Vec3) -> Vec3, tol: f64) -> Option<Geo> {
 mod tests {
     use super::*;
     use om9_addon_abi::session::{add, norm, sub};
+
+    #[test]
+    fn a_tapered_rectangle_trim_loop_stays_a_polyline() {
+        let r = Geo::Nurbs { degree: 1, points: vec![[0., 0., 0.], [10., 0., 0.], [10., 2., 0.], [0., 2., 0.], [0., 0., 0.]], weights: vec![], knots: vec![0., 0., 0.25, 0.5, 0.75, 1., 1.] };
+        let taper = |p: Vec3| { let k = 1.0 - 0.05 * p[0]; [p[0], p[1] * k, p[2] * k] };
+        let Some(Geo::Nurbs { degree: 1, points, .. }) = curve(&r, &taper, 0.001) else { panic!("polyline") };
+        assert_eq!(points.len(), 5);
+        assert!((points[2][1] - 1.0).abs() < 1e-12);
+    }
 
     fn bend(p: Vec3) -> Vec3 {
         // Wrap the x axis round a circle of radius 10 about (0, 10, 0) (y up).

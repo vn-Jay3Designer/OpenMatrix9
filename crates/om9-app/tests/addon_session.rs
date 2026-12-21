@@ -2476,21 +2476,16 @@ fn gem_cutter_uses_its_panel_and_command_line() {
         cutter.extension(GEM_EXTENSION_SLOT).is_none(),
         "a cutter is not a gem"
     );
-    let Geometry::Mesh(m) = &cutter.geometry else {
-        panic!()
-    };
-    let top = m.vertices.iter().map(|v| v[2]).fold(f64::MIN, f64::max);
+    // The cutter is an exact solid: measured by its bounding box (the kernel's, a hair loose).
+    let b = om9_app::session::measure::world_bounds(c.document(), &[cutter.id]).unwrap();
+    let top = b.max[2];
     assert!(
-        (top - 2.0).abs() < 1e-9,
+        (top - 2.0).abs() < 1e-3,
         "top 50 % of Ø2 above the moved girdle at z=1: {top}"
     );
-    let widest = m
-        .vertices
-        .iter()
-        .map(|v| ((v[0] - 5.0).powi(2) + v[1] * v[1]).sqrt())
-        .fold(0.0, f64::max);
+    let widest = (b.max[0] - b.min[0]) / 2.0;
     assert!(
-        (widest - 1.2).abs() < 1e-9,
+        (widest - 1.2).abs() < 1e-3,
         "GirdleScale 120 % of Ø2: {widest}"
     );
     // The values accepted become the panel defaults next time.
@@ -3188,10 +3183,14 @@ fn deformations_rebuild_objects_in_place() {
     assert!(c.addon_session().is_none(), "{}", c.prompt_text());
     let e = &c.document().entities[&id];
     assert_eq!(e.placement, placement, "the object keeps its placement");
-    let Geometry::Mesh(m) = &e.geometry else { panic!() };
-    let world: Vec<[f64; 3]> = m.vertices.iter().map(|v| e.placement.point(*v).unwrap()).collect();
-    let at_end = world.iter().filter(|v| (v[0] - 10.0).abs() < 1e-6).map(|v| v[1].abs()).fold(0.0, f64::max);
-    assert!((at_end - 0.5).abs() < 1e-6, "half width at x = 10: {at_end}");
+    // The Cube Cutter (x 0..10 after the move) is an exact solid and stays one: its faces follow
+    // the taper, half width 1 at x = 0 to 0.5 at x = 10.
+    let Geometry::Brep(b) = &e.geometry else { panic!("still a solid") };
+    let m = om9_kernel::creation::measure(b, c.coordinator().limits()).unwrap();
+    // Both cross directions shrink: 4 ∫₀¹⁰ (1 − x/20)² dx = 70/3 mm³ exactly.
+    assert!((m.volume_mm3 - 70.0 / 3.0).abs() < 1e-6, "{}", m.volume_mm3);
+    let bounds = om9_app::session::measure::world_bounds(c.document(), &[id]).unwrap();
+    assert!((bounds.max[1] - 1.0).abs() < 1e-3 && (bounds.max[0] - 10.0).abs() < 1e-3, "{bounds:?}");
     fs::remove_dir_all(&tmp).unwrap();
 }
 
@@ -4446,8 +4445,8 @@ fn gem_cutter_reads_native_placed_pave_stones_without_moving_them_twice() {
     c.submit("").unwrap();
     assert_eq!(c.document().entities.len(), 2);
     let tool = c.document().entities.values().find(|e| e.id != id).unwrap();
-    let Geometry::Mesh(mesh) = &tool.geometry else { panic!("cutter mesh") };
-    assert!(mesh.vertices.iter().all(|v| (v[0] - 5.).abs() < 1.5 && (v[2] - 10.21).abs() < 3.));
+    let b = om9_app::session::measure::world_bounds(c.document(), &[tool.id]).unwrap();
+    assert!([b.min, b.max].iter().all(|v| (v[0] - 5.).abs() < 1.5 && (v[2] - 10.21).abs() < 3.), "{b:?}");
     drop(c);
     fs::remove_dir_all(tmp).unwrap();
 }
@@ -6311,3 +6310,4 @@ fn tsclay_cage_survives_save_and_reopen_and_stays_editable() {
     assert!(crease(&c) >= 1, "crease kept after editing the reopened cage");
     fs::remove_dir_all(&tmp).ok();
 }
+
