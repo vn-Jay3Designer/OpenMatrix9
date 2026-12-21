@@ -491,11 +491,20 @@ fn drive(c: &mut Controller, points: &[[f64; 3]]) -> (f64, f64, Option<String>) 
         used_before = used;
         let t = Instant::now();
         let step = match want {
-            // A number may also be given by a click (a radius from the center).
-            Some(Want::Point | Want::Number) if used < points.len() => {
+            Some(Want::Point) if used < points.len() => {
                 used += 1;
                 c.session_point(points[used - 1])
             }
+            // A number: Enter keeps the command's default (a click gives a distance, which is
+            // no valid position or weight); a click (a radius from the center) only if the
+            // default is refused.
+            Some(Want::Number) => match c.submit("") {
+                Err(_) if used < points.len() => {
+                    used += 1;
+                    c.session_point(points[used - 1])
+                }
+                other => other.map(|_| ()),
+            },
             // An app command (not an add-on) that asks for a point: typed coordinates, as a
             // user types them; Enter once the points run out or one is refused.
             None if used < points.len() && wants_point(&c.prompt_text()) => {
