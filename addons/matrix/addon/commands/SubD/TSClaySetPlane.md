@@ -1,4 +1,4 @@
-# Set SubD Plane
+# Set TSClay Plane
 
 Đặt mặt phẳng SubD theo mặt bấm (dùng cho Project, Symmetry).
 

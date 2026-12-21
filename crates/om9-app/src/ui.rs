@@ -673,6 +673,11 @@ pub struct MatrixApp {
     icons: crate::icons::Icons,
     main_category: usize,
     main_category_rects: BTreeMap<usize, Rect>,
+    /// TSClay menu: the group whose list is open, the item each group shows (last used)
+    /// and where each group's corner triangle was drawn.
+    tsclay_flyout: Option<&'static str>,
+    tsclay_menu_last: BTreeMap<&'static str, usize>,
+    tsclay_flyout_rects: BTreeMap<&'static str, Rect>,
     #[cfg(test)]
     toolbar_tab: usize,
     pub(crate) style_ready: bool,
@@ -1423,6 +1428,9 @@ impl MatrixApp {
             icons: crate::icons::Icons::new(),
             main_category: 0,
             main_category_rects: BTreeMap::new(),
+            tsclay_flyout: None,
+            tsclay_menu_last: BTreeMap::new(),
+            tsclay_flyout_rects: BTreeMap::new(),
             #[cfg(test)]
             toolbar_tab: 0,
             style_ready: false,
@@ -4228,6 +4236,16 @@ impl MatrixApp {
     }
     pub fn main_menu_category(&self) -> usize {
         self.main_category
+    }
+    /// Show a main-menu category page (index in the category grid), as a click on it does.
+    pub fn show_main_category(&mut self, index: usize) {
+        self.main_category = index;
+    }
+    /// Open (or close with `None`) the list of a TSClay menu group, as its corner triangle does.
+    pub fn open_tsclay_flyout(&mut self, group: Option<&str>) {
+        self.tsclay_flyout = group.and_then(|g| {
+            crate::menu_catalog::TSCLAY_MENU.iter().find(|m| m.id == g).map(|m| m.id)
+        });
     }
 
     pub fn main_category_rect(&self, index: usize) -> Option<Rect> {

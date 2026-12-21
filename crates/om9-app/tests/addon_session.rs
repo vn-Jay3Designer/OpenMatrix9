@@ -4530,6 +4530,7 @@ fn tools_mesh_mapper_preserves_input_and_guide_order_via_menu_and_cmd() {
     check_tools_mapper(host);
 }
 
+#[cfg(all(feature = "occt-brep", windows))]
 #[test]
 #[cfg(all(feature = "occt-brep", windows))]
 #[ignore = "requires OM9_TEST_MATRIX_DLL"]
@@ -6221,4 +6222,87 @@ fn object_summary_counts_carats_heads_cutters_and_rails() {
     assert_eq!(all.rails, 1, "{all:?}");
     assert_eq!(all.heads, 1);
     fs::remove_dir_all(&tmp).unwrap();
+}
+
+/// Pictures of the compact TSClay menu (OM9_SHOT_DIR=<dir>, OM9_SHOT_LANG=vi): the page with
+/// its 12 buttons, then the Selection group opened by its corner triangle.
+#[test]
+fn tsclay_menu_pictures() {
+    let Some(dir) = std::env::var_os("OM9_SHOT_DIR") else { return };
+    let lang = std::env::var("OM9_SHOT_LANG").unwrap_or_else(|_| "en".into());
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let tmp = std::env::temp_dir().join(format!("om9-tsclay-menu-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let mut app = om9_app::ui::MatrixApp::new(Document::new("tsclay-menu")).unwrap();
+    app.controller.attach_addons(host_lang(&tmp, &lang), &names);
+    let size = [1400.0f32, 900.0];
+    app.show_main_category(4);
+    let out = Path::new(&dir).join(format!("tsclay-menu-{lang}.png"));
+    om9_app::ui_replay::screenshot(&mut app, size, 1.0, 20, &out).unwrap();
+    for group in ["selection", "primitives", "shape"] {
+        app.open_tsclay_flyout(Some(group));
+        let out = Path::new(&dir).join(format!("tsclay-menu-{group}-{lang}.png"));
+        om9_app::ui_replay::screenshot(&mut app, size, 1.0, 20, &out).unwrap();
+    }
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+/// A TSClay object saved to an .om9 file comes back as an editable cage: quads, its creases
+/// and smooth display, and TSClay edits (extrude a face, crease kept) still work on it.
+#[test]
+fn tsclay_cage_survives_save_and_reopen_and_stays_editable() {
+    use om9_scene::scene::Subelement;
+    let tmp = std::env::temp_dir().join(format!("om9-tsclay-reopen-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<_> = feats.iter().map(|(id, command)| FeatureName { id, command: command.as_deref() }).collect();
+    let mut c = Controller::new(Document::with_template_tolerance("tsclay reopen"), Limits::default()).unwrap();
+    c.attach_addons(host(&tmp.join("first")), &names);
+    c.submit("TSClayBox").unwrap();
+    for (k, v) in [("cbx_size_x", 4.0), ("cbx_size_y", 4.0), ("cbx_size_z", 4.0)] {
+        c.set_builder_value(k, om9_addons::settings::SettingValue::Float(v)).unwrap();
+    }
+    c.session_point([2.0, 2.0, 0.0]).unwrap();
+    c.submit("").unwrap();
+    let id = *c.document().entities.keys().next().unwrap();
+    let (faces, top) = {
+        let Geometry::Mesh(m) = &c.document().entities[&id].geometry else { panic!() };
+        let top = m.faces.iter().position(|f| f.iter().all(|v| m.vertices[*v as usize][2] > 3.9)).unwrap();
+        (m.faces.clone(), top)
+    };
+    let [a, b] = [faces[top][0], faces[top][1]];
+    c.select_objects(&[id]).unwrap();
+    c.select_subobject(id, Subelement::MeshEdge { a: a.min(b), b: a.max(b) }).unwrap();
+    c.run_addon_command("TSClayCrease").unwrap();
+    c.refresh_addon_session();
+    assert!(c.addon_session().is_none(), "{}", c.prompt_text());
+    let path = tmp.join("tsclay.om9");
+    c.save_archive_for_batch(&path).unwrap();
+    drop(c);
+
+    let mut c = Controller::open_archive_for_batch(&path, Limits::default()).unwrap();
+    c.attach_addons(host(&tmp.join("second")), &names);
+    let entity = &c.document().entities[&id];
+    assert!(om9_core::model::is_tspline_box_cage(entity), "still a TSClay cage after reopening");
+    let Geometry::Mesh(m) = &entity.geometry else { panic!("{:?}", entity.geometry) };
+    assert_eq!(m.faces.len(), 24);
+    assert!(m.faces.iter().all(|f| f.len() == 4), "quads, not triangles");
+    let crease = |c: &Controller| -> usize {
+        let x = c.document().entities[&id].extension(om9_core::model::TSPLINE_BOX_CAGE_SLOT).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&x.payload).unwrap();
+        v["sharpness"]["edges"].as_array().map_or(0, Vec::len)
+    };
+    assert_eq!(crease(&c), 1, "the crease is saved with the object");
+    // Edit the reopened cage: extrude its top face; the crease is carried along.
+    c.select_objects(&[id]).unwrap();
+    c.select_subobject(id, Subelement::MeshFace(top as u32)).unwrap();
+    c.run_addon_command("TSClayExtrude").unwrap();
+    c.refresh_addon_session();
+    c.submit("2").unwrap();
+    assert!(c.addon_session().is_none(), "{}", c.prompt_text());
+    let Geometry::Mesh(m) = &c.document().entities[&id].geometry else { panic!() };
+    assert_eq!(m.faces.len(), 28, "four new side walls");
+    assert!(crease(&c) >= 1, "crease kept after editing the reopened cage");
+    fs::remove_dir_all(&tmp).ok();
 }

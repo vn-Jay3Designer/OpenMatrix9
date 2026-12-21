@@ -1,4 +1,4 @@
-# SubD Sweep 2 Rails
+# TSClay Sweep 2 Rails
 
 Quét SubD theo hai ray.
 

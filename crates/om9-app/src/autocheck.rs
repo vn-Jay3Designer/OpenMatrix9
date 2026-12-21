@@ -541,7 +541,7 @@ fn waiting_for_input(reason: &str) -> bool {
 #[test]
 fn geometry_refusal_is_not_a_selection_prompt() {
     assert!(!waiting_for_input("Jump Ring Builder: wire thickness is too large for the tightest ring bend"));
-    assert!(waiting_for_input("I/O: SubD from Surface: nothing is selected"));
+    assert!(waiting_for_input("I/O: TSClay from Surface: nothing is selected"));
 }
 
 /// One attempt at a command in a fresh scratch document prepared by `prepare`.

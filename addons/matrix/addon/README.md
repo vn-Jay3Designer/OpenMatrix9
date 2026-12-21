@@ -214,7 +214,7 @@ Tổng cộng: 353 lệnh.
 | `TSClayExtrude` | [Extrude](commands/SubD/TSClayExtrude.md) | — |
 | `TSClayBridge` | [Bridge](commands/SubD/TSClayBridge.md) | — |
 | `TSClayAppendFace` | [Append Face](commands/SubD/TSClayAppendFace.md) | — |
-| `TSClayPipe` | [SubD Pipe](commands/SubD/TSClayPipe.md) | — |
+| `TSClayPipe` | [TSClay Pipe](commands/SubD/TSClayPipe.md) | — |
 | `TSClayCrease` | [Crease](commands/SubD/TSClayCrease.md) | — |
 | `TSClayFlipNormals` | [Flip Normals](commands/SubD/TSClayFlipNormals.md) | — |
 | `TSClayProjectToPlane` | [Project to Plane](commands/SubD/TSClayProjectToPlane.md) | — |
@@ -228,19 +228,19 @@ Tổng cộng: 353 lệnh.
 | `TSClayCone` | [TSClay Cone](commands/SubD/TSClayCone.md) | — |
 | `TSClayTorus` | [TSClay Torus](commands/SubD/TSClayTorus.md) | — |
 | `TSClayPlane` | [TSClay Plane](commands/SubD/TSClayPlane.md) | — |
-| `TSClaySweep1Rail` | [SubD Sweep 1 Rail](commands/SubD/TSClaySweep1Rail.md) | — |
-| `TSClaySweep2Rails` | [SubD Sweep 2 Rails](commands/SubD/TSClaySweep2Rails.md) | — |
-| `TSClayLoft` | [SubD Loft](commands/SubD/TSClayLoft.md) | — |
+| `TSClaySweep1Rail` | [TSClay Sweep 1 Rail](commands/SubD/TSClaySweep1Rail.md) | — |
+| `TSClaySweep2Rails` | [TSClay Sweep 2 Rails](commands/SubD/TSClaySweep2Rails.md) | — |
+| `TSClayLoft` | [TSClay Loft](commands/SubD/TSClayLoft.md) | — |
 | `TSClayWrap` | [Wrap](commands/SubD/TSClayWrap.md) | — |
-| `TSClayRevolve` | [SubD Revolve](commands/SubD/TSClayRevolve.md) | — |
-| `TSClayFromCurve` | [SubD from Curve](commands/SubD/TSClayFromCurve.md) | — |
-| `TSClayFrom2Curves` | [SubD from 2 Curves](commands/SubD/TSClayFrom2Curves.md) | — |
+| `TSClayRevolve` | [TSClay Revolve](commands/SubD/TSClayRevolve.md) | — |
+| `TSClayFromCurve` | [TSClay from Curve](commands/SubD/TSClayFromCurve.md) | — |
+| `TSClayFrom2Curves` | [TSClay from 2 Curves](commands/SubD/TSClayFrom2Curves.md) | — |
 | `TSClayFill` | [Fill](commands/SubD/TSClayFill.md) | — |
 | `TSClayExtract` | [Extract](commands/SubD/TSClayExtract.md) | — |
-| `TSClayFromSurface` | [SubD from Surface](commands/SubD/TSClayFromSurface.md) | — |
-| `TSClayFromTSplines` | [SubD from T-Splines](commands/SubD/TSClayFromTSplines.md) | — |
-| `TSClayFromMesh` | [SubD from Mesh](commands/SubD/TSClayFromMesh.md) | — |
-| `TSClayToNurbs` | [SubD to NURBS](commands/SubD/TSClayToNurbs.md) | — |
+| `TSClayFromSurface` | [TSClay from Surface](commands/SubD/TSClayFromSurface.md) | — |
+| `TSClayFromTSplines` | [TSClay from T-Splines](commands/SubD/TSClayFromTSplines.md) | — |
+| `TSClayFromMesh` | [TSClay from Mesh](commands/SubD/TSClayFromMesh.md) | — |
+| `TSClayToNurbs` | [TSClay to NURBS](commands/SubD/TSClayToNurbs.md) | — |
 | `TSClaySelectionSets` | [Selection Sets](commands/SubD/TSClaySelectionSets.md) | — |
 | `TSClaySelectRing` | [Select Ring](commands/SubD/TSClaySelectRing.md) | — |
 | `TSClaySelectLoop` | [Select Loop](commands/SubD/TSClaySelectLoop.md) | — |
@@ -258,8 +258,8 @@ Tổng cộng: 353 lệnh.
 | `TSClayRebuild` | [Rebuild](commands/SubD/TSClayRebuild.md) | — |
 | `TSClayRing` | [TSClay Ring](commands/SubD/TSClayRing.md) | — |
 | `TSClaySignetRing` | [TSClay Signet Ring](commands/SubD/TSClaySignetRing.md) | — |
-| `TSClaySetPlane` | [Set SubD Plane](commands/SubD/TSClaySetPlane.md) | — |
-| `TSClayResetPlane` | [Reset SubD Plane](commands/SubD/TSClayResetPlane.md) | — |
+| `TSClaySetPlane` | [Set TSClay Plane](commands/SubD/TSClaySetPlane.md) | — |
+| `TSClayResetPlane` | [Reset TSClay Plane](commands/SubD/TSClayResetPlane.md) | — |
 | `TSClayCreateIsocurves` | [Create Isocurves](commands/SubD/TSClayCreateIsocurves.md) | — |
 | `TSClayThicken` | [Thicken](commands/SubD/TSClayThicken.md) | — |
 | `TSClayRemoveCreases` | [Remove Creases](commands/SubD/TSClayRemoveCreases.md) | — |

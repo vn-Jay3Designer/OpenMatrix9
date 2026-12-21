@@ -905,7 +905,7 @@ pub fn smooth_toggle(e: &Event) -> Reply {
             "{label}: {}",
             if smooth { "smooth, the cage stays editable" } else { "back to the cage" }
         ));
-        r.replace.push(Replacement { id: s.id.clone(), geo: cage_geo(&finalize(&p), &sh, "SubD", smooth) });
+        r.replace.push(Replacement { id: s.id.clone(), geo: cage_geo(&finalize(&p), &sh, "TSClay", smooth) });
         return r;
     }
     if let Some((cage, sh)) = smooth_cage(&s.id, &p) {
@@ -1012,7 +1012,6 @@ pub const HUB_TOOLS: &[(&str, &str, &str)] = &[
     ("bridge", BRIDGE, "Bridge – Nối cầu"),
     ("append", APPEND_FACE, "Append Face – Thêm mặt"),
     ("fill", FILL, "Fill Hole – Lấp lỗ"),
-    ("merge", MERGE, "Merge – Gộp lồng"),
     ("weld", WELD, "Weld – Hàn điểm"),
     ("unweld", UNWELD, "Unweld – Tách cạnh"),
     ("collapse", COLLAPSE, "Delete Faces – Xoá mặt"),

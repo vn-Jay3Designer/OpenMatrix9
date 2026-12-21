@@ -1,4 +1,4 @@
-# SubD from 2 Curves
+# TSClay from 2 Curves
 
 SubD giữa hai đường cong.
 

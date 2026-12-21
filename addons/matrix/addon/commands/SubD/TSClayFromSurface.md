@@ -1,4 +1,4 @@
-# SubD from Surface
+# TSClay from Surface
 
 Lồng TSClay lấy đúng các điểm điều khiển của mặt NURBS (mặt Plane 4 điểm ra lồng 4 điểm). Muốn nhiều điểm hơn thì dùng Rebuild.
 

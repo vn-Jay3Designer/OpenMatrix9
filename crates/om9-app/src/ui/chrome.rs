@@ -887,7 +887,7 @@ impl MatrixApp {
         response
     }
     /// A new add-on command on its menu page, drawn with the icon its add-on ships.
-    fn addon_menu_icon(&mut self, ui: &mut egui::Ui, entry: &crate::session::addon_command::AddonMenuCommand) {
+    fn addon_menu_icon(&mut self, ui: &mut egui::Ui, entry: &crate::session::addon_command::AddonMenuCommand) -> egui::Response {
         let (rect, response) = ui.allocate_exact_size(Vec2::splat(self.column_icon_edge), Sense::click());
         let fill = if response.hovered() { theme::HOVER } else { theme::BODY };
         ui.painter().rect_filled(rect, 4, fill);
@@ -903,29 +903,150 @@ impl MatrixApp {
         let inset = if self.toolbar_drawing { 1.125 } else { 1.5 };
         self.icons.paint_addon(ui, rect.shrink(inset), &entry.code, &entry.svg, 255);
         let label = self.controller.tr().command(&entry.code, &entry.label);
-        if response.on_hover_text(label).clicked() {
+        let response = response.on_hover_text(label);
+        if response.clicked() {
             self.invoke(&entry.code, InvocationOrigin::Menu);
+        }
+        response
+    }
+    /// One TSClay menu item: a reference icon (`Clayoo…`, run through the add-on that took
+    /// it over) or a TSClay add-on command drawn with the icon its package ships.
+    fn tsclay_menu_item(
+        &mut self,
+        ui: &mut egui::Ui,
+        item: &str,
+        extras: &[crate::session::addon_command::AddonMenuCommand],
+    ) -> egui::Response {
+        if item.starts_with("Clayoo") {
+            return self.feature_icon_response(ui, "", item);
+        }
+        match extras.iter().find(|entry| entry.code == item) {
+            Some(entry) => self.addon_menu_icon(ui, entry),
+            None => self.icon(ui, item, false, item),
+        }
+    }
+    fn tsclay_item_label(&self, item: &str) -> String {
+        let code = self.controller.icon_addon(item).unwrap_or_else(|| item.to_owned());
+        let tr = self.controller.tr();
+        let label = self.controller.addon_command_label(&code).unwrap_or_else(|| code.clone());
+        let by_icon = tr.command(item, &label).to_string();
+        if by_icon != label { by_icon } else { label }
+    }
+    /// A TSClay menu button. A group shows the command used last; the triangle in its
+    /// corner (or a right click) opens the whole group.
+    fn tsclay_menu_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        group: &'static crate::menu_catalog::MenuGroup,
+        extras: &[crate::session::addon_command::AddonMenuCommand],
+    ) {
+        let last = self
+            .tsclay_menu_last
+            .get(group.id)
+            .copied()
+            .unwrap_or(0)
+            .min(group.items.len() - 1);
+        let response = self.tsclay_menu_item(ui, group.items[last], extras);
+        if group.items.len() < 2 {
+            return;
+        }
+        let rect = response.rect;
+        let side = (rect.width() * 0.34).max(6.);
+        let corner = rect.right_bottom() + Vec2::new(-2., -2.);
+        let hit = Rect::from_min_max(corner - Vec2::splat(side + 3.), rect.max);
+        let flyout = ui.interact(hit, ui.id().with(("tsclay-flyout", group.id)), Sense::click());
+        self.tsclay_flyout_rects.insert(group.id, hit);
+        let fill = if flyout.hovered() { theme::ACCENT } else { Color32::from_rgb(235, 240, 235) };
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![corner, corner - Vec2::new(side, 0.), corner - Vec2::new(0., side)],
+            fill,
+            Stroke::new(1., Color32::from_black_alpha(160)),
+        ));
+        let vi = self.controller.tr().lang() == om9_addons::i18n::Lang::Vi;
+        let title = if vi { group.vi } else { group.en };
+        let flyout = flyout.on_hover_text(if vi {
+            format!("{title}: bấm tam giác để mở cả nhóm")
+        } else {
+            format!("{title}: click the triangle for the whole group")
+        });
+        let open_id = egui::Id::new(("tsclay-flyout-open", group.id));
+        if flyout.clicked() || response.secondary_clicked() {
+            self.tsclay_flyout = if self.tsclay_flyout == Some(group.id) { None } else { Some(group.id) };
+            // The click that opened the list is not an outside click.
+            ui.ctx().data_mut(|data| data.insert_temp(open_id, true));
+        }
+        if self.tsclay_flyout != Some(group.id) {
+            return;
+        }
+        let saved_edge = self.column_icon_edge;
+        self.column_icon_edge = saved_edge.max(26.);
+        let mut picked = None;
+        let area = egui::Area::new(open_id.with("area"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.right_top() + Vec2::new(2., 0.))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(&ui.ctx().style_of(egui::Theme::Dark)).show(ui, |ui| {
+                    ui.label(egui::RichText::new(title).strong());
+                    for (index, item) in group.items.iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            let item_response = self.tsclay_menu_item(ui, item, extras);
+                            let label = self.tsclay_item_label(item);
+                            let text = ui.add(egui::Label::new(label).sense(Sense::click()));
+                            if item_response.clicked() {
+                                picked = Some(index);
+                            } else if text.clicked() {
+                                picked = Some(index);
+                                self.tsclay_run_item(item, extras);
+                            }
+                        });
+                    }
+                });
+            });
+        self.column_icon_edge = saved_edge;
+        let opened_now = ui.ctx().data_mut(|data| data.remove_temp::<bool>(open_id)).unwrap_or(false);
+        let clicked_outside = !opened_now
+            && ui.input(|input| input.pointer.any_pressed())
+            && !area.response.contains_pointer()
+            && !flyout.contains_pointer();
+        if let Some(index) = picked {
+            self.tsclay_menu_last.insert(group.id, index);
+        }
+        if picked.is_some() || clicked_outside || ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.tsclay_flyout = None;
+        }
+    }
+    fn tsclay_run_item(&mut self, item: &str, extras: &[crate::session::addon_command::AddonMenuCommand]) {
+        if item.starts_with("Clayoo") {
+            let code = self.controller.icon_addon(item).unwrap_or_else(|| item.to_owned());
+            self.invoke(&code, InvocationOrigin::Menu);
+        } else if extras.iter().any(|entry| entry.code == item) {
+            self.invoke(item, InvocationOrigin::Menu);
         }
     }
     fn feature_icon(&mut self, ui: &mut egui::Ui, id: &str, name: &str) {
+        self.feature_icon_response(ui, id, name);
+    }
+    /// A menu icon that runs its command on click; the response tells the caller where it
+    /// was drawn and whether it was clicked.
+    fn feature_icon_response(&mut self, ui: &mut egui::Ui, id: &str, name: &str) -> egui::Response {
         if super::sculpt::is_command(name) {
             let response = self.icon(ui, name, self.can_open_sculpt(), super::sculpt::brush_command(name).unwrap_or("Sculpt"));
             if response.clicked() {
                 self.invoke(name, InvocationOrigin::Menu);
             }
-            return;
+            return response;
         }
         if let Some(action) = om9_core::top11::Top11Action::from_catalog(name)
             .or_else(|| om9_core::top11::Top11Action::from_icon(name))
         {
-            self.top11_icon(ui, action.icon());
-            return;
+            return self.top11_icon(ui, action.icon());
         }
         if name == "RhinoOptions" {
-            if self.icon(ui, name, true, "Options").clicked() {
+            let response = self.icon(ui, name, true, "Options");
+            if response.clicked() {
                 self.invoke(name, InvocationOrigin::Menu);
             }
-            return;
+            return response;
         }
         if matches!(name, "SolidBooleanSplit" | "SolidCreateSolid") {
             let enabled = Controller::availability(name).is_ok();
@@ -934,10 +1055,11 @@ impl MatrixApp {
             } else {
                 "Create Solid"
             };
-            if self.icon(ui, name, enabled, label).clicked() {
+            let response = self.icon(ui, name, enabled, label);
+            if response.clicked() {
                 self.invoke(name, InvocationOrigin::Menu);
             }
-            return;
+            return response;
         }
         let catalog_reason = crate::curve_menu::by_icon(name)
             .map(|binding| binding.disabled_reason)
@@ -1027,9 +1149,14 @@ impl MatrixApp {
             if response.clicked() {
                 self.invoke(&actual, InvocationOrigin::Menu);
             }
+            response
         } else {
-            self.icon(ui, name, false, name);
+            self.icon(ui, name, false, name)
         }
+    }
+    /// Where the corner triangle of a TSClay menu group was drawn last frame.
+    pub fn tsclay_flyout_rect(&self, group: &str) -> Option<Rect> {
+        self.tsclay_flyout_rects.get(group).copied()
     }
     pub fn top_menu_rect(&self, index: usize) -> Option<Rect> {
         self.current_ui_context.as_ref().and_then(|context| {
@@ -1211,7 +1338,11 @@ impl MatrixApp {
                                 if card_width < 48. { 9.5 } else { 10.5 },
                             );
                             let text_color = category_text(accent);
-                            let shown = self.controller.tr().menu(category);
+                            let mut shown = self.controller.tr().menu(category);
+                            if shown == "SubD" {
+                                // The SubD page is the TSClay menu (Clayoo + T-Splines tools).
+                                shown = "TSClay".into();
+                            }
                             let galley = ui.painter().layout_no_wrap(
                                 shown.clone(),
                                 font.clone(),
@@ -1319,8 +1450,14 @@ impl MatrixApp {
                 } else {
                     self.controller.addon_menu_commands(category).cloned().collect()
                 };
+                // TSClay: one page of grouped buttons instead of every reference icon.
+                let tsclay = top.is_none() && category == "SubD";
                 let page_size = PAGE_COLUMNS * PAGE_ROWS;
-                let pages = (palette.len() + extras.len()).div_ceil(page_size).max(1);
+                let pages = if tsclay {
+                    crate::menu_catalog::TSCLAY_MENU.len().div_ceil(page_size).max(1)
+                } else {
+                    (palette.len() + extras.len()).div_ceil(page_size).max(1)
+                };
                 page = page.min(pages - 1);
                 let start = page * page_size;
                 ui.horizontal(|ui| {
@@ -1332,7 +1469,11 @@ impl MatrixApp {
                                 ui.horizontal(|ui| {
                                     for column in 0..PAGE_COLUMNS {
                                         let index = start + row * PAGE_COLUMNS + column;
-                                        if let Some(name) = palette.get(index) {
+                                        if tsclay {
+                                            if let Some(group) = crate::menu_catalog::TSCLAY_MENU.get(index) {
+                                                self.tsclay_menu_button(ui, group, &extras);
+                                            }
+                                        } else if let Some(name) = palette.get(index) {
                                             self.feature_icon(ui, "", name);
                                         } else if let Some(entry) = extras.get(index - palette.len()) {
                                             self.addon_menu_icon(ui, entry);

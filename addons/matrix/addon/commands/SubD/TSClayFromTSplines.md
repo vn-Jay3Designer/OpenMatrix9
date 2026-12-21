@@ -1,4 +1,4 @@
-# SubD from T-Splines
+# TSClay from T-Splines
 
 Đổi lưới (T-Splines đã xuất lưới) thành lồng SubD.
 

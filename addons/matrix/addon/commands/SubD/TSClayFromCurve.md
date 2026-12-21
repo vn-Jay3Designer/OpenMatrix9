@@ -1,4 +1,4 @@
-# SubD from Curve
+# TSClay from Curve
 
 Tấm SubD từ đường kín (hoặc dải từ đường hở).
 

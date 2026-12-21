@@ -1,4 +1,4 @@
-# Reset SubD Plane
+# Reset TSClay Plane
 
 Trả mặt phẳng SubD về CPlane.
 

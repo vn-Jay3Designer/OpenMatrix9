@@ -1,4 +1,4 @@
-# SubD from Mesh
+# TSClay from Mesh
 
 Đổi lưới thành lồng SubD (ghép tam giác thành tứ giác).
 

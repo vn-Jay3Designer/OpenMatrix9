@@ -1,4 +1,4 @@
-# SubD to NURBS
+# TSClay to NURBS
 
 Đổi lồng dạng lưới đều thành mặt NURBS.
 

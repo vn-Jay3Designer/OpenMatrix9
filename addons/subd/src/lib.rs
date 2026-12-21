@@ -650,11 +650,11 @@ fn commit_sharp(
     // that keeps cages; else faces of five or more sides come back split, then the selection is
     // dropped). A cage shown smooth stays smooth.
     let (geo, back) = if host_cages() {
-        (cage_geo(&fin, sh, "SubD", SMOOTH_IDS.with(|s| s.borrow().contains(id))), fin.clone())
+        (cage_geo(&fin, sh, "TSClay", SMOOTH_IDS.with(|s| s.borrow().contains(id))), fin.clone())
     } else {
         let mesh = fin.to_mesh();
         let back = Poly::from_mesh(&mesh);
-        (mesh.geo("SubD", None, None), back)
+        (mesh.geo("TSClay", None, None), back)
     };
     r.replace.push(Replacement { id: id.to_owned(), geo });
     let keep = if back.faces.len() == fin.faces.len() {
@@ -771,7 +771,7 @@ fn pipe(e: &Event) -> Reply {
     let sides = e.number("sd_sides", 8.0).round().clamp(3.0, 64.0) as usize;
     let stations = e.number("sd_stations", 12.0).round().clamp(2.0, 400.0) as usize;
     let lv = levels(e);
-    let flow = Flow::new("SubD Pipe").number("Radius", 1.0);
+    let flow = Flow::new("TSClay Pipe").number("Radius", 1.0);
     flow.step(e, &|_, _| Show::default(), &|c| {
         let r = c.n(0).unwrap();
         let cs = curves(e);
@@ -808,8 +808,8 @@ fn pipe(e: &Event) -> Reply {
             crate::clay_primitives::cap(&mut p, last, n, c1, "polygonal", true);
         }
         Ok(
-            Reply::finish(vec![out_geo(&p, lv, "SubD pipe", &BTreeSet::new())])
-                .say(format!("SubD Pipe: {} faces", p.faces.len())),
+            Reply::finish(vec![out_geo(&p, lv, "TSClay pipe", &BTreeSet::new())])
+                .say(format!("TSClay Pipe: {} faces", p.faces.len())),
         )
     })
 }
@@ -871,9 +871,9 @@ fn transpose_rows(rows: &[Vec<Vec3>]) -> Vec<Vec<Vec3>> {
 
 fn from_surface_command(e: &Event) -> Reply {
     let (label, cmd) = match e.command.as_str() {
-        SWEEP1 => ("SubD Sweep 1 Rail", om9_surfaces::SWEEP1),
-        SWEEP2 => ("SubD Sweep 2 Rails", om9_surfaces::SWEEP2),
-        _ => ("SubD Loft", om9_surfaces::LOFT),
+        SWEEP1 => ("TSClay Sweep 1 Rail", om9_surfaces::SWEEP1),
+        SWEEP2 => ("TSClay Sweep 2 Rails", om9_surfaces::SWEEP2),
+        _ => ("TSClay Loft", om9_surfaces::LOFT),
     };
     let stations = e.number("sd_stations", 12.0).round().clamp(2.0, 200.0) as usize;
     let around = e.number("sd_points", 8.0).round().clamp(3.0, 200.0) as usize;
@@ -923,7 +923,7 @@ fn revolve(e: &Event) -> Reply {
     let sides = e.number("sd_sides", 8.0).round().clamp(3.0, 64.0) as usize;
     let points = e.number("sd_points", 8.0).round().clamp(2.0, 200.0) as usize;
     let lv = levels(e);
-    let flow = Flow::new("SubD Revolve")
+    let flow = Flow::new("TSClay Revolve")
         .point("Start of the axis")
         .point("End of the axis");
     flow.step(e, &|_, _| Show::default(), &|c| {
@@ -947,8 +947,8 @@ fn revolve(e: &Event) -> Reply {
             .collect();
         let p = subd::grid(&rows, true, cv.closed);
         Ok(
-            Reply::finish(vec![out_geo(&p, lv, "SubD revolve", &BTreeSet::new())])
-                .say(format!("SubD Revolve: {} faces", p.faces.len())),
+            Reply::finish(vec![out_geo(&p, lv, "TSClay revolve", &BTreeSet::new())])
+                .say(format!("TSClay Revolve: {} faces", p.faces.len())),
         )
     })
 }
@@ -957,7 +957,7 @@ fn from_curve(e: &Event) -> Reply {
     let thick = e.number("sd_thickness", 1.0);
     let points = e.number("sd_points", 8.0).round().clamp(3.0, 200.0) as usize;
     let lv = levels(e);
-    let flow = Flow::new("SubD from Curve");
+    let flow = Flow::new("TSClay from Curve");
     flow.step(e, &|_, _| Show::default(), &|_| {
         let n = e.plane.normal();
         let mut out = Vec::new();
@@ -987,13 +987,13 @@ fn from_curve(e: &Event) -> Reply {
                     false,
                 )
             };
-            out.push(out_geo(&p, lv, "SubD from curve", &BTreeSet::new()));
+            out.push(out_geo(&p, lv, "TSClay from curve", &BTreeSet::new()));
         }
         if out.is_empty() {
             return Err("select curves".into());
         }
         let k = out.len();
-        Ok(Reply::finish(out).say(format!("SubD from Curve: {k} objects")))
+        Ok(Reply::finish(out).say(format!("TSClay from Curve: {k} objects")))
     })
 }
 
@@ -1001,7 +1001,7 @@ fn from_two_curves(e: &Event) -> Reply {
     let rows_n = e.number("sd_stations", 4.0).round().clamp(1.0, 200.0) as usize;
     let points = e.number("sd_points", 8.0).round().clamp(2.0, 200.0) as usize;
     let lv = levels(e);
-    let flow = Flow::new("SubD from 2 Curves");
+    let flow = Flow::new("TSClay from 2 Curves");
     flow.step(e, &|_, _| Show::default(), &|_| {
         let cs = curves(e);
         if cs.len() != 2 {
@@ -1025,10 +1025,10 @@ fn from_two_curves(e: &Event) -> Reply {
         Ok(Reply::finish(vec![out_geo(
             &p,
             lv,
-            "SubD from 2 curves",
+            "TSClay from 2 curves",
             &BTreeSet::new(),
         )])
-        .say(format!("SubD from 2 Curves: {} faces", p.faces.len())))
+        .say(format!("TSClay from 2 Curves: {} faces", p.faces.len())))
     })
 }
 
@@ -1036,7 +1036,7 @@ fn from_nurbs(e: &Event) -> Reply {
     let nu = e.number("sd_stations", 8.0).round().clamp(2.0, 200.0) as usize;
     let nv = e.number("sd_points", 8.0).round().clamp(2.0, 200.0) as usize;
     let lv = levels(e);
-    let flow = Flow::new("SubD from Surface");
+    let flow = Flow::new("TSClay from Surface");
     flow.step(e, &|_, _| Show::default(), &|_| {
         let out: Vec<Geo> = e
             .selection
@@ -1045,34 +1045,34 @@ fn from_nurbs(e: &Event) -> Reply {
             // T-Splines tsConvert: the cage is the surface's own control points (a plane
             // straight from Plane stays 4 points); TSClayRebuild then sets the density.
             .filter_map(|g| control_net_cage(g).or_else(|| surface_cage(g, nu + 1, nv + 1)))
-            .map(|p| out_geo(&p, lv, "SubD from surface", &BTreeSet::new()))
+            .map(|p| out_geo(&p, lv, "TSClay from surface", &BTreeSet::new()))
             .collect();
         if out.is_empty() {
             return Err("select NURBS surfaces".into());
         }
         let k = out.len();
-        Ok(Reply::finish(out).say(format!("SubD from Surface: {k} objects")))
+        Ok(Reply::finish(out).say(format!("TSClay from Surface: {k} objects")))
     })
 }
 
 fn from_mesh(e: &Event) -> Reply {
     let lv = levels(e);
     let flow = Flow::new(if e.command == FROM_MESH {
-        "SubD from Mesh"
+        "TSClay from Mesh"
     } else {
-        "SubD from T-Splines"
+        "TSClay from T-Splines"
     });
     flow.step(e, &|_, _| Show::default(), &|_| {
         let (s, p) = target(e).ok_or("select a mesh")?;
         let p = p.welded(1e-7);
         let mut r = Reply::finish(Vec::new()).say(format!(
-            "SubD from Mesh: {} faces ({} quads)",
+            "TSClay from Mesh: {} faces ({} quads)",
             p.faces.len(),
             p.faces.iter().filter(|f| f.len() == 4).count()
         ));
         r.replace.push(Replacement {
             id: s.id.clone(),
-            geo: out_geo(&p, lv, "SubD", &BTreeSet::new()),
+            geo: out_geo(&p, lv, "TSClay", &BTreeSet::new()),
         });
         Ok(r)
     })
@@ -1139,14 +1139,14 @@ pub fn grid_rows(p: &Poly) -> Option<Vec<Vec<Vec3>>> {
 }
 
 fn to_nurbs(e: &Event) -> Reply {
-    let flow = Flow::new("SubD to NURBS");
+    let flow = Flow::new("TSClay to NURBS");
     flow.step(e, &|_, _| Show::default(), &|_| {
         let (s, p) = target(e).ok_or("select a SubD object")?;
         // A regular grid of quads is a uniform bicubic B-spline with the cage as control
         // net, which is what Catmull–Clark converges to.
         let rows = grid_rows(&p.welded(1e-7)).ok_or("only a cage that is one open grid of quads converts to one NURBS surface; use Subdivision Level for others")?;
         let g = fit::surface_on_grid(&rows, [3, 3]).ok_or("surface")?;
-        let mut r = Reply::finish(vec![g]).say(format!("SubD to NURBS: {} × {} control points", rows.len(), rows[0].len()));
+        let mut r = Reply::finish(vec![g]).say(format!("TSClay to NURBS: {} × {} control points", rows.len(), rows[0].len()));
         if e.flag("sd_delete_input", false) {
             r.delete.push(s.id.clone());
         }
@@ -1295,7 +1295,7 @@ fn library(e: &Event) -> Reply {
     let size = e.number("sd_library_size", 10.0);
     let thick = e.number("sd_thickness", 3.0);
     let lv = levels(e).max(2);
-    let flow = Flow::new("SubD Library")
+    let flow = Flow::new("TSClay Library")
         .no_selection()
         .point("Where to place it");
     flow.step(
@@ -1313,7 +1313,7 @@ fn library(e: &Event) -> Reply {
                 &format!("SubD {kind}"),
                 &BTreeSet::new(),
             )])
-            .say(format!("SubD Library: {kind} {} mm", fmt(size))))
+            .say(format!("TSClay Library: {kind} {} mm", fmt(size))))
         },
     )
 }

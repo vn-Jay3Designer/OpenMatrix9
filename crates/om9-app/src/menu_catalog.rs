@@ -327,6 +327,165 @@ pub const SUBD: &[&str] = &[
     "ClayooSelectionResetPlane",
     "ClayooCreateIsocurves",
 ];
+/// One button of the compact TSClay menu: either a single command or a group whose
+/// button shows the last command used and a corner triangle that opens the rest.
+/// An item is a reference icon of [`SUBD`] (`Clayoo…`) or a TSClay add-on command code
+/// that ships its own icon (`TSClay…`).
+pub struct MenuGroup {
+    pub id: &'static str,
+    pub en: &'static str,
+    pub vi: &'static str,
+    pub items: &'static [&'static str],
+}
+
+/// The TSClay menu page: 12 buttons instead of 71 icons over four pages. Left out of the
+/// menu (still typed): Edit Item and Smooth Toggle (both in the TSClay Hub), From T-Splines
+/// (same as From Mesh), Shell (same as Thicken), Merge, Extract and Project to Plane.
+pub const TSCLAY_MENU: &[MenuGroup] = &[
+    MenuGroup { id: "hub", en: "TSClay Hub", vi: "Bảng TSClay", items: &["TSClayHub"] },
+    MenuGroup {
+        id: "primitives",
+        en: "Primitives",
+        vi: "Khối cơ bản",
+        items: &[
+            "ClayooPrimitivesBox",
+            "ClayooPrimitivesSphere",
+            "ClayooPrimitivesCylinder",
+            "ClayooPrimitivesCone",
+            "ClayooPrimitivesTorus",
+            "ClayooPrimitivesPlane",
+        ],
+    },
+    MenuGroup {
+        id: "from_curves",
+        en: "From curves",
+        vi: "Tạo từ đường cong",
+        items: &[
+            "ClayooCreationFromCurve",
+            "ClayooCreationFrom2Curves",
+            "ClayooCreationLoft",
+            "ClayooCreationSweep1Rail",
+            "ClayooCreationSweep2Rails",
+            "ClayooCreationRevolve",
+            "ClayooCreationPipe",
+            "ClayooCreationAppendFace",
+        ],
+    },
+    MenuGroup {
+        id: "jewelry",
+        en: "Jewelry",
+        vi: "Trang sức",
+        items: &["ClayooCreationRing", "ClayooCreationSignetRing", "ClayooCreationClayooBezel"],
+    },
+    MenuGroup {
+        id: "convert",
+        en: "Convert",
+        vi: "Chuyển đổi",
+        items: &[
+            "ClayooCreationFromSurface",
+            "ClayooCreationFromMesh",
+            "ClayooCreationToNurbs",
+            "ClayooCreateIsocurves",
+            "ClayooEditRebuild",
+        ],
+    },
+    MenuGroup {
+        id: "divide",
+        en: "Divide and add edges",
+        vi: "Chia và thêm cạnh",
+        items: &[
+            "ClayooEditDivide",
+            "ClayooEditSubdivisionLevel",
+            "ClayooEditSplitSides",
+            "TSClayInsertPoint",
+            "ClayooEditKnife",
+        ],
+    },
+    MenuGroup {
+        id: "extrude",
+        en: "Extrude and thicken",
+        vi: "Đùn và làm dày",
+        items: &[
+            "ClayooEditExtrude",
+            "TSClayExtrudeAlongCurve",
+            "ClayooEditInset",
+            "ClayooEditOffset",
+            "TSClayThicken",
+        ],
+    },
+    MenuGroup {
+        id: "join",
+        en: "Join, split, fill",
+        vi: "Nối, tách, lấp",
+        items: &[
+            "ClayooEditBridge",
+            "ClayooEditWeld",
+            "TSClayUnweld",
+            "ClayooEditFill",
+            "ClayooEditCollapse",
+        ],
+    },
+    MenuGroup {
+        id: "crease",
+        en: "Creases",
+        vi: "Cạnh sắc",
+        items: &["ClayooEditCrease", "TSClayRemoveCreases", "TSClayWeight"],
+    },
+    MenuGroup {
+        id: "shape",
+        en: "Shape points",
+        vi: "Nắn dáng",
+        items: &[
+            "TSClaySmooth",
+            "TSClayMakeUniform",
+            "TSClayFlattenPoints",
+            "TSClaySlide",
+            "ClayooEditMatch",
+            "ClayooEditWrap",
+        ],
+    },
+    MenuGroup {
+        id: "symmetry",
+        en: "Symmetry and plane",
+        vi: "Đối xứng và mặt phẳng",
+        items: &[
+            "ClayooEditSymmetry",
+            "ClayooSelectionSetPlane",
+            "ClayooSelectionResetPlane",
+            "ClayooEditFlipNormals",
+        ],
+    },
+    MenuGroup {
+        id: "selection",
+        en: "Selection",
+        vi: "Vùng chọn",
+        items: &[
+            "ClayooSelectionGrowSelection",
+            "ClayooSelectionShrink",
+            "ClayooSelectionSelectLoop",
+            "ClayooSelectionSelectRing",
+            "ClayooSelectionSelectAll",
+            "ClayooSelectionSelectNone",
+            "ClayooSelectionInvertSelection",
+            "ClayooSelectUV",
+            "ClayooSelectionPaintSelection",
+            "ClayooSelectionSelectCoplanar",
+            "ClayooSelectionSelectCreased",
+            "ClayooSelectionSelectNaked",
+            "ClayooSelectionSelectionSets",
+        ],
+    },
+];
+
+/// Reference icons of [`SUBD`] that the compact TSClay menu leaves out.
+pub const TSCLAY_MENU_DROPPED: &[&str] = &[
+    "ClayooEditItem",
+    "ClayooCreationFromTSplines",
+    "ClayooEditShell",
+    "ClayooEditExtract",
+    "ClayooEditProjectToPlane",
+];
+
 pub const ART: &[&str] = &[
     "EmbossMatrixArt",
     "EmbossHeightfieldImage",
