@@ -74,6 +74,8 @@ fn solid(id: &str, m: Mesh) -> Selected {
 
 fn mesh_of(g: &Geo) -> Mesh {
     match g {
+        // An exact part (prong, bead) is checked through the mesh it carries.
+        Geo::Brep { display: Some(d), solid: true, .. } => mesh_of(d),
         Geo::Mesh {
             vertices,
             triangles,

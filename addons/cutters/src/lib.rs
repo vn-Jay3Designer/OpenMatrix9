@@ -10,7 +10,8 @@
 //! - **Cut to Finger Rail**: the finger cylinder of a ring rail, to subtract;
 //! - **Quad Flip**: mirror the design into the four CPlane quadrants.
 //!
-//! Cutters are closed meshes on the `Cutting` layer; the stones and metal are not changed.
+//! Cutters are exact solids (NURBS, as Matrix: true cylinders, flat boxes, smooth channel walls)
+//! on the `Cutting` layer, carrying their mesh for display; the stones and metal are not changed.
 use gem_cutter::Params as CutterParams;
 use om9_addon_abi::session::{
     Event, Geo, Input, Interactive, OptionToken, Reply, TransformOp, Vec3, Want, add, cross, dist,
@@ -70,6 +71,16 @@ fn cutter(m: Mesh, name: &str) -> Geo {
     m.geo(name, None, Some(CUTTING))
 }
 
+/// A cutter as an exact solid (true cylinders, flat boxes, smooth channel walls), carrying its
+/// mesh for name, layer and display; the mesh alone when the exact one cannot be made.
+fn exact_cutter(exact: Option<Geo>, m: Mesh, name: &str) -> Geo {
+    om9_addon_geom::solids::exact_or(exact, cutter(m, name))
+}
+
+fn axes(f: &Frame) -> om9_addon_geom::solids::Axes {
+    om9_addon_geom::solids::axes_of(f)
+}
+
 // ---- Gem Cutter Library ----------------------------------------------------------------------
 
 /// The gem cutter of a library style, scaled across (xy) and along (z) the stone axis.
@@ -107,7 +118,7 @@ fn library(e: &Event) -> Reply {
     );
     selection_command(e, "Gem Cutter Library", "select stones, Enter to create the cutters", |e| {
         let (gems, other) = selected_gems(e);
-        let create: Vec<Geo> = gems.iter().map(|g| gem_cutter::cutter_for(g, &p)).collect();
+        let create: Vec<Geo> = gems.iter().map(|g| gem_cutter::exact_cutter_for(g, &p)).collect();
         Ok(Built {
             summary: format!("{} {style} cutters{}", create.len(), ignored(other)),
             create,
@@ -118,7 +129,7 @@ fn library(e: &Event) -> Reply {
 
 // ---- Bezel Cutter (scallops) -----------------------------------------------------------------
 
-pub fn bezel_cutters_for(g: &PlacedGem, count: usize, size: f64, height: f64, length: f64, angle: f64) -> Vec<Mesh> {
+pub fn bezel_cutters_for(g: &PlacedGem, count: usize, size: f64, height: f64, length: f64, angle: f64) -> Vec<(Mesh, Option<Geo>)> {
     let r = g.gem.base() / 2.0;
     let reach = if length > 0.0 { length } else { r + 1.5 };
     (0..count)
@@ -129,7 +140,8 @@ pub fn bezel_cutters_for(g: &PlacedGem, count: usize, size: f64, height: f64, le
             // A cylinder lying radially, its axis `height` above the girdle.
             let start = add(g.frame.point([0.0, 0.0, height]), scale(dir, r * 0.5));
             let local = mesh::cylinder(size / 2.0, 0.0, reach - r * 0.5, 24);
-            local.placed(&Frame::new(start, dir, up))
+            let f = Frame::new(start, dir, up);
+            (local.placed(&f), om9_addon_geom::solids::prong(&axes(&f), size / 2.0, 0.0, reach - r * 0.5, 0.0))
         })
         .collect()
 }
@@ -145,7 +157,7 @@ fn bezel_cutter(e: &Event) -> Reply {
         let create: Vec<Geo> = gems
             .iter()
             .flat_map(|g| bezel_cutters_for(g, count, size, height, length, angle))
-            .map(|m| cutter(m, "Bezel Cutter"))
+            .map(|(m, x)| exact_cutter(x, m, "Bezel Cutter"))
             .collect();
         Ok(Built {
             summary: format!("{} scallop cutters Ø{} mm{}", create.len(), fmt(size), ignored(other)),
@@ -196,6 +208,7 @@ fn channel(e: &Event, bright: bool) -> Reply {
             .map(|i| {
                 let (_, u, side) = mesh::run_frame(&path, closed, i, ups[i]);
                 let d = sizes[i];
+                // (sections listed round the same way at every station)
                 let w = d * width / 2.0;
                 let section: Vec<[f64; 2]> = if bright {
                     // V: wide at the top, down to an edge below the stones.
@@ -211,9 +224,10 @@ fn channel(e: &Event, bright: bool) -> Reply {
             })
             .collect();
         let m = mesh::loft_rings(&rings, closed).ok_or_else(|| format!("{label}: the line is too short"))?;
+        let exact = om9_addon_geom::solids::rail_loft(&rings, closed);
         Ok(Built {
             summary: format!("one cutter along {} stones{}", gems.len(), ignored(other)),
-            create: vec![cutter(m, label)],
+            create: vec![exact_cutter(exact, m, label)],
             preview: Vec::new(),
         })
     })
@@ -248,7 +262,9 @@ fn micro_prong(e: &Event) -> Reply {
                 [-half_len, -width * d / 2.0, -depth * d],
                 [half_len, width * d / 2.0, height * d],
             );
-            create.push(cutter(local.placed(&Frame::new(mid, up, u)), "Micro Prong Cutter"));
+            let f = Frame::new(mid, up, u);
+            let exact = om9_addon_geom::solids::block(&axes(&f), 2.0 * half_len, width * d, -depth * d, height * d);
+            create.push(exact_cutter(exact, local.placed(&f), "Micro Prong Cutter"));
         }
         Ok(Built {
             summary: format!("{} notch cutters between {} stones{}", create.len(), gems.len(), ignored(other)),
@@ -286,7 +302,8 @@ fn bright_cutter(e: &Event) -> Reply {
                 })
                 .collect();
             if let Some(m) = mesh::loft_rings(&rings, closed) {
-                create.push(cutter(m, "Bright Cutter"));
+                let exact = om9_addon_geom::solids::rail_loft(&rings, closed);
+                create.push(exact_cutter(exact, m, "Bright Cutter"));
             }
         }
         Ok(Built {
@@ -312,6 +329,14 @@ fn plane_cube(e: &Event) -> Reply {
         e.number("cube_z", 5.0).max(0.01),
     );
     let mut st: Clicks = load(e);
+    let exact = |p: Vec3| -> Option<Geo> {
+        let f = axes(&Frame::new(p, e.plane.normal(), e.plane.x));
+        if plane_mode {
+            om9_addon_geom::solids::block(&f, x, y, -z, 0.0)
+        } else {
+            om9_addon_geom::solids::block(&f, x, y, -z / 2.0, z / 2.0)
+        }
+    };
     let make = |p: Vec3| -> Mesh {
         let local = if plane_mode {
             // A slab under the clicked point: everything below the point is cut away.
@@ -333,7 +358,7 @@ fn plane_cube(e: &Event) -> Reply {
                 st.points.push(e.plane.origin);
             }
             let name = if plane_mode { "Plane Cutter" } else { "Cube Cutter" };
-            return Reply::finish(st.points.iter().map(|&p| cutter(make(p), name)).collect()).say(format!(
+            return Reply::finish(st.points.iter().map(|&p| exact_cutter(exact(p), make(p), name)).collect()).say(format!(
                 "{name}: {} cutters {}×{}×{} mm",
                 st.points.len(),
                 fmt(x),
@@ -390,7 +415,9 @@ fn finger_rail(e: &Event) -> Reply {
         for c in selected_curves(e) {
             let Some((center, r, n)) = fit_circle(&c.points) else { continue };
             let local = mesh::cylinder(r, -length / 2.0, length / 2.0, 96);
-            create.push(cutter(local.placed(&Frame::new(center, n, e.plane.x)), "Finger Cutter"));
+            let f = Frame::new(center, n, e.plane.x);
+            let exact = om9_addon_geom::solids::prong(&axes(&f), r, -length / 2.0, length / 2.0, 0.0);
+            create.push(exact_cutter(exact, local.placed(&f), "Finger Cutter"));
         }
         Ok(Built {
             summary: format!("{} finger cylinders (subtract them to cut the inside)", create.len()),

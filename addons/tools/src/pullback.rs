@@ -349,6 +349,34 @@ fn heal_tjunctions(mut m: Mesh) -> Mesh {
     m
 }
 
+/// The exact body of a selected object as a B-Rep (a single face counts as an open body).
+pub(crate) fn exact_body(s: &Selected) -> Option<Geo> {
+    match &s.exact {
+        Some(b @ Geo::Brep { .. }) => Some(b.clone()),
+        Some(f @ (Geo::Trimmed { .. } | Geo::Surface { .. })) => {
+            Some(Geo::Brep { faces: vec![f.clone()], solid: false, display: None })
+        }
+        _ => None,
+    }
+}
+
+/// A closed curve as dense world points along its exact shape (else its samples).
+pub(crate) fn outline_points(c: &Selected) -> Vec<Vec3> {
+    if let Some(g) = &c.exact {
+        let n = 1024;
+        let mut p: Vec<Vec3> = (0..=n)
+            .filter_map(|i| om9_addon_geom::eval_geo(g, i as f64 / n as f64))
+            .collect();
+        if p.len() > 2 && om9_addon_abi::session::dist(p[0], *p.last().unwrap()) < 1e-9 {
+            p.pop();
+        }
+        if p.len() >= 3 {
+            return p;
+        }
+    }
+    c.points.clone()
+}
+
 fn run_inset_pullback(
     e: &Event,
     target: &Selected,
@@ -362,7 +390,46 @@ fn run_inset_pullback(
 ) -> Reply {
     let cplane_n = e.plane.normal();
     let drop_target = Target::new(target_sm, cplane_n);
-    if target.kind!="mesh" {
+    // A NURBS body is cut exactly: the face gets the curve as a hole, the wall and floor
+    // are NURBS fitted within 0.001 mm, and the Cap is the exact insert. Smooth like Rhino.
+    if target.kind != "mesh" && matches!(e.input, Input::Enter) {
+        let Some(body) = exact_body(target) else {
+            return Reply::ask("Surface Pullback", json!({})).refuse("the object has no NURBS surfaces");
+        };
+        let r = om9_addon_geom::pocket::pullback(
+            &body,
+            &outline_points(curve),
+            cplane_n,
+            drop_depth,
+            bevel_edge.then_some(extrude_distance),
+            om9_addon_geom::deform::TOL,
+            0.05,
+        );
+        let r = match r {
+            Ok(r) => r,
+            Err(why) => return Reply::ask("Surface Pullback", json!({})).refuse(format!("Surface Pullback: {why}")),
+        };
+        let what = format!(
+            "{} (depth {} mm{})",
+            if mode == "cap" { "Insert + Cap" } else { "Insert Only" },
+            fmt(drop_depth),
+            if bevel_edge { format!(", bevel extrude {} mm", fmt(extrude_distance)) } else { String::new() }
+        );
+        let mut created = Vec::new();
+        let mut replace = Vec::new();
+        if keep_original {
+            created.push(r.body);
+        } else {
+            replace.push(Replacement { id: target.id.clone(), geo: r.body });
+        }
+        if mode == "cap" {
+            created.push(r.cap);
+        }
+        let mut reply = Reply::finish(created).say(format!("Surface Pullback: {what}"));
+        reply.replace = replace;
+        return reply;
+    }
+    if target.kind!="mesh" && exact_body(target).is_none() {
         return Reply::ask("Surface Pullback",json!({})).refuse("select a source mesh for mesh cutting, or Surface Inset for a NURBS wall");
     }
     let target_mesh = to_mesh(target_sm);

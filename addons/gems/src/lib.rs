@@ -357,11 +357,22 @@ pub fn halo_for(center: &PlacedGem, p: &HaloParams) -> (Vec<Geo>, usize) {
         let ring = |o: &[[f64; 2]], z: f64| -> Vec<Vec3> {
             o.iter().map(|q| f.point([q[0], q[1], z])).collect()
         };
-        let m = mesh::tube(
-            &[ring(&outer, top), ring(&outer, bottom)],
-            &[ring(&inner, top), ring(&inner, bottom)],
-        );
-        out.push(m.geo("Halo metal", None, None));
+        // The frame as NURBS (smooth walls and flat rims), as Matrix; a mesh only if the
+        // outlines cannot be fitted.
+        match om9_addon_geom::solids::band(
+            &ring(&outer, top),
+            &ring(&inner, top),
+            scale(f.z, bottom - top),
+        ) {
+            Some(Geo::Brep { faces, solid, .. }) => out.push(Geo::Brep { faces, solid, display: None }),
+            _ => {
+                let m = mesh::tube(
+                    &[ring(&outer, top), ring(&outer, bottom)],
+                    &[ring(&inner, top), ring(&inner, bottom)],
+                );
+                out.push(m.geo("Halo metal", None, None));
+            }
+        }
     }
     (out, count)
 }

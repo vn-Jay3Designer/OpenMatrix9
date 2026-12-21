@@ -230,6 +230,8 @@ fn to_transform(m: &[f64; 16], k: f64) -> Result<Transform> {
 fn layer_of(g: &Geo) -> Option<&str> {
     match g {
         Geo::Mesh { layer, .. } | Geo::Cage { layer, .. } => layer.as_deref(),
+        // An exact part (prong, cutter …) asks through the mesh it carries for display.
+        Geo::Brep { display: Some(d), .. } | Geo::Trimmed { display: Some(d), .. } => layer_of(d),
         _ => None,
     }
 }
@@ -271,6 +273,13 @@ fn cage_in_world(entity: &Entity, k: f64) -> Option<Geo> {
 }
 
 /// One add-on geometry in document units.
+/// Checks that an add-on body becomes a document object the way a finished add-on command
+/// publishes it (a B-Rep sewn by the kernel): `Err` with the kernel's reason otherwise.
+/// For tests of add-on geometry; it changes nothing.
+#[doc(hidden)]
+pub fn check_addon_geometry(g: &Geo) -> std::result::Result<String, String> {
+    to_geometry(g, 1.0).map(|(geometry, _, name)| format!("{name} {:?}", geometry.kind())).map_err(|e| e.to_string())
+}
 pub(super) fn to_geometry(g: &Geo, k: f64) -> Result<(Geometry, Option<Value>, String)> {
     let finite = |p: &s::Vec3| p.iter().all(|v| v.is_finite());
     let name = |n: &str| n.to_owned();
@@ -443,7 +452,15 @@ pub(super) fn to_geometry(g: &Geo, k: f64) -> Result<(Geometry, Option<Value>, S
             faces,
             solid,
             display,
-        } => return brep_geometry(faces, *solid, display.as_deref(), k),
+        } => {
+            // A named display mesh names the part ("Prong", "Gem Cutter 1.50") as Matrix does.
+            let (geometry, meta, name) = brep_geometry(faces, *solid, display.as_deref(), k)?;
+            let name = match display.as_deref() {
+                Some(Geo::Mesh { name: n, .. }) if !n.is_empty() => n.clone(),
+                _ => name,
+            };
+            return Ok((geometry, meta, name));
+        }
         Geo::Cage {
             name: n,
             vertices,

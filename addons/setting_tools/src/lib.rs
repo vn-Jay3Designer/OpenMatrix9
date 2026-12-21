@@ -423,6 +423,13 @@ pub fn prong_mesh(r: f64, height: f64, drop: f64, taper: f64, fillet: f64) -> Me
     mesh::revolve(&profile, 24)
 }
 
+/// [`prong_mesh`] as an exact solid (a true cone and dome) placed in `f`.
+pub fn exact_prong(r: f64, height: f64, drop: f64, taper: f64, fillet: f64, f: &Frame) -> Option<Geo> {
+    let rb = (r * (1.0 + taper)).max(0.02);
+    let dome = r * fillet.clamp(0.0, 1.0);
+    om9_addon_geom::solids::tapered_prong(&om9_addon_geom::solids::axes_of(f), r, rb, -drop, height, dome)
+}
+
 /// The axis, base point, radius and length of a prong-like mesh (its principal direction).
 pub fn measure_prong(m: &SelectedMesh) -> Option<(Vec3, Vec3, f64, f64, f64)> {
     let n = m.vertices.len();
@@ -478,7 +485,7 @@ fn prong_editor(e: &Event) -> Reply {
     let tilt = e.number("pe_rotate", 0.0).to_radians();
     let label = "Prong Editor";
     let prongs = solids(e);
-    let edits: Vec<(String, Mesh)> = prongs
+    let edits: Vec<(String, Mesh, Option<Geo>)> = prongs
         .iter()
         .filter_map(|s| {
             let (axis, base, r, len, _) = measure_prong(s.mesh.as_ref()?)?;
@@ -492,10 +499,9 @@ fn prong_editor(e: &Event) -> Reply {
             // Tilt about the frame's x axis, pivoting at the base.
             let z = add(scale(f.z, tilt.cos()), scale(f.y, -tilt.sin()));
             let tf = Frame::new(base, z, f.x);
-            Some((
-                s.id.clone(),
-                prong_mesh(r, len + grow, 0.0, taper, fillet).placed(&tf),
-            ))
+            let m = prong_mesh(r, len + grow, 0.0, taper, fillet).placed(&tf);
+            let exact = exact_prong(r, len + grow, 0.0, taper, fillet, &tf);
+            Some((s.id.clone(), m, exact))
         })
         .collect();
     if edits.is_empty() {
@@ -524,9 +530,9 @@ fn prong_editor(e: &Event) -> Reply {
     let mut r = Reply::finish(Vec::new()).say(format!("{label}: {} prongs edited", edits.len()));
     r.replace = edits
         .into_iter()
-        .map(|(id, m)| Replacement {
+        .map(|(id, m, exact)| Replacement {
             id,
-            geo: m.geo("Prong", None, None),
+            geo: om9_addon_geom::solids::exact_or(exact, m.geo("Prong", None, None)),
         })
         .collect();
     r
@@ -607,6 +613,15 @@ fn on_surface(e: &Event) -> Reply {
                 .placed(&Frame::new(f.origin, z, f.x))
         }
     };
+    let exact = |h: &(Vec3, Vec3)| -> Option<Geo> {
+        if bead {
+            om9_addon_geom::solids::sphere(add(h.0, scale(h.1, v_off)), size / 2.0)
+        } else {
+            let f = Frame::new(add(h.0, scale(h.1, v_off)), h.1, e.plane.x);
+            let z = add(scale(f.z, tilt.cos()), scale(f.x, tilt.sin()));
+            exact_prong(size / 2.0, height, drop, taper, fillet, &Frame::new(f.origin, z, f.x))
+        }
+    };
     let from = Frame::new(e.plane.origin, n, e.plane.x);
     let object_matrix = |&(point, normal): &(Vec3, Vec3)| {
         let origin = add(point, scale(normal, v_off));
@@ -633,7 +648,7 @@ fn on_surface(e: &Event) -> Reply {
             Some(h) => {
                 st.hits.push(h);
                 if !copy {
-                    return finish_on_surface(label, &st, object_mode, &make, &object_frames);
+                    return finish_on_surface(label, &st, object_mode, &make, &exact, &object_frames);
                 }
             }
             None => error = Some(format!("{label}: click on the surface")),
@@ -642,7 +657,7 @@ fn on_surface(e: &Event) -> Reply {
             st.hits.pop();
         }
         Input::Enter if !st.hits.is_empty() => {
-            return finish_on_surface(label, &st, object_mode, &make, &object_frames);
+            return finish_on_surface(label, &st, object_mode, &make, &exact, &object_frames);
         }
         _ => {}
     }
@@ -687,6 +702,7 @@ fn finish_on_surface(
     st: &Clicks,
     object_mode: bool,
     make: &dyn Fn(&(Vec3, Vec3)) -> Mesh,
+    exact: &dyn Fn(&(Vec3, Vec3)) -> Option<Geo>,
     objects: &dyn Fn(&[(Vec3, Vec3)]) -> Vec<ObjectMatrix>,
 ) -> Reply {
     if object_mode {
@@ -707,7 +723,7 @@ fn finish_on_surface(
     let out: Vec<Geo> = st
         .hits
         .iter()
-        .map(|h| make(h).geo(what, None, None))
+        .map(|h| om9_addon_geom::solids::exact_or(exact(h), make(h).geo(what, None, None)))
         .collect();
     let n = out.len();
     Reply::finish(out).say(format!("{label}: {n} placed"))

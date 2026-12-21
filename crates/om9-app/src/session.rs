@@ -5002,6 +5002,7 @@ mod addon_builder;
 mod addon_dialog;
 pub use addon_dialog::{AddonDialog, DialogKind, DialogRow, humanize};
 mod addon_session;
+pub use addon_session::check_addon_geometry;
 mod boolean_builder_worker;
 pub(crate) mod mesh_boolean;
 mod reduce_mesh;

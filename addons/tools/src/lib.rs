@@ -417,13 +417,12 @@ fn profile(e: &Event) -> Reply {
         .point("Where to place the profile (Top view)");
     let make = |p: Vec3| -> Geo {
         let l = e.plane.local(p);
-        Geo::Polyline {
-            points: profile_shape(&kind, w, h)
+        profiles::smooth_profile(
+            profile_shape(&kind, w, h)
                 .iter()
                 .map(|q| e.plane.at(l[0] + q[0], l[1] + q[1], l[2]))
                 .collect(),
-            closed: true,
-        }
+        )
     };
     flow.step(
         e,
@@ -480,9 +479,13 @@ fn profile_merge(e: &Event) -> Reply {
                 Op::Union,
             )
             .into_iter()
-            .map(|(p, closed)| Geo::Polyline { points: p, closed })
+            .filter(|(_, closed)| *closed)
+            .map(|(p, _)| {
+                om9_addon_geom::deform::smooth_with_corners(&p, true, 25.0)
+                    .unwrap_or(Geo::Polyline { points: p, closed: true })
+            })
             .collect();
-            if !matches!(out.as_slice(), [Geo::Polyline { closed: true, .. }]) {
+            if out.len() != 1 {
                 return Err("profiles must overlap in a single outline".into());
             }
             Ok((out, "merged outline".into()))
@@ -502,8 +505,29 @@ fn end_cap(e: &Event) -> Reply {
                 .into_iter()
                 .find(|c| c.closed)
                 .ok_or("select a closed profile")?;
-            let (center, mut n) =
+            let (mut center, mut n) =
                 shapes::loop_plane(&c.points).ok_or("the profile is not planar")?;
+            // The cap's tip over the profile's true center: the samples' mean drifts when
+            // they are not evenly spaced (a circle's samples), so a circle gives its center
+            // and other profiles the length-weighted centroid of the exact curve.
+            match &c.exact {
+                Some(Geo::Circle { center: m, .. }) => center = *m,
+                Some(g) => {
+                    let p: Vec<Vec3> = (0..=1024)
+                        .filter_map(|i| om9_addon_geom::eval_geo(g, i as f64 / 1024.0))
+                        .collect();
+                    let (mut acc, mut len) = ([0.0; 3], 0.0);
+                    for w in p.windows(2) {
+                        let l = dist(w[0], w[1]);
+                        acc = add(acc, scale(add(w[0], w[1]), l / 2.0));
+                        len += l;
+                    }
+                    if len > 1e-12 {
+                        center = scale(acc, 1.0 / len);
+                    }
+                }
+                None => {}
+            }
             if flip {
                 n = scale(n, -1.0);
             }
@@ -1370,13 +1394,27 @@ fn surface_inset(e: &Event) -> Reply {
         || {
             let objs = solids(e);
             let s = objs.first().ok_or("select the solid")?;
-            if s.kind != "mesh" || objs.len() != 1 || e.selection.len() != 2 {
-                return Err("pocket requires one source mesh and one closed curve".into());
+            let exact = pullback::exact_body(s).filter(|_| s.kind != "mesh");
+            if (s.kind != "mesh" && exact.is_none()) || objs.len() != 1 || e.selection.len() != 2 {
+                return Err("pocket requires one object and one closed curve".into());
             }
             let c = curves(e)
                 .into_iter()
                 .find(|c| c.closed)
                 .ok_or("select a closed curve on the surface")?;
+            // A NURBS body keeps NURBS faces: the pocket is exact and smooth.
+            if let Some(body) = exact {
+                let mut outline = pullback::outline_points(c);
+                if inset.abs() > 0.0 {
+                    let flat: Vec<[f64; 2]> = outline.iter().map(|&p| { let l = e.plane.local(p); [l[0], l[1]] }).collect();
+                    let zm = outline.iter().map(|&p| e.plane.local(p)[2]).sum::<f64>() / outline.len() as f64;
+                    outline = mesh::offset_outline(&flat, -inset).iter().map(|q| e.plane.at(q[0], q[1], zm)).collect();
+                }
+                let g = om9_addon_geom::pocket::pocket_within(
+                    &body, &outline, e.plane.normal(), depth, om9_addon_geom::deform::TOL, 0.05 + 2.0 * inset.abs(),
+                )?;
+                return Ok((vec![(s.id.clone(), g)], format!("pocket {} mm deep", fmt(depth))));
+            }
             let m = s.mesh.as_ref().ok_or("no mesh data")?;
             let n = e.plane.normal();
             let t = Target::new(m, n).ok_or("surface")?;

@@ -66,10 +66,18 @@ pub fn resized_ring_protected(
     let trans_rad = opts.transition_deg.max(1e-4).to_radians();
     let mut out = m.clone();
     for v in &mut out.vertices {
+        *v = resize_point(*v, dr, left_rad, right_rad, trans_rad);
+    }
+    out
+}
+
+/// One point of [`resized_ring_protected`] (ring axis world Y through the origin).
+fn resize_point(mut v: Vec3, dr: f64, left_rad: f64, right_rad: f64, trans_rad: f64) -> Vec3 {
+    {
         let rho = (v[0] * v[0] + v[2] * v[2]).sqrt();
         if rho <= 1e-9 {
             v[2] += dr;
-            continue;
+            return v;
         }
         // Angle from top (+Z) toward +X in [-PI, PI].
         let theta = v[0].atan2(v[2]);
@@ -90,7 +98,32 @@ pub fn resized_ring_protected(
         v[1] += (1.0 - w) * rig[1] + w * rad[1];
         v[2] += (1.0 - w) * rig[2] + w * rad[2];
     }
-    out
+    v
+}
+
+/// The same resize as a map of points, for exact (NURBS) rings: their surfaces are deformed
+/// and fitted within 0.001 mm, so a resized NURBS ring stays NURBS and smooth.
+pub fn resize_map(from_r: f64, to_r: f64, opts: &ResizeOptions) -> impl Fn(Vec3) -> Vec3 {
+    let dr = to_r - from_r;
+    let (protect, l, r, t) = (
+        opts.protect_head,
+        opts.left_angle_deg.clamp(0.0, 179.0).to_radians(),
+        opts.right_angle_deg.clamp(0.0, 179.0).to_radians(),
+        opts.transition_deg.max(1e-4).to_radians(),
+    );
+    move |v: Vec3| {
+        if protect {
+            resize_point(v, dr, l, r, t)
+        } else {
+            let rho = (v[0] * v[0] + v[2] * v[2]).sqrt();
+            if rho > 1e-9 {
+                let k = (rho + dr) / rho;
+                [v[0] * k, v[1], v[2] * k]
+            } else {
+                v
+            }
+        }
+    }
 }
 
 /// Detect a Ring Rail circle (Front view XZ around origin) in the selection, returning its radius.
@@ -252,7 +285,7 @@ pub fn resize(e: &Event) -> Reply {
 
     if objs
         .iter()
-        .any(|s| s.mesh.as_ref().is_none_or(|m| m.triangles.is_empty()))
+        .any(|s| s.exact.is_none() && s.mesh.as_ref().is_none_or(|m| m.triangles.is_empty()))
         || !from.is_finite()
         || from <= 0.
         || sizes
@@ -275,6 +308,23 @@ pub fn resize(e: &Event) -> Reply {
     for (k, s) in sizes.iter().enumerate() {
         let to = inner_diameter(&system, *s) / 2.0;
         for o in &objs {
+            // Enter: a NURBS ring (surfaces, a solid) stays NURBS, smooth like Rhino.
+            if matches!(e.input, Input::Enter)
+                && let Some(g) = o.exact.as_ref()
+            {
+                let map = resize_map(from, to, &opts);
+                let shift = gap * (k + 1) as f64;
+                let f = |p: Vec3| -> Vec3 {
+                    let q = map(om9_addon_abi::session::sub(p, center));
+                    let mut q = om9_addon_abi::session::add(q, center);
+                    q[0] += shift;
+                    q
+                };
+                if let Some(g) = om9_addon_geom::deform::geo(g, &f, om9_addon_geom::deform::TOL) {
+                    out.push(g);
+                    continue;
+                }
+            }
             let Some(src_mesh) = o.mesh.as_ref() else {
                 continue;
             };

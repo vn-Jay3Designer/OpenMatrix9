@@ -185,6 +185,33 @@ pub fn cutter_for(g: &om9_addon_geom::gems::PlacedGem, p: &Params) -> Geo {
     }
 }
 
+/// The cutter of one stone as an exact solid (true cylinders and cones for round stones,
+/// smooth walls through the girdle outline for fancy cuts), as Matrix builds it, carrying
+/// [`cutter_for`]'s mesh for its name, layer and display. The mesh alone if the outline
+/// cannot be fitted.
+pub fn exact_cutter_for(g: &om9_addon_geom::gems::PlacedGem, p: &Params) -> Geo {
+    use om9_addon_geom::solids;
+    let mesh = cutter_for(g, p);
+    let d = g.gem.base();
+    let stations = profile(d, p);
+    let axes = solids::axes_of(&g.frame);
+    let exact = if g.gem.cut == om9_addon_geom::gems::Cut::Round {
+        let mut pr = vec![[0.0, stations[0].1]];
+        pr.extend(stations.iter().map(|&(r, z)| [r, z]));
+        pr.push([0.0, stations[stations.len() - 1].1]);
+        solids::revolved_solid(&pr, &axes)
+    } else {
+        let o: Vec<Vec3> = g.gem.outline(96).iter().map(|q| g.frame.point([q[0], q[1], 0.0])).collect();
+        solids::outline_curve(&o).and_then(|c| {
+            let secs: Vec<_> = stations
+                .iter()
+                .map(|&(r, z)| solids::scaled(&c, g.frame.origin, r / (d / 2.0), scale(g.frame.z, z)))
+                .collect();
+            solids::stack(&secs, g.frame.z)
+        })
+    };
+    solids::exact_or(exact, mesh)
+}
 fn cutters(e: &Event) -> (Vec<Geo>, usize) {
     let p = Params::from_event(e);
     let mut out = Vec::new();
@@ -194,7 +221,7 @@ fn cutters(e: &Event) -> (Vec<Geo>, usize) {
             skipped += 1;
             continue;
         };
-        out.push(cutter_for(&g, &p));
+        out.push(exact_cutter_for(&g, &p));
     }
     (out, skipped)
 }
@@ -344,9 +371,21 @@ mod tests {
         ))
         .unwrap();
         assert!(r.done);
+        // An exact solid (true cylinder and cones), carrying its mesh for name and layer.
+        let Geo::Brep { faces, solid: true, display: Some(d) } = &r.create[1] else {
+            panic!("{:?}", r.create[1])
+        };
+        let s = om9_addon_geom::nurbs::Srf::of(&faces[1]).unwrap();
+        for i in 0..=16 {
+            let p = s.at_st(0.5, i as f64 / 16.0);
+            let q = s.at_st(i as f64 / 16.0, 0.5);
+            for p in [p, q] {
+                assert!((dist([p[0], p[1], 0.0], [5.0, 0.0, 0.0]) - 1.2).abs() < 1e-9, "{p:?}");
+            }
+        }
         let Geo::Mesh {
             vertices, layer, ..
-        } = &r.create[1]
+        } = d.as_ref()
         else {
             panic!()
         };

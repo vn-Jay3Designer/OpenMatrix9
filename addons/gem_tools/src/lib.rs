@@ -491,7 +491,10 @@ fn on_curve_advanced(e: &Event) -> Reply {
             for (f, g) in line_of_stones(e, c, &gem, &lp, snap) {
                 if mode == "sphere" {
                     let r = g.length / 2.0;
-                    out.push(mesh::sphere(r, 16).placed(&f).geo("Bead", None, None));
+                    out.push(om9_addon_geom::solids::exact_or(
+                        om9_addon_geom::solids::sphere(f.origin, r),
+                        mesh::sphere(r, 16).placed(&f).geo("Bead", None, None),
+                    ));
                 } else {
                     out.push(stone(&g, &f, "gem_on_curve_advanced", &mat));
                 }
@@ -1272,6 +1275,18 @@ pub fn azure_for(g: &PlacedGem, scale_by: f64, depth: f64, angle: f64, square: b
     mesh::ring_stack(&[ring(r0, bottom), ring(r1, bottom - depth)], None, None)
 }
 
+/// [`azure_for`] as an exact solid: a true cone (or square frustum) under the girdle.
+pub fn exact_azure_for(g: &PlacedGem, scale_by: f64, depth: f64, angle: f64, square: bool) -> Option<Geo> {
+    use om9_addon_geom::solids;
+    let r0 = g.gem.length.min(g.gem.width) / 2.0 * scale_by;
+    let (_, bottom) = g.gem.girdle();
+    let r1 = r0 + depth * angle.to_radians().tan();
+    let f = solids::axes_of(&g.frame);
+    // The square one is turned 45 degrees like the mesh.
+    let f = if square { solids::Axes::new(f.o, f.z, add(f.x, f.y)) } else { f };
+    solids::frustum(&f, r0, bottom, r1, bottom - depth, square)
+}
+
 fn azure(e: &Event) -> Reply {
     let s = e.number("az_scale", 70.0) / 100.0;
     let depth = e.number("az_depth", 1.5);
@@ -1286,7 +1301,10 @@ fn azure(e: &Event) -> Reply {
             let out: Vec<Geo> = gems
                 .iter()
                 .map(|g| {
-                    azure_for(g, s, depth, angle, square).geo("Azure cutter", None, Some("Cutting"))
+                    om9_addon_geom::solids::exact_or(
+                        exact_azure_for(g, s, depth, angle, square),
+                        azure_for(g, s, depth, angle, square).geo("Azure cutter", None, Some("Cutting")),
+                    )
                 })
                 .collect();
             let n = out.len();
@@ -1390,9 +1408,11 @@ fn pave_prongs(e: &Event) -> Reply {
                 .into_iter()
                 .map(|(p, axis, d)| {
                     let f = Frame::new(p, axis, [1.0, 0.0, 0.0]);
-                    mesh::domed_cylinder(d / 2.0, -drop, height, 16)
-                        .placed(&f)
-                        .geo("Prong", None, None)
+                    let ax = om9_addon_geom::solids::axes_of(&f);
+                    om9_addon_geom::solids::exact_or(
+                        om9_addon_geom::solids::prong(&ax, d / 2.0, -drop, height, d / 2.0),
+                        mesh::domed_cylinder(d / 2.0, -drop, height, 16).placed(&f).geo("Prong", None, None),
+                    )
                 })
                 .collect();
             let n = out.len();
@@ -1915,11 +1935,12 @@ fn pave_sphere(e: &Event) -> Reply {
             .max(4.0) as usize;
         let mut out = Vec::new();
         if with_ball {
-            out.push(
+            out.push(om9_addon_geom::solids::exact_or(
+                om9_addon_geom::solids::sphere(c, radius),
                 mesh::sphere(radius, 48)
                     .placed(&Frame::new(c, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]))
                     .geo("Pavé sphere", None, None),
-            );
+            ));
         }
         for u in sphere_points(n, (pitch / radius).min(2.0)) {
             let f = Frame::new(add(c, scale(u, radius)), u, cross([0.0, 0.0, 1.0], u));

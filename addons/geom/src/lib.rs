@@ -14,6 +14,8 @@ pub mod blend;
 pub mod cmd;
 pub mod csg;
 pub mod deform;
+pub mod pocket;
+pub mod solids;
 pub mod exact;
 pub mod fit;
 pub mod gems;

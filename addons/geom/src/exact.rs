@@ -7,7 +7,7 @@
 //! (A5.1 knot insertion; Bézier decomposition and elevation for degree raising).
 #![allow(clippy::needless_range_loop, clippy::type_complexity, clippy::collapsible_if)]
 use crate::{basis, find_span};
-use om9_addon_abi::session::{Geo, Vec3, add, cross, dist, scale, unit};
+use om9_addon_abi::session::{Geo, Vec3, add, cross, dist, scale, sub, unit};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 pub type H = [f64; 4];
@@ -849,6 +849,50 @@ pub fn surface(rows: &[Vec<H>], degree: [usize; 2], knots: [Vec<f64>; 2]) -> Geo
         weights,
         knots,
     }
+}
+
+/// The end cap as an exact solid: the dome (profile × quarter circle, its tip a pole) and
+/// the flat face inside the profile.
+pub fn end_cap(profile: &Geo, center: Vec3, n: Vec3, amount: f64) -> Option<Geo> {
+    let p = Nc::from_geo(profile)?;
+    let arc = arc([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1.0, std::f64::consts::FRAC_PI_2);
+    let rows: Vec<Vec<[f64; 4]>> = p
+        .points
+        .iter()
+        .map(|q| {
+            let (wq, qp) = (q[3], [q[0] / q[3], q[1] / q[3], q[2] / q[3]]);
+            arc.points
+                .iter()
+                .map(|a| {
+                    let (wa, cx, cy) = (a[3], a[0] / a[3], a[1] / a[3]);
+                    let pt = add(add(center, scale(sub(qp, center), cx)), scale(n, amount * cy));
+                    let w = wq * wa;
+                    [pt[0] * w, pt[1] * w, pt[2] * w, w]
+                })
+                .collect()
+        })
+        .collect();
+    let dome = surface(&rows, [p.degree, arc.degree], [p.knots.clone(), arc.knots.clone()]);
+    // The flat face: a plane square round the profile, trimmed by it.
+    let far = (0..=64)
+        .filter_map(|i| crate::eval_geo(profile, i as f64 / 64.0))
+        .map(|q| dist(q, center))
+        .fold(0.0f64, f64::max)
+        + 1.0;
+    let any = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+    let x = unit(cross(n, any));
+    let y = unit(cross(n, x));
+    let corner = |a: f64, b: f64| add(center, add(scale(x, a * far), scale(y, b * far)));
+    let plane = Geo::Surface {
+        degree: [1, 1],
+        size: [2, 2],
+        points: vec![corner(-1.0, -1.0), corner(-1.0, 1.0), corner(1.0, -1.0), corner(1.0, 1.0)],
+        weights: Vec::new(),
+        knots: [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
+    };
+    // Trim loops reach the kernel as NURBS (a circle is sent as its exact NURBS form).
+    let base = Geo::Trimmed { surface: Box::new(plane), loops: vec![vec![p.to_geo()]], display: None };
+    Some(Geo::Brep { faces: vec![dome, base], solid: true, display: None })
 }
 
 #[cfg(test)]

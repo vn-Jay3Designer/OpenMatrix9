@@ -109,19 +109,23 @@ impl ProngParams {
     }
 }
 
-/// One prong: a (domed) cylinder along `axis` from `drop` below to `height` above `base`.
-fn prong(base: Vec3, axis: Vec3, x: Vec3, diameter: f64, height: f64, drop: f64, dome: bool) -> Mesh {
+/// One prong: a (domed) cylinder along `axis` from `drop` below to `height` above `base`: a
+/// true cylinder and dome (NURBS), as Matrix; its mesh is the display.
+fn prong(base: Vec3, axis: Vec3, x: Vec3, diameter: f64, height: f64, drop: f64, dome: bool) -> Geo {
+    use om9_addon_geom::solids;
     let r = diameter / 2.0;
     let local = if dome {
         mesh::domed_cylinder(r, -drop, height - r, 24)
     } else {
         mesh::cylinder(r, -drop, height, 24)
     };
-    local.placed(&mesh::Frame::new(base, axis, x))
+    let f = solids::Axes::new(base, axis, x);
+    let exact = if dome { solids::prong(&f, r, -drop, height - r, r) } else { solids::prong(&f, r, -drop, height, 0.0) };
+    solids::exact_or(exact, local.placed(&mesh::Frame::new(base, axis, x)).geo("Prong", None, None))
 }
 
 /// The prongs of a set of stones.
-pub fn prongs_for(gems: &[PlacedGem], p: &ProngParams) -> Vec<Mesh> {
+pub fn prongs_for(gems: &[PlacedGem], p: &ProngParams) -> Vec<Geo> {
     let mut out = Vec::new();
     match p.mode {
         ProngMode::North => {
@@ -207,10 +211,7 @@ fn prongs(e: &Event) -> Reply {
     let p = ProngParams::from_event(e);
     selection_command(e, "Prong Builder", "select stones (a line of stones for shared prongs), Enter to create", |e| {
         let (gems, other) = selected_gems(e);
-        let create: Vec<Geo> = prongs_for(&gems, &p)
-            .into_iter()
-            .map(|m| m.geo("Prong", None, None))
-            .collect();
+        let create: Vec<Geo> = prongs_for(&gems, &p);
         Ok(Built {
             summary: format!("{} prongs for {} stones{}", create.len(), gems.len(), ignored(other)),
             create,
@@ -275,13 +276,38 @@ pub fn bezel_for(g: &PlacedGem, p: &BezelParams) -> Mesh {
     mesh::tube(&outer, &inner)
 }
 
+/// [`bezel_for`] as an exact solid: smooth walls through the stone's outline and its
+/// offsets, flat rims; `None` if the outline cannot be fitted.
+pub fn exact_bezel_for(g: &PlacedGem, p: &BezelParams) -> Option<Geo> {
+    use om9_addon_geom::solids;
+    let o = g.gem.outline(128);
+    let (_, bottom) = g.gem.top_bottom();
+    let depth = p.height.unwrap_or(-bottom + 0.3);
+    let z0 = p.placement;
+    let top = z0 + p.lip;
+    let low = z0 - depth;
+    let flare = depth * p.angle.to_radians().tan();
+    let seat_z = z0 - (0.12 * g.gem.base()).min(depth * 0.5);
+    let f = &g.frame;
+    let curve = |pts: &[[f64; 2]], z: f64| -> Option<om9_addon_geom::exact::Nc> {
+        solids::outline_curve(&pts.iter().map(|q| f.point([q[0], q[1], z])).collect::<Vec<_>>())
+    };
+    let seat = mesh::scaled(&o, p.seat, p.seat);
+    let outer = vec![
+        curve(&mesh::offset_outline(&o, p.thickness), top)?,
+        curve(&mesh::offset_outline(&o, p.base_thickness + flare), low)?,
+    ];
+    let inner = vec![curve(&o, top)?, curve(&o, z0)?, curve(&seat, seat_z)?, curve(&seat, low)?];
+    solids::cup(&outer, &inner, f.z)
+}
+
 fn bezels(e: &Event) -> Reply {
     let p = BezelParams::from_event(e);
     selection_command(e, "Bezel Builder", "select stones, Enter to create the bezels", |e| {
         let (gems, other) = selected_gems(e);
         let create: Vec<Geo> = gems
             .iter()
-            .map(|g| bezel_for(g, &p).geo("Bezel", None, None))
+            .map(|g| om9_addon_geom::solids::exact_or(exact_bezel_for(g, &p), bezel_for(g, &p).geo("Bezel", None, None)))
             .collect();
         Ok(Built {
             summary: format!("{} bezels{}", create.len(), ignored(other)),
@@ -368,6 +394,47 @@ pub fn head_for(g: &PlacedGem, p: &HeadParams) -> Vec<Mesh> {
     out
 }
 
+/// [`head_for`] as exact parts: each prong a round wire along a smooth path with a ball tip,
+/// each gallery rail a closed round wire, as Matrix builds a head. `None` if one cannot be made.
+pub fn exact_head_for(g: &PlacedGem, p: &HeadParams) -> Option<Vec<Geo>> {
+    use om9_addon_geom::solids::{self, End};
+    let d = g.gem.base();
+    let pd = (p.prong * d).max(0.4);
+    let (_, bottom) = g.gem.top_bottom();
+    let depth = p.depth.unwrap_or(-bottom * 1.3 + pd);
+    let top = p.height * d;
+    let f = &g.frame;
+    let mut out = Vec::new();
+    for k in 0..p.count {
+        let a = (p.angle + 360.0 * k as f64 / p.count as f64).to_radians();
+        let (q, n) = girdle_at(g, a);
+        let reach = pd / 2.0 * 0.4;
+        let at = [q[0] + n[0] * reach, q[1] + n[1] * reach];
+        let base = [at[0] * p.taper, at[1] * p.taper];
+        let path = [
+            f.point([at[0], at[1], top - pd / 2.0]),
+            f.point([at[0], at[1], 0.0]),
+            f.point([base[0], base[1], -depth]),
+        ];
+        let rail = solids::rail_through(&path, false)?;
+        out.push(solids::pipe(&rail, pd / 2.0, End::Round, End::Flat)?);
+    }
+    let o = g.gem.outline(96);
+    for r in 0..p.rails {
+        let t = (r as f64 + 1.0) / (p.rails as f64 + 1.0);
+        let z = -depth * t;
+        let s = 1.0 + (p.taper - 1.0) * t;
+        let rail_r = (p.rail * d / 2.0).max(0.2);
+        let ring: Vec<Vec3> = mesh::offset_outline(&mesh::scaled(&o, s, s), pd * 0.2)
+            .iter()
+            .map(|q| f.point([q[0], q[1], z]))
+            .collect();
+        let rail = solids::rail_through(&ring, true)?;
+        out.push(solids::pipe(&rail, rail_r, End::Flat, End::Flat)?);
+    }
+    Some(out)
+}
+
 fn heads(e: &Event) -> Reply {
     let p = HeadParams::from_event(e);
     selection_command(e, "Head Builder", "select the stone(s), Enter to create the head", |e| {
@@ -378,12 +445,18 @@ fn heads(e: &Event) -> Reply {
             for m in head_for(g, &p) {
                 head.append(&m);
             }
-            create.push(head.geo("Head", None, None));
+            match exact_head_for(g, &p) {
+                // Prongs and rails, each a smooth solid named Head (as Matrix's parts).
+                Some(parts) => create.extend(
+                    parts.into_iter().map(|b| om9_addon_geom::solids::exact_or(Some(b), head.clone().geo("Head", None, None))),
+                ),
+                None => create.push(head.geo("Head", None, None)),
+            }
         }
         Ok(Built {
             summary: format!(
                 "{} heads ({} prongs, {} rails){}",
-                create.len(),
+                gems.len(),
                 p.count,
                 p.rails,
                 ignored(other)
@@ -445,8 +518,9 @@ fn beads(e: &Event) -> Reply {
         let curves = selected_curves(e);
         for c in &curves {
             for p in bead_positions(&c.points, c.closed, d, gap, start, end) {
-                let m = mesh::sphere(d / 2.0, 16).placed(&mesh::Frame::new(add(p, scale(n, z)), n, e.plane.x));
-                create.push(m.geo("Bead", None, None));
+                let at = add(p, scale(n, z));
+                let m = mesh::sphere(d / 2.0, 16).placed(&mesh::Frame::new(at, n, e.plane.x));
+                create.push(om9_addon_geom::solids::exact_or(om9_addon_geom::solids::sphere(at, d / 2.0), m.geo("Bead", None, None)));
             }
         }
         Ok(Built {

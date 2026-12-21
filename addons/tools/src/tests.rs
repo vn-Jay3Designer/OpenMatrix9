@@ -1097,3 +1097,113 @@ fn catalog_default_does_not_insert_procedural_meshes() {
         assert!(!r.done && r.create.is_empty());
     }
 }
+
+fn box_brep(lo: Vec3, hi: Vec3) -> Geo {
+    let quad = |a: Vec3, b: Vec3, c: Vec3, d: Vec3| Geo::Surface {
+        degree: [1, 1], size: [2, 2], points: vec![a, d, b, c], weights: Vec::new(),
+        knots: [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
+    };
+    let ([x0, y0, z0], [x, y, z]) = (lo, hi);
+    let p = |a: f64, b: f64, c: f64| [a, b, c];
+    Geo::Brep { faces: vec![
+        quad(p(x0, y0, z0), p(x, y0, z0), p(x, y, z0), p(x0, y, z0)),
+        quad(p(x0, y0, z), p(x0, y, z), p(x, y, z), p(x, y0, z)),
+        quad(p(x0, y0, z0), p(x0, y0, z), p(x, y0, z), p(x, y0, z0)),
+        quad(p(x0, y, z0), p(x, y, z0), p(x, y, z), p(x0, y, z)),
+        quad(p(x0, y0, z0), p(x0, y, z0), p(x0, y, z), p(x0, y0, z)),
+        quad(p(x, y0, z0), p(x, y0, z), p(x, y, z), p(x, y, z0)),
+    ], solid: true, display: None }
+}
+
+fn exact_block() -> Selected {
+    let mut b = solid("b", cuboid([-6.0, -6.0, 0.0], [6.0, 6.0, 4.0]));
+    b.kind = "brep".into();
+    b.exact = Some(box_brep([-6.0, -6.0, 0.0], [6.0, 6.0, 4.0]));
+    b
+}
+
+#[test]
+fn profiles_are_smooth_curves_with_sharp_corners_kept() {
+    let r = run(PROFILE_PLACER, vec![rail_sel(8.5)], json!({"pp_shape": "round"}), vec![Input::Enter]);
+    assert!(!r.create.is_empty());
+    let g = r.create.iter().find(|g| !matches!(g, Geo::Circle { .. } | Geo::Line { .. })).unwrap();
+    assert!(matches!(g, Geo::Nurbs { degree: 3, .. }), "smooth profile: {g:?}");
+    // Profile Merge of two overlapping circles: one smooth outline on the two circles.
+    let circle = |cx: f64| {
+        let g = Geo::Circle { center: [cx, 0.0, 0.0], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], radius: 2.0 };
+        let mut s = curve(&format!("c{cx}"), nurbs::samples(&g, 96), true);
+        s.points.pop();
+        s.exact = Some(g);
+        s
+    };
+    let r = run(PROFILE_MERGE, vec![circle(0.0), circle(3.0)], json!({}), vec![Input::Enter]);
+    let g = &r.create[0];
+    assert!(matches!(g, Geo::Nurbs { degree: 3, .. }), "{g:?}");
+    for i in 0..400 {
+        let p = om9_addon_geom::eval_geo(g, i as f64 / 400.0).unwrap();
+        let d = (p[0].hypot(p[1]) - 2.0).abs().min(((p[0] - 3.0).hypot(p[1]) - 2.0).abs());
+        assert!(d < 0.01, "on one of the circles: {p:?} {d}");
+    }
+}
+
+#[test]
+fn surface_pullback_on_a_nurbs_solid_is_exact_with_bevel_and_cap() {
+    let square = curve("sq", vec![[-2.0, -2.0, 4.0], [2.0, -2.0, 4.0], [2.0, 2.0, 4.0], [-2.0, 2.0, 4.0]], true);
+    let r = run(
+        SURFACE_PULLBACK,
+        vec![exact_block(), square],
+        json!({"sp_mode": "cap", "sp_drop_depth": 1.0, "sp_bevel_edge": true, "sp_extrude_distance": 4.0}),
+        vec![Input::Enter],
+    );
+    let Geo::Brep { faces, solid, .. } = &r.replace[0].geo else { panic!("exact, not a mesh") };
+    // 6 box faces + 4 flat walls (the square keeps its corners) + the floor.
+    assert!(*solid && faces.len() == 11, "{}", faces.len());
+    let Geo::Brep { faces: cap, solid: true, .. } = &r.create[0] else { panic!("exact cap") };
+    assert_eq!(cap.len(), 6);
+    // The tapered floor: 3 × 3 at depth 1 (37/3 mm³ frustum, as Matrix).
+    let Geo::Trimmed { loops, .. } = &faces[10] else { panic!() };
+    for c in &loops[0] {
+        for i in 0..=8 {
+            let p = om9_addon_geom::eval_geo(c, i as f64 / 8.0).unwrap();
+            assert!((p[2] - 3.0).abs() < 1e-3 && (p[0].abs().max(p[1].abs()) - 1.5).abs() < 2e-3, "{p:?}");
+        }
+    }
+}
+
+#[test]
+fn ring_resizer_keeps_a_nurbs_ring_nurbs() {
+    let r0 = 9.2;
+    let w = std::f64::consts::FRAC_1_SQRT_2;
+    let ring: Vec<[f64; 4]> = [
+        [1.0, 0.0, 1.0], [1.0, 1.0, w], [0.0, 1.0, 1.0], [-1.0, 1.0, w], [-1.0, 0.0, 1.0],
+        [-1.0, -1.0, w], [0.0, -1.0, 1.0], [1.0, -1.0, w], [1.0, 0.0, 1.0],
+    ]
+    .iter()
+    .map(|q| [q[0] * r0, 0.0, q[1] * r0, q[2]])
+    .collect();
+    let (mut points, mut weights) = (Vec::new(), Vec::new());
+    for q in &ring {
+        for y in [-1.5, 1.5] {
+            points.push([q[0], y, q[2]]);
+            weights.push(q[3]);
+        }
+    }
+    let srf = Geo::Surface {
+        degree: [2, 1], size: [9, 2], points, weights,
+        knots: [vec![0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
+    };
+    let mut sel = solid("ring", cuboid([-9.2, -1.5, -9.2], [9.2, 1.5, 9.2]));
+    sel.kind = "brep".into();
+    sel.exact = Some(Geo::Brep { faces: vec![srf], solid: false, display: None });
+    let from = inner_diameter("us", 7.0) / 2.0;
+    let r = run(RESIZE, vec![rail_sel(from), sel],
+        json!({"rs_sizes": "8", "rs_spacing": 0.0, "rs_protect_head": false}), vec![Input::Enter]);
+    let Geo::Brep { faces, .. } = &r.create[0] else { panic!("exact, not a mesh: {:?}", r.create[0]) };
+    let s = nurbs::Srf::of(&faces[0]).unwrap();
+    let want = r0 + (inner_diameter("us", 8.0) - inner_diameter("us", 7.0)) / 2.0;
+    for i in 0..=36 {
+        let p = s.at_st(i as f64 / 36.0, 0.5);
+        let rho = (p[0] * p[0] + p[2] * p[2]).sqrt();
+        assert!((rho - want).abs() < 1e-3, "{rho} vs {want}");
+    }
+}

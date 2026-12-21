@@ -159,18 +159,17 @@ fn halo_rings_the_center_stone() {
     for w in centers.windows(2) {
         assert!(dist(w[0], w[1]) >= 1.15 - 1e-6, "{}", dist(w[0], w[1]));
     }
-    // One metal frame, closed.
-    let metal = r
-        .create
-        .iter()
-        .find_map(|g| match g {
-            Geo::Mesh { name, vertices, triangles, .. } if name == "Halo metal" => {
-                Some(Mesh { vertices: vertices.clone(), triangles: triangles.clone() })
-            }
-            _ => None,
-        })
-        .unwrap();
-    assert!(metal.is_closed() && metal.volume() > 0.0);
+    // One metal frame: a NURBS solid (two smooth walls, two flat rims), as Matrix.
+    let metal: Vec<_> = r.create.iter().filter(|g| matches!(g, Geo::Brep { solid: true, .. })).collect();
+    assert_eq!(metal.len(), 1);
+    let Geo::Brep { faces, .. } = metal[0] else { unreachable!() };
+    assert_eq!(faces.len(), 4);
+    // Its outer wall stands 0.3 + 1.0 + 0.25 outside the 6.5 stone's girdle (radius 4.8).
+    let s = om9_addon_geom::nurbs::Srf::of(&faces[0]).unwrap();
+    for i in 0..=32 {
+        let p = s.at_st(i as f64 / 32.0, 0.5);
+        assert!((p[0].hypot(p[1]) - 4.8).abs() < 0.01, "{p:?}");
+    }
 }
 
 #[test]

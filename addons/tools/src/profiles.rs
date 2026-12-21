@@ -181,6 +181,14 @@ pub fn profile_shape(kind: &str, width: f64, height: f64) -> Vec<[f64; 2]> {
     }
 }
 
+/// A placed profile as a smooth closed curve (Matrix profiles are NURBS, so a swept band
+/// shows no facets): smooth runs between the profile's sharp corners, kinks at the corners
+/// (knife, bevel and channel edges stay sharp).
+pub fn smooth_profile(points: Vec<Vec3>) -> Geo {
+    om9_addon_geom::deform::smooth_with_corners(&points, true, 25.0)
+        .unwrap_or(Geo::Polyline { points, closed: true })
+}
+
 /// Place a 2D profile into 3D on frame `(origin, across, up, tangent)` with optional local
 /// `tilt` (about `across`), `twist` (about `up`), `roll` (about `tangent`), and local offsets.
 pub fn place_profile_on_frame(
@@ -222,10 +230,7 @@ pub fn place_profile_on_frame(
             add(base, rel)
         })
         .collect();
-    Geo::Polyline {
-        points: pts,
-        closed: true,
-    }
+    smooth_profile(pts)
 }
 
 /// Profiles on a circular ring rail: closed curves standing across it at `stations`
@@ -239,10 +244,7 @@ pub fn rail_profiles(r: f64, kind: &str, stations: &[(f64, f64, f64)]) -> Vec<Ge
                 .iter()
                 .map(|q| add(c, add(scale([0.0, 1.0, 0.0], q[0]), scale(n, q[1]))))
                 .collect();
-            Geo::Polyline {
-                points: pts,
-                closed: true,
-            }
+            smooth_profile(pts)
         })
         .collect()
 }

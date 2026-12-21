@@ -43,6 +43,11 @@ fn meshes(r: &Reply) -> Vec<(Mesh, Option<String>)> {
     r.create
         .iter()
         .filter_map(|g| match g {
+            // An exact part is checked through the mesh it carries (and as NURBS in its own tests).
+            Geo::Brep { display: Some(d), .. } => Some(d.as_ref()),
+            g => Some(g),
+        })
+        .filter_map(|g| match g {
             Geo::Mesh { vertices, triangles, layer, .. } => Some((
                 Mesh { vertices: vertices.clone(), triangles: triangles.clone() },
                 layer.clone(),

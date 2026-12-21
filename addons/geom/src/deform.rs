@@ -109,7 +109,7 @@ pub fn curve(g: &Geo, f: &dyn Fn(Vec3) -> Vec3, tol: f64) -> Option<Geo> {
 }
 
 /// Clamped cubic pieces end to end as one curve with a kink at each joint.
-fn join_cubic(pieces: &[Geo]) -> Option<Geo> {
+pub fn join_cubic(pieces: &[Geo]) -> Option<Geo> {
     let mut points: Vec<Vec3> = Vec::new();
     let mut knots = vec![0.0; 4];
     for (i, g) in pieces.iter().enumerate() {
@@ -134,6 +134,70 @@ fn join_cubic(pieces: &[Geo]) -> Option<Geo> {
     let last = *knots.last()?;
     let knots = knots.into_iter().map(|x| x / last).collect();
     Some(Geo::Nurbs { degree: 3, points, weights: Vec::new(), knots })
+}
+
+/// A sampled outline (a section, a merged profile) as a smooth curve: runs between corners
+/// (turning more than `corner_deg` at one sample) become cubic pieces, joined with a kink at
+/// each corner; with no corner a closed outline is one periodic smooth curve.
+pub fn smooth_with_corners(points: &[Vec3], closed: bool, corner_deg: f64) -> Option<Geo> {
+    use om9_addon_abi::session::{dot, sub, unit};
+    let mut p: Vec<Vec3> = points.to_vec();
+    p.dedup_by(|a, b| dist(*a, *b) < 1e-9);
+    if closed && p.len() > 2 && dist(p[0], *p.last()?) < 1e-9 {
+        p.pop();
+    }
+    let n = p.len();
+    if n < 3 {
+        return crate::interpolate(&p, 1, false);
+    }
+    let cos_lim = corner_deg.to_radians().cos();
+    let is_corner = |i: usize| -> bool {
+        if !closed && (i == 0 || i == n - 1) {
+            return true;
+        }
+        let a = p[(i + n - 1) % n];
+        let b = p[(i + 1) % n];
+        let (d0, d1) = (sub(p[i], a), sub(b, p[i]));
+        if dist(a, p[i]) < 1e-12 || dist(b, p[i]) < 1e-12 {
+            return false;
+        }
+        dot(unit(d0), unit(d1)) < cos_lim
+    };
+    let corners: Vec<usize> = (0..n).filter(|&i| is_corner(i)).collect();
+    if corners.is_empty() {
+        return crate::interpolate(&p, 3, closed);
+    }
+    // Runs from corner to corner (round the end when closed).
+    let mut pieces = Vec::new();
+    let runs = if closed { corners.len() } else { corners.len() - 1 };
+    for k in 0..runs {
+        let (a, b) = (corners[k], corners[(k + 1) % corners.len()]);
+        let mut run = Vec::new();
+        let mut i = a;
+        loop {
+            run.push(p[i]);
+            if i == b && run.len() > 1 {
+                break;
+            }
+            i = (i + 1) % n;
+            if run.len() > n + 1 {
+                break;
+            }
+        }
+        if run.len() < 2 {
+            continue;
+        }
+        let piece = if run.len() == 2 {
+            // A straight side as a cubic, to join with the curved runs.
+            let (s, e) = (run[0], run[1]);
+            let l: Vec<Vec3> = (0..=3).map(|t| om9_addon_abi::session::add(s, om9_addon_abi::session::scale(sub(e, s), t as f64 / 3.0))).collect();
+            crate::interpolate(&l, 3, false)?
+        } else {
+            crate::interpolate(&run, 3, false)?
+        };
+        pieces.push(piece);
+    }
+    join_cubic(&pieces)
 }
 
 fn seg_dist(p: Vec3, a: Vec3, b: Vec3) -> f64 {
