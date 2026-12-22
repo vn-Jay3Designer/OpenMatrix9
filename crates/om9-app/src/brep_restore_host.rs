@@ -854,20 +854,34 @@ impl BrepRestoreHost {
                 }
             }
         }
-        for source in sources {
+        // A source without a proof is read here and its topology is checked
+        // against the display in use; see `capture_hinted_source_for_display`.
+        enum Input<'s> { Proven(&'s om9_kernel::brep::RegisteredTopologySource), Unproven(&'s om9_core::brep::CanonicalBrep) }
+        let unproven = geometry().filter_map(|item| match item { Geometry::Brep(source) => Some(Input::Unproven(source)), _ => None });
+        for input in sources.iter().map(Input::Proven).chain(unproven) {
             if cancel.is_canceled() { return Err(Error::Canceled); }
-            if current { source.proof().verify_unchanged_source(coordinator)?; }
-            let mut digest = Sha256::new();
-            for chunk in source.source().as_bytes().chunks(1024 * 1024) {
-                if cancel.is_canceled() { return Err(Error::Canceled); }
-                digest.update(chunk);
-            }
-            let binding = om9_core::brep::source_topology_fingerprint(digest.finalize().into(), source.topology());
+            let binding = match &input {
+                Input::Proven(source) => {
+                    if current { source.proof().verify_unchanged_source(coordinator)?; }
+                    let mut digest = Sha256::new();
+                    for chunk in source.source().as_bytes().chunks(1024 * 1024) {
+                        if cancel.is_canceled() { return Err(Error::Canceled); }
+                        digest.update(chunk);
+                    }
+                    om9_core::brep::source_topology_fingerprint(digest.finalize().into(), source.topology())
+                }
+                Input::Unproven(source) => source.canonical_fingerprints().1,
+            };
             if !wanted.remove(&binding) { continue; }
             let mut capture_owner = coordinator.reserve_external_memory_with_held(MemoryClass::CpuCache, 1, physical(), held)?;
-            let named = om9_kernel::brep::with_display_deflection(source.source(), SAVE_CHECK_DEFLECTION_MM,
-                |deflection| source.capture_hinted_source(deflection, 0.3, &limits,
-                    |live, pending| {
+            let shown = match &input {
+                Input::Proven(_) => None,
+                Input::Unproven(source) => Some(coordinator.materialize_brep_with_held(source, held)?),
+            };
+            let text = match &input { Input::Proven(source) => source.source(), Input::Unproven(source) => source.source() };
+            let named = om9_kernel::brep::with_display_deflection(text, SAVE_CHECK_DEFLECTION_MM,
+                |deflection| {
+                    let admit = |live: u64, pending: u64| {
                         if cancel.is_canceled() { return Err(Error::Canceled); }
                         let needed = live.checked_add(pending).ok_or(Error::Overflow("BRep capture admission"))?.max(1);
                         if needed > capture_owner.bytes() {
@@ -876,8 +890,16 @@ impl BrepRestoreHost {
                         }
                         capture_owner.set_allocated_bytes(live)?;
                         capture_owner.recheck_pending()
-                    }, || cancel.is_canceled()),
+                    };
+                    match (&input, &shown) {
+                        (Input::Unproven(_), Some(shown)) => om9_kernel::brep::capture_hinted_source_for_display(shown,
+                            deflection, 0.3, &limits, admit, || cancel.is_canceled()),
+                        (Input::Proven(source), _) => source.capture_hinted_source(deflection, 0.3, &limits, admit, || cancel.is_canceled()),
+                        (Input::Unproven(_), None) => unreachable!("display read above"),
+                    }
+                },
                 |error| om9_kernel::brep::MeshRetry::of(&error.to_string()))?;
+            drop(shown);
             let named_bytes = named.storage_bytes()?.max(1);
             if named_bytes > capture_owner.bytes() { return Err(Error::Budget("BRep captured source accounting")); }
             capture_owner.set_allocated_bytes(named_bytes)?;
@@ -899,7 +921,7 @@ impl BrepRestoreHost {
             let retained = (bytes.capacity() as u64).max(1);
             envelope_owner.set_allocated_bytes(retained)?;
             envelope_owner.shrink_to(retained)?;
-            if current { source.proof().verify_unchanged_source(coordinator)?; }
+            if current && let Input::Proven(source) = &input { source.proof().verify_unchanged_source(coordinator)?; }
             envelopes.push(Envelope { bytes, _owner: envelope_owner });
         }
         if !wanted.is_empty() { return Err(Error::Missing("BRep save source packet")); }

@@ -1231,8 +1231,8 @@ impl Controller {
     }
 
     /// Capture all distinct attested BRep sources in the current document for
-    /// off-thread staging. Unattested canonical sources are refused before
-    /// starting the worker; no file or document is changed by this method.
+    /// off-thread staging. Sources without a proof are read and checked by the
+    /// worker; no file or document is changed by this method.
     #[cfg(feature = "occt-brep")]
     pub fn capture_brep_save_sources(&self, extra: Usage) -> Result<BrepSaveCapture> {
         self.capture_brep_sources_for_document(self.document(), extra)
@@ -1297,11 +1297,12 @@ impl Controller {
                 .any(|cache| cache.bindings.binary_search(&source.canonical_fingerprints().1).is_ok()) { continue; }
             let proof = self.topology_cache.as_ref().and_then(|cache| cache.find_shared_source(self.document(), source))
                 .or_else(|| self.coordinator.first_current_evidence::<SharedTopologyProof>(self.document,
-                    |_, proof, _| proof.shares_canonical_allocations(source)))
-                .ok_or(Error::Missing("BRep save topology proof"))?;
-            if proof.verify_unchanged_source(&self.coordinator).is_err() && !proof.rebind_shared_source(&self.coordinator)? {
-                return Err(Error::Stale("BRep save topology proof"));
-            }
+                    |_, proof, _| proof.shares_canonical_allocations(source)));
+            // Most commands publish no proof. The save worker then reads the
+            // source itself and checks its topology against the document's
+            // (`with_captured_packets`), so no command can block a save.
+            let Some(proof) = proof else { continue; };
+            if proof.verify_unchanged_source(&self.coordinator).is_err() && !proof.rebind_shared_source(&self.coordinator)? { continue; }
             sources.push(super::topology_remesh::capture_proof_source(self, proof)?);
         }
         drop(seen);

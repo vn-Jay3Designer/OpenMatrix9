@@ -733,19 +733,7 @@ impl RegisteredTopologySource {
             if canceled() { return Err(Error::Canceled); }
             admit(live, pending)
         })?;
-        let held = rebound.manifest_bytes()?.checked_add(rebound.brep().storage_usage(limits)?.bytes)
-            .ok_or(Error::Overflow("hinted source capture"))?;
-        let remaining = limits.remaining_after(Usage { bytes: held, ..Usage::default() })?;
-        let hint = om9_core::brep::topology_mapping::encode_source_hint(&rebound.manifest(), &remaining, |live, pending| {
-            if canceled() { return Err(Error::Canceled); }
-            admit(held.checked_add(live).ok_or(Error::Overflow("hinted source capture"))?, pending)
-        })?;
-        if canceled() { return Err(Error::Canceled); }
-        let (brep, proof) = rebound.into_parts();
-        drop(proof);
-        let result = HintedTopologySource { hint, source: brep.into_owned_source() };
-        admit(result.storage_bytes()?, 0)?;
-        Ok(result)
+        rebound.into_hinted_source(limits, admit, canceled)
     }
 }
 impl RegisteredTopologyProof {
@@ -981,6 +969,55 @@ impl CapturedTopologySnapshot {
         })?;
         Ok(Self { brep, source_sha256, faces, edges, vertices, face_edges, edge_vertices })
     }
+    /// Encode this capture as archive hints and keep only its source.
+    fn into_hinted_source(self, limits: &Limits, mut admit: impl FnMut(u64, u64) -> Result<()>,
+        canceled: impl Fn() -> bool) -> Result<HintedTopologySource> {
+        let held = self.manifest_bytes()?.checked_add(self.brep().storage_usage(limits)?.bytes)
+            .ok_or(Error::Overflow("hinted source capture"))?;
+        let remaining = limits.remaining_after(Usage { bytes: held, ..Usage::default() })?;
+        let hint = om9_core::brep::topology_mapping::encode_source_hint(&self.manifest(), &remaining, |live, pending| {
+            if canceled() { return Err(Error::Canceled); }
+            admit(held.checked_add(live).ok_or(Error::Overflow("hinted source capture"))?, pending)
+        })?;
+        if canceled() { return Err(Error::Canceled); }
+        let (brep, proof) = self.into_parts();
+        drop(proof);
+        let result = HintedTopologySource { hint, source: brep.into_owned_source() };
+        admit(result.storage_bytes()?, 0)?;
+        Ok(result)
+    }
+
+    /// Give this fresh capture the IDs of a B-rep that has no in-process
+    /// proof. Both were read from the same source text, and the native
+    /// enumeration follows that text, so the subshapes must come in the same
+    /// order. That is checked, not assumed: the full face/edge adjacency has
+    /// to be equal, and every vertex, edge and face has to lie at the same
+    /// place in both displays within their deflections.
+    fn into_rebound_for_display(self, original: &Brep, limits: &Limits,
+        mut admit: impl FnMut(u64, u64) -> Result<()>) -> Result<Self> {
+        if self.brep.source() != original.source() { return Err(Error::Stale("BRep save source")); }
+        let (own, other) = (self.brep.topology(), original.topology());
+        if own.faces.len() != other.faces.len() || own.edges.len() != other.edges.len()
+            || own.vertex_ids.len() != other.vertex_ids.len() || own.face_edges != other.face_edges {
+            return Err(Error::Invalid("BRep save topology order"));
+        }
+        let manifest = self.manifest_bytes()?;
+        let held = manifest.checked_add(self.brep.storage_usage(limits)?.bytes).ok_or(Error::Overflow("topology order admission"))?;
+        let count = own.faces.len().max(own.edges.len());
+        let scratch = Usage::array::<DisplayBounds>(count)?.bytes.checked_mul(2).ok_or(Error::Overflow("topology order admission"))?;
+        limits.remaining_after(Usage { bytes: held.checked_add(scratch).ok_or(Error::Overflow("topology order admission"))?, ..Usage::default() })?;
+        admit(held, scratch)?;
+        check_display_order(self.brep.display(), original.display())?;
+        let topology = BrepTopology { faces: other.faces.clone(), edges: other.edges.clone(),
+            vertex_ids: other.vertex_ids.clone(), face_edges: other.face_edges.clone() };
+        let remaining = limits.remaining_after(Usage { bytes: manifest, ..Usage::default() })?;
+        let Self { brep, source_sha256, faces, edges, vertices, face_edges, edge_vertices } = self;
+        let brep = brep.rebind_candidate_topology(topology, &remaining, |live, pending| {
+            admit(manifest.checked_add(live).ok_or(Error::Overflow("topology order admission"))?, pending)
+        })?;
+        Ok(Self { brep, source_sha256, faces, edges, vertices, face_edges, edge_vertices })
+    }
+
     /// Move the actual snapshot into its owner while retaining only its proof.
     /// The caller must account the proof separately and check document stamps
     /// as well as `verify_brep` before publishing any later result.
@@ -1143,6 +1180,59 @@ impl CapturedTopologySnapshot {
             admit(mapping_bytes.checked_add(live).ok_or(Error::Overflow("topology representation"))?, pending)
         })
     }
+}
+
+/// Archive hints for a B-rep whose command published no topology proof. The
+/// IDs are carried over only after `into_rebound_for_display` has checked that
+/// they still name the same faces, edges and vertices of the source.
+pub fn capture_hinted_source_for_display(original: &Brep, deflection: f64, angular: f64, limits: &Limits,
+    mut admit: impl FnMut(u64, u64) -> Result<()>, canceled: impl Fn() -> bool) -> Result<HintedTopologySource> {
+    if canceled() { return Err(Error::Canceled); }
+    let refusal = RefCell::new(None);
+    let snapshot = capture_source_topology(original.source(), deflection, angular, limits, |live, pending| {
+        let result = if canceled() { Err(Error::Canceled) } else { admit(live, pending) };
+        if let Err(error) = &result { *refusal.borrow_mut() = Some(error.clone()); }
+        result
+    }).map_err(|error| refusal.into_inner().unwrap_or_else(|| Error::Io(error.to_string())))?;
+    if canceled() { return Err(Error::Canceled); }
+    snapshot.into_rebound_for_display(original, limits, &mut admit)?.into_hinted_source(limits, admit, canceled)
+}
+
+type DisplayBounds = Option<[om9_core::geometry::Point3; 2]>;
+
+fn check_display_order(a: &om9_core::brep::BrepDisplay, b: &om9_core::brep::BrepDisplay) -> Result<()> {
+    let mismatch = || Error::Invalid("BRep save topology order");
+    let slack = 4. * (a.deflection_mm + b.deflection_mm) + 1e-6;
+    let near = |p: &om9_core::geometry::Point3, q: &om9_core::geometry::Point3| (0..3).all(|k| (p[k] - q[k]).abs() <= slack);
+    let point = |display: &om9_core::brep::BrepDisplay, index: u32| display.points.get(index as usize).copied().ok_or_else(mismatch);
+    if a.vertices.len() != b.vertices.len() { return Err(mismatch()); }
+    for (&p, &q) in a.vertices.iter().zip(&b.vertices) {
+        if !near(&point(a, p)?, &point(b, q)?) { return Err(mismatch()); }
+    }
+    let bounds = |display: &om9_core::brep::BrepDisplay, count: usize, faces: bool| -> Result<Vec<DisplayBounds>> {
+        let mut result: Vec<DisplayBounds> = Vec::new();
+        result.try_reserve_exact(count).map_err(|_| Error::Budget("topology order"))?;
+        result.resize(count, None);
+        let mut add = |owner: u32, corners: &[u32]| -> Result<()> {
+            let slot = result.get_mut(owner as usize).ok_or_else(mismatch)?;
+            for &corner in corners {
+                let p = point(display, corner)?;
+                let [low, high] = slot.get_or_insert([p, p]);
+                for k in 0..3 { low[k] = low[k].min(p[k]); high[k] = high[k].max(p[k]); }
+            }
+            Ok(())
+        };
+        if faces { for t in &display.triangles { add(t[3], &t[..3])?; } }
+        else { for s in &display.segments { add(s[2], &s[..2])?; } }
+        Ok(result)
+    };
+    for (count, faces) in [(a.topology.faces.len(), true), (a.topology.edges.len(), false)] {
+        for pair in bounds(a, count, faces)?.iter().zip(&bounds(b, count, faces)?) {
+            // A sliver may have no triangle in the coarser display.
+            if let (Some(p), Some(q)) = pair && !(near(&p[0], &q[0]) && near(&p[1], &q[1])) { return Err(mismatch()); }
+        }
+    }
+    Ok(())
 }
 
 struct Collector<'a, 'b> {
@@ -1717,6 +1807,21 @@ mod tests {
             assert_eq!(calls, 1);
         }
     }
+    #[test]
+    fn a_source_without_proof_keeps_its_ids_only_in_the_same_order() {
+        let limits = Limits::default();
+        let original = crate::brep::box_brep([4., 3., 2.], 0.1, &limits).unwrap();
+        let hinted = capture_hinted_source_for_display(&original, 0.2, 0.3, &limits, |_, _| Ok(()), || false).unwrap();
+        assert_eq!(hinted.canonical_record().topology(), original.topology());
+        let mut other = original.display().clone();
+        check_display_order(original.display(), &other).unwrap();
+        for triangle in &mut other.triangles { triangle[3] = match triangle[3] { 0 => 1, 1 => 0, face => face }; }
+        assert!(check_display_order(original.display(), &other).is_err(), "swapped faces");
+        let mut other = original.display().clone();
+        other.vertices.swap(0, 1);
+        assert!(check_display_order(original.display(), &other).is_err(), "swapped vertices");
+    }
+
     #[test]
     fn distinct_sources_cannot_reuse_topology_ids() {
         let limits = Limits::default();

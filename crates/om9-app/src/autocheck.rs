@@ -32,6 +32,8 @@ pub struct CheckRow {
     pub preview_ms: f64,
     pub finish_ms: f64,
     pub new_objects: usize,
+    /// The drawing the command left could not be saved and opened again unchanged.
+    pub save_error: Option<String>,
 }
 
 impl CheckRow {
@@ -68,7 +70,8 @@ pub const BUILDER_MENU: &[&str] = &[
 
 /// TSClay commands that are not checked: the Hub opens a panel only, and the axis picker is
 /// part of the gumball.
-const SKIP: &[&str] = &["TSClayHub", "TSClayGumballAxis", "AutoCheckMenu"];
+/// `OthersSaveStyle` writes to the user's own style library.
+const SKIP: &[&str] = &["TSClayHub", "TSClayGumballAxis", "AutoCheckMenu", "OthersSaveStyle"];
 
 /// TSClay commands that change a mode or a setting, not the model: running to the end is
 /// their pass (Edit Item turns cage editing on, Set/Reset Plane move the TSClay working
@@ -117,6 +120,10 @@ pub fn menu_codes(host: &SharedHost) -> Vec<(&'static str, String)> {
     for (group, list) in [("Curve", crate::menu_catalog::CURVE), ("Surface", crate::menu_catalog::SURFACE), ("Solid", crate::menu_catalog::SOLID)] {
         out.extend(list.iter().filter(|c| !SKIP.contains(c)).map(|c| (group, (*c).to_owned())));
     }
+    for (group, list) in [("Transform", crate::menu_catalog::TRANSFORM), ("Tools", crate::menu_catalog::TOOLS), ("Gem", crate::menu_catalog::GEMS),
+        ("Setting", crate::menu_catalog::SETTING), ("Cutter", crate::menu_catalog::CUTTERS)] {
+        out.extend(list.iter().filter(|c| !SKIP.contains(c)).map(|c| (group, (*c).to_owned())));
+    }
     out
 }
 
@@ -158,6 +165,10 @@ enum Scene {
     Solid,
     /// Two overlapping boxes (Booleans).
     TwoSolids,
+    /// One round stone.
+    Gem,
+    /// Three stones along a line, touching.
+    ThreeGems,
 }
 
 fn scene_for(code: &str) -> Scene {
@@ -344,6 +355,12 @@ fn build_scene(c: &mut Controller, scene: Scene) -> Result<(), String> {
             v
         }
         Solid => boxed(c, [0.0; 3])?,
+        Gem => make(c, "BuilderGemLoader", &[])?,
+        ThreeGems => {
+            let line = make(c, "CurveLineSingleLine", &[[0.0, 0.0, 0.0], [20.0, 0.0, 0.0]])?;
+            c.select_objects(&line).map_err(|e| e.to_string())?;
+            make(c, "BuilderGemOnCrv", &[])?
+        }
         TwoSolids => {
             let mut v = boxed(c, [0.0; 3])?;
             v.extend(boxed(c, [5.0, 4.0, 3.0])?);
@@ -544,6 +561,26 @@ fn geometry_refusal_is_not_a_selection_prompt() {
     assert!(waiting_for_input("I/O: TSClay from Surface: nothing is selected"));
 }
 
+/// Saves the drawing as Save does, opens the file again and compares every object.
+pub fn save_and_reopen(c: &Controller) -> Result<(), String> {
+    use om9_core::{geometry::Geometry, model::Entity};
+    let path = std::env::temp_dir().join(format!("om9-check-{}.om9", uuid::Uuid::new_v4()));
+    let opened = c.save_archive_for_batch(&path).map_err(|e| format!("lưu: {e}"))
+        .and_then(|()| Controller::open_archive_for_batch(&path, Limits::default()).map_err(|e| format!("mở lại: {e}")));
+    let _ = std::fs::remove_file(&path);
+    let opened = opened?;
+    let same = |a: &Entity, b: &Entity| a.placement == b.placement && a.label == b.label && a.attributes == b.attributes
+        && match (&a.geometry, &b.geometry) {
+            (Geometry::Brep(a), Geometry::Brep(b)) => a.canonical_fingerprints() == b.canonical_fingerprints(),
+            (a, b) => a == b,
+        };
+    let (before, after) = (&c.document().entities, &opened.document().entities);
+    if before.len() != after.len() || before.iter().any(|(id, a)| after.get(id).is_none_or(|b| !same(a, b))) {
+        return Err("mở lại thấy khác".into());
+    }
+    Ok(())
+}
+
 /// One attempt at a command in a fresh scratch document prepared by `prepare`.
 fn attempt(
     host: &SharedHost,
@@ -561,6 +598,7 @@ fn attempt(
         preview_ms: 0.0,
         finish_ms: 0.0,
         new_objects: 0,
+        save_error: None,
     };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(CheckRow, Controller), String> {
         let mut c = scratch(host, names)?;
@@ -572,7 +610,7 @@ fn attempt(
         let t = Instant::now();
         // Curve, Surface and Solid commands start as their menu icon does (some, as Box
         // Diagonal or Sphere 3 Points, are a mode of one command and have no typed name).
-        let started = if matches!(group, "Curve" | "Surface" | "Solid") {
+        let started = if !matches!(group, "Builder" | "TSClay") {
             start_menu(&mut c, code)
         } else {
             c.submit(code).map(|_| ()).map_err(|e| e.to_string())
@@ -586,7 +624,7 @@ fn attempt(
             }
             return Ok((row, c));
         }
-        let pts: &[[f64; 3]] = if matches!(group, "Curve" | "Surface" | "Solid") { &DRAW_POINTS } else { &BUILDER_POINTS };
+        let pts: &[[f64; 3]] = if !matches!(group, "Builder" | "TSClay") { &DRAW_POINTS } else { &BUILDER_POINTS };
         let (preview, finish, stopped) = drive(&mut c, pts);
         row.preview_ms = preview;
         row.finish_ms = finish;
@@ -620,6 +658,12 @@ fn attempt(
         if c.is_running() || c.addon_session().is_some() {
             c.cancel();
         }
+        // Whatever a command leaves in the drawing has to survive Save and Open.
+        if changed && let Err(why) = save_and_reopen(&c) {
+            row.outcome = Outcome::Fail;
+            row.detail = format!("KHÔNG LƯU ĐƯỢC: {why}");
+            row.save_error = Some(why);
+        }
         Ok((row, c))
     }));
     match result {
@@ -648,6 +692,22 @@ pub fn check_command(host: &SharedHost, names: &[FeatureName<'_>], group: &'stat
             row.detail = format!("{} [{scene:?}]", row.detail);
         }
         return row;
+    }
+    // These menus work on whatever is selected: gems, solids, curves or surfaces. The first
+    // selection the command accepts is the one it is checked with.
+    if matches!(group, "Transform" | "Tools" | "Gem" | "Setting" | "Cutter") {
+        use Scene::*;
+        let scenes: &[Scene] = if matches!(group, "Transform" | "Tools") {
+            &[Solid, Closed, Curve, SurfaceCurve, TwoSolids, TwoCurves, Gem, Empty]
+        } else { &[Gem, ThreeGems, Empty, Curve, Closed, TwoCurves, Surface, Solid] };
+        let mut best: Option<CheckRow> = None;
+        for &scene in scenes {
+            let mut row = attempt(host, names, group, code, &move |c| build_scene(c, scene));
+            row.detail = format!("{} [{scene:?}]", row.detail);
+            if row.outcome == Outcome::Pass || row.save_error.is_some() { return row; }
+            if best.as_ref().is_none_or(|b| b.outcome == Outcome::NeedsInput && row.outcome == Outcome::Fail && row.new_objects > 0) { best = Some(row); }
+        }
+        return best.expect("scenes");
     }
     if let Some(&(_, n)) = FROM_CURVES.iter().find(|(c, _)| *c == code) {
         return attempt(host, names, group, code, &move |c| {

@@ -6374,3 +6374,72 @@ fn tsclay_cage_survives_save_and_reopen_and_stays_editable() {
     fs::remove_dir_all(&tmp).ok();
 }
 
+
+/// Every command of every menu: what it leaves in the drawing saves and opens
+/// again unchanged. A new command is covered as soon as a menu lists it.
+#[cfg(feature = "occt-brep")]
+#[test]
+fn every_menu_command_leaves_a_drawing_that_saves_and_reopens() {
+    use om9_app::autocheck::{CheckRow, Outcome, check_command, menu_codes};
+    const PARTS: usize = 4;
+    let run = |part: usize| -> Vec<CheckRow> {
+        let tmp = std::env::temp_dir().join(format!("om9-save-all-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let host = host(&tmp);
+        let features = features();
+        let names: Vec<_> = features.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+        let only = std::env::var("OM9_AUTOCHECK_ONLY").ok();
+        let rows = menu_codes(&host).iter().enumerate()
+            .filter(|(i, (_, code))| i % PARTS == part && only.as_ref().is_none_or(|only| only.split(',').any(|c| c == code)))
+            .map(|(_, (group, code))| check_command(&host, &names, group, code)).collect();
+        let _ = fs::remove_dir_all(&tmp);
+        rows
+    };
+    let rows: Vec<CheckRow> = std::thread::scope(|scope| {
+        let parts: Vec<_> = (0..PARTS).map(|part| std::thread::Builder::new().stack_size(64 << 20)
+            .spawn_scoped(scope, move || run(part)).unwrap()).collect();
+        parts.into_iter().flat_map(|part| part.join().unwrap()).collect()
+    });
+    for row in &rows { println!("{:?}\t{}\t{}\t{}", row.outcome, row.group, row.code, row.detail); }
+    let lost: Vec<_> = rows.iter().filter_map(|row| Some(format!("{}: {}", row.code, row.save_error.as_ref()?))).collect();
+    assert!(lost.is_empty(), "cannot be saved:\n{}", lost.join("\n"));
+    if std::env::var_os("OM9_AUTOCHECK_ONLY").is_none() {
+        let made = rows.iter().filter(|row| row.outcome == Outcome::Pass && row.new_objects > 0).count();
+        assert!(made > 150, "only {made} commands made an object");
+    }
+}
+
+/// A drawing with an ExtrudeCrv body gets its auto save copy, and the copy holds it.
+#[cfg(feature = "occt-brep")]
+#[test]
+fn auto_save_keeps_an_extruded_curve() {
+    std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+        let tmp = std::env::temp_dir().join(format!("om9-extrude-copy-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let config = om9_app::startup::AppConfig { layout_path: Some(tmp.join("layout.json")), ..Default::default() };
+        let mut app = om9_app::ui::MatrixApp::start(&config).unwrap();
+        let features = features();
+        let names: Vec<_> = features.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+        app.controller.attach_addons(host(&tmp), &names);
+        app.test_autosave_interval(std::time::Duration::ZERO);
+        for line in ["Circle", "0,0,0", "5,0,0"] { app.controller.submit(line).unwrap(); }
+        let circle = *app.controller.document().entities.keys().next().unwrap();
+        app.controller.select_objects(&[circle]).unwrap();
+        for line in ["ExtrudeCrv", "4"] { app.controller.submit(line).unwrap_or_else(|e| panic!("{line}: {e}")); }
+        while app.controller.is_running() || app.controller.addon_session().is_some() { app.controller.submit("").unwrap(); }
+        let expected: Vec<_> = app.controller.document().entities.keys().copied().collect();
+        assert!(app.controller.document().entities.values().any(|e| matches!(e.geometry, om9_core::geometry::Geometry::Brep(_))));
+        let ctx = eframe::egui::Context::default();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while app.test_autosave_copy().is_none() {
+            assert!(std::time::Instant::now() < deadline && app.test_autosave_failure().is_none(), "{:?}", app.test_autosave_failure());
+            let mut output = ctx.run_ui(eframe::egui::RawInput::default(), |ui| app.show(ui));
+            output.textures_delta.clear();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let copy = om9_app::session::Controller::open_archive_for_batch(app.test_autosave_copy().unwrap(), om9_app::document_limits()).unwrap();
+        assert_eq!(copy.document().entities.keys().copied().collect::<Vec<_>>(), expected);
+        drop(app);
+        let _ = fs::remove_dir_all(&tmp);
+    }).unwrap().join().unwrap();
+}

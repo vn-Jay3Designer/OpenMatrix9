@@ -22,7 +22,7 @@ mod topology_capture;
 mod source_signatures;
 pub(crate) mod intermediate;
 pub use source_signatures::{SourceSignature, source_signatures};
-pub use topology_capture::{BoundSourceSignature, CapturedTopologySnapshot, HintedTopologySource, NamedTopologySnapshot, NamedTopologySource, PendingSourceRebind, RegisteredTopologyProof, RegisteredTopologySource, SharedTopologyProof, TopologyAttestation, ValidatedSourceRebind, capture_source_topology, capture_source_with_shape_set, attested_source_signatures};
+pub use topology_capture::{BoundSourceSignature, CapturedTopologySnapshot, HintedTopologySource, NamedTopologySnapshot, NamedTopologySource, PendingSourceRebind, RegisteredTopologyProof, RegisteredTopologySource, SharedTopologyProof, TopologyAttestation, ValidatedSourceRebind, capture_hinted_source_for_display, capture_source_topology, capture_source_with_shape_set, attested_source_signatures};
 #[cfg(feature = "test-fixtures")]
 pub use topology_capture::test_restore_captured_shape_set;
 #[cfg(feature = "isolated-brep-worker")]
