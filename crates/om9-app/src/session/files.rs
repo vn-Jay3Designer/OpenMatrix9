@@ -699,7 +699,7 @@ impl Controller {
         }
         incoming.path
     }
-    fn release_file_storage(&mut self) {
+    pub(super) fn release_file_storage(&mut self) {
         let bytes = self.file.storage_usage().expect("file storage already fit its admitted owner").bytes;
         if let Some(memory) = self.file.memory.as_mut() {
             memory.set_allocated_bytes(bytes).expect("file publication stays within its owner");
@@ -1320,7 +1320,7 @@ impl Controller {
         let cancel = om9_core::transaction::Cancellation::default();
         Self::stage_plain_archive(&self.coordinator, self.document(), path, auxiliary, &cancel, guard)?.publish(&cancel)
     }
-    fn stage_plain_archive(coordinator: &TransactionCoordinator, document: &Document, path: &Path, auxiliary: Usage,
+    pub(super) fn stage_plain_archive(coordinator: &TransactionCoordinator, document: &Document, path: &Path, auxiliary: Usage,
         cancel: &om9_core::transaction::Cancellation, guard: impl FnOnce() -> Result<()>) -> Result<om9_archive::canonical_brep::PreparedArchive> {
         let limits = *coordinator.limits();
         let physical = om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes));

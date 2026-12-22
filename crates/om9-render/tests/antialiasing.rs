@@ -6,7 +6,7 @@
 //! pipeline and the resolve path turn the partial coverage of a diagonal line into intermediate grey
 //! levels, and that the single-sample path does not.
 
-use om9_render::overlay::OverlayBatch;
+use om9_render::overlay::{CURVE_STROKE, MESH_STROKE, OverlayBatch, SURFACE_STROKE};
 use om9_render::{Camera, Projection};
 
 const WIDTH: u32 = 256;
@@ -81,6 +81,11 @@ fn render_line(samples: u32, on_top: bool, depth_clear: f32) -> Option<Vec<u8>> 
 }
 
 fn render_fixture(samples: u32, on_top: bool, depth_clear: f32, wire_camera: Option<Camera>) -> Option<Vec<u8>> {
+    render_strokes(samples, on_top, depth_clear, wire_camera, None)
+}
+
+/// With `strokes`, one horizontal wire per kind instead: curve, surface, mesh, unmarked.
+fn render_strokes(samples: u32, on_top: bool, depth_clear: f32, wire_camera: Option<Camera>, strokes: Option<[f32; 3]>) -> Option<Vec<u8>> {
     let (device, queue) = gpu()?;
     let resolve = texture(&device, "AA resolve", wgpu::TextureFormat::Rgba8Unorm, 1);
     let resolve_view = resolve.create_view(&wgpu::TextureViewDescriptor::default());
@@ -141,7 +146,12 @@ fn render_fixture(samples: u32, on_top: bool, depth_clear: f32, wire_camera: Opt
         far: 100.0,
     };
     let mut overlay = if on_top { OverlayBatch::on_top(device.clone(), queue.clone(), samples) } else { OverlayBatch::with_samples(device.clone(), queue.clone(), samples) };
-    if wire_camera.is_some() {
+    if let Some(strokes) = strokes {
+        overlay.set_strokes(strokes);
+        for (y, kind) in [(3., CURVE_STROKE), (1., SURFACE_STROKE), (-1., MESH_STROKE), (-3., 1.)] {
+            overlay.wire([-2., y, 0.], [2., y, 0.], [1., 1., 1., kind]);
+        }
+    } else if wire_camera.is_some() {
         // Equal horizontal strokes above/below centre. Near and far swap on camera reversal.
         for (y, z) in [(1.5, 2.), (-1.5, -2.)] {
             overlay.wire([-2., y, z], [2., y, z], [0., 1., 0., 1.]);
@@ -301,4 +311,30 @@ fn a_diagonal_line_resolves_to_partial_coverage() {
         soft_edges > 100,
         "four samples must resolve the line's edges to grey levels, got {soft_edges} partial pixels"
     );
+}
+
+/// Each kind of line has its own width and can be hidden, with and without
+/// the depth cue; unmarked lines never change.
+#[test]
+fn curve_surface_and_mesh_wires_have_their_own_width() {
+    let camera = Camera::orthographic([0., 0., 10.], [0.; 3], [0., 1., 0.], 10.);
+    // Lit rows below each other in the middle column, per wire.
+    let rows = |shaded: bool, strokes| {
+        let pixels = render_strokes(1, false, 1., (!shaded).then_some(camera), Some(strokes))?;
+        Some([0, 1, 2, 3].map(|wire| (wire * HEIGHT / 4 + 2..(wire + 1) * HEIGHT / 4 - 2).filter(|row| {
+            // Rows of y = 3, 1, -1, -3 lie in the four quarters of a span of 10.
+            pixels[((row * WIDTH + WIDTH / 2) * 4) as usize] > 60
+        }).count()))
+    };
+    for shaded in [true, false] {
+        let Some(plain) = rows(shaded, [1.; 3]) else { eprintln!("SKIP: GPU unavailable"); return; };
+        assert!(plain.iter().all(|&n| (1..=2).contains(&n)), "{shaded} {plain:?}");
+        let mixed = rows(shaded, [4., 0., 2.]).unwrap();
+        assert!((4..=7).contains(&mixed[0]), "{shaded} {mixed:?}");
+        assert_eq!(mixed[1], 0, "{shaded} {mixed:?}");
+        assert!(mixed[2] > plain[2] && mixed[2] < mixed[0], "{shaded} {mixed:?}");
+        assert!((1..=2).contains(&mixed[3]), "{shaded} {mixed:?}");
+        // Hiding must also work where no line is wide.
+        assert_eq!(rows(shaded, [0., 1., 0.]).unwrap(), [0, plain[1], 0, plain[3]]);
+    }
 }

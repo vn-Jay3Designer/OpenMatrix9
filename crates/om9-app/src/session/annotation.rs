@@ -231,6 +231,28 @@ impl Controller {
         );
         Ok(())
     }
+    /// Give the drawing's dimensions one style, as a single Undo step. Text
+    /// blocks and leaders keep their own size. Returns how many changed.
+    pub(crate) fn restyle_dimensions(&mut self, style: &om9_core::annotation::Style) -> Result<usize> {
+        style.validate()?;
+        let limits = self.coordinator.limits();
+        let document = self.document();
+        let mut mutations = Vec::new();
+        for entity in document.entities.values().filter(|entity| entity.extensions.contains_key(SLOT)) {
+            let mut record = Annotation::read(entity)?;
+            if matches!(record.kind, Kind::Text | Kind::Leader) || record.style == *style
+                || !document.permissions(entity.id, false)?.editable { continue; }
+            record.style = style.clone();
+            let source = document.stamp(entity.id)?;
+            let mut extensions = entity.extensions.clone();
+            extensions.insert(SLOT.into(), record.extension(limits)?);
+            mutations.push(Mutation::Geometry { source, geometry: record.geometry(limits)? });
+            mutations.push(Mutation::Extensions { source, extensions });
+        }
+        let count = mutations.len() / 2;
+        if count > 0 { self.commit_utility_mutations("Dimension Style", mutations)?; }
+        Ok(count)
+    }
     fn finish_annotation(&mut self, p: &Pending, record: Annotation) -> Result<()> {
         if let Some(source) = p.source {
             return self.commit_annotation_edit(p.feature, source, record);

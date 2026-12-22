@@ -167,6 +167,7 @@ impl MatrixApp {
                 painter.add(egui::Shape::line(points, Stroke::new(1.0, picked_colour)));
             }
         }
+        let grip = self.options.preferences.objects(view.mode).grip_px as f32;
         for handle in handles.iter() {
             let colour = match handle.mode {
                 om9_core::top11::GripMode::Edit => Color32::from_rgb(235, 150, 40),
@@ -188,9 +189,9 @@ impl MatrixApp {
                 continue;
             };
             let (fill, size) = if picked || in_drag {
-                (picked_colour, 7.0)
+                (picked_colour, grip + 1.0)
             } else {
-                (colour, 6.0)
+                (colour, grip)
             };
             let square = Rect::from_center_size(centre, egui::vec2(size, size));
             painter.rect_filled(square, 0.0, fill);

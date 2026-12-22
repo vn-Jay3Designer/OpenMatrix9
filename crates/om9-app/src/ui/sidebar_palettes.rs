@@ -249,6 +249,7 @@ impl MatrixApp {
                     }
                     "SnapBetween" => "Between: pick two points and use their midpoint",
                     "CommandHistory" => "Command History (F2)",
+                    "RhinoOptions" => "OM9 Options",
                     _ => key,
                 };
                 let enabled = matches!(key, "InfoSettingsGumballAlignment" | "RhinoOptions" | "SnapBetween" | "CommandHistory");

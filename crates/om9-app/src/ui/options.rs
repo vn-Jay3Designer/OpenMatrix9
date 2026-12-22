@@ -25,6 +25,39 @@ pub(super) struct Preferences {
     wireframe_grid: crate::display::GridVisibility,
     shaded_grid: crate::display::GridVisibility,
     ghosted_grid: crate::display::GridVisibility,
+    wireframe_objects: crate::display::ObjectStyle,
+    shaded_objects: crate::display::ObjectStyle,
+    ghosted_objects: crate::display::ObjectStyle,
+    pub(super) look: crate::display::ViewLook,
+    /// Size of the whole interface, text included, in percent.
+    pub(super) interface_percent: u32,
+    pub(super) autosave: super::autosave::AutosavePreferences,
+    dimension: DimensionDefaults,
+}
+
+/// Style of new dimensions, kept between sessions.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct DimensionDefaults {
+    height_mm: f64,
+    arrow_mm: f64,
+    precision: usize,
+    scale: f64,
+}
+
+impl Default for DimensionDefaults {
+    fn default() -> Self {
+        Self::of(&Default::default())
+    }
+}
+
+impl DimensionDefaults {
+    fn of(style: &om9_core::annotation::Style) -> Self {
+        Self { height_mm: style.height_mm, arrow_mm: style.arrow_mm, precision: style.precision, scale: style.scale }
+    }
+    fn style(self) -> om9_core::annotation::Style {
+        om9_core::annotation::Style { height_mm: self.height_mm, arrow_mm: self.arrow_mm, precision: self.precision, scale: self.scale }
+    }
 }
 
 impl Default for Preferences {
@@ -35,6 +68,13 @@ impl Default for Preferences {
             wireframe_grid: Default::default(),
             shaded_grid: Default::default(),
             ghosted_grid: Default::default(),
+            wireframe_objects: Default::default(),
+            shaded_objects: Default::default(),
+            ghosted_objects: Default::default(),
+            look: Default::default(),
+            interface_percent: 100,
+            autosave: Default::default(),
+            dimension: Default::default(),
         }
     }
 }
@@ -52,8 +92,32 @@ impl Preferences {
         }
     }
 
+    pub(super) fn objects(self, mode: om9_scene::workspace::DisplayMode) -> crate::display::ObjectStyle {
+        use om9_scene::workspace::DisplayMode::*;
+        match mode {
+            Wireframe => self.wireframe_objects,
+            Shaded => self.shaded_objects,
+            Ghosted => self.ghosted_objects,
+        }
+    }
+
+    /// One display mode's settings, by the label of its page.
+    fn display_mode(&mut self, label: &str) -> Option<(&mut crate::display::GridVisibility, &mut crate::display::ObjectStyle)> {
+        Some(match label {
+            "Wireframe" => (&mut self.wireframe_grid, &mut self.wireframe_objects),
+            "Shaded" => (&mut self.shaded_grid, &mut self.shaded_objects),
+            "Ghosted" => (&mut self.ghosted_grid, &mut self.ghosted_objects),
+            _ => return None,
+        })
+    }
+
     fn valid(self) -> bool {
         (0.05..=0.999).contains(&self.zoom_scale)
+            && self.look.valid()
+            && [self.wireframe_objects, self.shaded_objects, self.ghosted_objects].iter().all(|style| style.valid())
+            && (80..=160).contains(&self.interface_percent)
+            && self.autosave.valid()
+            && self.dimension.style().validate().is_ok()
     }
 }
 
@@ -62,12 +126,14 @@ pub(super) struct Options {
     pub(super) preferences: Preferences,
     pub(super) draft: Option<Draft>,
     pub(super) page: Option<Selection>,
+    /// The values OM9 ships with, taken before any saved setting is read.
+    factory: Option<Draft>,
     path: Option<PathBuf>,
 }
 
 #[derive(Clone)]
 pub(super) struct Draft {
-    preferences: Preferences,
+    pub(super) preferences: Preferences,
     grid_snap: bool,
     snap_step: f64,
     object_snaps: bool,
@@ -78,6 +144,8 @@ pub(super) struct Draft {
     gumball: om9_scene::gumball_view::Mode,
     gumball_settings: crate::session::gumball::GumballSettings,
     dimension_style: om9_core::annotation::Style,
+    /// Also give the drawing's own dimensions this style.
+    restyle: bool,
     pub(super) keyboard: super::keyboard::Page,
 }
 
@@ -100,7 +168,7 @@ impl Options {
         let preferences: Preferences =
             serde_json::from_slice(&bytes).map_err(|_| Error::Invalid("Options preferences"))?;
         if !preferences.valid() {
-            return Err(Error::Invalid("Zoom scale"));
+            return Err(Error::Invalid("Options values"));
         }
         self.preferences = preferences;
         Ok(())
@@ -143,19 +211,101 @@ impl MatrixApp {
             gumball: self.gumball_mode(),
             gumball_settings: self.controller.gumball_settings(),
             dimension_style: self.controller.annotation_style().clone(),
+            restyle: false,
             keyboard: super::keyboard::Page::of(&self.keyboard.map),
         }
     }
 
-    pub(super) fn apply_options_draft(&mut self, draft: Draft) -> Result<()> {
+    pub(super) fn remember_factory_options(&mut self) {
+        self.options.factory = Some(self.options_draft());
+    }
+
+    /// Put one page back to the values OM9 ships with. Like any other change
+    /// it is only a draft until OK.
+    pub(super) fn reset_options_page(&self, page: Selection, draft: &mut Draft, undo: &mut om9_core::transaction::UndoPolicy) {
+        let Some(factory) = self.options.factory.clone() else { return };
+        let (from, to) = (&factory.preferences, &mut draft.preferences);
+        match page.page.label {
+            "Annotation" | "Dimensions" | "Default" => {
+                draft.restyle |= draft.dimension_style != factory.dimension_style;
+                draft.dimension_style = factory.dimension_style;
+            }
+            "Grid" => {
+                draft.grid_snap = factory.grid_snap;
+                draft.snap_step = factory.snap_step;
+                to.look.grid_count = from.look.grid_count;
+                to.look.grid_spacing_um = from.look.grid_spacing_um;
+                to.look.grid_major_every = from.look.grid_major_every;
+            }
+            "Appearance" => {
+                let grid = to.look;
+                to.look = crate::display::ViewLook {
+                    grid_count: grid.grid_count,
+                    grid_spacing_um: grid.grid_spacing_um,
+                    grid_major_every: grid.grid_major_every,
+                    ..from.look
+                };
+                to.interface_percent = from.interface_percent;
+            }
+            "Files" => to.autosave = from.autosave,
+            "General" => *undo = Default::default(),
+            "Gumball" => {
+                draft.gumball = factory.gumball;
+                draft.gumball_settings = factory.gumball_settings;
+            }
+            "Keyboard" => draft.keyboard = factory.keyboard,
+            "Modeling Aids" => {
+                draft.object_snaps = factory.object_snaps;
+                draft.ortho = factory.ortho;
+                draft.planar = factory.planar;
+                draft.project = factory.project;
+                draft.smarttrack = factory.smarttrack;
+            }
+            "View" => {
+                to.zoom_scale = from.zoom_scale;
+                to.single_click_maximize = from.single_click_maximize;
+            }
+            label => {
+                let mut from = *from;
+                if let (Some(from), Some(to)) = (from.display_mode(label), to.display_mode(label)) {
+                    *to.0 = *from.0;
+                    *to.1 = *from.1;
+                }
+            }
+        }
+    }
+
+    /// Every page except Keyboard: a person's own keys are only cleared from
+    /// their own page.
+    pub(super) fn reset_all_options(&self, draft: &mut Draft, undo: &mut om9_core::transaction::UndoPolicy) {
+        for page in DOCUMENT.children.iter().chain(APPLICATION.children).chain(DISPLAY_MODES.children) {
+            if page.label != KEYBOARD.label { self.reset_options_page(Selection::of(*page), draft, undo); }
+        }
+    }
+
+    pub(super) fn apply_interface_size(&self, ctx: &egui::Context) {
+        ctx.set_zoom_factor(self.options.preferences.interface_percent as f32 / 100.);
+    }
+
+    /// New and opened drawings use the saved dimension style.
+    pub(super) fn apply_dimension_defaults(&mut self) {
+        let _ = self.controller.set_annotation_style(self.options.preferences.dimension.style());
+    }
+
+    pub(super) fn apply_options_draft(&mut self, mut draft: Draft) -> Result<()> {
+        draft.preferences.dimension = DimensionDefaults::of(&draft.dimension_style);
         if !draft.preferences.valid() {
-            return Err(Error::Invalid("Zoom scale"));
+            return Err(Error::Invalid("Options values"));
         }
         if !SNAP_STEPS.contains(&draft.snap_step) {
             return Err(Error::Invalid("Grid snap spacing"));
         }
         draft.gumball_settings.validate()?;
         draft.dimension_style.validate()?;
+        if draft.restyle {
+            let changed = self.controller.restyle_dimensions(&draft.dimension_style)?;
+            if changed > 0 { self.transcript.append_history(&format!("Dimension style: {changed} updated")); }
+        }
         self.keyboard.apply(Self::checked_keymap(&draft.keyboard)?)?;
         self.options.save(draft.preferences)?;
         self.options.preferences = draft.preferences;
@@ -196,6 +346,23 @@ impl MatrixApp {
                             ui.selectable_value(&mut draft.snap_step, step, step.to_string());
                         }
                     });
+                ui.separator();
+                let look = &mut draft.preferences.look;
+                egui::Grid::new("grid-size").num_columns(2).spacing(egui::vec2(24., 6.)).show(ui, |ui| {
+                    ui.label("Lines on each side");
+                    ui.add(egui::DragValue::new(&mut look.grid_count).range(1..=200));
+                    ui.end_row();
+                    ui.label("Line spacing (mm)");
+                    let mut spacing = f64::from(look.grid_spacing_um) / 1000.;
+                    if ui.add(egui::DragValue::new(&mut spacing).range(0.01..=100.).speed(0.05).max_decimals(3)).changed() {
+                        look.grid_spacing_um = (spacing * 1000.).round() as u32;
+                    }
+                    ui.end_row();
+                    ui.label("Major line every");
+                    ui.add(egui::DragValue::new(&mut look.grid_major_every).range(1..=100));
+                    ui.end_row();
+                });
+                ui.weak(format!("Grid size: {} mm", 2. * f64::from(look.grid_count) * f64::from(look.grid_spacing_um) / 1000.));
             }
             "Units" => {
                 let doc = self.controller.document();
@@ -211,24 +378,29 @@ impl MatrixApp {
                     ui.weak("This document has no stored tolerance.");
                 }
             }
-            "Dimensions" => {
+            "Annotation" | "Dimensions" | "Default" => {
+                let before = draft.dimension_style.clone();
                 let style = &mut draft.dimension_style;
-                ui.label("Used for new annotations in this session.");
+                ui.label("Size of dimension text and arrows. Kept for the next session.");
                 egui::Grid::new("dimension-default-fields").show(ui, |ui| {
                     ui.label("Text height (mm)");
-                    ui.add(egui::DragValue::new(&mut style.height_mm).range(0.001..=1e6));
+                    let height = ui.add(egui::DragValue::new(&mut style.height_mm).range(0.001..=1e6).speed(0.05));
+                    ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("options-text-height-rect"), height.rect));
                     ui.end_row();
                     ui.label("Arrow size (mm)");
-                    ui.add(egui::DragValue::new(&mut style.arrow_mm).range(0.001..=1e6));
+                    ui.add(egui::DragValue::new(&mut style.arrow_mm).range(0.001..=1e6).speed(0.05));
                     ui.end_row();
                     ui.label("Display precision");
                     ui.add(egui::DragValue::new(&mut style.precision).range(0..=8));
                     ui.end_row();
-                    ui.label("Annotation scale");
+                    ui.label("Model space scale");
                     ui.add(egui::DragValue::new(&mut style.scale).range(0.001..=1e6));
                     ui.end_row();
                 });
+                if draft.dimension_style != before { draft.restyle = true; }
+                ui.checkbox(&mut draft.restyle, "Also change the dimensions already in this drawing");
             }
+            "Appearance" => appearance_page(ui, &mut draft.preferences),
             "Modeling Aids" => {
                 ui.checkbox(&mut draft.object_snaps, "Enable object snaps");
                 ui.checkbox(&mut draft.ortho, "Ortho");
@@ -289,21 +461,10 @@ impl MatrixApp {
                     ui.label("GPU adapter unavailable in this session");
                 }
             }
-            "Display Modes" => {
-                ui.label("Grid in each display mode:");
-                let preferences = &mut draft.preferences;
-                egui::Grid::new("display-mode-grids").num_columns(3).spacing(egui::vec2(24., 6.)).show(ui, |ui| {
-                    for (name, grid) in [
-                        ("Wireframe", &mut preferences.wireframe_grid),
-                        ("Shaded", &mut preferences.shaded_grid),
-                        ("Ghosted", &mut preferences.ghosted_grid),
-                    ] {
-                        ui.label(name);
-                        ui.checkbox(&mut grid.lines, "Show grid lines");
-                        ui.checkbox(&mut grid.axes, "Show grid axes");
-                        ui.end_row();
-                    }
-                });
+            label @ ("Wireframe" | "Shaded" | "Ghosted") => {
+                if let Some((grid, objects)) = draft.preferences.display_mode(label) {
+                    display_mode_page(ui, grid, objects);
+                }
             }
             "Document Properties" => {
                 ui.label(&self.controller.document().name);
@@ -313,6 +474,69 @@ impl MatrixApp {
             }
         }
     }
+}
+
+/// A display mode added later gets the same page.
+fn display_mode_page(ui: &mut egui::Ui, grid: &mut crate::display::GridVisibility, objects: &mut crate::display::ObjectStyle) {
+    ui.strong("Grid");
+    ui.horizontal(|ui| {
+        ui.checkbox(&mut grid.lines, "Show grid lines");
+        ui.checkbox(&mut grid.axes, "Show grid axes");
+    });
+    ui.separator();
+    ui.strong("Points");
+    ui.checkbox(&mut objects.points, "Show points");
+    egui::Grid::new("display-points").num_columns(2).spacing(egui::vec2(24., 6.)).show(ui, |ui| {
+        ui.label("Point size");
+        let size = ui.add(egui::DragValue::new(&mut objects.point_px).range(2..=20).suffix(" px").speed(0.1));
+        ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("options-point-size-rect"), size.rect));
+        ui.end_row();
+        ui.label("Edit and control point size");
+        ui.add(egui::DragValue::new(&mut objects.grip_px).range(3..=20).suffix(" px").speed(0.1));
+        ui.end_row();
+    });
+    for (title, show, line) in [
+        ("Curves", "Show curves", &mut objects.curves),
+        ("Surfaces", "Show surface edges and isocurves", &mut objects.surfaces),
+        ("Meshes", "Show mesh wires", &mut objects.meshes),
+    ] {
+        ui.separator();
+        ui.strong(title);
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut line.show, show);
+            ui.add_space(12.);
+            ui.label("Line width");
+            ui.add_enabled(line.show, egui::DragValue::new(&mut line.width).range(1..=8).speed(0.05));
+        });
+    }
+}
+
+fn appearance_page(ui: &mut egui::Ui, draft: &mut Preferences) {
+    ui.strong("Size");
+    egui::Grid::new("appearance-sizes").num_columns(2).spacing(egui::vec2(24., 6.)).show(ui, |ui| {
+        ui.label("Text and interface");
+        ui.add(egui::DragValue::new(&mut draft.interface_percent).range(80..=160).suffix(" %"));
+        ui.end_row();
+    });
+    ui.separator();
+    ui.strong("Viewport colors");
+    egui::Grid::new("appearance-colors").num_columns(2).spacing(egui::vec2(24., 6.)).show(ui, |ui| {
+        let look = &mut draft.look;
+        for (label, color) in [
+            ("Background", &mut look.background),
+            ("Shaded background", &mut look.shaded_background),
+            ("Selected objects", &mut look.selected),
+            ("Grid lines", &mut look.grid_minor),
+            ("Major grid lines", &mut look.grid_major),
+            ("X axis", &mut look.axis_x),
+            ("Y axis", &mut look.axis_y),
+            ("Z axis", &mut look.axis_z),
+        ] {
+            ui.label(label);
+            ui.color_edit_button_srgb(color);
+            ui.end_row();
+        }
+    });
 }
 
 fn view_page(ui: &mut egui::Ui, draft: &mut Preferences) {
@@ -343,15 +567,18 @@ const fn leaf(label: &'static str) -> Page {
 }
 
 const GENERAL: Page = leaf("General");
+const FILES: Page = leaf("Files");
 const KEYBOARD: Page = leaf("Keyboard");
-const VIEW: Page = Page { label: "View", children: &[leaf("Display Modes"), leaf("OpenGL")] };
+const DISPLAY_MODES: Page = Page { label: "Display Modes", children: &[leaf("Wireframe"), leaf("Shaded"), leaf("Ghosted")] };
+const VIEW: Page = Page { label: "View", children: &[DISPLAY_MODES, leaf("OpenGL")] };
+const DIMENSIONS: Page = Page { label: "Dimensions", children: &[leaf("Default")] };
 const DOCUMENT: Page = Page {
     label: "Document Properties",
-    children: &[leaf("Dimensions"), leaf("Grid"), leaf("Units")],
+    children: &[Page { label: "Annotation", children: &[DIMENSIONS] }, leaf("Grid"), leaf("Units")],
 };
 const APPLICATION: Page = Page {
     label: "OM9 Options",
-    children: &[GENERAL, leaf("Gumball"), KEYBOARD, leaf("Modeling Aids"), VIEW],
+    children: &[leaf("Appearance"), FILES, GENERAL, leaf("Gumball"), KEYBOARD, leaf("Modeling Aids"), VIEW],
 };
 
 #[derive(Clone, Copy)]
@@ -371,6 +598,15 @@ impl Selection {
 
     pub(super) fn is_keyboard(self) -> bool {
         self.page.label == KEYBOARD.label
+    }
+
+    pub(super) fn is_files(self) -> bool {
+        self.page.label == FILES.label
+    }
+
+    /// Pages that only show information have nothing to reset.
+    pub(super) fn can_reset(self) -> bool {
+        !matches!(self.page.label, "Document Properties" | "OM9 Options" | "Units" | "OpenGL" | "Display Modes")
     }
 
     pub(super) fn is_general(self) -> bool {

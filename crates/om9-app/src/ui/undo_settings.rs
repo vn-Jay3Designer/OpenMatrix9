@@ -729,6 +729,8 @@ impl MatrixApp {
                                     self.general_options(ui, &mut draft);
                                 } else if selected.is_keyboard() {
                                     self.keyboard_page(ui, &mut options_draft.keyboard);
+                                } else if selected.is_files() {
+                                    self.files_page(ui, &mut options_draft.preferences.autosave);
                                 } else {
                                     self.options_page(ui, selected, &mut options_draft);
                                 }
@@ -743,6 +745,17 @@ impl MatrixApp {
                     let response = ui.add_enabled(!self.controller.is_running(), egui::Button::new("OK"));
                     apply = response.clicked();
                     ctx.data_mut(|data| data.insert_temp(egui::Id::new("undo-apply-rect"), response.rect));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let selected = page.unwrap_or_else(options::view);
+                        let reset = ui.add_enabled(selected.can_reset(), egui::Button::new("Reset"))
+                            .on_hover_text("Put this page back to the original values. OK keeps the change, Cancel drops it.");
+                        ctx.data_mut(|data| data.insert_temp(egui::Id::new("options-reset-rect"), reset.rect));
+                        if reset.clicked() { self.reset_options_page(selected, &mut options_draft, &mut draft); }
+                        let all = ui.button("Reset All")
+                            .on_hover_text("Put every page back to the original values. Your own keys on the Keyboard page are kept.");
+                        ctx.data_mut(|data| data.insert_temp(egui::Id::new("options-reset-all-rect"), all.rect));
+                        if all.clicked() { self.reset_all_options(&mut options_draft, &mut draft); }
+                    });
                 });
             });
         cancel |= ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
@@ -756,10 +769,12 @@ impl MatrixApp {
             })();
             if result.is_ok() {
                 open = false;
+                self.apply_interface_size(ctx);
             }
             self.feedback(result);
         }
-        let active = open && !cancel;
+        // Opening a recovered drawing from the Files page closes Options.
+        let active = open && !cancel && self.undo_settings_draft.is_some();
         self.undo_settings_draft = active.then_some(draft);
         self.options.draft = active.then_some(options_draft);
         self.options.page = page;

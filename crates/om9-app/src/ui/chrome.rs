@@ -119,6 +119,7 @@ impl MatrixApp {
             self.style_ready = true;
             super::typography::configure_fonts(ctx);
             theme::install(ctx);
+            if self.options.preferences.interface_percent != 100 { self.apply_interface_size(ctx); }
         }
     }
     pub(super) fn menu_ui(&mut self, ui: &mut egui::Ui) {
@@ -1051,7 +1052,7 @@ impl MatrixApp {
             return self.top11_icon(ui, action.icon());
         }
         if name == "RhinoOptions" {
-            let response = self.icon(ui, name, true, "Options");
+            let response = self.icon(ui, name, true, "OM9 Options");
             if response.clicked() {
                 self.invoke(name, InvocationOrigin::Menu);
             }

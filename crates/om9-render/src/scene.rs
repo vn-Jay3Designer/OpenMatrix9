@@ -124,6 +124,8 @@ pub enum ScenePass {
 
 /// The batch: arena, objects and the pipelines that draw them.
 pub struct SceneBatch {
+    /// Clears the view in an opaque pass.
+    pub background: wgpu::Color,
     device: wgpu::Device,
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
@@ -298,6 +300,7 @@ impl SceneBatch {
         // when actual geometry arrives, avoiding a throwaway minimum-size pair.
         let chunks = Vec::new();
         Self {
+            background: wgpu::Color { r: 0.05, g: 0.05, b: 0.08, a: 1. },
             device,
             queue,
             pipeline,
@@ -1043,12 +1046,7 @@ impl SceneBatch {
                     resolve_target: resolve_view,
                     ops: wgpu::Operations {
                         load: if clear {
-                            wgpu::LoadOp::Clear(wgpu::Color {
-                                r: 0.05,
-                                g: 0.05,
-                                b: 0.08,
-                                a: 1.0,
-                            })
+                            wgpu::LoadOp::Clear(self.background)
                         } else {
                             wgpu::LoadOp::Load
                         },

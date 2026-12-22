@@ -616,6 +616,7 @@ impl MatrixApp {
                             "matrix-command-transcript",
                         ))
                     });
+                    self.apply_dimension_defaults();
                     if let Some(notice) = self.controller.take_file_history_notice() {
                         self.transcript.append_history(&notice);
                     }

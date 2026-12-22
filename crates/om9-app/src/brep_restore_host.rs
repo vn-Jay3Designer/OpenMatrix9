@@ -107,6 +107,9 @@ impl PreparedBrepSave {
         if coordinator.capture_context(None)?.0 != self.context { return Err(Error::Stale("BRep save context")); }
         self.file.publish(cancel)
     }
+    /// Publish to a private recovery file. It records the captured state, so
+    /// later edits of the live document do not make it stale.
+    pub(crate) fn publish_copy(self, cancel: &Cancellation) -> Result<()> { self.file.publish(cancel) }
 }
 
 /// Detached structural document and all unique source candidates. The input

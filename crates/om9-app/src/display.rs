@@ -244,6 +244,116 @@ impl Default for GridVisibility {
     }
 }
 
+/// Whether one kind of line is drawn, and how wide (1 = as shipped).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct LineStyle {
+    pub show: bool,
+    pub width: u32,
+}
+impl Default for LineStyle {
+    fn default() -> Self { Self { show: true, width: 1 } }
+}
+impl LineStyle {
+    fn factor(self) -> f32 { if self.show { self.width as f32 } else { 0. } }
+}
+
+/// How one display mode draws the objects (Options > View > Display Modes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct ObjectStyle {
+    pub points: bool,
+    /// Half width of a point object, in screen points.
+    pub point_px: u32,
+    /// Side of an edit or control point, in screen points.
+    pub grip_px: u32,
+    pub curves: LineStyle,
+    pub surfaces: LineStyle,
+    pub meshes: LineStyle,
+}
+impl Default for ObjectStyle {
+    fn default() -> Self {
+        Self { points: true, point_px: 5, grip_px: 6, curves: Default::default(), surfaces: Default::default(), meshes: Default::default() }
+    }
+}
+impl ObjectStyle {
+    pub fn valid(self) -> bool {
+        (2..=20).contains(&self.point_px) && (3..=20).contains(&self.grip_px)
+            && [self.curves, self.surfaces, self.meshes].iter().all(|line| (1..=8).contains(&line.width))
+    }
+    pub fn strokes(self) -> [f32; 3] { [self.curves, self.surfaces, self.meshes].map(LineStyle::factor) }
+}
+
+/// Colours and grid of the viewports (Options > Appearance and
+/// Grid). The default is the look OM9 ships with; Reset returns to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct ViewLook {
+    pub background: [u8; 3],
+    /// Behind the opaque objects of Shaded views.
+    pub shaded_background: [u8; 3],
+    pub selected: [u8; 3],
+    pub grid_minor: [u8; 3],
+    pub grid_major: [u8; 3],
+    pub axis_x: [u8; 3],
+    pub axis_y: [u8; 3],
+    pub axis_z: [u8; 3],
+    /// Lines on each side of the origin.
+    pub grid_count: u32,
+    /// Micrometres, so that the value compares exactly.
+    pub grid_spacing_um: u32,
+    pub grid_major_every: u32,
+}
+
+impl Default for ViewLook {
+    fn default() -> Self {
+        let grid = om9_scene::grid::GridSpec::default();
+        Self {
+            background: [0; 3],
+            shaded_background: [13, 13, 20],
+            selected: [255, 0, 255],
+            grid_minor: grid.minor,
+            grid_major: grid.major,
+            axis_x: grid.x,
+            axis_y: grid.y,
+            axis_z: grid.z,
+            grid_count: grid.count,
+            grid_spacing_um: (grid.spacing_mm * 1000.) as u32,
+            grid_major_every: grid.major_every,
+        }
+    }
+}
+
+impl ViewLook {
+    pub fn valid(self) -> bool {
+        (1..=200).contains(&self.grid_count) && (10..=100_000).contains(&self.grid_spacing_um)
+            && (1..=100).contains(&self.grid_major_every)
+    }
+    pub fn grid(self) -> om9_scene::grid::GridSpec {
+        om9_scene::grid::GridSpec {
+            count: self.grid_count,
+            spacing_mm: f64::from(self.grid_spacing_um) / 1000.,
+            major_every: self.grid_major_every,
+            minor: self.grid_minor,
+            major: self.grid_major,
+            x: self.axis_x,
+            y: self.axis_y,
+            z: self.axis_z,
+        }
+    }
+    fn background(self, mode: om9_scene::workspace::DisplayMode) -> [u8; 3] {
+        if mode == om9_scene::workspace::DisplayMode::Shaded { self.shaded_background } else { self.background }
+    }
+    pub fn background_color(self, mode: om9_scene::workspace::DisplayMode) -> eframe::egui::Color32 {
+        let [r, g, b] = self.background(mode);
+        eframe::egui::Color32::from_rgb(r, g, b)
+    }
+    pub fn clear_color(self, mode: om9_scene::workspace::DisplayMode) -> eframe::wgpu::Color {
+        let [r, g, b] = self.background(mode).map(|c| f64::from(c) / 255.);
+        eframe::wgpu::Color { r, g, b, a: 1. }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DisplayPreferences {
     pub version: u32,

@@ -21,6 +21,7 @@ use om9_scene::{
 };
 mod channel_cutters;
 mod addons_window;
+mod autosave;
 mod builder_panel;
 mod metal_panel;
 pub mod value_drag;
@@ -550,6 +551,7 @@ pub struct MatrixApp {
     gumball_settings_open: bool,
     undo_settings_draft: Option<om9_core::transaction::UndoPolicy>,
     options: options::Options,
+    autosave: autosave::Autosave,
     memory_recovery_open: bool,
     memory_recovery_running: bool,
     memory_recovery_defer: bool,
@@ -1075,6 +1077,7 @@ impl MatrixApp {
         let (limits, measured) = crate::document_limits_with_memory_status();
         let mut app = Self::from_controller(Controller::new(document, limits)?)?;
         app.report_memory_fallback(measured);
+        app.remember_factory_options();
         Ok(app)
     }
     #[cfg(feature = "test-fixtures")]
@@ -1115,6 +1118,8 @@ impl MatrixApp {
             if let Err(error) = app.options.load(&path.with_file_name("options.json")) {
                 app.transcript.append_history(&format!("Options: {error}"));
             }
+            app.apply_dimension_defaults();
+            app.autosave.load(path.with_file_name("autosave"));
             app.load_keyboard(path.with_file_name("keyboard.txt"));
             if let Err(error) = app.load_user_metal_catalog(&path.with_file_name("metal-catalog.json")) {
                 app.transcript.append_history(&format!("Metal catalog: {error}"));
@@ -1322,6 +1327,7 @@ impl MatrixApp {
             gumball_settings_open: false,
             undo_settings_draft: None,
             options: options::Options::default(),
+            autosave: Default::default(),
             memory_recovery_open: false,
             memory_recovery_running: false,
             boolean_builder_worker_draft: None,
@@ -5269,6 +5275,7 @@ impl MatrixApp {
         let ctx = ui.ctx().clone();
         self.current_ui_context = Some(ctx.clone());
         if self.service_window_close(&ctx) {
+            self.autosave.closed = true;
             return;
         }
         let viewport_popup_open =
@@ -5678,6 +5685,8 @@ impl MatrixApp {
         self.persist_gumball_settings();
         self.os_audit_frame(&ctx);
         self.update_file_title(&ctx);
+        self.service_autosave(&ctx);
+        self.recovery_window(&ctx);
         if self.focus_cmd && self.profile_editor.is_none()
             && !egui::Popup::is_any_open(&ctx)
             && self.controller.layer_dialog().is_none()
@@ -6248,7 +6257,7 @@ impl MatrixApp {
             return;
         };
         let painter = ui.painter().with_clip_rect(rect);
-        painter.rect_filled(rect, 0, Color32::BLACK);
+        painter.rect_filled(rect, 0, self.options.preferences.look.background_color(view.mode));
 
         if self.sculpt.is_some() {
             let port=self.gpu_viewports.get(&id);
@@ -6303,6 +6312,8 @@ impl MatrixApp {
             port.hold_publication_on_press(primary_gesture && self.sculpt.is_none() && self.gumball_session.is_none()
                 && self.primary_press_scene.as_ref().is_some_and(|(press_id, _, _, _)| *press_id == id));
             port.set_display_mode(view.mode);
+            port.set_look(self.options.preferences.look);
+            port.set_object_style(self.options.preferences.objects(view.mode));
             port.set_grid_visibility(if view.grid_hidden {
                 crate::display::GridVisibility { lines: false, axes: false }
             } else {
@@ -6353,15 +6364,18 @@ impl MatrixApp {
             false
         };
         // Wireframe (Rhino): the outline of each curved surface as seen from this camera.
-        if view.mode == om9_scene::workspace::DisplayMode::Wireframe
+        let outlines = self.options.preferences.objects(view.mode).surfaces;
+        if view.mode == om9_scene::workspace::DisplayMode::Wireframe && outlines.show
             && let Some(scene) = self.controller.scene()
         {
             let preview = self.controller.preview_revision();
             let selected = self.controller.selected().clone();
+            let [r, g, b] = self.options.preferences.look.selected;
+            let selected_color = Color32::from_rgb(r, g, b);
             for ([a, b], color, chosen) in self.silhouettes.segments(scene, preview, &view.camera, viewport, &selected) {
-                let color = if chosen { Color32::YELLOW } else { Color32::from_rgb(color[0], color[1], color[2]) };
+                let color = if chosen { selected_color } else { Color32::from_rgb(color[0], color[1], color[2]) };
                 painter.line_segment([egui::pos2(a[0] as f32, a[1] as f32), egui::pos2(b[0] as f32, b[1] as f32)],
-                    Stroke::new(1.0, color));
+                    Stroke::new(outlines.width as f32, color));
             }
         }
         // A current document hit is unsafe while the viewport is still showing
@@ -10983,7 +10997,7 @@ impl eframe::App for MatrixApp {
             ctx.request_repaint();
         }
         self.service_project_background(ctx);
-        self.service_window_close(ctx);
+        if self.service_window_close(ctx) { self.autosave.closed = true; }
         self.service_stl_export(ctx);
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {

@@ -26,7 +26,14 @@ struct Uniforms {
     depth_plane: [f32; 4],
     viewport: [f32; 2],
     padding: [f32; 2],
+    strokes: [f32; 4],
 }
+
+/// What a line belongs to, stored in its colour's alpha. Each view may draw
+/// the kinds at its own width or hide them; other lines are always drawn.
+pub const CURVE_STROKE: f32 = 2.;
+pub const SURFACE_STROKE: f32 = 3.;
+pub const MESH_STROKE: f32 = 4.;
 
 /// A line list that is rebuilt whenever the scene or the view changes.
 pub struct OverlayBatch {
@@ -34,6 +41,7 @@ pub struct OverlayBatch {
     queue: wgpu::Queue,
     pipeline: wgpu::RenderPipeline,
     wire_pipeline: Option<wgpu::RenderPipeline>,
+    strokes: [f32; 3],
     samples: u32,
     bind_layout: wgpu::BindGroupLayout,
     upload_cursor: usize,
@@ -106,7 +114,8 @@ impl OverlayBatch {
             label: Some("overlay lines"),
             source: wgpu::ShaderSource::Wgsl(
                 r#"
-                struct Uniforms { view_projection: mat4x4<f32>, model: mat4x4<f32> };
+                struct Uniforms { view_projection: mat4x4<f32>, model: mat4x4<f32>, depth_plane: vec4<f32>,
+                    viewport: vec2<f32>, padding: vec2<f32>, strokes: vec4<f32> };
                 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
 
                 struct VertexIn {
@@ -123,8 +132,11 @@ impl OverlayBatch {
                     var out: VertexOut;
                     out.clip = uniforms.view_projection * uniforms.model * vec4<f32>(input.position, 1.0);
                     if input.colour.a == -1.0 { out.clip.z = -out.clip.w; }
+                    let a = input.colour.a;
+                    if (a == 2.0 && uniforms.strokes.x == 0.0) || ((a == 3.0 || a == -2.0) && uniforms.strokes.y == 0.0)
+                        || (a == 4.0 && uniforms.strokes.z == 0.0) { out.clip = vec4<f32>(0.0, 0.0, -1.0, 1.0); }
                     out.colour = input.colour;
-                    out.colour.a = select(input.colour.a, 1.0, input.colour.a < 0.0);
+                    out.colour.a = select(min(a, 1.0), 1.0, a < 0.0);
                     return out;
                 }
 
@@ -229,6 +241,7 @@ impl OverlayBatch {
             queue,
             pipeline,
             wire_pipeline: None,
+            strokes: [1.; 3],
             occurrences: Vec::new(),
             edge_indices: Vec::new(),
             index_count: 0,
@@ -378,6 +391,11 @@ impl OverlayBatch {
     pub fn set_transform(&mut self, row_major: [[f32; 4]; 4]) {
         self.model =
             std::array::from_fn(|column| std::array::from_fn(|row| row_major[row][column]));
+    }
+
+    /// Widths of curves, surface edges and mesh edges in the next pass; 0 hides.
+    pub fn set_strokes(&mut self, strokes: [f32; 3]) {
+        self.strokes = strokes;
     }
 
     fn prepare_wire_pipeline(&mut self) {
@@ -634,6 +652,7 @@ impl OverlayBatch {
             depth_plane: depth_plane.unwrap_or_default(),
             viewport: [width as f32, height as f32],
             padding: [0.; 2],
+            strokes: [self.strokes[0], self.strokes[1], self.strokes[2], f32::from(depth_plane.is_none())],
         };
         use wgpu::util::DeviceExt;
         let buffer = self
@@ -681,7 +700,7 @@ impl OverlayBatch {
                 pass.set_vertex_buffer(0, buffer.slice(..));
                 let end = base + *count as usize;
                 let mut cursor = base;
-                if let (Some(_), Some(wire)) = (depth_plane, &self.wire_pipeline) {
+                if let (true, Some(wire)) = (depth_plane.is_some() || self.strokes.iter().any(|w| *w > 1.), &self.wire_pipeline) {
                     let first = self.batch.wires.partition_point(|run| run.end <= base);
                     for run in self.batch.wires[first..]
                         .iter()

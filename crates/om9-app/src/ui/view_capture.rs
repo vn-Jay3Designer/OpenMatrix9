@@ -93,6 +93,8 @@ impl CaptureJob {
                 });
         port.set_window_known_gpu_bytes(used);
         port.set_display_mode(capture.view.mode);
+        port.set_look(app.options.preferences.look);
+        port.set_object_style(app.options.preferences.objects(capture.view.mode));
         port.set_grid_visibility(crate::display::GridVisibility {
             lines: capture.settings.grid,
             axes: capture.settings.cplane_axes,
@@ -216,7 +218,7 @@ impl CaptureJob {
         let clear = if transparent {
             wgpu::Color::TRANSPARENT
         } else {
-            wgpu::Color::BLACK
+            self.port.clear_color()
         };
         let pixels = crate::ui_replay::paint_frame_pixels(
             &self.ctx,

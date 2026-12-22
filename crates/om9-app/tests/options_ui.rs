@@ -184,15 +184,27 @@ fn options_lists_only_working_pages() {
     }
     let mut app = MatrixApp::new(Document::with_template_tolerance("Options pages")).unwrap();
     let ctx = egui::Context::default();
+    // The main menu has a Render tab; Options must not add another one.
+    let render = |app: &mut MatrixApp| {
+        frame(app, &ctx, vec![]);
+        let mut shown = Vec::new();
+        for shape in frame(app, &ctx, vec![]).shapes { texts(&shape.shape, &mut shown); }
+        shown.iter().filter(|text| text.contains("Render")).count()
+    };
+    let menu_render = render(&mut app);
     open_options(&mut app, &ctx);
     let mut heights = Vec::new();
     // View is the page shown first; its name is also a menu, so it is not clicked.
     for page in [
-        "View", "Document Properties", "Dimensions", "Grid", "Units", "OM9 Options", "General", "Gumball",
-        "Keyboard", "Modeling Aids", "Display Modes", "OpenGL",
+        "View", "Document Properties", "Annotation", "Dimensions", "Default", "Grid", "Units", "OM9 Options", "Appearance",
+        "Files", "General", "Gumball", "Keyboard", "Modeling Aids", "Display Modes", "Wireframe", "Shaded", "Ghosted", "OpenGL",
     ] {
         if page != "View" {
-            let label = text_position(&mut app, &ctx, page);
+            // The side palette shows "Wireframe" too: take the row above Shaded.
+            let label = if page == "Wireframe" {
+                let next = text_position(&mut app, &ctx, "Shaded");
+                next - (text_position(&mut app, &ctx, "Ghosted") - next)
+            } else { text_position(&mut app, &ctx, page) };
             heights.push(label.y);
             click(&mut app, &ctx, label);
         }
@@ -202,13 +214,93 @@ fn options_lists_only_working_pages() {
             texts(&shape.shape, &mut shown);
         }
         assert!(shown.iter().filter(|text| *text == page).count() >= 2, "{page}: tree label and heading");
-        for old in ["Unavailable", "Clayoo", "Web Browser", "Idle Processor", "Alerter", "Rhino Options"] {
+        for old in ["Unavailable", "Clayoo", "Web Browser", "Idle Processor", "Alerter", "Rhino"] {
             assert!(!shown.iter().any(|text| text.contains(old)), "{page} shows {old}");
         }
+        assert!(render(&mut app) <= menu_render, "{page} mentions Render");
         if let Some(dir) = std::env::var_os("OM9_SHOT_DIR") {
             let out = std::path::Path::new(&dir).join(format!("options-{}.png", page.replace(' ', "-").to_lowercase()));
             om9_app::ui_replay::screenshot(&mut app, [1280., 900.], 1.5, 20, &out).unwrap();
         }
     }
     assert!(heights.windows(2).all(|pair| pair[0] < pair[1]), "tree order {heights:?}");
+}
+
+fn type_value(app: &mut MatrixApp, ctx: &egui::Context, control: &str, value: &str) {
+    let position = control_position(app, ctx, control);
+    click(app, ctx, position);
+    frame(app, ctx, vec![Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND }]);
+    frame(app, ctx, vec![Event::Text(value.into())]);
+    press_key(app, ctx, Key::Tab);
+}
+
+fn open_page(app: &mut MatrixApp, ctx: &egui::Context, page: &str) {
+    open_options(app, ctx);
+    let label = text_position(app, ctx, page);
+    click(app, ctx, label);
+    frame(app, ctx, vec![]);
+}
+
+fn press(app: &mut MatrixApp, ctx: &egui::Context, control: &str) {
+    let position = control_position(app, ctx, control);
+    click(app, ctx, position);
+}
+
+/// Values stay for the next start, Reset gives the shipped ones back, and
+/// both wait for OK.
+#[test]
+fn options_values_persist_and_reset_returns_the_shipped_ones() {
+    std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+        let directory = std::env::temp_dir().join(format!("om9-options-reset-{}", std::process::id()));
+        let config = om9_app::startup::AppConfig { layout_path: Some(directory.join("layout.json")), ..Default::default() };
+        let read = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(directory.join("options.json")).unwrap()).unwrap();
+        let ctx = egui::Context::default();
+        let mut app = MatrixApp::start(&config).unwrap();
+        open_page(&mut app, &ctx, "Shaded");
+        type_value(&mut app, &ctx, "options-point-size-rect", "12");
+        press(&mut app, &ctx, "undo-apply-rect");
+        assert_eq!(read()["shaded_objects"]["point_px"], 12);
+        assert_eq!(read()["wireframe_objects"]["point_px"], 5, "each mode has its own size");
+        open_page(&mut app, &ctx, "Default");
+        type_value(&mut app, &ctx, "options-text-height-rect", "4");
+        press(&mut app, &ctx, "undo-apply-rect");
+        assert_eq!(read()["dimension"]["height_mm"], 4.);
+        drop(app);
+
+        let ctx = egui::Context::default();
+        let mut app = MatrixApp::start(&config).unwrap();
+        for (page, reset, close, points, height) in [
+            ("Shaded", "options-reset-rect", "options-cancel-rect", 12, 4.),
+            ("Shaded", "options-reset-rect", "undo-apply-rect", 5, 4.),
+            ("Files", "options-reset-all-rect", "undo-apply-rect", 5, 2.5),
+        ] {
+            open_page(&mut app, &ctx, page);
+            press(&mut app, &ctx, reset);
+            press(&mut app, &ctx, close);
+            assert_eq!(read()["shaded_objects"]["point_px"], points, "{page} {reset} {close}");
+            assert_eq!(read()["dimension"]["height_mm"], height, "{page} {reset} {close}");
+        }
+        drop(app);
+        std::fs::remove_dir_all(directory).unwrap();
+    }).unwrap().join().unwrap();
+}
+
+#[test]
+fn a_new_text_height_changes_the_drawing_dimensions_in_one_undo_step() {
+    use om9_core::annotation::Annotation;
+    let mut app = MatrixApp::new(Document::with_template_tolerance("Dimension size")).unwrap();
+    for x in [0, 20] {
+        app.controller.dispatch(om9_app::session::annotation::FEATURES[0], om9_app::session::InvocationOrigin::Cmd).unwrap();
+        for point in [format!("{x},0,0"), format!("{},4,0", x + 3), format!("{x},8,0")] { app.controller.submit(&point).unwrap(); }
+    }
+    let heights = |app: &MatrixApp| app.controller.document().entities.values()
+        .map(|entity| Annotation::read(entity).unwrap().style.height_mm).collect::<Vec<_>>();
+    assert_eq!(heights(&app), [2.5, 2.5]);
+    let ctx = egui::Context::default();
+    open_page(&mut app, &ctx, "Default");
+    type_value(&mut app, &ctx, "options-text-height-rect", "1");
+    press(&mut app, &ctx, "undo-apply-rect");
+    assert_eq!(heights(&app), [1., 1.]);
+    app.controller.undo().unwrap();
+    assert_eq!(heights(&app), [2.5, 2.5]);
 }

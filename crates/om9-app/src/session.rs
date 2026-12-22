@@ -5032,6 +5032,8 @@ pub(crate) mod display_state;
 pub(crate) mod f6_state;
 mod files;
 mod file_history;
+mod autosave;
+pub(crate) use autosave::AutosaveJob;
 pub use file_history::FileHistoryStatus;
 pub(crate) use file_history::FileHistory;
 #[cfg(feature = "occt-brep")]

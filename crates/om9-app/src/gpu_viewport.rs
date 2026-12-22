@@ -38,6 +38,8 @@ struct PresentationScene {
     objects: Vec<PresentationObject>,
 }
 struct PresentationObject {
+    /// Kind of line for the display mode's widths, see `om9_render::overlay`.
+    stroke: f32,
     sculpt_surface: bool,
     /// A T-Spline cage shown smooth: its surface is shaded smooth across cage faces.
     smooth_cage: bool,
@@ -167,7 +169,15 @@ fn presentation_snapshot(
                 .and_then(|x| serde_json::from_str::<serde_json::Value>(&x.payload).ok())
                 .is_some_and(|v| v["smooth"] == true);
         let cage = om9_core::model::is_tspline_box_cage(leaf);
-        objects.push(PresentationObject { sculpt_surface: false, smooth_cage, cage, source: object.source, leaf_generation: object.leaf_generation,
+        let stroke = if leaf.extensions.contains_key(om9_core::annotation::SLOT) { 1. } else {
+            match (object.buffers.as_ref(), &leaf.geometry) {
+                (om9_scene::scene::RenderBuffers::Curve { .. }, _) => om9_render::overlay::CURVE_STROKE,
+                (om9_scene::scene::RenderBuffers::Points { .. }, _) => 1.,
+                (_, om9_core::geometry::Geometry::Mesh(_)) if !cage && profile.is_none() => om9_render::overlay::MESH_STROKE,
+                _ => om9_render::overlay::SURFACE_STROKE,
+            }
+        };
+        objects.push(PresentationObject { stroke, sculpt_surface: false, smooth_cage, cage, source: object.source, leaf_generation: object.leaf_generation,
             leaf_geometry_revision: object.leaf_geometry_revision, root: object.root, leaf: object.leaf, transform: object.transform,
             color: object.color, gem_wire_color, round_topology_edges,
             procedural_cut: match profile { Some(crate::session::gem::GemWireStyle::Procedural(cut)) => Some(cut), _ => None },
@@ -176,7 +186,7 @@ fn presentation_snapshot(
     if let Some((buffers, stamps, _)) = temporary {
         let root = stamps[0].object;
         let color = controller.sculpt_buffers().and_then(|_| scene.objects.iter().find(|o|o.root==root)).map_or([40, 200, 150, 255],|o|o.color);
-        objects.push(PresentationObject { sculpt_surface: controller.sculpt_buffers().is_some(), smooth_cage: false, cage: false, source: stamps[0], leaf_generation: 0, leaf_geometry_revision: 0,
+        objects.push(PresentationObject { stroke: om9_render::overlay::MESH_STROKE, sculpt_surface: controller.sculpt_buffers().is_some(), smooth_cage: false, cage: false, source: stamps[0], leaf_generation: 0, leaf_geometry_revision: 0,
             root, leaf: root, transform: om9_core::geometry::Transform::identity(),
             color, gem_wire_color: None, round_topology_edges: None, procedural_cut: None, visible: true, buffers: buffers.clone() });
     }
@@ -217,6 +227,8 @@ pub struct GpuViewport {
     last_revision: Option<u64>,
     display_mode: DisplayMode,
     grid_visibility: crate::display::GridVisibility,
+    look: crate::display::ViewLook,
+    objects: crate::display::ObjectStyle,
     transparent_background: bool,
     last_mode: Option<DisplayMode>,
     last_camera: Option<om9_scene::camera::Camera>,
@@ -361,6 +373,8 @@ pub struct RefinementKey {
     hidden_sources: HiddenSources,
     mode: DisplayMode,
     grid: crate::display::GridVisibility,
+    look: crate::display::ViewLook,
+    objects: crate::display::ObjectStyle,
     size: (u32, u32),
     generation: u64,
 }
@@ -370,13 +384,13 @@ impl RefinementKey {
         self.document == other.document && self.scene == other.scene && self.scene_publication == other.scene_publication
             && self.selection == other.selection && self.cplane == other.cplane
             && self.preview == other.preview && self.hidden_sources == other.hidden_sources
-            && self.size == other.size && self.mode == other.mode && self.grid == other.grid
+            && self.size == other.size && self.mode == other.mode && self.grid == other.grid && self.look == other.look && self.objects == other.objects
     }
     pub(crate) fn same_input_basis(self, other: Self) -> bool {
         self.document == other.document && self.scene == other.scene && self.scene_publication == other.scene_publication && self.camera == other.camera
             && self.selection == other.selection && self.cplane == other.cplane
             && self.preview == other.preview && self.hidden_sources == other.hidden_sources
-            && self.size == other.size && self.mode == other.mode && self.grid == other.grid
+            && self.size == other.size && self.mode == other.mode && self.grid == other.grid && self.look == other.look && self.objects == other.objects
     }
 }
 
@@ -553,6 +567,8 @@ pub struct ResourcePool {
     world_lines: std::collections::BTreeMap<(u32, bool), WorldLinesEntry>,
     /// The cage wire mode the world lines were built for ([`cage_wire_smooth`]).
     cage_wire_smooth: bool,
+    /// The selection colour they were built with.
+    selected: [u8; 3],
     encoded_instances: Vec<wgpu::Buffer>,
     inflight_instances: std::sync::Arc<std::sync::Mutex<InFlightInstances>>,
     encoded_cameras: Vec<wgpu::Buffer>,
@@ -757,7 +773,7 @@ impl Default for ViewportRenderRequest {
         }
     }
 }
-type OverlayKey = (om9_core::identity::DocumentId, u64, u64, u64, u32, u64, HiddenSources, uuid::Uuid, Option<uuid::Uuid>, crate::display::GridVisibility);
+type OverlayKey = (om9_core::identity::DocumentId, u64, u64, u64, u32, u64, HiddenSources, uuid::Uuid, Option<uuid::Uuid>, crate::display::GridVisibility, crate::display::ViewLook);
 
 #[cfg(test)]
 mod presentation_snapshot_tests {
@@ -1205,7 +1221,7 @@ mod overlay_cache_tests {
 
     #[test]
     fn moving_overlay_can_reuse_point_scale_but_never_stale_hidden_sources() {
-        let key = (DocumentId::new(), 1, 2, 3, 4, 5, None, uuid::Uuid::new_v4(), None, crate::display::GridVisibility::default());
+        let key = (DocumentId::new(), 1, 2, 3, 4, 5, None, uuid::Uuid::new_v4(), None, crate::display::GridVisibility::default(), crate::display::ViewLook::default());
         let mut zoomed = key;
         zoomed.5 += 1;
         assert!(overlay_matches(key, zoomed, true));
@@ -1483,6 +1499,8 @@ impl GpuViewport {
             last_revision: None,
             display_mode: DisplayMode::Shaded,
             grid_visibility: Default::default(),
+            look: Default::default(),
+            objects: Default::default(),
             transparent_background: false,
             last_mode: None,
             last_camera: None,
@@ -2201,6 +2219,23 @@ impl GpuViewport {
             self.last_revision = None;
         }
     }
+    /// The selection colour is shared by every viewport of the process.
+    pub(crate) fn set_look(&mut self, look: crate::display::ViewLook) {
+        SELECTED_RGB.store(u32::from_be_bytes([0, look.selected[0], look.selected[1], look.selected[2]]), std::sync::atomic::Ordering::Relaxed);
+        if self.look != look {
+            self.look = look;
+            self.last_revision = None;
+        }
+    }
+    /// Widths and visibility only change the frame's uniforms: no geometry is
+    /// prepared again.
+    pub(crate) fn set_object_style(&mut self, objects: crate::display::ObjectStyle) {
+        if self.objects != objects {
+            self.objects = objects;
+            self.last_revision = None;
+        }
+    }
+    pub(crate) fn clear_color(&self) -> wgpu::Color { self.look.clear_color(self.display_mode) }
     pub fn displayed_scene_stamp(&self) -> Option<(om9_core::identity::DocumentId, u64)> {
         self.published_id.and(self.displayed_scene)
     }
@@ -2224,7 +2259,7 @@ impl GpuViewport {
             key.document == scene.document.id && key.scene == scene.epoch && key.scene_publication == scene.publication_id()
                 && key.selection == selection && key.preview == preview
                 && key.cplane == cplane && key.hidden_sources == hidden_sources && key.size == self.size
-                && key.mode == mode && key.grid == self.grid_visibility
+                && key.mode == mode && key.grid == self.grid_visibility && key.look == self.look && key.objects == self.objects
         })
     }
     pub fn refinement_ms(&self) -> Option<f64> {
@@ -2349,6 +2384,10 @@ impl GpuViewport {
             pool.entries.clear();
             pool.world_lines.clear();
         }
+        if pool.selected != self.look.selected {
+            pool.selected = self.look.selected;
+            pool.world_lines.clear();
+        }
         if pool.cage_wire_smooth != cage_wire_smooth() {
             pool.cage_wire_smooth = cage_wire_smooth();
             pool.world_lines.clear();
@@ -2445,6 +2484,7 @@ impl GpuViewport {
             pool.known_scenes.push(current_scene);
         }
         let repeated = self.display_mode == DisplayMode::Shaded && scene.objects.len() >= 256
+            && self.objects.surfaces == Default::default()
             && scene.objects.first().is_some_and(|o| o.round_topology_edges == Some(usize::MAX));
         let world = pool.world_lines.entry((samples, repeated)).or_default();
         if world.batch.is_none() && world.job.is_none() && !world.failed {
@@ -2475,8 +2515,8 @@ impl GpuViewport {
         drop(pool);
         // Mesh edges, curves and grid do not depend on camera scale. Only point crosses do.
         let has_points=scene.objects.iter().any(|o|matches!(o.buffers.as_ref(),om9_scene::scene::RenderBuffers::Points{points,..} if !points.is_empty()));
-        let point_size = if has_points {
-            world_per_pixel(camera, viewport) * 5.
+        let point_size = if has_points && self.objects.points {
+            world_per_pixel(camera, viewport) * f64::from(self.objects.point_px)
         } else {
             0.
         };
@@ -2491,6 +2531,7 @@ impl GpuViewport {
             scene.publication,
             temporary,
             self.grid_visibility,
+            self.look,
         );
         // Orbit/pan preserve point size; moving zoom reuses its last point markers until settling.
         let overlay_valid = self.overlays.as_ref().is_some_and(|o| overlay_matches(o.key, key, self.moving));
@@ -2512,6 +2553,7 @@ impl GpuViewport {
                         && o.key.7 == key.7
                         && o.key.8 == key.8
                         && o.key.9 == key.9
+                        && o.key.10 == key.10
                         && o.fixed.pending_upload_bytes() == 0
                         && o.moving.pending_upload_bytes() == 0
                         && o.ghost.pending_upload_bytes() == 0
@@ -2544,6 +2586,7 @@ impl GpuViewport {
                             samples,
                             share_world,
                             key.9,
+                            &key.10,
                         );
                         let selected_guides = if share_world {
                             om9_render::overlay::OverlayBatch::on_top(state.device.clone(), state.queue.clone(), samples)
@@ -2813,6 +2856,8 @@ impl GpuViewport {
                 hidden_sources,
                 mode: self.display_mode,
                 grid: self.grid_visibility,
+                look: self.look,
+                objects: self.objects,
                 size: (width, height),
                 generation: self.request.generation,
             });
@@ -2990,6 +3035,11 @@ impl GpuViewport {
                 overlays.selected_guides.set_transform(preview_model(&delta));
                 world.moving.set_transform(preview_model(&delta));
                 world.selected_guides.set_transform(preview_model(&delta));
+                let strokes = self.objects.strokes();
+                overlays.fixed.set_strokes(strokes);
+                overlays.moving.set_strokes(strokes);
+                world.fixed.set_strokes(strokes);
+                world.moving.set_strokes(strokes);
                 let started = std::time::Instant::now();
                 let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
                 let encoder = pool.encoder.get_or_insert_with(|| {
@@ -3017,7 +3067,7 @@ impl GpuViewport {
                         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                             view: &render_colour, depth_slice: None, resolve_target: resolve,
                             ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(if self.transparent_background {wgpu::Color::TRANSPARENT} else {wgpu::Color::BLACK}),
+                                load: wgpu::LoadOp::Clear(if self.transparent_background {wgpu::Color::TRANSPARENT} else {self.look.clear_color(self.display_mode)}),
                                 store: wgpu::StoreOp::Store,
                             },
                         })],
@@ -3038,6 +3088,7 @@ impl GpuViewport {
                     } else {
                         ScenePass::Opaque
                     };
+                    gpu.batch.background = self.look.clear_color(self.display_mode);
                     main_camera = match gpu.batch.encode_view_pass(
                         encoder,
                         &render_colour,
@@ -3476,17 +3527,28 @@ fn smooth_face_curves(triangles: &[([u32; 3], u32)]) -> Vec<[u32; 2]> {
     out
 }
 
+static SELECTED_RGB: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0xff_00_ff);
+#[cfg(test)]
 const SELECTION_PINK: [f32; 4] = [1.0, 0.0, 1.0, 1.0];
 const OBJECT_GREEN: [f32; 4] = [0.0, 130.0 / 255.0, 85.0 / 255.0, 1.0];
 
 fn object_line_color(selected: bool) -> [f32; 4] {
-    if selected { SELECTION_PINK } else { OBJECT_GREEN }
+    if !selected { return OBJECT_GREEN; }
+    let [_, r, g, b] = SELECTED_RGB.load(std::sync::atomic::Ordering::Relaxed).to_be_bytes().map(|c| f32::from(c) / 255.);
+    [r, g, b, 1.]
 }
 
 impl PresentationObject {
     fn wire_color(&self, selected: bool) -> [f32;4] {
         if !selected && let Some(rgba) = self.gem_wire_color { return rgba.map(|c| f32::from(c)/255.); }
         object_line_color(selected)
+    }
+
+    /// The colour, marked with the kind of line for the view's widths.
+    fn stroke_color(&self, selected: bool) -> [f32;4] {
+        let mut color = self.wire_color(selected);
+        if self.stroke > 1. { color[3] = self.stroke; }
+        color
     }
 
     fn draw_gem_isocurves(&self, out: &mut om9_render::overlay::OverlayBatch, color: [f32;4]) -> bool {
@@ -3689,7 +3751,7 @@ fn build_shared_world_lines(
     for object in scene.objects.iter().filter(|object| object.visible) {
         let picked = selected.contains(&object.root);
         if instanced && !picked { continue; }
-        let color = object.wire_color(picked);
+        let color = object.stroke_color(picked);
         let out = if picked { &mut world.moving } else { &mut world.fixed };
         if object.draw_gem_isocurves(out,color) {
             if picked {object.draw_gem_isocurves(&mut world.ghost,[0.5,0.5,0.5,1.]);}
@@ -3751,6 +3813,7 @@ fn build_lines(
     samples: u32,
     share_world: bool,
     visibility: crate::display::GridVisibility,
+    look: &crate::display::ViewLook,
 ) -> (
     om9_render::overlay::OverlayBatch,
     om9_render::overlay::OverlayBatch,
@@ -3766,7 +3829,7 @@ fn build_lines(
     };
     let (mut fixed, mut moving, mut ghost) = (make(), make(), make());
     // Grid first, so coplanar curves are visible over it.
-    if let Ok(grid) = om9_scene::grid::Grid::new(cplane) {
+    if let Ok(grid) = om9_scene::grid::Grid::with_spec(cplane, &look.grid()) {
         for line in grid.lines {
             if if line.axis { visibility.axes } else { visibility.lines } {
                 fixed.line(line.start, line.end, line.color.map(|x| x as f32 / 255.));
@@ -3797,7 +3860,7 @@ fn build_lines(
                 RenderBuffers::Mesh { vertices, triangles, .. } if box_guides.is_none() => sphere_guides(vertices, triangles),
                 _ => None,
             };
-            let tint = object.wire_color(picked);
+            let tint = object.stroke_color(picked);
             let out = if picked { &mut moving } else { &mut fixed };
             if object.draw_gem_isocurves(out,tint) {
                 if picked {object.draw_gem_isocurves(&mut ghost,[0.5,0.5,0.5,1.]);}
@@ -3817,7 +3880,7 @@ fn build_lines(
                         }
                     }
                 }
-                RenderBuffers::Points { points, .. } => {
+                RenderBuffers::Points { points, .. } if point_size > 0. => {
                     for p in points {
                         if let Ok(p) = object.transform.point(*p) {
                             batch.point(p, point_size, color);
