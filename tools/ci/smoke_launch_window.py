@@ -9,11 +9,67 @@ adapter, and requires the process to be alive after the wait.
 import argparse
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+
+from smoke_all_in_one import example_models
+
+def ask(registrations, tool, arguments):
+    """One request to the running window, over the bridge --mcp-live uses."""
+    bridge = json.loads(next(registrations.glob("*.json")).read_text(encoding="utf-8"))
+    host, port = bridge["address"].rsplit(":", 1)
+    with socket.create_connection((host, int(port)), timeout=120) as connection:
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
+        connection.sendall(json.dumps({"token": bridge["token"], "request": request}).encode() + b"\n")
+        reply = json.loads(connection.makefile("rb").readline())["result"]
+    if reply.get("isError"):
+        raise RuntimeError(f"{tool}: {reply}")
+    return json.loads(reply["content"][0]["text"])
+
+
+def autosave(app, home, environment, source):
+    """Open a .3dm in the window, add a solid and leave it: auto save must write a copy that opens."""
+    settings = Path(home) / "autosave settings"
+    settings.mkdir()
+    (settings / "options.json").write_text(json.dumps({"autosave": {"enabled": True, "minutes": 1}}), encoding="utf-8")
+    environment = dict(environment, OM9_UI_LAYOUT=str(settings / "ui-layout.json"))
+    registrations = Path(home) / "OpenMatrix9" / "mcp-live"
+    for left in registrations.glob("*.json"):
+        left.unlink()
+    log = Path(home) / "autosave stderr.txt"
+    copy, drawn, wrong = None, 0, "no copy after four minutes"
+    with open(log, "wb") as stderr:
+        process = subprocess.Popen([str(app), str(source)], cwd=app.parent, env=environment,
+                                   stdout=subprocess.DEVNULL, stderr=stderr)
+        try:
+            deadline = time.monotonic() + 240
+            while copy is None and process.poll() is None and time.monotonic() < deadline:
+                time.sleep(1)
+                if drawn == 0 and any(registrations.glob("*.json")) and ask(registrations, "om9_state", {})["objects_total"] > 0:
+                    ask(registrations, "om9_command", {"text": "Sphere 5"})
+                    drawn = ask(registrations, "om9_state", {})["objects_total"]
+                copy = next((settings / "autosave").glob("*/*.om9"), None)
+        except (OSError, RuntimeError, ValueError) as error:
+            wrong = str(error)
+        finally:
+            code = process.poll()
+            if code is None:
+                process.kill()
+                process.wait(timeout=30)
+    if copy is None:
+        print(f"auto save failed with {source.name}, {drawn} objects, exit {code}: {wrong}", file=sys.stderr)
+        print(log.read_text(encoding="utf-8", errors="replace")[-6000:], file=sys.stderr)
+        return False
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "om9_open", "arguments": {"path": str(copy)}}}
+    reply = subprocess.run([str(app), "--mcp"], cwd=app.parent, env=environment, capture_output=True, timeout=300,
+                           input=json.dumps(request).encode() + b"\n").stdout
+    kept = json.loads(json.loads(reply)["result"]["content"][0]["text"])["objects_total"]
+    print(json.dumps({"autosave": source.name, "objects drawn": drawn, "objects in the copy": kept}))
+    return kept == drawn
 
 
 def main():
@@ -60,6 +116,9 @@ def main():
                 print(text[-6000:], file=sys.stderr)
                 return 1
         print(json.dumps({"launch": "ok", "seconds": options.seconds}))
+        models = example_models()
+        if models and not autosave(app, home, environment, models[0]):
+            return 1
     return 0
 
 

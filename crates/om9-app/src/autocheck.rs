@@ -582,6 +582,28 @@ pub fn save_and_reopen(c: &Controller) -> Result<(), String> {
     Ok(())
 }
 
+/// Commands whose result is also written as an STL: rings, cutters, a channel and TSClay objects.
+const STL_CHECK: &[&str] = &[
+    "BuilderKnot", "BuilderEternity", "BuilderSignet", "BuilderRaised", "BuilderGallery", "BuilderGemCutter",
+    "BuilderChannelBuilder", "TSClayRing", "TSClaySphere", "TSClaySignetRing", "SolidTorus",
+];
+
+/// Exports the solids and meshes made since `before` as File > Export STL does.
+fn export_new_stl(c: &mut Controller, before: &Document) -> Result<String, String> {
+    use om9_core::geometry::Geometry;
+    let made: Vec<_> = c.document().entities.iter()
+        .filter(|(id, e)| !before.entities.contains_key(id) && matches!(e.geometry, Geometry::Brep(_) | Geometry::Mesh(_)))
+        .map(|(id, _)| *id).collect();
+    c.clear_selection();
+    c.select_objects(&made).map_err(|e| e.to_string())?;
+    let path = std::env::temp_dir().join(format!("om9-check-{}.stl", uuid::Uuid::new_v4()));
+    let report = c.export_stl_selected(&path).map_err(|e| e.to_string());
+    let _ = std::fs::remove_file(&path);
+    let report = report?;
+    let state = if report.watertight() { "kín".to_owned() } else { format!("{} cạnh hở", report.open_edges) };
+    Ok(format!(", STL {} tam giác, {state}", report.triangles))
+}
+
 /// One attempt at a command in a fresh scratch document prepared by `prepare`.
 fn attempt(
     host: &SharedHost,
@@ -664,6 +686,15 @@ fn attempt(
             row.outcome = Outcome::Fail;
             row.detail = format!("KHÔNG LƯU ĐƯỢC: {why}");
             row.save_error = Some(why);
+        } else if row.new_objects > 0 && STL_CHECK.contains(&code) {
+            match export_new_stl(&mut c, &before) {
+                Ok(note) => row.detail.push_str(&note),
+                Err(why) => {
+                    row.outcome = Outcome::Fail;
+                    row.detail = format!("KHÔNG XUẤT ĐƯỢC STL: {why}");
+                    row.save_error = Some(why);
+                }
+            }
         }
         Ok((row, c))
     }));

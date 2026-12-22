@@ -68,6 +68,11 @@ def smoke(app, addon_tool, system_addons, models=()):
         if not project.is_file() or state["objects_total"] != 1 or state["objects"][0]["kind"] != "Brep":
             raise RuntimeError(f"Expected a reopened Box BRep: {state!r}")
 
+        stl = workspace / "box.stl"
+        mcp([("om9_open", {"path": str(project)}), ("om9_select", {"all": True}), ("om9_export_stl", {"path": str(stl)})])
+        if stl.stat().st_size != 84 + 50 * 12:
+            raise RuntimeError(f"The box exported as {stl.stat().st_size} bytes of STL, not 12 triangles")
+
         run(app, "--export-3dm", project, model)
         run(app, "--import-3dm", model, reopened)
         if model.stat().st_size == 0 or reopened.stat().st_size == 0:
@@ -85,6 +90,14 @@ def smoke(app, addon_tool, system_addons, models=()):
             if counts[0] == 0 or counts[0] != counts[1] or source.read_bytes() != before:
                 raise RuntimeError(f"{source.name}: objects opened/reopened {counts}")
             print(f"Opened {source.name}: {counts[0]} objects, saved and reopened, {time.monotonic() - started:.1f} s")
+            stl = workspace / f"model{index}.stl"
+            try:
+                mcp([("om9_open", {"path": str(saved)}), ("om9_select", {"all": True}),
+                     ("om9_export_stl", {"path": str(stl)})], timeout=300)
+                print(f"  exported as STL: {(stl.stat().st_size - 84) // 50} triangles")
+            except RuntimeError as error:
+                # A sample may hold only curves or open surfaces, which an STL cannot take.
+                print(f"  not exported as STL: {str(error)[-400:]}")
         for addon in ("om9_matrix", "ring_sizes"):
             run(addon_tool, "--system", system_addons, "--config",
                 workspace / "addon-test", "--catalog", catalog, "enable", addon, "--yes")
