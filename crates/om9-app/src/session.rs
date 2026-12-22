@@ -5061,7 +5061,7 @@ pub(crate) mod pictureframe_state;
 mod plugins;
 pub(crate) mod project_state;
 mod properties;
-mod solid;
+pub(crate) mod solid;
 mod selection_memory;
 mod solid_pending;
 #[cfg(feature = "occt-brep")]

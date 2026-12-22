@@ -126,6 +126,8 @@ pub(super) struct Options {
     pub(super) preferences: Preferences,
     pub(super) draft: Option<Draft>,
     pub(super) page: Option<Selection>,
+    /// Asked for by a link inside a page, taken when the frame ends.
+    pub(super) goto: Option<Selection>,
     /// The values OM9 ships with, taken before any saved setting is read.
     factory: Option<Draft>,
     path: Option<PathBuf>,
@@ -147,6 +149,7 @@ pub(super) struct Draft {
     /// Also give the drawing's own dimensions this style.
     restyle: bool,
     pub(super) keyboard: super::keyboard::Page,
+    pub(super) aliases: super::aliases::Page,
 }
 
 impl Options {
@@ -213,6 +216,7 @@ impl MatrixApp {
             dimension_style: self.controller.annotation_style().clone(),
             restyle: false,
             keyboard: super::keyboard::Page::of(&self.keyboard.map),
+            aliases: self.aliases_draft(),
         }
     }
 
@@ -254,6 +258,7 @@ impl MatrixApp {
                 draft.gumball_settings = factory.gumball_settings;
             }
             "Keyboard" => draft.keyboard = factory.keyboard,
+            "Aliases" => draft.aliases = factory.aliases,
             "Modeling Aids" => {
                 draft.object_snaps = factory.object_snaps;
                 draft.ortho = factory.ortho;
@@ -275,11 +280,11 @@ impl MatrixApp {
         }
     }
 
-    /// Every page except Keyboard: a person's own keys are only cleared from
-    /// their own page.
+    /// Every page except Keyboard and Aliases: a person's own shortcuts are only
+    /// cleared from their own page.
     pub(super) fn reset_all_options(&self, draft: &mut Draft, undo: &mut om9_core::transaction::UndoPolicy) {
         for page in DOCUMENT.children.iter().chain(APPLICATION.children).chain(DISPLAY_MODES.children) {
-            if page.label != KEYBOARD.label { self.reset_options_page(Selection::of(*page), draft, undo); }
+            if ![KEYBOARD.label, ALIASES.label].contains(&page.label) { self.reset_options_page(Selection::of(*page), draft, undo); }
         }
     }
 
@@ -306,7 +311,9 @@ impl MatrixApp {
             let changed = self.controller.restyle_dimensions(&draft.dimension_style)?;
             if changed > 0 { self.transcript.append_history(&format!("Dimension style: {changed} updated")); }
         }
+        let aliases = draft.aliases.checked().map_err(|(_, reason)| Error::Io(reason))?;
         self.keyboard.apply(Self::checked_keymap(&draft.keyboard)?)?;
+        self.aliases.apply(aliases)?;
         self.options.save(draft.preferences)?;
         self.options.preferences = draft.preferences;
         self.controller.set_grid_snap(draft.grid_snap);
@@ -569,6 +576,7 @@ const fn leaf(label: &'static str) -> Page {
 const GENERAL: Page = leaf("General");
 const FILES: Page = leaf("Files");
 const KEYBOARD: Page = leaf("Keyboard");
+const ALIASES: Page = leaf("Aliases");
 const DISPLAY_MODES: Page = Page { label: "Display Modes", children: &[leaf("Wireframe"), leaf("Shaded"), leaf("Ghosted")] };
 const VIEW: Page = Page { label: "View", children: &[DISPLAY_MODES, leaf("OpenGL")] };
 const DIMENSIONS: Page = Page { label: "Dimensions", children: &[leaf("Default")] };
@@ -578,7 +586,7 @@ const DOCUMENT: Page = Page {
 };
 const APPLICATION: Page = Page {
     label: "OM9 Options",
-    children: &[leaf("Appearance"), FILES, GENERAL, leaf("Gumball"), KEYBOARD, leaf("Modeling Aids"), VIEW],
+    children: &[ALIASES, leaf("Appearance"), FILES, GENERAL, leaf("Gumball"), KEYBOARD, leaf("Modeling Aids"), VIEW],
 };
 
 #[derive(Clone, Copy)]
@@ -598,6 +606,10 @@ impl Selection {
 
     pub(super) fn is_keyboard(self) -> bool {
         self.page.label == KEYBOARD.label
+    }
+
+    pub(super) fn is_aliases(self) -> bool {
+        self.page.label == ALIASES.label
     }
 
     pub(super) fn is_files(self) -> bool {
@@ -666,6 +678,16 @@ pub(super) fn view() -> Selection {
 
 pub(super) fn keyboard() -> Selection {
     Selection::of(KEYBOARD)
+}
+
+pub(super) fn aliases() -> Selection {
+    Selection::of(ALIASES)
+}
+
+/// A page by the name Rhino's `OptionsPage` gives it.
+pub(super) fn named(name: &str) -> Option<Selection> {
+    DOCUMENT.children.iter().chain(APPLICATION.children).chain(VIEW.children)
+        .find(|page| page.label.replace(' ', "").eq_ignore_ascii_case(&name.replace(' ', ""))).map(|page| Selection::of(*page))
 }
 
 pub(super) fn general() -> Selection {

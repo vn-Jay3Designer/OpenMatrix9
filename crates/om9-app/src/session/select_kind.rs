@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! Rhino 5's selection commands by object type: `SelAll`, `SelNone`, `SelCrv`, `SelLine`,
-//! `SelPolyline`, `SelPolygon` (closed polylines), `SelClosedCrv`, `SelOpenCrv`, `SelPt`, `SelSrf`, `SelPolysrf`, `SelMesh`.
+//! `SelPolyline`, `SelPolygon` (closed polylines), `SelClosedCrv`, `SelOpenCrv`, `SelPt`, `SelSrf`, `SelPolysrf`, `SelMesh`, `Invert`.
 //!
 //! As in Rhino, a `Sel…` command adds the visible, selectable objects of its type to the
 //! selection (it does not clear what is already selected) and reports how many it added, e.g.
@@ -13,6 +13,8 @@ use om9_core::{Error, Result};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     All,
+    /// What is selected becomes unselected and the other way round.
+    Invert,
     None,
     Curve,
     Line,
@@ -32,6 +34,7 @@ impl Kind {
         Some(match name.to_ascii_lowercase().as_str() {
             "selall" => Kind::All,
             "selnone" => Kind::None,
+            "invert" => Kind::Invert,
             "selcrv" => Kind::Curve,
             "selline" => Kind::Line,
             "selpolyline" => Kind::Polyline,
@@ -50,7 +53,7 @@ impl Kind {
     /// (one, many) as Rhino words them.
     fn nouns(self) -> (&'static str, &'static str) {
         match self {
-            Kind::All | Kind::None => ("object", "objects"),
+            Kind::All | Kind::None | Kind::Invert => ("object", "objects"),
             Kind::Curve | Kind::ClosedCurve | Kind::OpenCurve => ("curve", "curves"),
             Kind::Line => ("line", "lines"),
             Kind::Polyline => ("polyline", "polylines"),
@@ -117,7 +120,7 @@ fn pieces(c: &Curve) -> usize {
 
 fn matches(kind: Kind, g: &Geometry) -> bool {
     match (kind, g) {
-        (Kind::All, _) => true,
+        (Kind::All | Kind::Invert, _) => true,
         (Kind::None, _) => false,
         (Kind::Curve, Geometry::Curve(_)) => true,
         (Kind::Line, Geometry::Curve(c)) => straight(c) && pieces(c) == 1,
@@ -138,6 +141,8 @@ fn matches(kind: Kind, g: &Geometry) -> bool {
 
 impl Controller {
     /// Runs `text` when it is one of the selection commands above; `None` otherwise.
+    pub(crate) fn is_selection_command(text: &str) -> bool { Kind::parse(text).is_some() }
+
     pub(super) fn select_kind_text(&mut self, text: &str) -> Option<Result<usize>> {
         let kind = Kind::parse(text)?;
         Some(self.select_kind(kind))
@@ -152,14 +157,14 @@ impl Controller {
         }
         let scene = self.scene.as_ref().ok_or(Error::Missing("selection scene"))?;
         let document = self.document();
-        let mut ids: Vec<ObjectId> = self.selection.iter().copied().collect();
+        let mut ids: Vec<ObjectId> = if kind == Kind::Invert { Vec::new() } else { self.selection.iter().copied().collect() };
         let mut added = 0usize;
         let mut seen = std::collections::BTreeSet::new();
         for object in &scene.objects {
             if !object.visible || !object.selectable || !object.has_pick_geometry() || !seen.insert(object.root) {
                 continue;
             }
-            if ids.contains(&object.root) {
+            if ids.contains(&object.root) || kind == Kind::Invert && self.selection.contains(&object.root) {
                 continue;
             }
             let Some(entity) = document.entities.get(&object.root) else { continue };
@@ -168,7 +173,7 @@ impl Controller {
                 added += 1;
             }
         }
-        if added > 0 {
+        if added > 0 || kind == Kind::Invert {
             self.select_objects(&ids)?;
         }
         let (one, many) = kind.nouns();

@@ -6443,3 +6443,78 @@ fn auto_save_keeps_an_extruded_curve() {
         let _ = fs::remove_dir_all(&tmp);
     }).unwrap().join().unwrap();
 }
+
+/// A user's own alias file, typed line by line in the command line with the add-ons on.
+/// What the table marks as unknown is exactly what the command line refuses.
+#[test]
+fn a_users_alias_file_runs_from_the_command_line() {
+    use eframe::egui::{self, Event, Key, Modifiers, Pos2};
+    let tmp = std::env::temp_dir().join(format!("om9-alias-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let mut app = om9_app::ui::MatrixApp::new({
+        let mut doc = Document::with_template_tolerance("alias");
+        let line = om9_core::model::Entity::new("line", Geometry::Curve(Curve::Line { start: [1., 1., 0.], end: [5., 2., 0.], domain: [0., 1.] }), None);
+        doc.entities.insert(line.id, line);
+        doc
+    }).unwrap();
+    let line = *app.controller.document().entities.keys().next().unwrap();
+    let features = features();
+    let names: Vec<_> = features.iter().map(|(id, c)| FeatureName {id, command: c.as_deref()}).collect();
+    app.controller.attach_addons(host(&tmp), &names);
+    let file = include_str!("fixtures/command-aliases.txt");
+    let notice = app.test_import_aliases(file).unwrap();
+    let ctx = egui::Context::default();
+    let frame = |app: &mut om9_app::ui::MatrixApp, events| {
+        let mut output = ctx.run_ui(egui::RawInput { events, screen_rect: Some(egui::Rect::from_min_size(
+            Pos2::ZERO, egui::vec2(1440., 960.))), ..Default::default() }, |ui| app.show(ui));
+        output.textures_delta.clear();
+    };
+    for _ in 0..3 { frame(&mut app, vec![]); }
+    let press = |app: &mut om9_app::ui::MatrixApp, key| {
+        frame(app, vec![Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }]);
+    };
+    let run = |app: &mut om9_app::ui::MatrixApp, alias: &str, selected: &[om9_core::identity::ObjectId]| {
+        app.controller.cancel();
+        app.controller.cancel_addon_builder();
+        // Closes the Options window an `OptionsPage` macro opened.
+        press(app, Key::Escape);
+        app.controller.select_objects(selected).unwrap();
+        app.focus_command_editor();
+        frame(app, vec![]);
+        frame(app, vec![Event::Text(alias.into())]);
+        assert_eq!(app.transcript.draft(), alias);
+        press(app, Key::Enter);
+        for _ in 0..3 { frame(app, vec![]); }
+        app.status_line()
+    };
+    let (mut missing, mut attention, mut wrong) = (vec![], vec![], vec![]);
+    for line in file.trim_start_matches('\u{feff}').lines() {
+        let (alias, command) = line.split_once(' ').unwrap();
+        let problem = app.test_alias_problem(command);
+        let status = run(&mut app, alias, &[]);
+        let unknown = status.contains("unknown command");
+        match problem {
+            Some(text) if text.starts_with("OM9 has no") => { missing.push(alias); if !unknown { wrong.push(format!("{line}: {status}")); } }
+            Some(_) => attention.push(alias),
+            None => if unknown { wrong.push(format!("{line}: {status}")); },
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(notice, "Loaded 104 aliases: 82 work, 6 need a small edit, 16 name a command OM9 does not have.");
+    assert_eq!(missing, ["Z", "U", "W", "COn", "COff", "lo", "a", "rc", "jj", "su", "sv", "ic", "ce", "ce2", "zl", "be"]);
+    assert_eq!(attention, ["aa", "iv1", "mi", "ro", "iv2", "c1"]);
+    press(&mut app, Key::Escape);
+    // The offered macros run to their end or to the next point.
+    app.test_import_aliases("aa _Arc StartPoint\niv1 Invert Lock\nmi Mirror 0,0,0\nro Rotate 0,0,0\niv2 Invert Hide\nc1 _gvcenterObjects Enter").unwrap();
+    for alias in ["aa", "mi", "ro", "c1", "iv1", "iv2"] {
+        let status = run(&mut app, alias, if alias.starts_with("iv") { &[] } else { std::slice::from_ref(&line) });
+        let entity = &app.controller.document().entities[&line];
+        match alias {
+            "aa" | "mi" | "ro" => assert!((app.controller.is_running() || app.controller.addon_session().is_some()) && !status.contains("Error"), "{alias}: {status}"),
+            "iv1" => { assert!(entity.attributes.locked, "{status}"); run(&mut app, "ul", &[]); }
+            "iv2" => assert!(entity.attributes.hidden, "{status}"),
+            _ => assert!(!status.contains("Error"), "{alias}: {status}"),
+        }
+    }
+    fs::remove_dir_all(&tmp).ok();
+}

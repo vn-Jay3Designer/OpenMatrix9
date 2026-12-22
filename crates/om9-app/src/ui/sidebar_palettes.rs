@@ -87,7 +87,7 @@ impl MatrixApp {
                 "Planar: keep points on a plane through the previous point".into(),
             ),
             "ProjectSnapON" => (
-                "Project",
+                "ProjectOsnap",
                 self.controller.project(),
                 "Project: project object snaps onto the active input plane".into(),
             ),

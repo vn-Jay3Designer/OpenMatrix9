@@ -7,7 +7,7 @@ use std::{collections::{BTreeMap, VecDeque}, path::PathBuf};
 
 const FILE_BYTES: u64 = 256 * 1024;
 const MAX_KEYS: usize = 1024;
-const MACRO_BYTES: usize = 2048;
+pub(super) const MACRO_BYTES: usize = 2048;
 const MAX_STEPS: usize = 256;
 
 /// Keys that cannot carry a macro: Windows or text editing owns them.
@@ -54,20 +54,20 @@ impl Keymap {
     }
 }
 
-fn read_text(path: &std::path::Path) -> Result<String> {
+pub(super) fn read_text(path: &std::path::Path) -> Result<String> {
     use std::io::Read;
     let mut bytes = Vec::new();
     std::fs::File::open(path).and_then(|file| file.take(FILE_BYTES + 1).read_to_end(&mut bytes)).map_err(|error| Error::Io(error.to_string()))?;
-    if bytes.len() as u64 > FILE_BYTES { return Err(Error::Budget("keyboard file")); }
+    if bytes.len() as u64 > FILE_BYTES { return Err(Error::Budget("shortcut file")); }
     // Notepad on older Windows writes UTF-16.
     if let Some(wide) = bytes.strip_prefix(&[0xff, 0xfe]) {
         let units: Vec<u16> = wide.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
-        return String::from_utf16(&units).map_err(|_| Error::Invalid("keyboard file text"));
+        return String::from_utf16(&units).map_err(|_| Error::Invalid("shortcut file text"));
     }
-    String::from_utf8(bytes).map_err(|_| Error::Invalid("keyboard file text"))
+    String::from_utf8(bytes).map_err(|_| Error::Invalid("shortcut file text"))
 }
-fn write_text(path: &std::path::Path, text: &str) -> Result<()> {
-    let parent = path.parent().ok_or(Error::Invalid("keyboard file path"))?;
+pub(super) fn write_text(path: &std::path::Path, text: &str) -> Result<()> {
+    let parent = path.parent().ok_or(Error::Invalid("shortcut file path"))?;
     std::fs::create_dir_all(parent).map_err(|error| Error::Io(error.to_string()))?;
     let staging = parent.join(format!(".keyboard-{}.tmp", uuid::Uuid::new_v4()));
     std::fs::write(&staging, text).and_then(|()| std::fs::rename(&staging, path)).map_err(|error| {
@@ -86,10 +86,13 @@ pub(super) struct Page {
     selected: Option<String>,
     notice: Option<(bool, String)>,
 }
-impl Page { pub(super) fn of(map: &Keymap) -> Self { Self { map: map.clone(), ..Self::default() } } }
+impl Page {
+    pub(super) fn of(map: &Keymap) -> Self { Self { map: map.clone(), ..Self::default() } }
+    pub(super) fn merge(&mut self, map: Keymap) { self.map.0.extend(map.0); }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Picker { Import, Export }
+pub(super) enum Picker { Import, Export }
 
 #[derive(Default)]
 pub(super) struct Keyboard {
@@ -97,7 +100,7 @@ pub(super) struct Keyboard {
     path: Option<PathBuf>,
     steps: VecDeque<Step>,
     pause: Option<String>,
-    picker: Option<Picker>,
+    pub(super) picker: Option<Picker>,
 }
 impl Keyboard {
     pub(super) fn load(&mut self, path: PathBuf) -> Result<Vec<String>> {
@@ -119,12 +122,12 @@ impl Keyboard {
 
 /// One step of a macro, in the order it is sent to the command line.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Step { Cancel, Enter, Pause, Text(String) }
+pub(super) enum Step { Cancel, Enter, Pause, Text(String) }
 
 /// Split a Rhino macro. `!` cancels, `'` marks a command that may run inside
 /// another one, `_` and `-` are Rhino's language and script marks, `noecho` is
 /// only about the printed text. A space is Enter between two inputs.
-fn parse_macro(text: &str) -> std::result::Result<Vec<Step>, String> {
+pub(super) fn parse_macro(text: &str) -> std::result::Result<Vec<Step>, String> {
     let mut words = Vec::new();
     let (mut word, mut quoted, mut started) = (String::new(), false, false);
     for c in text.chars() {
@@ -147,6 +150,30 @@ fn parse_macro(text: &str) -> std::result::Result<Vec<Step>, String> {
             "" | "noecho" | "echo" => continue,
             "enter" | "return" => { steps.push(Step::Enter); continue; }
             "pause" => { steps.push(Step::Pause); continue; }
+            "zoom" => {
+                let (mut all, mut target) = (false, None);
+                while let Some(option) = words.peek() {
+                    match option.trim_start_matches(['-', '_']).to_ascii_lowercase().as_str() {
+                        "all" | "a" => all = true,
+                        "extents" | "e" => target = Some("ZoomExtents"),
+                        "selected" | "s" => target = Some("ZoomSelected"),
+                        _ => break,
+                    }
+                    words.next();
+                }
+                steps.push(Step::Text(match target {
+                    Some(name) if all => format!("{name}All"),
+                    Some(name) => name.to_owned(),
+                    None => "Zoom".to_owned(),
+                }));
+                continue;
+            }
+            // The page name belongs to the command: `_OptionsPage _PlugIns`.
+            "optionspage" => {
+                let page = words.next().unwrap_or_default();
+                steps.push(Step::Text(format!("OptionsPage {}", page.trim_start_matches(['-', '_'])).trim_end().to_owned()));
+                continue;
+            }
             // Rhino's grid switches live in document properties; OM9 shows the
             // grid lines and axes of a viewport together.
             "documentproperties" | "grid" if word.contains('-') => {
@@ -254,7 +281,7 @@ impl MatrixApp {
                 || ctx.memory(|memory| memory.focused()) == Some(egui::Id::new("matrix-command-transcript")))
     }
 
-    fn run_macro(&mut self, key: &str, command: &str) {
+    pub(super) fn run_macro(&mut self, key: &str, command: &str) {
         match parse_macro(command) {
             Ok(steps) => {
                 self.transcript.append_history(&format!("{key}: {command}"));
@@ -272,7 +299,7 @@ impl MatrixApp {
     }
 
     /// Send steps until the command needs the user or a worker is busy.
-    fn run_macro_steps(&mut self, ctx: &egui::Context) {
+    pub(super) fn run_macro_steps(&mut self, ctx: &egui::Context) {
         if !self.keyboard.running() { return; }
         self.current_ui_context = Some(ctx.clone());
         if ctx.input(|input| input.key_pressed(Key::Escape)) { self.stop_macro(); return; }
@@ -331,7 +358,7 @@ impl MatrixApp {
             || self.object_browser_open
     }
 
-    fn send_macro_text(&mut self, text: &str) {
+    pub(super) fn send_macro_text(&mut self, text: &str) {
         self.status.acknowledge();
         // An option such as `Diameter` leaves `Diameter=` waiting for its value.
         let waiting = self.transcript.draft().to_owned();
@@ -371,16 +398,23 @@ impl MatrixApp {
         }
     }
 
-    /// Load a key file dropped on the window or chosen from the add-on window.
-    fn import_keyboard(&mut self, path: &std::path::Path) -> std::result::Result<String, String> {
-        let (map, refused) = Keymap::read(&read_text(path).map_err(|error| error.to_string())?);
-        if map.0.is_empty() { return Err("no key was found; each line is a key, a space, then its macro".into()); }
+    /// Load a shortcut file dropped on the window or chosen on either page. Key
+    /// lists and alias lists look alike, so the content decides where it goes.
+    fn import_shortcuts(&mut self, path: &std::path::Path) -> std::result::Result<String, String> {
+        let text = read_text(path).map_err(|error| error.to_string())?;
+        if aliases::is_alias_file(&text) { return self.import_aliases(&text); }
+        let (map, refused) = Keymap::read(&text);
+        if map.0.is_empty() { return Err("no key or alias was found; each line is a key or an alias, a space, then its macro".into()); }
         let count = map.0.len();
-        let mut merged = self.options.draft.as_ref().map_or_else(|| self.keyboard.map.clone(), |draft| draft.keyboard.map.clone());
-        merged.0.extend(map.0);
         let vi = self.controller.tr().lang() == om9_addons::i18n::Lang::Vi;
-        if let Some(draft) = self.options.draft.as_mut() { draft.keyboard.map = merged; }
-        else { self.keyboard.apply(merged).map_err(|error| error.to_string())?; }
+        if let Some(draft) = self.options.draft.as_mut() {
+            draft.keyboard.merge(map);
+            self.options.page = Some(options::keyboard());
+        } else {
+            let mut merged = self.keyboard.map.clone();
+            merged.0.extend(map.0);
+            self.keyboard.apply(merged).map_err(|error| error.to_string())?;
+        }
         let mut text = if vi { format!("Đã nạp {count} phím.") } else { format!("Loaded {count} keys.") };
         if !refused.is_empty() {
             text.push_str(if vi { " Không dùng được: " } else { " Not usable: " });
@@ -389,15 +423,19 @@ impl MatrixApp {
         Ok(text)
     }
 
-    pub(super) fn drop_keyboard_file(&mut self, path: &std::path::Path) {
-        let result = self.import_keyboard(path);
-        self.keyboard_notice(result);
+    pub(super) fn drop_shortcut_file(&mut self, path: &std::path::Path) {
+        let result = self.import_shortcuts(path);
+        self.shortcut_notice(result);
     }
-    fn keyboard_notice(&mut self, result: std::result::Result<String, String>) {
+    fn shortcut_notice(&mut self, result: std::result::Result<String, String>) {
         let (ok, text) = match result { Ok(text) => (true, text), Err(text) => (false, text) };
-        self.transcript.append_history(&format!("Keyboard: {text}"));
+        self.transcript.append_history(&format!("Shortcuts: {text}"));
         if ok { self.status.info(&text); } else { self.status.error(&text); }
-        if let Some(draft) = self.options.draft.as_mut() { draft.keyboard.notice = Some((ok, text)); }
+        let aliases = self.options.page.is_some_and(options::Selection::is_aliases);
+        if let Some(draft) = self.options.draft.as_mut() {
+            let notice = Some((ok, text));
+            if aliases { draft.aliases.notice = notice; } else { draft.keyboard.notice = notice; }
+        }
     }
 
     /// The native file window needs the frame, so it opens after the page.
@@ -405,14 +443,15 @@ impl MatrixApp {
         let Some(picker) = self.keyboard.picker.take() else { return; };
         let result = match crate::native_picker::pick_keyboard(frame, picker == Picker::Export) {
             Ok(None) => return,
-            Ok(Some(path)) if picker == Picker::Import => self.import_keyboard(&path),
+            Ok(Some(path)) if picker == Picker::Import => self.import_shortcuts(&path),
+            Ok(Some(path)) if self.options.page.is_some_and(options::Selection::is_aliases) => self.export_aliases(&path),
             Ok(Some(path)) => {
                 let map = self.options.draft.as_ref().map_or(&self.keyboard.map, |draft| &draft.keyboard.map);
                 write_text(&path, &map.write()).map(|()| format!("{} keys exported", map.0.len())).map_err(|error| error.to_string())
             }
             Err(error) => Err(error.to_string()),
         };
-        self.keyboard_notice(result);
+        self.shortcut_notice(result);
     }
 
     /// Opened from the add-on window, next to Install.
@@ -467,9 +506,16 @@ impl MatrixApp {
         ui.label(if vi { "Ô trống giữ chức năng có sẵn (chữ mờ). Dấu ! huỷ lệnh đang chạy trước." }
             else { "An empty row keeps the built-in action (grey). ! cancels the running command first." });
         ui.separator();
+        if ui.link(if vi { "Tên gõ tắt trong ô lệnh (như c = Copy) nằm ở trang Aliases" } else { "Short names typed in the command line (c = Copy) are on the Aliases page" }).clicked() {
+            self.options.goto = Some(options::aliases());
+        }
         ui.horizontal(|ui| {
             if ui.button(if vi { "Nạp file…" } else { "Import…" }).clicked() { self.keyboard.picker = Some(Picker::Import); }
             if ui.button(if vi { "Xuất file…" } else { "Export…" }).clicked() { self.keyboard.picker = Some(Picker::Export); }
+            // The row's macro goes away; its built-in action, if any, is back.
+            let chosen = page.selected.clone().filter(|key| page.map.0.contains_key(key));
+            if ui.add_enabled(chosen.is_some(), egui::Button::new(if vi { "Xoá" } else { "Delete" })).clicked()
+                && let Some(key) = chosen { page.map.0.remove(&key); page.notice = None; }
         });
         if let Some((ok, text)) = &page.notice {
             ui.colored_label(if *ok { ui.visuals().text_color() } else { ui.visuals().error_fg_color }, text);
@@ -501,7 +547,7 @@ impl MatrixApp {
                     let split = row.left() + KEY_WIDTH;
                     let visuals = ui.visuals().clone();
                     if selected { ui.painter().rect_filled(row, 0., visuals.selection.bg_fill); }
-                    let color = if selected { visuals.selection.stroke.color } else { visuals.text_color() };
+                    let color = if selected { visuals.strong_text_color() } else { visuals.text_color() };
                     ui.painter().text(egui::pos2(row.left() + 6., row.center().y), egui::Align2::LEFT_CENTER, key,
                         egui::TextStyle::Body.resolve(ui.style()), color);
                     let mut text = page.map.0.get(key).cloned().unwrap_or_default();

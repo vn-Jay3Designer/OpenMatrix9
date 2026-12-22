@@ -222,7 +222,7 @@ impl MatrixApp {
         // A key file dropped on the window loads next to the add-ons.
         let keys: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf())
             .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"))).collect());
-        for path in keys { self.drop_keyboard_file(&path); }
+        for path in keys { self.drop_shortcut_file(&path); }
         let vi = self.controller.tr().lang() == Lang::Vi;
         // Model files have their own hint.
         if ctx.input(|i| i.raw.hovered_files.iter().any(|f| f.path.as_ref().is_some_and(|p|

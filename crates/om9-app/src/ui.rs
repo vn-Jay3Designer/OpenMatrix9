@@ -77,6 +77,7 @@ mod file_success_audit;
 mod files;
 mod undo_settings;
 mod options;
+mod aliases;
 mod keyboard;
 mod layer_dialogs;
 mod startup_audit;
@@ -515,6 +516,7 @@ pub struct MatrixApp {
     /// Undo (false) / Redo (true) presses waiting for the running history step.
     history_queue: std::collections::VecDeque<bool>,
     keyboard: keyboard::Keyboard,
+    aliases: aliases::Aliases,
     clay_toolbar: clay_toolbar::ClayToolbar,
     clay_grab: Option<clay_handles::ClayGrab>,
     autocheck: Option<autocheck_window::AutoCheckView>,
@@ -1130,6 +1132,7 @@ impl MatrixApp {
             app.apply_dimension_defaults();
             app.autosave.load(path.with_file_name("autosave"));
             app.load_keyboard(path.with_file_name("keyboard.txt"));
+            app.load_aliases(path.with_file_name("aliases.txt"));
             if let Err(error) = app.load_user_metal_catalog(&path.with_file_name("metal-catalog.json")) {
                 app.transcript.append_history(&format!("Metal catalog: {error}"));
             }
@@ -1303,6 +1306,7 @@ impl MatrixApp {
             clay_hotkeys: false,
             history_queue: Default::default(),
             keyboard: Default::default(),
+            aliases: Default::default(),
             clay_toolbar: Default::default(),
             clay_grab: None,
             autocheck: None,
@@ -2251,6 +2255,20 @@ impl MatrixApp {
         })
     }
 
+    /// Rhino's `Zoom All Selected`: every viewport frames the selection.
+    fn zoom_selected_all(&mut self) -> Result<()> {
+        let active = self.controller.workspace.active;
+        let views: Vec<_> = self.controller.workspace.views.keys().copied().collect();
+        let result = views.into_iter().try_for_each(|view| {
+            let aspect = self.view_rects.get(&view)
+                .map_or(1.6, |rect| (rect.width() / rect.height().max(1.0)).clamp(0.05, 20.0) as f64);
+            self.controller.workspace.active = view;
+            self.controller.zoom_selected(aspect)
+        });
+        self.controller.workspace.active = active;
+        result
+    }
+
     /// The current F6 context resolved from the document selection and registry.
     pub fn f6_context(&self) -> crate::f6::Context {
         self.f6_actions()
@@ -2883,6 +2901,9 @@ impl MatrixApp {
             return Some(Ok(()));
         }
         let mode = name.to_ascii_lowercase();
+        // `Project` projects curves, as in Rhino; the snap switch is
+        // `ProjectOsnap`, or `Project` inside a running command.
+        if mode == "project" && option.is_none() && !self.command_busy() { return None; }
         let current = match mode.as_str() {
             "ortho" => self.controller.ortho(),
             "planar" => self.controller.planar(),
@@ -3106,6 +3127,12 @@ impl MatrixApp {
         }) && let Err(error) = self.stage_project_state()
         {
             self.feedback(Err(error));
+            return;
+        }
+        if draft.trim().eq_ignore_ascii_case("ZoomSelectedAll") {
+            let result = self.zoom_selected_all();
+            if result.is_ok() { self.transcript.record_command(&draft); self.transcript.set_draft(""); }
+            self.feedback(result);
             return;
         }
         if let Some(result) = self.apply_view_command(&draft) {

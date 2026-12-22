@@ -628,7 +628,17 @@ impl MatrixApp {
     }
 
     pub(super) fn open_undo_settings_command(&mut self, text: &str) -> bool {
-        if !["Options", "RhinoOptions", "UndoSettings", "DocumentProperties"]
+        if let Some((command, name)) = text.trim().split_once(' ')
+            && command.trim_start_matches('_').eq_ignore_ascii_case("OptionsPage") {
+            if ["plugins", "plug-ins"].contains(&name.trim().to_ascii_lowercase().as_str()) && self.controller.addon_host().is_some() {
+                self.addons_ui.open = true;
+                return true;
+            }
+            self.open_undo_settings_command("Options");
+            self.options.page = options::named(name.trim());
+            return true;
+        }
+        if !["Options", "OptionsPage", "RhinoOptions", "UndoSettings", "DocumentProperties"]
             .iter()
             .any(|s| text.trim().eq_ignore_ascii_case(s))
         {
@@ -729,6 +739,8 @@ impl MatrixApp {
                                     self.general_options(ui, &mut draft);
                                 } else if selected.is_keyboard() {
                                     self.keyboard_page(ui, &mut options_draft.keyboard);
+                                } else if selected.is_aliases() {
+                                    self.aliases_page(ui, &mut options_draft.aliases);
                                 } else if selected.is_files() {
                                     self.files_page(ui, &mut options_draft.preferences.autosave);
                                 } else {
@@ -752,14 +764,17 @@ impl MatrixApp {
                         ctx.data_mut(|data| data.insert_temp(egui::Id::new("options-reset-rect"), reset.rect));
                         if reset.clicked() { self.reset_options_page(selected, &mut options_draft, &mut draft); }
                         let all = ui.button("Reset All")
-                            .on_hover_text("Put every page back to the original values. Your own keys on the Keyboard page are kept.");
+                            .on_hover_text("Put every page back to the original values. Your own keys and aliases are kept.");
                         ctx.data_mut(|data| data.insert_temp(egui::Id::new("options-reset-all-rect"), all.rect));
                         if all.clicked() { self.reset_all_options(&mut options_draft, &mut draft); }
                     });
                 });
             });
         cancel |= ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        if let Some(goto) = self.options.goto.take() { page = Some(goto); }
         if apply && !cancel {
+            // A row that cannot be kept is shown instead of a plain refusal.
+            if options_draft.aliases.show_refused() { page = Some(options::aliases()); }
             let result = (|| {
                 if draft != self.controller.coordinator().undo_policy() {
                     self.controller.set_undo_policy(draft)?;

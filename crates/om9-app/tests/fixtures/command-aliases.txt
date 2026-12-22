@@ -1,0 +1,104 @@
+﻿Z '_Zoom
+ZE '_Zoom _Extents
+ZEA '_Zoom _All _Extents
+ZS '_Zoom _Selected
+ZSA '_Zoom _All _Selected
+S Show
+P ! _PointsOn
+M ! _Move
+U UnlockSelected
+POn ! _PointsOn
+POff ! _PointsOff
+c Copy
+W '_SelWindow
+COn '_CurvatureGraph
+COff '_CurvatureGraphOff
+PlugInManager ! _OptionsPage _PlugIns
+AdvancedDisplay ! _OptionsPage _AdvancedSettings
+DisplayAttrsMgr ! _OptionsPage _AdvancedSettings
+SelPolysurface '_SelPolysrf
+O _gvOrientGems
+t Trim
+e Explode
+ci Circle
+cv DupEdge
+opc Offset
+opcs OffsetCrvOnSrf
+rb Rebuild
+w1 Sweep1
+w2 Sweep2
+cu CutPlane
+ops OffsetSrf
+ets ExtendSrf
+et Extend
+b1 BooleanDifference
+b2 BooleanIntersection
+b3 BooleanSplit
+etr ExtractSrf
+k1 Scale1D
+k2 Scale2D
+k3 Scale
+ar ArrayCrv
+ex ExtrudeCrv
+d DimAligned
+lo ShowEdges
+l Line
+arr ArrayPolar
+ll Lock
+ul Unlock
+a AreaCentroid
+g gvGemPositioner
+h Hide
+se ShowSelected
+un Untrim
+pi Pipe
+mn MeanCurve
+sc SelCrv
+ss SelSrf
+sp SelPt
+rc RemoveControlPoint
+is ExtractIsocurve
+pls PlanarSrf
+f FilletEdge
+sa Split
+aa _Arc and StartPoint
+du _DupBorder
+gv gvAzureCutter
+bi gvBeadOnCrv
+co copy
+prc _ProjectToCPlane
+jj JoinEdge
+j join
+in Intersect
+su _SelU
+sv _SelV
+fs FitSrf
+pr project
+ic InsertControlPoint
+ce ChamferEdge
+iv Invert
+ca CageEdit
+pe _gvProngEditor
+iv1 Invert Lock Objects
+mi Mirror and 0,0,0
+ro Rotate And 0,0,0 And Other
+iv2 Invert Hide Objects
+mo MoveUVN
+fas FlowAlongSrf
+fac _Flow
+mii Mirror
+re _gvProngEditor
+NewAlias loft
+lf loft
+dd _Distance
+roo Rotate
+c1 _gvcenterObjects and Enter
+s1 setpt
+ce2 _ClayEmboss
+s2 section
+oo OrientOnSrf
+zl ZoomLens
+S3 SelPolysrf
+l2 loft
+be BelSupport
+gvCommand ! _DocumentProperties

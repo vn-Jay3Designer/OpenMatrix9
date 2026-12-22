@@ -101,16 +101,18 @@ const WINDOW_COMMANDS: [&str; 7] = ["New", "Open", "Save", "SaveAs", "Undo", "Re
 const SUGGESTION_LIMIT: usize = 200;
 /// Rows the suggestion list shows before it scrolls.
 const SUGGESTION_ROWS: usize = 12;
+/// Take a Space press and the character it types.
+fn take_space(ctx: &egui::Context) -> bool {
+    ctx.input_mut(|input| {
+        let pressed = input.consume_key(Modifiers::NONE, Key::Space);
+        if pressed { input.events.retain(|event| !matches!(event, egui::Event::Text(text) if text == " ")); }
+        pressed
+    })
+}
 impl MatrixApp {
-    /// Available command names matching the typed prefix, prefix matches first. The
-    /// features catalog is the same list the icons bind, so a suggestion is always a
-    /// command this build can actually dispatch.
-    pub(super) fn command_suggestions_for(&self, query: &str) -> Vec<String> {
-        let query = query.trim().to_ascii_lowercase();
-        if query.is_empty() {
-            return Vec::new();
-        }
-        let names: std::collections::BTreeSet<String> = self
+    /// Every command name this build can run from the command line.
+    pub(super) fn command_names(&self) -> std::collections::BTreeSet<String> {
+        self
             .features
             .iter()
             .filter(|feature| Controller::availability(&feature.id).is_ok()
@@ -130,7 +132,18 @@ impl MatrixApp {
             .chain(crate::autocheck::BUILDER_MENU.iter()
                 .filter(|code| self.controller.addon_code(code).is_some())
                 .map(|code| (*code).to_owned()))
-            .collect();
+            .collect()
+    }
+
+    /// Available command names matching the typed prefix, prefix matches first. The
+    /// features catalog is the same list the icons bind, so a suggestion is always a
+    /// command this build can actually dispatch.
+    pub(super) fn command_suggestions_for(&self, query: &str) -> Vec<String> {
+        let query = query.trim().to_ascii_lowercase();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let names = self.command_names();
         let mut matches: Vec<(u8, String)> = names
             .into_iter()
             .filter_map(|name| {
@@ -161,7 +174,9 @@ impl MatrixApp {
         // (the list scrolls); names that only contain them follow when there are few.
         let prefixed = matches.iter().filter(|(rank, _)| *rank < 2).count();
         matches.truncate(prefixed.max(8).min(SUGGESTION_LIMIT));
-        matches.into_iter().map(|(_, name)| name).collect()
+        // The user's own alias comes first: Enter runs it.
+        let alias = self.aliases.get(&query).map(|(alias, _)| alias.to_owned());
+        alias.into_iter().chain(matches.into_iter().map(|(_, name)| name)).collect()
     }
 
     fn accept_command_suggestion(&mut self, command: &str) {
@@ -306,20 +321,24 @@ impl MatrixApp {
                 }
             }
         }
-        if enter {
+        // The user's alias wins over every name it could complete to. Space
+        // runs it as well, as the user's hands know it from Rhino.
+        let alias = focused && !composing && !query.is_empty() && self.alias_applies(&query);
+        if alias && (!suggestions_open || self.cmd_suggestion_index == 0) && (enter || !draft.ends_with(' ') && take_space(&ctx)) {
+            self.run_alias(&query);
+        } else if enter {
             // Enter takes the highlighted suggestion only for a name that is not a command as
             // typed: a command the add-ons provide (`BuilderRaised`, `TextOnCurve`) runs as
             // typed, and while a command waits for input the typed text is its input (Tab
             // still takes a suggestion).
-            let busy = self.controller.is_running()
-                || self.controller.addon_session().is_some()
-                || self.controller.addon_builder().is_some();
+            let busy = self.command_busy();
             if suggestions_open
                 && !busy
-                && !self.cmd_suggestions.iter().any(|name| name.eq_ignore_ascii_case(&query))
-                && self.controller.addon_code(&query).is_none()
-                && !self.controller.resolve_typed_command(&query)
-                    .is_some_and(|id| Controller::availability(id).is_ok())
+                // Another row was chosen than the user's alias on top.
+                && (alias || !self.cmd_suggestions.iter().any(|name| name.eq_ignore_ascii_case(&query))
+                    && self.controller.addon_code(&query).is_none()
+                    && !self.controller.resolve_typed_command(&query)
+                        .is_some_and(|id| Controller::availability(id).is_ok()))
             {
                 let selected = self.cmd_suggestions[self.cmd_suggestion_index].clone();
                 self.accept_command_suggestion(&selected);
@@ -734,7 +753,10 @@ impl MatrixApp {
                                 .auto_shrink([false, true])
                                 .show(ui, |ui| {
                                     for (index, name) in suggestions.iter().enumerate() {
-                                        let response = ui.selectable_label(index == selected, name);
+                                        let response = ui.selectable_label(index == selected, match self.aliases.get(name) {
+                                            Some((alias, command)) if index == 0 => format!("{alias}   =   {command}"),
+                                            _ => name.clone(),
+                                        });
                                         // Follow the arrow keys, but leave the wheel free.
                                         if index == selected && ui.data_mut(|d| {
                                             let last = d.get_temp_mut_or(id.with("suggestion-shown"), usize::MAX);
