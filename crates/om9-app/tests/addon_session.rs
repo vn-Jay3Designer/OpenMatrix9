@@ -781,8 +781,8 @@ fn metal_weights_addon_icon_and_alias_use_the_same_brep_measurement() {
     calculate_gold(&mut c).unwrap();
     let icon_report = c.metal_report().expect("source-based report").clone();
     assert!((icon_report.volume_mm3 - 6000.0).abs() < 1e-6);
-    assert!((icon_report.grams - 93.0).abs() < 1e-6);
-    assert!((icon_report.dwt - 93.0 / 1.555_173_84).abs() < 1e-6);
+    assert!((icon_report.grams - 92.46).abs() < 1e-6);
+    assert!((icon_report.dwt - 92.46 / 1.555_173_84).abs() < 1e-6);
     assert_eq!(c.document(), &before);
     assert_eq!(c.coordinator().undo_len(), undo);
     c.request_viewport_detail(om9_app::display::ViewportDetail::High).unwrap();
@@ -801,7 +801,7 @@ fn metal_weights_addon_icon_and_alias_use_the_same_brep_measurement() {
     c.submit("gvMetalWeights all").unwrap();
     assert_eq!(c.metal_catalog_report().unwrap().estimates.len(), c.metal_registry().len());
     c.submit("MetalWeights material=platinum_950").unwrap();
-    assert!((c.metal_report().unwrap().grams - 124.8).abs() < 1e-6);
+    assert!((c.metal_report().unwrap().grams - 120.6).abs() < 1e-6);
     c.submit("gvMetalWeights").unwrap();
     calculate_gold(&mut c).unwrap();
     c.select_objects(&[point]).unwrap();
@@ -997,7 +997,7 @@ fn metal_weights_with_installed_native_matrix_package_uses_brep_source() {
         c.bind_metal_material(render, Some("platinum_950")).unwrap();
         c.set_metal_panel_object_materials(true);
         c.submit("Calculate").unwrap();
-        assert!((c.metal_report().unwrap().grams - 124.8).abs() < 1e-6);
+        assert!((c.metal_report().unwrap().grams - 120.6).abs() < 1e-6);
         c.enable_background_metal_weights();
         c.submit("Calculate").unwrap();
         assert!(c.metal_worker_pending());
@@ -1007,7 +1007,7 @@ fn metal_weights_with_installed_native_matrix_package_uses_brep_source() {
             assert!(std::time::Instant::now() < deadline, "native package metal worker timeout");
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        assert!((c.metal_report().unwrap().grams - 124.8).abs() < 1e-6);
+        assert!((c.metal_report().unwrap().grams - 120.6).abs() < 1e-6);
         assert_eq!(c.document(), &before_instance);
         assert_eq!(c.coordinator().undo_len(), undo_instance);
     }

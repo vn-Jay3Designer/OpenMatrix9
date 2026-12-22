@@ -250,8 +250,9 @@ fn nested_instance_selection_routes_and_refusals_keep_document_and_undo() {
     assert!(controller.metal_report().is_none());
     calculate_gold(&mut controller).unwrap();
     let report = controller.metal_report().unwrap().clone();
-    assert_close(report.volume_mm3, 700.);
-    assert_close(report.grams, 10.787);
+    // The first box lies inside the mirrored, stretched second one: welded, it counts once.
+    assert_close(report.volume_mm3, 600.);
+    assert_close(report.grams, 9.246);
     controller.submit("gvMetalWeights").unwrap();
     calculate_gold(&mut controller).unwrap();
     assert_eq!(controller.metal_report(), Some(&report));
