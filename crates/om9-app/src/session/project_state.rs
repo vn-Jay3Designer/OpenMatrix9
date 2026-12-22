@@ -128,7 +128,7 @@ pub(crate) fn validate_project_archive_reserved(coordinator: &om9_core::transact
         {
             let fallback = om9_core::transaction::Cancellation::default();
             let token = cancel.unwrap_or(&fallback);
-            let host = crate::brep_restore_host::BrepRestoreHost::admit_packaged(om9_native_owner::ProcessLimits::default())?;
+            let host = crate::brep_restore_host::BrepRestoreHost::admit_packaged(crate::brep_restore_host::solid_worker_limits())?;
             return host.validate_unbound_archive(coordinator, archive, input_accounted, held, token);
         }
         #[cfg(not(feature = "occt-brep"))]

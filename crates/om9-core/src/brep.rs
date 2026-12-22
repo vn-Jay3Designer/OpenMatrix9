@@ -1259,6 +1259,8 @@ impl Brep {
     /// Transfer source and topology together, without retaining the display.
     /// Callers must keep the returned owner under their existing reservation.
     pub fn into_owned_source(self) -> OwnedBrepSource { OwnedBrepSource(self.canonical) }
+    /// Borrow the source-only wire view, for an archive packet.
+    pub fn canonical_record(&self) -> CanonicalBrepRef<'_> { self.canonical.canonical_record() }
     /// Diagnostic-only liveness observation; the caller accounts for its weak header.
     #[doc(hidden)]
     pub fn source_liveness(&self) -> BrepSourceLiveness { BrepSourceLiveness(Arc::downgrade(&self.canonical.source)) }

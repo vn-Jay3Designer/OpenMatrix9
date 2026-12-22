@@ -4918,6 +4918,7 @@ mod extend_curve;
 mod extrude_surface;
 mod fillet_corners;
 mod fit;
+mod foreign;
 #[cfg(feature = "occt-brep")]
 pub mod face_verification;
 pub mod gem;
@@ -5037,7 +5038,7 @@ pub(crate) use autosave::AutosaveJob;
 pub use file_history::FileHistoryStatus;
 pub(crate) use file_history::FileHistory;
 #[cfg(feature = "occt-brep")]
-pub(crate) use files::shared_brep_archive_cache;
+pub(crate) use files::{BrepArchiveCache, shared_brep_archive_cache};
 #[cfg(feature = "occt-brep")]
 pub(crate) use files::PreparedNamedBrepOpen;
 mod clipboard;
@@ -5395,6 +5396,7 @@ pub struct Controller {
     coordinator: TransactionCoordinator,
     file_open_worker: Option<files::FileOpenWorker>,
     file_save_worker: Option<files::FileSaveWorker>,
+    foreign_import_worker: Option<foreign::ForeignImportWorker>,
     #[cfg(feature = "occt-brep")]
     brep_archive_cache: Option<Arc<files::BrepArchiveCache>>,
     /// Invalidated when this document session is replaced; captured exports
@@ -6026,6 +6028,7 @@ impl Controller {
             coordinator,
             file_open_worker: None,
             file_save_worker: None,
+            foreign_import_worker: None,
             #[cfg(feature = "occt-brep")]
             brep_archive_cache: None,
             history_worker: None,
@@ -6783,7 +6786,7 @@ impl Controller {
         if self.wireframe_worker.is_some() || self.isocurve_face_verification_pending() || self.isocurve_build_worker_pending()
             || self.boolean_union_worker_pending() || self.dupedge_source_view_pending() { return true; }
         self.sculpt_pending.is_some() || self.boolean_builder_worker.is_some() || self.history_worker_pending()
-            || self.join_history_worker.is_some() || self.file_save_worker_pending()
+            || self.join_history_worker.is_some() || self.file_save_worker_pending() || self.foreign_import_pending()
     }
     /// The running command first asks the user to select objects.
     pub(crate) fn waits_for_objects(&self) -> bool {
@@ -7599,6 +7602,7 @@ impl Controller {
         #[cfg(feature = "occt-brep")]
         self.cancel_metal_worker();
         self.metal_panel_open = false;
+        if self.foreign_import_pending() { self.cancel_foreign_import(); return; }
         if self.file_open_worker_pending() || self.file_save_worker_pending() {
             if let Some(token) = self.file_operation().map(|operation| operation.token()) {
                 let _ = self.cancel_file_operation(token);

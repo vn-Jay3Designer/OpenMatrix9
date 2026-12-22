@@ -135,6 +135,8 @@ pub(crate) struct FileState {
     pub serial: u64,
     pub accepted_save: Option<FileSaveReceipt>,
     pub history: crate::session::FileHistory,
+    /// Source of a document opened from 3DM, OBJ or STL. Never a save target.
+    pub foreign: Option<(PathBuf, crate::foreign_files::ForeignReport)>,
     // Heap fields above must be dropped before their shared-account lease.
     pub memory: Option<om9_core::transaction::ExternalMemoryReservation>,
 }
@@ -149,6 +151,7 @@ impl Default for FileState {
             serial: 0,
             accepted_save: None,
             history: Default::default(),
+            foreign: None,
             memory: None,
         }
     }
@@ -208,6 +211,10 @@ impl FileState {
                 },
                 &limits,
             )?;
+        }
+        if let Some((path, report)) = &self.foreign {
+            let reasons = report.skipped.keys().map(|reason| reason.capacity() as u64 + 64).sum::<u64>();
+            usage.add(Usage { bytes: path.capacity() as u64 + reasons, ..Usage::default() }, &limits)?;
         }
         if let Some(operation) = &self.operation {
             if let Some(path) = &operation.destination {

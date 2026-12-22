@@ -1,3 +1,4 @@
+#include <array>
 #include "ThreeDmGeometry.h"
 #include "NativeInputTrace.h"
 #include "NativeInputTree.h"
@@ -11,6 +12,7 @@
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepBuilderAPI_NurbsConvert.hxx>
+#include <GeomAPI_ProjectPointOnCurve.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
@@ -85,16 +87,36 @@ static bool exactPlaneCurveParameters(const ON_Surface& source,const Handle(Geom
 static int classifiedSolidOrientation(const TopoDS_Shape& shape,double tolerance){
     return classifiedBrepSolidOrientation(shape,tolerance);
 }
-BrepAssembly prepareBrepAssembly(const ON_Brep& source,double tolerance){
+// OCCT cannot synchronize some valid trims with their 3D edge, for example one
+// with a kink. Rhino keeps both faces of an edge within its tolerance, so take
+// the edge from the trim itself and prove that it stays that close to the native
+// edge. The caller passes twice the tolerance: one for each side of the edge.
+static TopoDS_Edge edgeFromTrim(const Handle(Geom2d_Curve)& pcurve,const Handle(Geom_Surface)& surface,const ON_BrepEdge& native,double tolerance){
+    BRepBuilderAPI_MakeEdge make(pcurve,surface,native.Domain().Min(),native.Domain().Max());
+    if(!make.IsDone())throw ExchangeError("Cannot construct BRep edge from its trim");
+    auto edge=make.Edge();if(!BRepLib::BuildCurve3d(edge,tolerance/10))throw ExchangeError("Cannot construct BRep edge curve from its trim");
+    double first,last;auto curve=BRep_Tool::Curve(edge,first,last);auto expected=curve3d(native);
+    if(curve.IsNull())throw ExchangeError("Missing BRep edge curve from trim");
+    constexpr int samples=16;
+    for(int i=0;i<=samples;++i){
+        const auto point=curve->Value(first+(last-first)*i/samples);
+        double distance=std::min(point.Distance(expected->Value(native.Domain().Min())),point.Distance(expected->Value(native.Domain().Max())));
+        GeomAPI_ProjectPointOnCurve nearest(point,expected,native.Domain().Min(),native.Domain().Max());
+        if(nearest.NbPoints()>0)distance=std::min(distance,nearest.LowerDistance());
+        if(!(distance<=tolerance))throw ExchangeError("BRep trim is "+std::to_string(distance)+" away from its edge");
+    }
+    return edge;
+}
+BrepAssembly prepareBrepAssembly(const ON_Brep& source,double tolerance,int* missing){
     InputTree::validate(source);
     // Const SDK topology/proxy queries may populate serialized caches. Work on
     // an independent native copy so a retained archive remains authoritative.
     OM9_NATIVE_INPUT_ENTRY("brep.Copy");ON_Brep native(source);const ON_Brep& b=native;
     if(!b.IsValid())throw ExchangeError("Invalid input BRep topology");
     const double constructionTolerance=std::min(tolerance,1e-7);
-    BrepAssembly prepared;prepared.tolerance=tolerance;prepared.solid=b.IsSolid();prepared.orientation=b.SolidOrientation();bool nativeRevolution=false;
-    for(int fi=0;fi<b.m_F.Count();++fi){const auto& f=b.m_F[fi];auto surface=importSurface(*b.m_S[f.m_si]);
-        bool transposed=false;if(auto rev=ON_RevSurface::Cast(b.m_S[f.m_si])){transposed=rev->m_bTransposed;nativeRevolution=true;}
+    BrepAssembly prepared;prepared.tolerance=tolerance;prepared.solid=b.IsSolid();prepared.orientation=b.SolidOrientation();
+    const auto addFace=[&](int fi){const auto& f=b.m_F[fi];auto surface=importSurface(*b.m_S[f.m_si]);
+        bool transposed=false;if(auto rev=ON_RevSurface::Cast(b.m_S[f.m_si])){transposed=rev->m_bTransposed;}
         BRepBuilderAPI_MakeFace make(surface,constructionTolerance);if(!make.IsDone())throw ExchangeError("Cannot construct BRep face");
         // Start with no natural boundary: only original trim loops belong to the face.
         TopoDS_Face face;BRep_Builder builder;builder.MakeFace(face,surface,constructionTolerance);
@@ -121,7 +143,23 @@ BrepAssembly prepareBrepAssembly(const ON_Brep& source,double tolerance){
                     if(trim.m_bRev3d)e.Reverse();wire.Add(e);if(!wire.IsDone())throw ExchangeError("Disconnected BRep seam trim loop");continue;
                 }
                 BRepBuilderAPI_MakeEdge edge=seam?BRepBuilderAPI_MakeEdge(curve3d(sourceEdge),vertex(sourceEdge.m_vi[0]),vertex(sourceEdge.m_vi[1]),edgeDomain.Min(),edgeDomain.Max()):BRepBuilderAPI_MakeEdge(curve3d(sourceEdge),edgeDomain.Min(),edgeDomain.Max());
-                if(!edge.IsDone())throw ExchangeError("Cannot construct BRep 3D edge");auto e=edge.Edge();
+                TopoDS_Edge e;
+                if(edge.IsDone())e=edge.Edge();
+                else{
+                    // OCCT refuses, for example, an edge that is almost closed.
+                    // Bind it to the native vertices; the finished shape is
+                    // still checked, so a wrong edge cannot pass.
+                    auto curve=curve3d(sourceEdge);builder.MakeEdge(e,curve,constructionTolerance);
+                    const std::array<double,2> ends{edgeDomain.Min(),edgeDomain.Max()};
+                    for(int end=0;end<2;++end){
+                        const int index=sourceEdge.m_vi[end];auto corner=vertex(index);
+                        const double gap=BRep_Tool::Pnt(corner).Distance(curve->Value(ends[end]));
+                        if(!(gap<=tolerance))throw ExchangeError("Cannot construct BRep 3D edge");
+                        builder.UpdateVertex(corner,std::max(gap*1.01,constructionTolerance));
+                        builder.Add(e,corner.Oriented(end==0?TopAbs_FORWARD:TopAbs_REVERSED));
+                    }
+                    builder.Range(e,ends[0],ends[1]);
+                }
                 // Edge and trim domains can differ, including a negative edge
                 // interval from a reversed closed proxy. Put the pcurve on the
                 // edge interval before OCCT synchronizes physical parameters.
@@ -131,7 +169,10 @@ BrepAssembly prepareBrepAssembly(const ON_Brep& source,double tolerance){
                 builder.UpdateEdge(e,pcurve,surface,TopLoc_Location(),constructionTolerance);
                 builder.Range(e,surface,TopLoc_Location(),edgeDomain.Min(),edgeDomain.Max());
                 const bool exact=!seam&&exactPlaneCurveParameters(*b.m_S[f.m_si],surface,e,pcurve,constructionTolerance);
-                builder.SameRange(e,exact);builder.SameParameter(e,exact);if(!seam&&!exact)BRepLib::SameParameter(e,constructionTolerance);
+                builder.SameRange(e,exact);builder.SameParameter(e,exact);if(!seam&&!exact){
+                    try{BRepLib::SameParameter(e,constructionTolerance);}
+                    catch(const Standard_Failure&){e=edgeFromTrim(pcurve,surface,sourceEdge,2*std::max(tolerance,sourceEdge.m_tolerance>0?sourceEdge.m_tolerance:0.0));}
+                }
                 if(seam)nativeEdges[trim.m_ei]=SeamEdge{e,pcurve,trim.m_bRev3d};
                 if(trim.m_bRev3d)e.Reverse();wire.Add(e);if(!wire.IsDone())throw ExchangeError("Disconnected BRep trim loop");
                 } catch(const Standard_Failure& error) {
@@ -144,9 +185,13 @@ BrepAssembly prepareBrepAssembly(const ON_Brep& source,double tolerance){
             if(transposed)boundary.Reverse();builder.Add(face,boundary);
         }
         if(f.m_bRev!=transposed)face.Reverse();prepared.faces.push_back(face);
+    };
+    for(int fi=0;fi<b.m_F.Count();++fi){
+        if(!missing){addFace(fi);continue;}
+        try{addFace(fi);}catch(const Standard_Failure&){++*missing;}catch(const ExchangeError&){++*missing;}
     }
     if(prepared.faces.empty())throw ExchangeError("BRep contains no faces");
-    prepared.revolution=nativeRevolution;return prepared;
+    return prepared;
 }
 TopoDS_Shape assembleBrep(BrepAssembly& prepared){
     const auto tolerance=prepared.tolerance;
@@ -163,15 +208,30 @@ TopoDS_Shape assembleBrep(BrepAssembly& prepared){
         shape=assembleClosedBrepShells(shape,prepared.orientation,tolerance);
     }
     if(!BRepCheck_Analyzer(shape).IsValid())throw ExchangeError("Converted BRep has invalid topology");
-    // Convert the assembled analytic faces and their mapped pcurves together.
-    // The host and export then use the same finite NURBS representation, with
-    // consistent trim extrema despite representation-dependent kernel bounds.
-    if(prepared.revolution)shape=BRepBuilderAPI_NurbsConvert(shape,true).Shape();
-    if(!BRepCheck_Analyzer(shape).IsValid())throw ExchangeError("Converted NURBS BRep has invalid topology");
+    // Revolved faces keep their exact native surface. Re-fitting them as NURBS
+    // took 20 seconds on a teacup and could break an already valid shape;
+    // exportBrep converts on its own when a file needs the finite NURBS form.
     if(prepared.orientation==2)(void)classifiedSolidOrientation(shape,tolerance);
     return shape;
 }
 TopoDS_Shape importBrep(const ON_Brep& source,double tolerance){auto prepared=prepareBrepAssembly(source,tolerance);return assembleBrep(prepared);}
+TopoDS_Shape importBrepFaces(const ON_Brep& source,double tolerance,int& missing){
+    missing=0;auto prepared=prepareBrepAssembly(source,tolerance,&missing);
+    std::vector<TopoDS_Shape> faces;
+    for(const auto& face:prepared.faces){
+        TopoDS_Shape shape=face;
+        if(!BRepCheck_Analyzer(shape).IsValid()){
+            ShapeFix_Shape fix(shape);fix.SetPrecision(std::min(tolerance,1e-7));fix.SetMaxTolerance(tolerance);fix.Perform();shape=fix.Shape();
+        }
+        if(shape.IsNull()||!BRepCheck_Analyzer(shape).IsValid()){++missing;continue;}
+        faces.push_back(shape);
+    }
+    if(faces.empty())throw ExchangeError("BRep has no face that can be converted");
+    BRepBuilderAPI_Sewing sew(tolerance);for(const auto& face:faces)sew.Add(face);sew.Perform();
+    auto joined=sew.SewedShape();if(!joined.IsNull()&&BRepCheck_Analyzer(joined).IsValid())return joined;
+    TopoDS_Compound loose;BRep_Builder builder;builder.MakeCompound(loose);for(const auto& face:faces)builder.Add(loose,face);
+    return loose;
+}
 int resolvedBrepOrientation(const ON_Brep& source,double tolerance){
     InputTree::validate(source);
     // Even const SDK queries lazily update native caches. Classification of a

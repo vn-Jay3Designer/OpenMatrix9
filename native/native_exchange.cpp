@@ -1677,6 +1677,7 @@ J inventory_source(const std::filesystem::path& path,const J* resolution=nullptr
   return out.result;
 }
 #include "retained_merge.hpp"
+#include "scene_reader.hpp"
 }
 #ifdef _WIN32
 int wmain(int argc, wchar_t** argv) {
@@ -1692,6 +1693,7 @@ int main(int argc, char** argv) {
     else if(mode=="--prepare-retained-source") { require(argc==3,"--prepare-retained-source requires archive"); operation_record="retained source preparation"; Library library; result=prepare_retained_source(std::filesystem::path(argv[2])); }
     else if(mode=="--write-retained") { require(argc==4,"--write-retained requires strict request and exclusive private output"); operation_record="retained request"; Library library; result=write_retained(std::filesystem::path(argv[2]),std::filesystem::path(argv[3])); }
     else if(mode=="--inspect-retained-current") { require(argc==4,"--inspect-retained-current requires strict request and private output"); operation_record="cold retained current request"; Library library; result=inspect_retained_current(std::filesystem::path(argv[2]),std::filesystem::path(argv[3])); }
+    else if(mode=="--read-scene") { require(argc==4,"--read-scene requires archive and exclusive private output"); operation_record="scene archive"; Library library; result=read_scene(std::filesystem::path(argv[2]),std::filesystem::path(argv[3])); }
     else { require(mode=="--inspect" && argc==3,"unsupported command/options"); operation_record="inspect archive"; Library library; result=inspect(std::filesystem::path(argv[2])); }
     operation_record="serialize owned result"; const auto bytes=result.dump(); require(bytes.size()<=16*1024*1024,"inventory stdout byte budget"); std::cout<<bytes<<'\n'; return 0;
   } catch(const std::bad_alloc&) { std::cerr<<"OM9 native exchange ("<<operation_record<<"): allocation refused\n"; return 1; }

@@ -426,6 +426,8 @@ impl MatrixApp {
     pub(super) fn service_window_close(&mut self, ctx: &egui::Context) -> bool {
         let requested = ctx.input(|input| input.viewport().close_requested());
         if requested {
+            self.import_queue.clear();
+            self.controller.cancel_foreign_import();
             if self.project_capture_worker.is_some() || self.project_brep_insert_pending() || self.project_brep_open_pending() || self.project_document_worker.is_some() || self.project_import_worker.is_some() || self.project_export_worker.is_some() || self.project_root_worker.is_some() || self.project_catalog_load_worker.is_some() || self.project_thumbnail_worker.is_some() {
                 if let Some(worker) = &self.project_capture_worker { worker.cancel(); }
                 #[cfg(feature = "occt-brep")]
@@ -620,6 +622,13 @@ impl MatrixApp {
                     if let Some(notice) = self.controller.take_file_history_notice() {
                         self.transcript.append_history(&notice);
                     }
+                    let vi = self.controller.tr().lang() == om9_addons::i18n::Lang::Vi;
+                    if let Some((path, report)) = self.controller.foreign_open() {
+                        let name = path.file_name().unwrap_or_default().to_string_lossy();
+                        let text = format!("{} {name}: {}", if vi { "Đã mở" } else { "Opened" }, report.summary(vi));
+                        self.transcript.append_history(&text);
+                        self.status.info(&text);
+                    }
                     for diagnostic in self.controller.file_diagnostics() {
                         self.transcript.append_history(diagnostic);
                     }
@@ -649,7 +658,12 @@ impl MatrixApp {
                         Ok(())
                     }
                 }
-                let _ = write!(Bounded(&mut self.file_error), "{error}");
+                if self.opening_foreign.take().is_some() {
+                    let vi = self.controller.tr().lang() == om9_addons::i18n::Lang::Vi;
+                    let _ = write!(Bounded(&mut self.file_error), "{}", crate::foreign_files::explain(&error, vi));
+                } else {
+                    let _ = write!(Bounded(&mut self.file_error), "{error}");
+                }
                 if self.controller.file_save_receipt().is_some() {
                     self.transcript
                         .append_history("Document saved; requested replacement was not accepted.");
@@ -681,7 +695,12 @@ impl MatrixApp {
         // Save invocation stages UI metadata before capturing this token.
         // A picker response must not mutate the captured document/context.
         let result = if self.controller.file_operation().is_some_and(|op| op.phase() == FilePhase::OpenPath) {
-            self.controller.request_file_open_worker(token, &path)
+            let result = self.controller.request_file_open_worker(token, &path);
+            self.opening_foreign = crate::foreign_files::ForeignKind::of(&path);
+            let vi = self.controller.tr().lang() == om9_addons::i18n::Lang::Vi;
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            self.status.info(&if vi { format!("Đang mở {name}… (Esc để hủy)") } else { format!("Opening {name}… (Esc to cancel)") });
+            result
         } else {
             self.controller.accept_file_path(token, &path)
         };
@@ -691,6 +710,7 @@ impl MatrixApp {
         self.file_controls.clear();
         let Some(operation) = self.controller.file_operation() else {
             self.pending_jobbag_open = None;
+            self.dropped_open = None;
             self.file_prompt_token = None;
             self.file_picker_request = None;
             return;
@@ -705,6 +725,12 @@ impl MatrixApp {
             return;
         }
         if self.project_brep_open_pending() { return; }
+        if phase == FilePhase::OpenPath && let Some(path) = self.dropped_open.take() {
+            // The path is known, so no dialog is needed.
+            self.file_picker_attempted = Some(token);
+            let _ = self.accept_file_picker_reply(ctx, token, Some(path));
+            return;
+        }
         if phase == FilePhase::OpenPath && let Some((project, snapshot, name, _)) = self.pending_jobbag_open.take() {
             let current = self.project_manager.active().id == project
                 && self.project_manager.named_master_by_id(name, snapshot).is_some();
@@ -787,8 +813,18 @@ impl MatrixApp {
                         }
                     }
                     FilePhase::OpenPath | FilePhase::SavePath => {
-                        ui.label("Native OM9 document (*.om9)");
-                        ui.weak("For Rhino archives use File > Import 3DM… / Export 3DM….");
+                        let vi = self.controller.tr().lang() == om9_addons::i18n::Lang::Vi;
+                        ui.label(match (phase == FilePhase::OpenPath, vi) {
+                            (true, true) => "Mở file .om9, .3dm (Rhino 1 đến 8), .obj hoặc .stl",
+                            (true, false) => "Open .om9, .3dm (Rhino 1 to 8), .obj or .stl",
+                            (false, true) => "Lưu thành file OM9 (*.om9)",
+                            (false, false) => "Native OM9 document (*.om9)",
+                        });
+                        if phase == FilePhase::SavePath {
+                            ui.weak(if self.controller.foreign_open().is_some() {
+                                if vi { "File gốc được giữ nguyên." } else { "The source file stays as it is." }
+                            } else if vi { "Xuất sang Rhino: Tệp > Export 3DM…" } else { "For Rhino use File > Export 3DM…" });
+                        }
                     }
                     FilePhase::CloseReady | FilePhase::OpenPreparing | FilePhase::SavePreparing => unreachable!("handled before modal"),
                 }
@@ -893,15 +929,9 @@ impl MatrixApp {
                         )
                     })
                 } else {
-                    self.controller.import_3dm(&path).map(|diagnostics| {
-                        (
-                            format!(
-                                "Imported Rhino 3DM: {}",
-                                crate::transcript::redact_paths(&path.display().to_string())
-                            ),
-                            diagnostics,
-                        )
-                    })
+                    self.import_queue.push_back(path);
+                    ctx.request_repaint();
+                    return;
                 };
                 match result {
                     Ok((message, diagnostics)) => {
@@ -933,6 +963,111 @@ impl MatrixApp {
                 ctx.request_repaint();
             }
         }
+    }
+
+    /// Import one file after the other, each as one Undo step.
+    pub(super) fn service_foreign_import(&mut self, ctx: &egui::Context) {
+        let vi = self.controller.tr().lang() == om9_addons::i18n::Lang::Vi;
+        if let Some(result) = self.controller.poll_foreign_import() {
+            let name = self.importing.take().unwrap_or_default();
+            let text = match &result {
+                Ok(report) => format!("{} {name}: {}", if vi { "Đã nhập" } else { "Imported" }, report.summary(vi)),
+                Err(error) => format!("{name}: {}", crate::foreign_files::explain(error, vi)),
+            };
+            let text = crate::transcript::redact_paths(&text);
+            self.transcript.append_history(&text);
+            if result.is_ok() { self.status.info(&text); } else { self.status.error(&text); }
+            self.focus_cmd = true;
+            ctx.request_repaint();
+        }
+        if !self.controller.foreign_import_pending() && self.controller.file_operation().is_none()
+            && let Some(path) = self.import_queue.pop_front() {
+            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            match self.controller.start_foreign_import(&path) {
+                Ok(()) => {
+                    self.status.info(&if vi { format!("Đang nhập {name}… (Esc để hủy)") } else { format!("Importing {name}… (Esc to cancel)") });
+                    self.importing = Some(name);
+                }
+                Err(error) => {
+                    let text = format!("{name}: {}", crate::foreign_files::explain(&error, vi));
+                    self.transcript.append_history(&text);
+                    self.status.error(&text);
+                }
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    /// Model files dropped on the window. A single file opens in an empty
+    /// document; otherwise the user chooses between Open and Import.
+    pub(super) fn dropped_models_frame(&mut self, ctx: &egui::Context) {
+        let vi = self.controller.tr().lang() == om9_addons::i18n::Lang::Vi;
+        let own = |path: &std::path::Path| path.extension().is_some_and(|e| ["zip", "txt"].iter().any(|own| e.eq_ignore_ascii_case(own)));
+        let dropped: Vec<PathBuf> = ctx.input(|input| input.raw.dropped_files.iter().map(|file| file.path().to_path_buf())
+            .filter(|path| !own(path)).collect());
+        if !dropped.is_empty() {
+            let refused = dropped.iter().find(|path| !crate::foreign_files::is_supported(path)).cloned();
+            let mut files: Vec<PathBuf> = dropped.into_iter().filter(|path| crate::foreign_files::is_supported(path)).collect();
+            if let Some(path) = refused {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                self.status.error(&if vi { format!("{name}: chưa đọc được loại file này. OM9 mở được .om9, .3dm, .obj, .stl") }
+                    else { format!("{name}: file type not supported. OM9 opens .om9, .3dm, .obj and .stl") });
+            }
+            if !files.is_empty() {
+                if self.controller.is_running() || self.controller.file_operation().is_some() || self.controller.foreign_import_pending() {
+                    self.status.error(&crate::foreign_files::explain(&Error::Busy, vi));
+                } else {
+                    let empty = self.controller.document().entities.is_empty() && self.controller.is_dirty().is_ok_and(|dirty| !dirty);
+                    // Only one document is open at a time, and .om9 is never imported.
+                    let native = files.iter().position(|path| crate::foreign_files::ForeignKind::of(path).is_none());
+                    if let Some(at) = native { let path = files.swap_remove(at); self.open_dropped(ctx, path); }
+                    else if files.len() == 1 && empty { let path = files.remove(0); self.open_dropped(ctx, path); }
+                    else { self.drop_prompt = files; }
+                }
+            }
+        }
+        if !self.drop_prompt.is_empty() {
+            let (mut open, mut import, mut cancel) = (false, false, ctx.input(|input| input.key_pressed(Key::Escape)));
+            super::theme::modal(ctx, egui::Id::new("dropped-models")).show(ctx, |ui| {
+                ui.set_width(360.);
+                ui.heading(if vi { "Mở hay nhập file?" } else { "Open or import?" });
+                ui.separator();
+                for path in self.drop_prompt.iter().take(8) {
+                    ui.add(egui::Label::new(path.file_name().unwrap_or_default().to_string_lossy()).truncate());
+                }
+                if self.drop_prompt.len() > 8 { ui.weak(format!("+ {}", self.drop_prompt.len() - 8)); }
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if self.drop_prompt.len() == 1 {
+                        open = ui.button(if vi { "Mở" } else { "Open" })
+                            .on_hover_text(if vi { "Đóng bản vẽ hiện tại và mở file này" } else { "Close the current document and open this file" }).clicked();
+                    }
+                    import = ui.button(if vi { "Nhập vào bản vẽ hiện tại" } else { "Import into this document" }).clicked();
+                    cancel |= ui.button(if vi { "Hủy" } else { "Cancel" }).clicked();
+                });
+            });
+            self.focus_cmd = false;
+            self.viewport_menu_owns_frame = true;
+            if open { let path = self.drop_prompt.remove(0); self.open_dropped(ctx, path); }
+            else if import { self.import_queue.extend(std::mem::take(&mut self.drop_prompt)); ctx.request_repaint(); }
+            else if cancel { self.drop_prompt.clear(); self.focus_cmd = true; }
+        }
+        // Some systems do not tell the name before the drop.
+        let hovered = ctx.input(|input| input.raw.hovered_files.iter().any(|file| file.path.as_ref().is_none_or(|path| !own(path))));
+        if hovered {
+            egui::Area::new(egui::Id::new("model-drop-hint")).order(egui::Order::Foreground)
+                .anchor(egui::Align2::CENTER_CENTER, [0., -60.]).show(ctx, |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| ui.label(egui::RichText::new(
+                        if vi { "Thả file .om9, .3dm, .obj, .stl để mở hoặc nhập" } else { "Drop a .om9, .3dm, .obj or .stl file to open or import it" }).size(18.)));
+                });
+        }
+    }
+
+    fn open_dropped(&mut self, ctx: &egui::Context, path: PathBuf) {
+        self.dropped_open = Some(path);
+        let result = self.controller.begin_file_operation(FileKind::Open);
+        if result.is_err() { self.dropped_open = None; }
+        let _ = self.file_feedback(ctx, result);
     }
 
     pub(super) fn begin_stl_export_options(&mut self) {
@@ -1311,7 +1446,7 @@ impl MatrixApp {
         } else {
             None
         };
-        let result = crate::native_picker::pick(frame, phase, self.controller.active_file_path());
+        let result = crate::native_picker::pick(frame, phase, self.controller.suggested_save_path().as_deref());
         #[cfg(windows)]
         if let Some(probe) = probe {
             let receipt = match probe.finish() {

@@ -539,6 +539,13 @@ pub struct MatrixApp {
     file_error: String,
     /// Pending Rhino 3DM picker: `Some(true)` export, `Some(false)` import.
     three_dm_request: Option<bool>,
+    /// Files waiting for Import, and the name of the one that is running.
+    import_queue: std::collections::VecDeque<PathBuf>,
+    importing: Option<String>,
+    /// Dropped files for which Open or Import is not chosen yet.
+    drop_prompt: Vec<PathBuf>,
+    dropped_open: Option<PathBuf>,
+    opening_foreign: Option<crate::foreign_files::ForeignKind>,
     /// File ▸ Export Selected is waiting for the native `.stl` save dialog.
     stl_request: bool,
     stl_profile_draft: Option<f64>,
@@ -1317,6 +1324,11 @@ impl MatrixApp {
             file_prompt_token: None,
             file_error: String::with_capacity(512),
             three_dm_request: None,
+            import_queue: Default::default(),
+            importing: None,
+            drop_prompt: Vec::new(),
+            dropped_open: None,
+            opening_foreign: None,
             stl_request: false,
             stl_profile_draft: None,
             stl_angle_draft: 0.3,
@@ -4504,6 +4516,17 @@ impl MatrixApp {
                 ui.disable();
             }
         }
+        if self.controller.foreign_import_pending() {
+            if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.controller.cancel_foreign_import();
+                self.import_queue.clear();
+                self.importing = None;
+                self.status.info(&crate::foreign_files::explain(&Error::Canceled, self.controller.tr().lang() == om9_addons::i18n::Lang::Vi));
+            } else {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+                ui.disable();
+            }
+        }
         if self.controller.file_save_worker_pending() {
             if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
                 if let Some(token) = self.controller.file_operation().map(|operation| operation.token()) {
@@ -4880,6 +4903,8 @@ impl MatrixApp {
         self.passes += 1;
         self.keyboard_frame(ui.ctx());
         self.addons_frame(ui.ctx());
+        self.dropped_models_frame(ui.ctx());
+        self.service_foreign_import(ui.ctx());
         self.builder_frame();
         self.sync_session_dialog();
         self.sync_pictureframe_textures(ui.ctx());

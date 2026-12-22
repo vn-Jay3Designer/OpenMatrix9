@@ -208,7 +208,7 @@ pub(crate) fn render_jobbag_thumbnail(archive: &[u8], limits: Limits,
         impl Drop for Prune<'_> { fn drop(&mut self) { self.0.prune_orphaned_brep_representations(); self.0.prune_orphaned_native_representations(); } }
         let _prune = Prune(coordinator);
         return (|| {
-            let host = crate::brep_restore_host::BrepRestoreHost::admit_packaged(om9_native_owner::ProcessLimits::default())?;
+            let host = crate::brep_restore_host::BrepRestoreHost::admit_packaged(crate::brep_restore_host::solid_worker_limits())?;
             let bound = host.restore_bound_archive(coordinator, archive, true, held, cancel)?;
             let scene_owner = bound.prepare_scene(coordinator, held, cancel)?;
             let scene = scene_owner.scene();

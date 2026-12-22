@@ -35,9 +35,13 @@ std::unique_ptr<ON_NurbsSurface> exportSurface(const Handle(Geom_Surface)&);
 MeshData importMesh(const ON_Mesh&);
 std::unique_ptr<ON_Mesh> exportMesh(const MeshData&);
 TopoDS_Shape importBrep(const ON_Brep&,double tolerance);
+// Every face OCCT accepts, joined where they meet, for a BRep that it refuses
+// as a whole. `missing` counts the faces left out.
+TopoDS_Shape importBrepFaces(const ON_Brep&,double tolerance,int& missing);
 // Detached OCCT faces: no SDK/model state reaches worker threads.
-struct BrepAssembly {std::vector<TopoDS_Face> faces;double tolerance=1e-6;int orientation=0;bool solid=false,revolution=false;};
-BrepAssembly prepareBrepAssembly(const ON_Brep&,double tolerance);
+struct BrepAssembly {std::vector<TopoDS_Face> faces;double tolerance=1e-6;int orientation=0;bool solid=false;};
+// With `missing`, a face that cannot be built is counted instead of thrown.
+BrepAssembly prepareBrepAssembly(const ON_Brep&,double tolerance,int* missing=nullptr);
 TopoDS_Shape assembleBrep(BrepAssembly&);
 // Resolve standalone SDK +2 on a copy; never normalize or edit source winding.
 int resolvedBrepOrientation(const ON_Brep&,double tolerance);

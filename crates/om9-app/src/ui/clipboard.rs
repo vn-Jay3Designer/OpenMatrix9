@@ -43,7 +43,7 @@ fn apply_clipboard_action(
     action: ClipboardAction,
     publish: impl FnOnce(Format, &[u8]) -> std::result::Result<(), String>,
     read: impl FnOnce() -> std::result::Result<(Format, Vec<u8>, Option<Vec<u8>>), String>,
-) -> Result<()> {
+) -> Result<Vec<String>> {
     match action {
         ClipboardAction::Copy => {
             let bytes = controller.copy_selected_om9()?;
@@ -60,12 +60,13 @@ fn apply_clipboard_action(
                     controller.paste_om9(&bytes)?;
                 }
                 Format::Rhino3dm => {
-                    controller.paste_3dm(&bytes, metadata.as_deref())?;
+                    // What the paste had to leave out, for the command history.
+                    return controller.paste_3dm(&bytes, metadata.as_deref());
                 }
             }
         }
     }
-    Ok(())
+    Ok(Vec::new())
 }
 
 impl MatrixApp {
@@ -78,8 +79,9 @@ impl MatrixApp {
             system_clipboard::read,
         );
         #[cfg(not(any(windows, target_os = "macos")))]
-        let result: Result<()> = Err(Error::Unsupported("geometry clipboard on this platform"));
+        let result: Result<Vec<String>> = Err(Error::Unsupported("geometry clipboard on this platform"));
         let success = result.is_ok();
+        let result = result.map(|notices| for notice in &notices { self.transcript.append_history(notice); });
         self.feedback(result);
         if success {
             self.status.info(match action {

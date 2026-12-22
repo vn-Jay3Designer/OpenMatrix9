@@ -52,8 +52,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .and_then(|value| value.checked_add(Usage::array::<[u32; 2]>(topology.face_edges.capacity()).ok()?.bytes))
         .and_then(|value| value.checked_add(std::mem::size_of::<BrepTopology>() as u64))
         .ok_or("worker input accounting overflow")?;
-    let result = om9_kernel::brep::restore_isolated_worker_input(&packet, &source, &topology, held,
-        deflection, angular, &limits, |_, _| Ok(()))?;
+    let result = om9_kernel::brep::with_display_deflection(&source, deflection,
+        |deflection| om9_kernel::brep::restore_isolated_worker_input(&packet, &source, &topology, held,
+            deflection, angular, &limits, |_, _| Ok(())),
+        |error| om9_kernel::brep::MeshRetry::of(&error.to_string()))?;
     serde_json::to_writer(std::io::stdout().lock(), &result)?;
     std::io::stdout().lock().flush()?;
     Ok(())

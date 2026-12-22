@@ -224,7 +224,9 @@ impl MatrixApp {
             .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"))).collect());
         for path in keys { self.drop_keyboard_file(&path); }
         let vi = self.controller.tr().lang() == Lang::Vi;
-        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+        // Model files have their own hint.
+        if ctx.input(|i| i.raw.hovered_files.iter().any(|f| f.path.as_ref().is_some_and(|p|
+            p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip"))))) {
             egui::Area::new(egui::Id::new("addon-drop-hint"))
                 .order(egui::Order::Foreground)
                 .anchor(egui::Align2::CENTER_CENTER, [0., 0.])

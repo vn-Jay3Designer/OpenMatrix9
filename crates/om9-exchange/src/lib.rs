@@ -16,6 +16,7 @@ use std::{
 mod export_document;
 pub mod import_capture;
 mod inspection;
+pub mod scene_import;
 mod staged;
 pub mod stl;
 pub mod matrix_style;

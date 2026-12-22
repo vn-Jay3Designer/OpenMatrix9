@@ -298,7 +298,7 @@ impl MatrixApp {
                             ui.painter().text(rect.right_center() - egui::vec2(8., 0.), Align2::RIGHT_CENTER, shortcut, FontId::proportional(11.), color);
                             if let Some(kind) = kind { self.file_menu_items.insert(kind, rect); }
                             let response = match action {
-                                1 => response.on_hover_text("Import Rhino 3DM"),
+                                1 => response.on_hover_text("Import 3DM, OBJ or STL into this document"),
                                 2 => response.on_hover_text("Export selected objects as STL"),
                                 4 => response.on_hover_text("Export Rhino 3DM"),
                                 6 | 7 => response.on_hover_text("Save without the Undo/Redo steps, for a lighter file"),

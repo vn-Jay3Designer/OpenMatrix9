@@ -441,6 +441,25 @@ extern "C" int om9_occt_brep_world_bounds(const char* source, size_t length,
  }
 }
 
+// Diagonal of a box around the shape, to choose a display deflection. No mesh.
+extern "C" double om9_occt_brep_diagonal(const char* source, size_t length) {
+ try {
+  if (!source || !length) return 0;
+  TopoDS_Shape shape;
+  BRep_Builder builder;
+  std::istringstream input(std::string(source, length));
+  BRepTools::Read(shape, input, builder);
+  if (shape.IsNull()) return 0;
+  Bnd_Box box;
+  BRepBndLib::Add(shape, box, false);
+  if (box.IsVoid() || box.IsOpen()) return 0;
+  const double diagonal = std::sqrt(box.SquareExtent());
+  return std::isfinite(diagonal) ? diagonal : 0;
+ } catch (...) {
+  return 0;
+ }
+}
+
 extern "C" int om9_occt_brep_volume(const char* source, size_t length, double* volume) {
  try {
   if (!source || !length || !volume) return 1;

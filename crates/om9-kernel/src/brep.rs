@@ -87,6 +87,11 @@ unsafe extern "C" {
         sink: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> c_int,
         context: *mut c_void, message: *mut c_char, capacity: c_int,
     ) -> c_int;
+    fn om9_occt_brep_faces_from_3dm(
+        payload: *const u8, length: usize, tolerance: f64, max_bytes: usize,
+        sink: unsafe extern "C" fn(*mut c_void, *const u8, usize) -> c_int,
+        context: *mut c_void, message: *mut c_char, capacity: c_int, missing: *mut c_int,
+    ) -> c_int;
     fn om9_occt_brep_to_3dm(
         source: *const u8,
         length: usize,
@@ -98,6 +103,7 @@ unsafe extern "C" {
         message: *mut c_char,
         capacity: c_int,
     ) -> c_int;
+    fn om9_occt_brep_diagonal(source: *const u8, length: usize) -> f64;
     fn om9_occt_brep_snapshot(
         source: *const u8,
         source_len: usize,
@@ -1756,19 +1762,108 @@ pub fn from_3dm_source_admitted(payload: &[u8], tolerance_mm: f64, limits: &Limi
         .map_err(|error|KernelError::InvalidInput(error.to_string()))
 }
 
+/// Deflection for the stored display of a solid. Jewelry keeps `base`. A larger
+/// object uses 1/4000 of its diagonal, which is below one pixel when it fills
+/// the screen: a 160 mm mug at 0.01 mm took 22 s and 300,000 triangles.
+/// Requests finer than the default are explicit and stay as they are.
+pub fn display_deflection(source: &str, base: f64) -> f64 {
+    if !(base >= crate::creation::DEFAULT_DEFLECTION_MM) { return base; }
+    // SAFETY: pointer and length describe one live string; nothing is retained.
+    let diagonal = unsafe { om9_occt_brep_diagonal(source.as_ptr(), source.len()) };
+    if diagonal.is_finite() { base.max((diagonal * 2.5e-4).min(1.0)) } else { base }
+}
+
+/// What a failed meshing attempt calls for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeshRetry { Coarser, Finer, Stop }
+impl MeshRetry {
+    /// Judge an error by its message, which is all a worker process returns.
+    pub fn of(message: &str) -> Self {
+        if message.contains("budget exceeded: nodes") || message.contains("budget exceeded: points") { Self::Coarser }
+        else if ["budget", "alloc", "memory", "cancel"].iter().any(|word| message.contains(word)) { Self::Stop }
+        else { Self::Finer }
+    }
+}
+
+/// Mesh a solid at its [`display_deflection`]. OCCT can refuse an exact, valid
+/// solid at one deflection and mesh it at the next, so a refusal is tried again
+/// down to the default, and a display with too many triangles is drawn coarser.
+pub fn with_display_deflection<T, E>(source: &str, base: f64, mut attempt: impl FnMut(f64) -> Result<T, E>,
+    judge: impl Fn(&E) -> MeshRetry) -> Result<T, E> {
+    let finest = crate::creation::DEFAULT_DEFLECTION_MM;
+    let mut deflection = display_deflection(source, base);
+    let mut direction = None;
+    loop {
+        let error = match attempt(deflection) { Ok(value) => return Ok(value), Err(error) => error };
+        let next = judge(&error);
+        if direction.is_some_and(|direction| direction != next) { return Err(error); }
+        deflection = match next {
+            MeshRetry::Coarser if deflection < 1.0 => deflection * 4.0,
+            MeshRetry::Finer if deflection > finest => (deflection / 4.0).max(finest),
+            _ => return Err(error),
+        };
+        direction = Some(next);
+    }
+}
+
+#[cfg(test)]
+mod display_deflection_tests {
+    use super::*;
+
+    fn tried(base: f64, answers: &[Result<(), &'static str>]) -> (Vec<f64>, Result<(), &'static str>) {
+        let mut tried = Vec::new();
+        let result = with_display_deflection("not a shape", base, |deflection| {
+            tried.push(deflection);
+            answers[tried.len() - 1]
+        }, |error| MeshRetry::of(error));
+        (tried, result)
+    }
+
+    #[test]
+    fn a_refused_mesh_is_tried_finer_and_a_dense_one_coarser() {
+        assert_eq!(tried(0.1, &[Err("invalid wire"), Err("invalid wire"), Ok(())]), (vec![0.1, 0.025, 0.01], Ok(())));
+        assert_eq!(tried(0.01, &[Err("budget exceeded: nodes"), Ok(())]), (vec![0.01, 0.04], Ok(())));
+        assert_eq!(tried(0.01, &[Err("invalid wire")]), (vec![0.01], Err("invalid wire")));
+        assert_eq!(tried(0.1, &[Err("budget exceeded: bytes")]), (vec![0.1], Err("budget exceeded: bytes")));
+        // A solid that is refused one way and too dense the other way stops.
+        assert_eq!(tried(0.1, &[Err("invalid wire"), Err("budget exceeded: points")]), (vec![0.1, 0.025], Err("budget exceeded: points")));
+    }
+}
+
 /// Same source conversion with typed admission/allocation errors for callers
 /// that offer memory recovery. The native parser's internal memory remains
 /// outside the callback reservation.
 pub fn from_3dm_source_typed_admitted(payload:&[u8],tolerance_mm:f64,limits:&Limits,
-    mut admit:impl FnMut(u64,u64)->om9_core::Result<()>) -> om9_core::Result<String> {
+    admit:impl FnMut(u64,u64)->om9_core::Result<()>) -> om9_core::Result<String> {
+    source_from_3dm(payload, tolerance_mm, limits, admit, None)
+}
+
+/// The faces of a 3DM solid that OCCT refuses as a whole, joined where they
+/// meet, and how many faces could not be converted either.
+pub fn faces_from_3dm_source_admitted(payload: &[u8], tolerance_mm: f64, limits: &Limits,
+    admit: impl FnMut(u64, u64) -> om9_core::Result<()>) -> om9_core::Result<(String, u64)> {
+    let mut missing = 0;
+    let source = source_from_3dm(payload, tolerance_mm, limits, admit, Some(&mut missing))?;
+    Ok((source, u64::try_from(missing).unwrap_or(0)))
+}
+
+fn source_from_3dm(payload: &[u8], tolerance_mm: f64, limits: &Limits,
+    mut admit: impl FnMut(u64, u64) -> om9_core::Result<()>, missing: Option<&mut c_int>) -> om9_core::Result<String> {
     if payload.is_empty() || payload.len() as u64 > limits.max_bytes || !tolerance_mm.is_finite() || tolerance_mm <= 0. {
         return Err(om9_core::Error::Invalid("3DM BRep source input"));
     }
     let mut context = AdmittedBytesContext::new(byte_bound(limits), &mut admit);
     let mut message = [0i8; 512];
     // SAFETY: native invokes the callback synchronously while both input and context are alive.
-    let status = unsafe { om9_occt_brep_from_3dm(payload.as_ptr(), payload.len(), tolerance_mm,
-        byte_bound(limits), receive_admitted_bytes, (&mut context as *mut AdmittedBytesContext<'_>).cast(), message.as_mut_ptr(), 512) };
+    let status = unsafe {
+        let context = (&mut context as *mut AdmittedBytesContext<'_>).cast();
+        match missing {
+            None => om9_occt_brep_from_3dm(payload.as_ptr(), payload.len(), tolerance_mm,
+                byte_bound(limits), receive_admitted_bytes, context, message.as_mut_ptr(), 512),
+            Some(missing) => om9_occt_brep_faces_from_3dm(payload.as_ptr(), payload.len(), tolerance_mm,
+                byte_bound(limits), receive_admitted_bytes, context, message.as_mut_ptr(), 512, missing),
+        }
+    };
     if let Some(error) = context.error { return Err(error); }
     if status != 0 { return Err(om9_core::Error::Io(native_message(&message))); }
     if context.bytes.is_empty() { return Err(om9_core::Error::Invalid("3DM BRep source missing")); }

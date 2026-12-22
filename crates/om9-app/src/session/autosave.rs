@@ -32,6 +32,7 @@ impl Controller {
     pub(crate) fn can_autosave(&self) -> bool {
         !self.is_running() && self.addon_session().is_none() && !self.background_step_pending()
             && self.file_operation().is_none() && !self.file_open_worker_pending()
+            && !self.foreign_import_pending()
     }
 
     pub(crate) fn start_autosave(&self, path: PathBuf) -> Result<AutosaveJob> {
@@ -40,7 +41,7 @@ impl Controller {
         #[cfg(feature = "occt-brep")]
         let solids = if Self::document_has_brep_sources(self.document()) {
             Some((self.capture_brep_save_sources(extra)?,
-                crate::brep_restore_host::BrepRestoreHost::admit_packaged(om9_native_owner::ProcessLimits::default())?))
+                crate::brep_restore_host::BrepRestoreHost::admit_packaged(crate::brep_restore_host::solid_worker_limits())?))
         } else { None };
         let mut held = self.scene_cache_usage()?;
         held.add(extra, self.coordinator.limits())?;

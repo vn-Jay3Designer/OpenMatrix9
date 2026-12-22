@@ -43,7 +43,7 @@ pub fn choose(
             if save {
                 "Export Rhino 3DM"
             } else {
-                "Import Rhino 3DM"
+                "Import"
             },
             "Rhino 3DM files | *.3dm",
             "3dm",
@@ -77,6 +77,14 @@ pub fn choose(
     command.arg("--file-selection").arg("--title").arg(title);
     if matches!(kind, Kind::ProjectFolder) {
         command.arg("--directory");
+    } else if !save && matches!(kind, Kind::Document | Kind::ThreeDm) {
+        // GTK patterns are case sensitive; Rhino on Windows also writes .3DM.
+        let own: &[(&str, &str)] = &[("OpenMatrix9", "*.om9 *.OM9"), ("Rhino 1 - 8 3D Model", "*.3dm *.3DM"),
+            ("OBJ", "*.obj *.OBJ"), ("STL", "*.stl *.STL")];
+        let rows = if matches!(kind, Kind::Document) { own } else { &own[1..] };
+        let all: Vec<&str> = rows.iter().map(|(_, patterns)| *patterns).collect();
+        command.arg("--file-filter").arg(format!("Tất cả file hỗ trợ / All supported files | {}", all.join(" ")));
+        for (name, patterns) in rows { command.arg("--file-filter").arg(format!("{name} | {patterns}")); }
     } else {
         command.arg("--file-filter").arg(filter);
     }

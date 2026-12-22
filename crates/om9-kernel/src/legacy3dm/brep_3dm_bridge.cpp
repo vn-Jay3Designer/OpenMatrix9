@@ -203,7 +203,7 @@ extern "C" int om9_occt_brep_from_3dm_snapshot(
   }
 }
 
-extern "C" int om9_occt_brep_from_3dm(
+static int convert_from_3dm(
     const unsigned char* payload,
     size_t length,
     double tolerance,
@@ -211,7 +211,8 @@ extern "C" int om9_occt_brep_from_3dm(
     BytesSink sink,
     void* context,
     char* error,
-    int capacity) {
+    int capacity,
+    int* missing) {
   try {
     require(payload && length > 0 && length <= max_bytes, "3DM BRep payload budget");
     require(sink != nullptr, "3DM BRep sink");
@@ -222,7 +223,8 @@ extern "C" int om9_occt_brep_from_3dm(
     std::unique_ptr<ON_Object> owner(object);
     const auto* brep = ON_Brep::Cast(object);
     require(brep && brep->IsValid(), "3DM BRep payload type/validity");
-    TopoDS_Shape shape = OpenMatrix9Gui::ThreeDm::importBrep(*brep, tolerance);
+    TopoDS_Shape shape = missing ? OpenMatrix9Gui::ThreeDm::importBrepFaces(*brep, tolerance, *missing)
+                                 : OpenMatrix9Gui::ThreeDm::importBrep(*brep, tolerance);
     require(!shape.IsNull() && BRepCheck_Analyzer(shape).IsValid(), "converted OCCT BRep validity");
     std::ostringstream output;
     BRepTools::Write(shape, output, false, false, TopTools_FormatVersion_CURRENT);
@@ -243,6 +245,35 @@ extern "C" int om9_occt_brep_from_3dm(
     message(error, capacity, "unknown 3DM BRep conversion failure");
     return 2;
   }
+}
+
+extern "C" int om9_occt_brep_from_3dm(
+    const unsigned char* payload,
+    size_t length,
+    double tolerance,
+    size_t max_bytes,
+    BytesSink sink,
+    void* context,
+    char* error,
+    int capacity) {
+  return convert_from_3dm(payload, length, tolerance, max_bytes, sink, context, error, capacity, nullptr);
+}
+
+// The faces OCCT accepts of a BRep it refuses as a whole.
+extern "C" int om9_occt_brep_faces_from_3dm(
+    const unsigned char* payload,
+    size_t length,
+    double tolerance,
+    size_t max_bytes,
+    BytesSink sink,
+    void* context,
+    char* error,
+    int capacity,
+    int* missing) {
+  int count = 0;
+  const int status = convert_from_3dm(payload, length, tolerance, max_bytes, sink, context, error, capacity, &count);
+  if (missing) *missing = count;
+  return status;
 }
 
 extern "C" int om9_occt_brep_to_3dm(

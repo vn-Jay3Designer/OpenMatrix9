@@ -113,6 +113,21 @@ impl ThreeDmHost {
         Self::from_application_layout().or_else(|_| Self::from_environment())
     }
 
+    /// Read an archive of any Rhino version into a private scene file for
+    /// `om9_exchange::scene_import::decode_native_scene`. `target` must not
+    /// exist; `memory` bounds the native process.
+    pub fn read_scene(&self, source: &Path, target: &Path, memory: u64, cancel: &Cancellation) -> Result<()> {
+        let failure = |error: om9_native_owner::Failure| {
+            if cancel.is_canceled() { Error::Canceled } else { Error::Io(format!("3DM reader: {error:?}")) }
+        };
+        let program = NativeProgram::admit(&self.program, self.fingerprint).map_err(failure)?;
+        let limits = ProcessLimits { native_committed_bytes: memory, deadline: std::time::Duration::from_secs(600), ..ProcessLimits::default() };
+        let args: [OsString; 3] = ["--read-scene".into(), source.as_os_str().to_owned(), target.as_os_str().to_owned()];
+        let output = program.run(&args, &limits, cancel).map_err(failure)?;
+        if !output.stats.exited || output.stats.active_processes != 0 { return Err(Error::Invalid("3DM reader lifetime")); }
+        Ok(())
+    }
+
     pub fn program(&self) -> &Path {
         &self.program
     }

@@ -79,7 +79,7 @@ pub(super) fn rebuild_native_display(coordinator: &om9_core::transaction::Transa
         let physical = || om9_native_owner::physical_memory().map(|s| (s.total_bytes, s.available_bytes));
         check()?;
         if let Some(cancel) = cancel.filter(|_| option_env!("OM9_NATIVE_BREP_WORKER_SHA256").is_some()) {
-            let host = crate::brep_restore_host::NativeBrepRestoreHost::admit_packaged(om9_native_owner::ProcessLimits::default())?;
+            let host = crate::brep_restore_host::NativeBrepRestoreHost::admit_packaged(crate::brep_restore_host::solid_worker_limits())?;
             let restored = host.restore_display(coordinator, source, tolerance,
                 om9_kernel::creation::DEFAULT_DEFLECTION_MM, 0.3, held, cancel)?;
             let (original, display, mut owner) = restored.into_parts(coordinator)?;
@@ -179,6 +179,7 @@ struct PreparedFileOpen {
     path: PathBuf,
     history: super::FileHistory,
     diagnostics: Vec<String>,
+    foreign: Option<crate::foreign_files::ForeignReport>,
     _owners: FileOpenOwners,
     #[cfg(feature = "occt-brep")]
     _brep_owners: Option<crate::brep_restore_host::BoundBrepOwners>,
@@ -817,7 +818,7 @@ impl Controller {
         self.begin_file_intent(FileIntent::WindowClose)
     }
     fn begin_file_intent(&mut self, intent: FileIntent) -> Result<FileOutcome> {
-        if self.layer_dialog.is_some() || self.file.operation.is_some() {
+        if self.layer_dialog.is_some() || self.file.operation.is_some() || self.foreign_import_pending() {
             return Err(Error::Busy);
         }
         // A rebuild that owns the document, or a recipe still waiting for its output
@@ -953,7 +954,7 @@ impl Controller {
         owned.push(path);
         Ok(owned)
     }
-    fn native_file_path(&self, path: &Path) -> Result<PathBuf> {
+    fn native_file_path(&self, path: &Path, opening: bool) -> Result<PathBuf> {
         let encoded = path.as_os_str().as_encoded_bytes();
         if encoded.len() > PATH_BYTES {
             return Err(Error::Budget("file path bytes"));
@@ -965,10 +966,13 @@ impl Controller {
             .extension()
             .and_then(|ext| ext.to_str())
             .is_some_and(|ext| ext.eq_ignore_ascii_case("om9"))
+            && !(opening && crate::foreign_files::ForeignKind::of(path).is_some())
         {
-            return Err(Error::Unsupported(
-                "selected file codec; choose native .om9",
-            ));
+            return Err(Error::Unsupported(if opening {
+                "selected file type; choose .om9, .3dm, .obj or .stl"
+            } else {
+                "selected file codec; choose native .om9"
+            }));
         }
         if path.file_name().is_none() {
             return Err(Error::Invalid("file name"));
@@ -1005,7 +1009,7 @@ impl Controller {
         if !matches!(phase, FilePhase::OpenPath | FilePhase::SavePath) {
             return Err(Error::Invalid("file path phase"));
         }
-        let path = self.native_file_path(path)?;
+        let path = self.native_file_path(path, phase == FilePhase::OpenPath)?;
         if phase == FilePhase::OpenPath {
             return self.replace_from_file(token, path);
         }
@@ -1086,6 +1090,7 @@ impl Controller {
         intent: FileIntent, next: Option<FileToken>, history: Option<super::file_history::BuiltHistory>) -> Result<FileOutcome> {
         let path = self.accept_file_path_owner(path);
         self.file.path = Some(path);
+        self.file.foreign = None;
         self.release_file_storage();
         self.file.saved = Some(hash);
         self.finish_history_save(history);
@@ -1130,7 +1135,7 @@ impl Controller {
         let capture = if Self::document_has_brep_sources(self.document()) { Some(self.capture_brep_save_sources(extra)?) } else { None };
         // Old steps can hold solids even when the current document has none.
         #[cfg(feature = "occt-brep")]
-        let host = match crate::brep_restore_host::BrepRestoreHost::admit_packaged(om9_native_owner::ProcessLimits::default()) {
+        let host = match crate::brep_restore_host::BrepRestoreHost::admit_packaged(crate::brep_restore_host::solid_worker_limits()) {
             Ok(host) => Some(host),
             Err(error) if capture.is_some() => return Err(error),
             Err(_) => None,
@@ -1218,7 +1223,7 @@ impl Controller {
         #[cfg(feature = "occt-brep")]
         if Self::document_has_brep_sources(self.document()) {
             let capture = self.capture_brep_save_sources(Usage { bytes: path_bytes, ..Usage::default() })?;
-            let host = crate::brep_restore_host::BrepRestoreHost::admit_packaged(Default::default())?;
+            let host = crate::brep_restore_host::BrepRestoreHost::admit_packaged(crate::brep_restore_host::solid_worker_limits())?;
             let cancel = om9_core::transaction::Cancellation::default();
             return capture.prepare(&host, path, &cancel)?.publish(&self.coordinator, &cancel);
         }
@@ -1677,7 +1682,7 @@ impl Controller {
     /// Start the UI Open path without changing the published world or scene.
     pub fn request_file_open_worker(&mut self, token: FileToken, path: &Path) -> Result<FileOutcome> {
         self.file_phase(token, FilePhase::OpenPath)?;
-        let path = self.native_file_path(path)?;
+        let path = self.native_file_path(path, true)?;
         self.start_file_open_worker(token, path, true)
     }
 
@@ -1738,6 +1743,13 @@ impl Controller {
         let project_cancel = om9_core::transaction::Cancellation::from_shared_flag(cancel.clone());
         let physical = || om9_native_owner::physical_memory().map(|s| (s.total_bytes, s.available_bytes));
         check()?;
+        // A batch input keeps its archive meaning whatever its name is.
+        if name_from_path && crate::foreign_files::ForeignKind::of(&path).is_some() {
+            #[cfg(feature = "occt-brep")]
+            return Self::prepare_foreign_file_open_on_worker(peer, path, limits, held, auxiliary, cancel, owners);
+            #[cfg(not(feature = "occt-brep"))]
+            return Err(Error::Unsupported("3DM, OBJ and STL in a build without the solid kernel"));
+        }
         #[cfg(feature = "occt-brep")]
         if is_brep_v6(&path)? {
             return Self::prepare_brep_file_open_on_worker(peer, path, limits, held, auxiliary, cancel, owners, name_from_path);
@@ -1796,7 +1808,7 @@ impl Controller {
         super::topology_remesh::prepare_open_scene_wires(&mut initial, &mut reservation, auxiliary, cancel)?;
         check()?;
         Ok(PreparedFileOpen { history: super::FileHistory::opened(super::file_history::HistorySource::of_opened(&path, &initial.scene.document)),
-            initial, reservation, path, diagnostics: restored.diagnostics, _owners: owners,
+            initial, reservation, path, diagnostics: restored.diagnostics, foreign: None, _owners: owners,
             #[cfg(feature = "occt-brep")]
             _brep_owners: None,
             #[cfg(feature = "occt-brep")]
@@ -1813,7 +1825,7 @@ impl Controller {
         let check = || if token.is_canceled() { Err(Error::Canceled) } else { Ok(()) };
         let physical = || om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes));
         check()?;
-        let host = crate::brep_restore_host::BrepRestoreHost::admit_packaged(om9_native_owner::ProcessLimits::default())?;
+        let host = crate::brep_restore_host::BrepRestoreHost::admit_packaged(crate::brep_restore_host::solid_worker_limits())?;
         let (file, bytes, mut input_owner) = read_locked_brep_file(peer, &path, &limits.remaining_after(held)?, auxiliary, &token)?;
         let bound = host.restore_bound_archive(peer, &bytes, true, auxiliary, &token)?;
         let geometry = || bound.document().entities.values().chain(bound.document().definitions.values().flat_map(|definition| &definition.members))
@@ -1838,8 +1850,39 @@ impl Controller {
         input_owner.set_allocated_bytes(allocation)?;
         input_owner.shrink_to(allocation)?;
         let cache = Arc::new(BrepArchiveCache { bytes: BrepCacheBytes::Owned(bytes), bindings, previous: None, _owner: input_owner });
-        let (document, brep_owners, context) = bound.into_replacement_parts();
         owners._source_file = Some(file);
+        Self::prepare_bound_file_open(peer, bound, Some(cache), None, path, limits, held, auxiliary, cancel, owners, name_from_path)
+        })();
+        if result.is_err() { peer.prune_orphaned_brep_representations(); peer.prune_orphaned_native_representations(); }
+        result
+    }
+
+    /// Open a 3DM, OBJ or STL file as a new, unsaved document.
+    #[cfg(feature = "occt-brep")]
+    fn prepare_foreign_file_open_on_worker(peer: &TransactionCoordinator, path: PathBuf, limits: Limits,
+        held: Usage, auxiliary: Usage, cancel: &Arc<std::sync::atomic::AtomicBool>, owners: FileOpenOwners) -> Result<PreparedFileOpen> {
+        let token = om9_core::transaction::Cancellation::from_shared_flag(cancel.clone());
+        let result = crate::foreign_files::load(&path, peer, auxiliary, &token).and_then(|opened| {
+            Self::prepare_bound_file_open(peer, opened.bound, opened.cache, Some(opened.report), path, limits, held, auxiliary,
+                cancel, owners, false)
+        });
+        if result.is_err() { peer.prune_orphaned_brep_representations(); peer.prune_orphaned_native_representations(); }
+        result
+    }
+
+    /// Build the replacement controller of a restored document with its solids.
+    #[cfg(feature = "occt-brep")]
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_bound_file_open(peer: &TransactionCoordinator, bound: crate::brep_restore_host::BoundBrepDocument,
+        cache: Option<Arc<BrepArchiveCache>>, foreign: Option<crate::foreign_files::ForeignReport>, path: PathBuf, limits: Limits,
+        held: Usage, auxiliary: Usage, cancel: &Arc<std::sync::atomic::AtomicBool>, owners: FileOpenOwners,
+        name_from_path: bool) -> Result<PreparedFileOpen> {
+        use om9_core::budget::memory::MemoryClass;
+        let token = om9_core::transaction::Cancellation::from_shared_flag(cancel.clone());
+        let check = || if token.is_canceled() { Err(Error::Canceled) } else { Ok(()) };
+        let physical = || om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes));
+        let has_solids = cache.is_some();
+        let (document, brep_owners, context) = bound.into_replacement_parts();
         check()?;
         if peer.capture_context(None)?.0 != context { return Err(Error::Stale("BRep replacement context")); }
         let mut reservation = peer.reserve_external_memory_with_held(MemoryClass::CpuCache, 1, physical(), auxiliary)?;
@@ -1866,7 +1909,8 @@ impl Controller {
         let mut initial = Self::prepare_initial_scene(document, limits, held, |coordinator, _| {
             check()?;
             coordinator.adopt_external_captures(peer)?;
-            coordinator.share_brep_representations_for_replacement(peer, auxiliary, check)?;
+            // A foreign file can be all meshes and curves.
+            if has_solids { coordinator.share_brep_representations_for_replacement(peer, auxiliary, check)?; }
             let mut scene_held = auxiliary;
             scene_held.add(Workspace::startup_usage()?, &limits)?;
             let document = coordinator.world().documents.get(&id).ok_or(Error::Missing("replacement document"))?;
@@ -1882,12 +1926,10 @@ impl Controller {
         })?;
         super::topology_remesh::prepare_open_scene_wires(&mut initial, &mut reservation, auxiliary, cancel)?;
         check()?;
-        Ok(PreparedFileOpen { history: super::FileHistory::opened(super::file_history::HistorySource::of_opened(&path, &initial.scene.document)),
-            initial, reservation, path, diagnostics: restored.diagnostics, _owners: owners,
-            _brep_owners: Some(brep_owners), brep_archive_cache: Some(cache) })
-        })();
-        if result.is_err() { peer.prune_orphaned_brep_representations(); peer.prune_orphaned_native_representations(); }
-        result
+        let history = if foreign.is_some() { super::FileHistory::default() }
+            else { super::FileHistory::opened(super::file_history::HistorySource::of_opened(&path, &initial.scene.document)) };
+        Ok(PreparedFileOpen { history, initial, reservation, path, diagnostics: restored.diagnostics, foreign, _owners: owners,
+            _brep_owners: Some(brep_owners), brep_archive_cache: cache })
     }
 
     pub fn file_open_worker_pending(&self) -> bool { self.file_open_worker.is_some() }
@@ -1907,7 +1949,7 @@ impl Controller {
                 || self.selection_state().revision != worker.selection_revision || self.sub_revision() != worker.sub_revision {
                 return Err(Error::Stale("Open scene context"));
             }
-            let PreparedFileOpen { initial, reservation, path, history, diagnostics, _owners,
+            let PreparedFileOpen { initial, reservation, path, history, diagnostics, foreign, _owners,
                 #[cfg(feature = "occt-brep")]
                 _brep_owners,
                 #[cfg(feature = "occt-brep")]
@@ -1919,7 +1961,10 @@ impl Controller {
             let mut candidate = Self::from_prepared_initial(initial)?;
             #[cfg(feature = "occt-brep")]
             { candidate.brep_archive_cache = brep_archive_cache; }
-            candidate.file.path = Some(path);
+            match foreign {
+                Some(report) => candidate.file.foreign = Some((path, report)),
+                None => candidate.file.path = Some(path),
+            }
             candidate.file.history = history;
             if !diagnostics.is_empty() { candidate.file.saved = None; }
             candidate.file.diagnostics = diagnostics;

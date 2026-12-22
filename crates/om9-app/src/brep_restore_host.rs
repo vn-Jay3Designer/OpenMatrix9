@@ -263,6 +263,20 @@ pub struct BoundBrepDocument {
 }
 impl BoundBrepDocument {
     pub fn document(&self) -> &om9_core::model::Document { &self.document }
+    /// Bind a detached document whose solids are already registered with this
+    /// coordinator. `guards` are the reservations returned by registration.
+    pub(crate) fn from_registered(document: om9_core::model::Document, guards: Vec<ExternalMemoryReservation>,
+        coordinator: &TransactionCoordinator, held: Usage) -> Result<Self> {
+        let physical = || om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes));
+        let scratch_bytes = document.validation_scratch_usage(coordinator.limits())?.bytes.max(1);
+        let scratch = coordinator.reserve_external_memory_with_held(MemoryClass::CpuCache, scratch_bytes, physical(), held)?;
+        let bytes = document.validate(coordinator.limits())?.bytes.max(1);
+        drop(scratch);
+        let _document_reservation = coordinator.reserve_external_memory_with_allocated(MemoryClass::CpuCache, bytes, bytes, physical(), held)?;
+        let bytes = Usage::array::<ExternalMemoryReservation>(guards.capacity())?.bytes.max(1);
+        let _vector_reservation = coordinator.reserve_external_memory_with_allocated(MemoryClass::CpuCache, bytes, bytes, physical(), held)?;
+        Ok(Self { document, _guards: guards, _document_reservation, _vector_reservation, context: coordinator.capture_context(None)?.0 })
+    }
     pub(crate) fn document_mut(&mut self) -> &mut om9_core::model::Document { &mut self.document }
 
     pub(crate) fn into_replacement_parts(self) -> (om9_core::model::Document, BoundBrepOwners, OperationContext) {
@@ -339,6 +353,10 @@ impl BoundBrepScene {
 /// Owns the returned candidate's admission until coordinator registration.
 pub struct ReservedBrepCandidate { candidate: Brep, reservation: ExternalMemoryReservation, context: OperationContext }
 impl ReservedBrepCandidate {
+    /// Adopt a solid converted in this process, for example from a Rhino file.
+    pub(crate) fn new(candidate: Brep, reservation: ExternalMemoryReservation, coordinator: &TransactionCoordinator) -> Result<Self> {
+        Ok(Self { candidate, reservation, context: coordinator.capture_context(None)?.0 })
+    }
     pub fn candidate(&self) -> &Brep { &self.candidate }
     pub fn reserved_bytes(&self) -> u64 { self.reservation.bytes() }
 
@@ -458,15 +476,24 @@ impl NativeBrepRestoreHost {
     /// process. The source allocation and other live inputs must be in `held`.
     pub fn restore_display(&self, coordinator: &TransactionCoordinator, source: &om9_core::geometry::NativeBrepSource,
         tolerance: f64, deflection: f64, angular: f64, held: Usage, cancel: &Cancellation) -> Result<ReservedNativeBrepDisplay> {
+        match self.restore_display_in(&self.process, coordinator, source, tolerance, deflection, angular, held, cancel) {
+            Err(Error::Budget(_)) if exceeds_default(&self.process) =>
+                self.restore_display_in(&default_memory(&self.process), coordinator, source, tolerance, deflection, angular, held, cancel),
+            result => result,
+        }
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn restore_display_in(&self, process: &ProcessLimits, coordinator: &TransactionCoordinator, source: &om9_core::geometry::NativeBrepSource,
+        tolerance: f64, deflection: f64, angular: f64, held: Usage, cancel: &Cancellation) -> Result<ReservedNativeBrepDisplay> {
         use om9_core::geometry::{Mesh, NativeBrepRepresentation, Point3};
         if cancel.is_canceled() { return Err(Error::Canceled); }
         let limits = *coordinator.limits();
         source.validate(&limits)?;
         let context = coordinator.capture_context(None)?.0;
-        let input_limit = limits.max_bytes.min(self.process.native_committed_bytes / 2).min(1024 * 1024 * 1024);
+        let input_limit = limits.max_bytes.min(process.native_committed_bytes / 2).min(1024 * 1024 * 1024);
         if input_limit == 0 { return Err(Error::Budget("native BRep worker input")); }
         let physical = || om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes));
-        let process_bytes = self.process.reservation_bytes().map_err(|error| Error::Io(format!("native BRep worker budget: {error:?}")))?;
+        let process_bytes = process.reservation_bytes().map_err(|error| Error::Io(format!("native BRep worker budget: {error:?}")))?;
         let process_guard = coordinator.reserve_external_memory_with_held(MemoryClass::Kernel, process_bytes, physical(), held)?;
         let path = std::env::temp_dir().join(format!("om9-native-brep-{}.json", Uuid::new_v4()));
         let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)
@@ -484,8 +511,8 @@ impl NativeBrepRestoreHost {
         if verified.fingerprint() != expected { return Err(Error::Stale("native BRep worker input changed")); }
         let hash = expected.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
         let args = [staging.0.as_os_str().to_owned(), hash.into(), input_limit.to_string().into(),
-            self.process.native_committed_bytes.to_string().into()];
-        let output = self.program.run(&args, &self.process, cancel).map_err(|error| {
+            process.native_committed_bytes.to_string().into()];
+        let output = self.program.run(&args, process, cancel).map_err(|error| {
             if cancel.is_canceled() { Error::Canceled } else { Error::Io(format!("native BRep worker: {error:?}")) }
         })?;
         if cancel.is_canceled() { return Err(Error::Canceled); }
@@ -556,7 +583,7 @@ impl BrepRestoreHost {
     pub(crate) fn restore_bound_archive(&self, coordinator: &TransactionCoordinator, input: &[u8],
         input_accounted: bool, held: Usage, cancel: &Cancellation) -> Result<BoundBrepDocument> {
         if is_mixed_archive(input) {
-            let native = NativeBrepRestoreHost::admit_packaged(ProcessLimits::default())?;
+            let native = NativeBrepRestoreHost::admit_packaged(solid_worker_limits())?;
             self.restore_mixed_document(&native, coordinator, input, input_accounted,
                 om9_kernel::creation::DEFAULT_DEFLECTION_MM, 0.3, held, cancel)?.bind(coordinator, held, cancel)
         } else {
@@ -569,7 +596,7 @@ impl BrepRestoreHost {
         input_accounted: bool, held: Usage, cancel: &Cancellation)
         -> Result<(ExternalMemoryReservation, om9_core::model::Document)> {
         if is_mixed_archive(input) {
-            let native = NativeBrepRestoreHost::admit_packaged(ProcessLimits::default())?;
+            let native = NativeBrepRestoreHost::admit_packaged(solid_worker_limits())?;
             Ok(self.restore_mixed_document(&native, coordinator, input, input_accounted,
                 om9_kernel::creation::DEFAULT_DEFLECTION_MM, 0.3, held, cancel)?.into_unbound_validation_document())
         } else {
@@ -685,7 +712,7 @@ impl BrepRestoreHost {
         cached: impl IntoIterator<Item = &'a [u8]>, held: Usage, cancel: &Cancellation) -> Result<PreparedBrepSave> {
         self.with_captured_packets(coordinator, document, sources, true, cached, held, cancel, |packets| {
             if has_native_brep(document) {
-                let native = NativeBrepRestoreHost::admit_packaged(ProcessLimits::default())?;
+                let native = NativeBrepRestoreHost::admit_packaged(solid_worker_limits())?;
                 self.prepare_mixed_document_candidate(&native, coordinator, path, document, packets, held, cancel)
             } else { self.prepare_document_candidate(coordinator, path, document, packets, held, cancel) }
         })
@@ -704,7 +731,7 @@ impl BrepRestoreHost {
         cached: impl IntoIterator<Item = &'a [u8]>, held: Usage, cancel: &Cancellation) -> Result<ReservedBrepArchive> {
         self.with_captured_packets(coordinator, document, sources, true, cached, held, cancel, |packets| {
             if has_native_brep(document) {
-                let native = NativeBrepRestoreHost::admit_packaged(ProcessLimits::default())?;
+                let native = NativeBrepRestoreHost::admit_packaged(solid_worker_limits())?;
                 self.encode_verified_mixed_document_candidate(&native, coordinator, document, packets, held, cancel)
             } else { self.encode_verified_document_candidate(coordinator, document, packets, held, cancel) }
         })
@@ -838,17 +865,19 @@ impl BrepRestoreHost {
             let binding = om9_core::brep::source_topology_fingerprint(digest.finalize().into(), source.topology());
             if !wanted.remove(&binding) { continue; }
             let mut capture_owner = coordinator.reserve_external_memory_with_held(MemoryClass::CpuCache, 1, physical(), held)?;
-            let named = source.capture_hinted_source(om9_kernel::creation::DEFAULT_DEFLECTION_MM, 0.3, &limits,
-                |live, pending| {
-                    if cancel.is_canceled() { return Err(Error::Canceled); }
-                    let needed = live.checked_add(pending).ok_or(Error::Overflow("BRep capture admission"))?.max(1);
-                    if needed > capture_owner.bytes() {
-                        let extra = needed - capture_owner.bytes();
-                        grow_batched(coordinator, &mut capture_owner, extra, held)?;
-                    }
-                    capture_owner.set_allocated_bytes(live)?;
-                    capture_owner.recheck_pending()
-                }, || cancel.is_canceled())?;
+            let named = om9_kernel::brep::with_display_deflection(source.source(), SAVE_CHECK_DEFLECTION_MM,
+                |deflection| source.capture_hinted_source(deflection, 0.3, &limits,
+                    |live, pending| {
+                        if cancel.is_canceled() { return Err(Error::Canceled); }
+                        let needed = live.checked_add(pending).ok_or(Error::Overflow("BRep capture admission"))?.max(1);
+                        if needed > capture_owner.bytes() {
+                            let extra = needed - capture_owner.bytes();
+                            grow_batched(coordinator, &mut capture_owner, extra, held)?;
+                        }
+                        capture_owner.set_allocated_bytes(live)?;
+                        capture_owner.recheck_pending()
+                    }, || cancel.is_canceled()),
+                |error| om9_kernel::brep::MeshRetry::of(&error.to_string()))?;
             let named_bytes = named.storage_bytes()?.max(1);
             if named_bytes > capture_owner.bytes() { return Err(Error::Budget("BRep captured source accounting")); }
             capture_owner.set_allocated_bytes(named_bytes)?;
@@ -981,7 +1010,7 @@ impl BrepRestoreHost {
         reservation.set_allocated_bytes(actual)?;
         reservation.shrink_to(actual)?;
         let restored = self.restore_document(coordinator, &bytes, true,
-            om9_kernel::creation::DEFAULT_DEFLECTION_MM, 0.3, held, cancel)?;
+            SAVE_CHECK_DEFLECTION_MM, 0.3, held, cancel)?;
         if restored.document() != document { return Err(Error::Invalid("BRep archive document verification")); }
         drop(restored);
         if coordinator.capture_context(None)?.0 != context { return Err(Error::Stale("BRep archive context")); }
@@ -1015,7 +1044,7 @@ impl BrepRestoreHost {
         reservation.set_allocated_bytes(actual)?;
         reservation.shrink_to(actual)?;
         let restored = self.restore_mixed_document(native_host, coordinator, &bytes, true,
-            om9_kernel::creation::DEFAULT_DEFLECTION_MM, 0.3, held, cancel)?;
+            SAVE_CHECK_DEFLECTION_MM, 0.3, held, cancel)?;
         if restored.document() != document { return Err(Error::Invalid("mixed BRep archive verification")); }
         drop(restored);
         if coordinator.capture_context(None)?.0 != context { return Err(Error::Stale("mixed BRep archive context")); }
@@ -1052,7 +1081,7 @@ impl BrepRestoreHost {
             cancel, &mut admit, |input| {
                 if coordinator.capture_context(None)?.0 != context { return Err(Error::Stale("mixed BRep save context")); }
                 let restored = self.restore_mixed_document(native_host, coordinator, input, true,
-                    om9_kernel::creation::DEFAULT_DEFLECTION_MM, 0.3, held, cancel)?;
+                    SAVE_CHECK_DEFLECTION_MM, 0.3, held, cancel)?;
                 if restored.document() != document { return Err(Error::Invalid("mixed BRep saved document verification")); }
                 if coordinator.capture_context(None)?.0 != context { return Err(Error::Stale("mixed BRep save context")); }
                 Ok(())
@@ -1104,7 +1133,7 @@ impl BrepRestoreHost {
             &mut admit, |input| {
                 if coordinator.capture_context(None)?.0 != context { return Err(Error::Stale("BRep save context")); }
                 let restored = self.restore_document(coordinator, input, true,
-                    om9_kernel::creation::DEFAULT_DEFLECTION_MM, 0.3, held, cancel)?;
+                    SAVE_CHECK_DEFLECTION_MM, 0.3, held, cancel)?;
                 if restored.document() != document { return Err(Error::Invalid("BRep saved document verification")); }
                 if coordinator.capture_context(None)?.0 != context { return Err(Error::Stale("BRep save context")); }
                 Ok(())
@@ -1268,12 +1297,15 @@ impl BrepRestoreHost {
         done.try_reserve_exact(packets.len()).map_err(|_| Error::Budget("BRep document candidates"))?;
         done.resize_with(packets.len(), || None);
         if workers > 1 {
+            // Largest first, so that no core waits for one heavy solid at the end.
+            let mut order: Vec<usize> = (0..packets.len()).collect();
+            order.sort_by_key(|index| std::cmp::Reverse(packets[*index].record().record().source().len()));
             let (next, stop) = (AtomicUsize::new(0), AtomicBool::new(false));
             let run = || {
                 let mut finished = Vec::new();
                 while !stop.load(Ordering::Acquire) {
-                    let index = next.fetch_add(1, Ordering::Relaxed);
-                    let Some(packet) = packets.get(index) else { break; };
+                    let Some(&index) = order.get(next.fetch_add(1, Ordering::Relaxed)) else { break; };
+                    let packet = &packets[index];
                     match self.restore_packet(coordinator, packet, deflection, angular, held, cancel) {
                         Ok(candidate) => finished.push((index, candidate)),
                         Err(Error::Budget(_)) => break,
@@ -1298,13 +1330,52 @@ impl BrepRestoreHost {
     /// does not make the worker a security sandbox or prove native memory safety.
     pub fn restore(&self, coordinator: &TransactionCoordinator, source: &str, topology: &BrepTopology,
         packet: &[u8], deflection: f64, angular: f64, held: Usage, cancel: &Cancellation) -> Result<ReservedBrepCandidate> {
+        let mut process = self.process.clone();
+        // Most solids fit the default worker. A heavy one, such as a dense
+        // surface from Rhino, needs a larger worker, never a failed Save.
+        let most = om9_native_owner::physical_memory_bytes().map_or(process.native_committed_bytes, |total| total / 3)
+            .clamp(process.native_committed_bytes, 4 * 1024 * 1024 * 1024);
+        while process.native_committed_bytes < most
+            && (source.len() as u64).saturating_add(packet.len() as u64 * 4).saturating_mul(8) > process.native_committed_bytes {
+            Self::enlarge(&mut process, most);
+        }
+        let mut refused = false;
+        loop {
+            match self.restore_in(&process, coordinator, source, topology, packet, deflection, angular, held, cancel) {
+                Err(WorkerFailure::Memory(_)) if process.native_committed_bytes < most => Self::enlarge(&mut process, most),
+                // The account has no room for a large worker. Most solids do not
+                // need one, so try the smallest before giving up.
+                Err(WorkerFailure::Other(Error::Budget(_))) if !refused && exceeds_default(&process) => {
+                    refused = true;
+                    process = default_memory(&process);
+                }
+                Err(WorkerFailure::Memory(error) | WorkerFailure::Other(error)) => return Err(error),
+                Ok(candidate) => return Ok(candidate),
+            }
+        }
+    }
+    fn enlarge(process: &mut ProcessLimits, most: u64) {
+        process.native_committed_bytes = process.native_committed_bytes.saturating_mul(4).min(most);
+        process.stdout_bytes = process.stdout_bytes.saturating_mul(4).min(1024 * 1024 * 1024);
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn restore_in(&self, process: &ProcessLimits, coordinator: &TransactionCoordinator, source: &str, topology: &BrepTopology,
+        packet: &[u8], deflection: f64, angular: f64, held: Usage, cancel: &Cancellation)
+        -> std::result::Result<ReservedBrepCandidate, WorkerFailure> {
+        let mut memory = false;
+        self.restore_once(process, &mut memory, coordinator, source, topology, packet, deflection, angular, held, cancel)
+            .map_err(|error| if memory { WorkerFailure::Memory(error) } else { WorkerFailure::Other(error) })
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn restore_once(&self, process: &ProcessLimits, memory: &mut bool, coordinator: &TransactionCoordinator, source: &str,
+        topology: &BrepTopology, packet: &[u8], deflection: f64, angular: f64, held: Usage, cancel: &Cancellation) -> Result<ReservedBrepCandidate> {
         if cancel.is_canceled() { return Err(Error::Canceled); }
         let context = coordinator.capture_context(None)?.0;
         let limits = *coordinator.limits();
-        let input_limit = limits.max_bytes.min(self.process.native_committed_bytes / 2).min(1024 * 1024 * 1024);
+        let input_limit = limits.max_bytes.min(process.native_committed_bytes / 2).min(1024 * 1024 * 1024);
         if input_limit == 0 { return Err(Error::Budget("BRep worker input")); }
         let physical = || om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes));
-        let process_bytes = self.process.reservation_bytes().map_err(|error| Error::Io(format!("BRep worker budget: {error:?}")))?;
+        let process_bytes = process.reservation_bytes().map_err(|error| Error::Io(format!("BRep worker budget: {error:?}")))?;
         let process_guard = coordinator.reserve_external_memory_with_held(MemoryClass::Kernel, process_bytes, physical(), held)?;
         let path = std::env::temp_dir().join(format!("om9-brep-restore-{}.json", Uuid::new_v4()));
         let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)
@@ -1322,9 +1393,23 @@ impl BrepRestoreHost {
         if verified.fingerprint() != expected { return Err(Error::Stale("BRep worker input changed")); }
         let hash = expected.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
         let args = [staging.0.as_os_str().to_owned(), hash.into(), input_limit.to_string().into(),
-            self.process.native_committed_bytes.to_string().into()];
-        let output = self.program.run(&args, &self.process, cancel).map_err(|error| {
-            if cancel.is_canceled() { Error::Canceled } else { Error::Io(format!("BRep worker: {error:?}")) }
+            process.native_committed_bytes.to_string().into()];
+        let output = self.program.run(&args, process, cancel).map_err(|error| {
+            // The worker also exits by itself when its own allocations fail.
+            *memory = match error.kind {
+                om9_native_owner::FailureKind::Invalid("native memory budget") | om9_native_owner::FailureKind::OutputBudget => true,
+                om9_native_owner::FailureKind::NativeExit(1) => {
+                    let text = String::from_utf8_lossy(&error.stderr);
+                    text.contains("budget") || text.contains("alloc")
+                }
+                om9_native_owner::FailureKind::NativeExit(_) => true,
+                _ => false,
+            };
+            if cancel.is_canceled() { Error::Canceled } else { {
+                // The worker's own last words say more than its exit code.
+                let detail: String = String::from_utf8_lossy(&error.stderr).trim().chars().take(200).collect();
+                Error::Io(if detail.is_empty() { format!("BRep worker: {error}") } else { format!("BRep worker: {detail}") })
+            } }
         })?;
         if cancel.is_canceled() { return Err(Error::Canceled); }
         if !output.stats.exited || output.stats.active_processes != 0 { return Err(Error::Invalid("BRep worker lifetime")); }
@@ -1361,6 +1446,36 @@ impl BrepRestoreHost {
         Ok(ReservedBrepCandidate { candidate, reservation: decode, context })
     }
 }
+
+/// Save restores every solid once to prove that the file can be opened. That
+/// needs the exact source and topology but not a fine mesh, which is discarded.
+const SAVE_CHECK_DEFLECTION_MM: f64 = 0.1;
+
+/// Limits of the packaged workers. The deadline only ends a worker that hangs:
+/// a dense solid can need more than a minute, and the user can cancel.
+pub(crate) fn solid_worker_limits() -> ProcessLimits {
+    let default = ProcessLimits::default();
+    // A worker that runs out of memory is started again with more, which costs
+    // its whole run, so begin with a fair share of this computer.
+    let share = om9_native_owner::physical_memory_bytes().map_or(0, |total| total / 32);
+    ProcessLimits {
+        native_committed_bytes: share.clamp(default.native_committed_bytes, 1024 * 1024 * 1024),
+        stdout_bytes: 64 * 1024 * 1024,
+        deadline: std::time::Duration::from_secs(600),
+        ..default
+    }
+}
+
+fn exceeds_default(process: &ProcessLimits) -> bool {
+    process.native_committed_bytes > ProcessLimits::default().native_committed_bytes
+}
+/// The same worker with the memory every worker had before large solids.
+fn default_memory(process: &ProcessLimits) -> ProcessLimits {
+    let default = ProcessLimits::default();
+    ProcessLimits { native_committed_bytes: default.native_committed_bytes, stdout_bytes: default.stdout_bytes, ..process.clone() }
+}
+
+enum WorkerFailure { Memory(Error), Other(Error) }
 
 pub(crate) fn grow_batched(
     coordinator: &TransactionCoordinator,

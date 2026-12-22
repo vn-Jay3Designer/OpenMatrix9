@@ -31,9 +31,9 @@ pub fn choose(
 ) -> Result<Option<PathBuf>, String> {
     let mtm = MainThreadMarker::new().ok_or("AppKit file picker requires the main thread")?;
     let (title, extensions, default_name): (_, &[_], _) = match (kind, save) {
-        (Kind::Document, false) => ("Open OM9 document", &["om9"], "Untitled"),
+        (Kind::Document, false) => ("Open", &["om9", "3dm", "obj", "stl"], "Untitled"),
         (Kind::Document, true) => ("Save OM9 document", &["om9"], "Untitled"),
-        (Kind::ThreeDm, false) => ("Import Rhino 3DM", &["3dm"], "Untitled"),
+        (Kind::ThreeDm, false) => ("Import", &["3dm", "obj", "stl"], "Untitled"),
         (Kind::ThreeDm, true) => ("Export Rhino 3DM", &["3dm"], "Untitled"),
         (Kind::Stl, _) => ("Export STL", &["stl"], "Untitled"),
         (Kind::ProjectArchive, false) => ("Import OM9 project", &["om9project"], "Project"),

@@ -85,6 +85,19 @@ fn options(default: FILEOPENDIALOGOPTIONS, mode: Mode) -> FILEOPENDIALOGOPTIONS 
         base
     }
 }
+const fn format(name: PCWSTR, pattern: PCWSTR) -> COMDLG_FILTERSPEC { COMDLG_FILTERSPEC { pszName: name, pszSpec: pattern } }
+// Every row is a format that Open or Import really reads.
+const OPEN_FORMATS: [COMDLG_FILTERSPEC; 9] = [
+    format(w!("Tất cả file hỗ trợ / All supported files"), w!("*.om9;*.3dm;*.obj;*.stl")),
+    format(w!("OpenMatrix9"), w!("*.om9")),
+    format(w!("Rhino 1 - 8 3D Model"), w!("*.3dm")),
+    format(w!("OBJ"), w!("*.obj")),
+    format(w!("STL"), w!("*.stl")),
+    format(w!("Tất cả file hỗ trợ / All supported files"), w!("*.3dm;*.obj;*.stl")),
+    format(w!("Rhino 1 - 8 3D Model"), w!("*.3dm")),
+    format(w!("OBJ"), w!("*.obj")),
+    format(w!("STL"), w!("*.stl")),
+];
 // !Send/!Sync: successful COM initialization must be balanced on this thread.
 struct Apartment(std::marker::PhantomData<std::rc::Rc<()>>);
 impl Apartment {
@@ -287,7 +300,7 @@ fn choose_custom(
             ),
             DialogFilter::ThreeDm => (
                 if mode == Mode::Open {
-                    w!("Import Rhino 3DM")
+                    w!("Import")
                 } else {
                     w!("Export Rhino 3DM")
                 },
@@ -339,7 +352,13 @@ fn choose_custom(
                 COMDLG_FILTERSPEC{pszName:w!("TIFF image"),pszSpec:w!("*.tif;*.tiff")},
                 COMDLG_FILTERSPEC{pszName:w!("Targa image"),pszSpec:w!("*.tga")}];
             dialog
-                .SetFileTypes(if filter==DialogFilter::ViewImage {&formats} else {&formats[..1]})
+                .SetFileTypes(match (filter, mode) {
+                    (DialogFilter::ViewImage, _) => &formats[..],
+                    // Open also reads other formats; Import leaves out .om9.
+                    (DialogFilter::Om9, Mode::Open) => &OPEN_FORMATS[..5],
+                    (DialogFilter::ThreeDm, Mode::Open) => &OPEN_FORMATS[5..],
+                    _ => &formats[..1],
+                })
                 .map_err(|e| native("SetFileTypes", e))?;
             dialog.SetDefaultExtension(extension).map_err(|e| native("SetDefaultExtension", e))?;
         }

@@ -271,7 +271,7 @@ fn load_step(coordinator: &TransactionCoordinator, path: &Path, archive: u64, se
     if cancel.is_canceled() { return Err(Error::Canceled); }
     #[cfg(feature = "occt-brep")]
     if !step.sources().is_empty() {
-        let host = BrepHost::admit_packaged(om9_native_owner::ProcessLimits::default())?;
+        let host = BrepHost::admit_packaged(crate::brep_restore_host::solid_worker_limits())?;
         let bytes: Arc<[u8]> = step.sources().into();
         let mut owner = coordinator.reserve_external_memory_with_held(MemoryClass::CpuCache, bytes.len() as u64, physical(), held)?;
         owner.set_allocated_bytes(bytes.len() as u64)?;

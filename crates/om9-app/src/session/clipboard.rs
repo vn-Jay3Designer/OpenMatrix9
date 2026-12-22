@@ -495,8 +495,12 @@ impl Controller {
                 bytes: held,
                 ..Default::default()
             })?;
-        let received = om9_exchange::three_dm_clipboard::receive_clipboard(bytes, metadata)
-            .map_err(|_| Error::Invalid("Rhino 5 clipboard geometry or metadata"))?;
+        let received = match om9_exchange::three_dm_clipboard::receive_clipboard(bytes, metadata) {
+            Ok(received) => Some(received),
+            // Without OM9's own record the data came from Rhino itself.
+            Err(_) if metadata.is_none() => None,
+            Err(_) => return Err(Error::Invalid("Rhino 5 clipboard geometry or metadata")),
+        };
         use std::io::Write;
         let temp = ExchangeTemp::new()?;
         let mut file = std::fs::OpenOptions::new()
@@ -508,7 +512,19 @@ impl Controller {
             .and_then(|_| file.sync_all())
             .map_err(|error| Error::Io(error.to_string()))?;
         drop(file);
-        self.import_3dm_with_clipboard_metadata(&temp.path(), received.snapshot.as_ref())
+        let snapshot = received.as_ref().and_then(|received| received.snapshot.as_ref());
+        let strict = if received.is_some() { self.import_3dm_with_clipboard_metadata(&temp.path(), snapshot) }
+            else { Err(Error::Invalid("Rhino clipboard geometry")) };
+        match strict {
+            // The strict reader refuses data it cannot keep in full, such as a
+            // converted dimension style. Paste what can be read and say what
+            // was left out, as File > Import does.
+            Err(_) if metadata.is_none() => {
+                let report = self.import_foreign_file(&temp.path())?;
+                Ok(vec![report.summary(self.tr().lang() == om9_addons::i18n::Lang::Vi)])
+            }
+            result => result,
+        }
     }
 
     /// Capture current selected objects into a validated OM9 archive.
@@ -530,7 +546,7 @@ impl Controller {
         #[cfg(feature = "occt-brep")]
         if !omit_project_state && Self::document_has_brep_sources(capture.document()) {
             let sources = self.capture_brep_sources_for_document(capture.document(), Usage::default())?;
-            let host = crate::brep_restore_host::BrepRestoreHost::admit_packaged(Default::default())?;
+            let host = crate::brep_restore_host::BrepRestoreHost::admit_packaged(crate::brep_restore_host::solid_worker_limits())?;
             let cancel = om9_core::transaction::Cancellation::default();
             let archive = sources.encode_document(&host, capture.document(), &cancel)?;
             capture.revalidate(&self.coordinator)?;
@@ -606,7 +622,7 @@ impl Controller {
             let _input = self.coordinator.reserve_external_memory_with_allocated(
                 MemoryClass::CpuCache, size, size, physical(), held,
             )?;
-            let host = crate::brep_restore_host::BrepRestoreHost::admit_packaged(Default::default())?;
+            let host = crate::brep_restore_host::BrepRestoreHost::admit_packaged(crate::brep_restore_host::solid_worker_limits())?;
             let cancel = om9_core::transaction::Cancellation::default();
             let bound = host.restore_bound_archive(&self.coordinator, bytes, true, held, &cancel)?;
 
@@ -689,37 +705,58 @@ impl Controller {
             check()?;
             (document, Some(projection))
             };
-            let estimate = document.validate(&limits)?.bytes.checked_mul(4).and_then(|n| n.checked_add(16 * 1024 * 1024))
-                .ok_or(Error::Overflow("BRep Job Bag paste preparation"))?;
-            let physical = om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes));
-            let working = coordinator.reserve_external_memory_with_held(om9_core::budget::memory::MemoryClass::CpuCache,
-                estimate.max(1), physical, auxiliary)?;
-            let (mutations, ids) = Self::build_clipboard_mutations(coordinator, target, document, None)?;
-            check()?;
-            let mut request = TransactionRequest::new("Paste", mutations);
-            request.cancel = cancel.clone();
-            let actual = request.worker_input_bytes(&limits)?.checked_add(Usage::array::<ObjectId>(ids.capacity())?.bytes)
-                .ok_or(Error::Overflow("BRep Job Bag paste input"))?;
-            if actual > working.bytes() { return Err(Error::Budget("BRep Job Bag paste preparation")); }
-            let mut paste_held = auxiliary;
-            paste_held.add(Usage::array::<ObjectId>(ids.len())?, &limits)?;
-            paste_held.add(Usage::btree::<ObjectId, ()>(ids.len())?, &limits)?;
-            let mut transaction = coordinator.prepare_with_held_usage(request, paste_held)?;
-            coordinator.register_prepared_document(&transaction, target)?;
-            let staging = coordinator.reserve_external_memory_with_held(om9_core::budget::memory::MemoryClass::CpuCache,
-                transaction.worker_staging_allowance_bytes().max(1), physical, paste_held)?;
-            coordinator.reserve_prepared_held_usage(&mut transaction, paste_held)?;
-            check()?;
-            let epoch = coordinator.epoch().checked_add(1).ok_or(Error::Overflow("jobbag scene epoch"))?;
-            let scene = Self::prepare_history_scene(coordinator, transaction.candidate_world(), epoch, target,
-                paste_held, Usage::default(), None)?;
-            let scene = super::topology_remesh::prepare_missing_scene_wires(coordinator, scene, paste_held)?;
-            check()?;
-            Ok(PreparedBrepJobbag { transaction, scene, ids, context, _owners: owners,
-                _projection: projection, _working: working, staging, peer: None, cache: None })
+            Self::prepare_paste(coordinator, document, owners, context, projection, target, auxiliary, cancel)
         })();
         if result.is_err() { coordinator.prune_orphaned_brep_representations(); coordinator.prune_orphaned_native_representations(); }
         result
+    }
+
+    /// Paste a whole detached document, as Import does.
+    #[cfg(feature = "occt-brep")]
+    pub(crate) fn prepare_bound_paste(coordinator: &om9_core::transaction::TransactionCoordinator,
+        bound: crate::brep_restore_host::BoundBrepDocument, target: DocumentId, auxiliary: Usage,
+        cancel: &om9_core::transaction::Cancellation) -> Result<PreparedBrepJobbag> {
+        let (document, owners, context) = bound.into_replacement_parts();
+        if coordinator.capture_context(None)?.0 != context { return Err(Error::Stale("Import context")); }
+        Self::prepare_paste(coordinator, document, owners, context, None, target, auxiliary, cancel)
+    }
+
+    #[cfg(feature = "occt-brep")]
+    #[allow(clippy::too_many_arguments)]
+    fn prepare_paste(coordinator: &om9_core::transaction::TransactionCoordinator, document: Document,
+        owners: crate::brep_restore_host::BoundBrepOwners, context: om9_core::transaction::OperationContext,
+        projection: Option<om9_core::transaction::ExternalMemoryReservation>, target: DocumentId, auxiliary: Usage,
+        cancel: &om9_core::transaction::Cancellation) -> Result<PreparedBrepJobbag> {
+        let check = || if cancel.is_canceled() { Err(Error::Canceled) } else { Ok(()) };
+        let limits = *coordinator.limits();
+        let estimate = document.validate(&limits)?.bytes.checked_mul(4).and_then(|n| n.checked_add(16 * 1024 * 1024))
+            .ok_or(Error::Overflow("BRep Job Bag paste preparation"))?;
+        let physical = om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes));
+        let working = coordinator.reserve_external_memory_with_held(om9_core::budget::memory::MemoryClass::CpuCache,
+            estimate.max(1), physical, auxiliary)?;
+        let (mutations, ids) = Self::build_clipboard_mutations(coordinator, target, document, None)?;
+        check()?;
+        let mut request = TransactionRequest::new("Paste", mutations);
+        request.cancel = cancel.clone();
+        let actual = request.worker_input_bytes(&limits)?.checked_add(Usage::array::<ObjectId>(ids.capacity())?.bytes)
+            .ok_or(Error::Overflow("BRep Job Bag paste input"))?;
+        if actual > working.bytes() { return Err(Error::Budget("BRep Job Bag paste preparation")); }
+        let mut paste_held = auxiliary;
+        paste_held.add(Usage::array::<ObjectId>(ids.len())?, &limits)?;
+        paste_held.add(Usage::btree::<ObjectId, ()>(ids.len())?, &limits)?;
+        let mut transaction = coordinator.prepare_with_held_usage(request, paste_held)?;
+        coordinator.register_prepared_document(&transaction, target)?;
+        let staging = coordinator.reserve_external_memory_with_held(om9_core::budget::memory::MemoryClass::CpuCache,
+            transaction.worker_staging_allowance_bytes().max(1), physical, paste_held)?;
+        coordinator.reserve_prepared_held_usage(&mut transaction, paste_held)?;
+        check()?;
+        let epoch = coordinator.epoch().checked_add(1).ok_or(Error::Overflow("jobbag scene epoch"))?;
+        let scene = Self::prepare_history_scene(coordinator, transaction.candidate_world(), epoch, target,
+            paste_held, Usage::default(), None)?;
+        let scene = super::topology_remesh::prepare_missing_scene_wires(coordinator, scene, paste_held)?;
+        check()?;
+        Ok(PreparedBrepJobbag { transaction, scene, ids, context, _owners: owners,
+            _projection: projection, _working: working, staging, peer: None, cache: None })
     }
 
     /// Publish one already validated projection through the existing atomic paste.

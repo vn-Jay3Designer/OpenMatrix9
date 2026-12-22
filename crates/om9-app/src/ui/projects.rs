@@ -627,7 +627,7 @@ impl MatrixApp {
         let manager_owner = coordinator.reserve_external_memory_with_held(MemoryClass::CpuCache, manager_bytes.max(1), physical, held)?;
         let manager = self.project_manager.clone();
         let peer = coordinator.capture_transaction_preparation_peer(held)?;
-        let host = crate::brep_restore_host::BrepRestoreHost::admit_packaged(om9_native_owner::ProcessLimits::default())?;
+        let host = crate::brep_restore_host::BrepRestoreHost::admit_packaged(crate::brep_restore_host::solid_worker_limits())?;
         let cancel = om9_core::transaction::Cancellation::default();
         let worker_cancel = cancel.clone();
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
@@ -1301,7 +1301,7 @@ impl MatrixApp {
             .map(|entity| &entity.geometry).chain(capture.document().results.values().map(|result| &result.geometry_snapshot))
             .any(|geometry| matches!(geometry, om9_core::geometry::Geometry::Brep(_) | om9_core::geometry::Geometry::NativeBrep(_))) {
             Some((self.controller.capture_brep_sources_for_document(capture.document(), om9_core::budget::Usage::default())?,
-                crate::brep_restore_host::BrepRestoreHost::admit_packaged(om9_native_owner::ProcessLimits::default())?))
+                crate::brep_restore_host::BrepRestoreHost::admit_packaged(crate::brep_restore_host::solid_worker_limits())?))
         } else { None };
         let cancel = om9_core::transaction::Cancellation::default();
         let thread_cancel = cancel.clone();
@@ -2065,7 +2065,7 @@ impl MatrixApp {
             .map(|entity| &entity.geometry).chain(capture.document().results.values().map(|result| &result.geometry_snapshot))
             .any(|geometry| matches!(geometry, om9_core::geometry::Geometry::Brep(_) | om9_core::geometry::Geometry::NativeBrep(_))) {
             Some((self.controller.capture_brep_sources_for_document(capture.document(), om9_core::budget::Usage::default())?,
-                crate::brep_restore_host::BrepRestoreHost::admit_packaged(om9_native_owner::ProcessLimits::default())?))
+                crate::brep_restore_host::BrepRestoreHost::admit_packaged(crate::brep_restore_host::solid_worker_limits())?))
         } else { None };
         let cancel = om9_core::transaction::Cancellation::default();
         let thread_cancel = cancel.clone();
@@ -2157,7 +2157,7 @@ impl MatrixApp {
         let snapshot_copy = current_snapshot.clone();
         let peer = coordinator.capture_transaction_preparation_peer(held)?;
         let cleanup = coordinator.memory_admission_peer_with_held(held)?;
-        let host = crate::brep_restore_host::BrepRestoreHost::admit_packaged(om9_native_owner::ProcessLimits::default())?;
+        let host = crate::brep_restore_host::BrepRestoreHost::admit_packaged(crate::brep_restore_host::solid_worker_limits())?;
         let cancel = om9_core::transaction::Cancellation::default();
         let worker_cancel = cancel.clone();
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
