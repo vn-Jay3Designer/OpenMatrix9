@@ -38,13 +38,17 @@
 #include <GCPnts_AbscissaPoint.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
 #include <BRepLib.hxx>
-#include <TopoDS_Solid.hxx>
 #include <BRepBuilderAPI_MakeWire.hxx>
 #include <BRepBuilderAPI_Sewing.hxx>
 #include <BRepPrimAPI_MakePrism.hxx>
 #include <BRepPrimAPI_MakeCylinder.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepClass3d_SolidClassifier.hxx>
+#include <IntTools_Context.hxx>
+#include <BOPTools_AlgoTools3D.hxx>
+#include <BOPDS_Interf.hxx>
+#include <BOPDS_DS.hxx>
+#include <BOPAlgo_PaveFiller.hxx>
 #include <BRepFilletAPI_MakeChamfer.hxx>
 #include <BRepFilletAPI_MakeFillet.hxx>
 #include <BRepOffsetAPI_MakeOffsetShape.hxx>
@@ -62,6 +66,7 @@
 #include <BRepBuilderAPI_MakeVertex.hxx>
 #include <BRep_Builder.hxx>
 #include <BRep_Tool.hxx>
+#include <Precision.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
@@ -70,6 +75,8 @@
 #include <TopoDS.hxx>
 #include <TopoDS_Edge.hxx>
 #include <TopoDS_Face.hxx>
+#include <TopoDS_Iterator.hxx>
+#include <TopoDS_Solid.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Shell.hxx>
 #include <ShapeFix_Face.hxx>
@@ -92,6 +99,7 @@
 #include <cstdio>
 #include <iomanip>
 #include <limits>
+#include <memory>
 #include <sstream>
 #include <streambuf>
 #include <stdexcept>
@@ -196,6 +204,50 @@ TopoDS_Shape read_shape(const char* source, size_t length, const char* what) {
  if (!BRepCheck_Analyzer(shape).IsValid())
   throw std::invalid_argument(std::string(what) + ": invalid B-Rep");
  return shape;
+}
+
+// A closed solid with its material inside. Faces that sew together agree with each other, but the
+// whole shell may still face inward: such a solid is everything *except* the body, so cutting
+// with it removes the outside of a letter and cutting it leaves nothing. An inside-out solid is
+// rebuilt from its reversed shells; one that already faces outward is returned as it is.
+TopoDS_Shape outward_solid(const TopoDS_Solid& solid) {
+ BRepClass3d_SolidClassifier infinity(solid);
+ infinity.PerformInfinitePoint(Precision::Confusion());
+ bool inside_out = infinity.State() == TopAbs_IN;
+ if (!inside_out && infinity.State() != TopAbs_OUT) {
+  // The classifier found no usable ray: the sign of the enclosed volume tells the side.
+  GProp_GProps volume;
+  BRepGProp::VolumeProperties(solid, volume);
+  inside_out = volume.Mass() < 0.0;
+ }
+ if (!inside_out) return solid;
+ BRep_Builder builder;
+ TopoDS_Solid outward;
+ builder.MakeSolid(outward);
+ for (TopoDS_Iterator it(solid); it.More(); it.Next()) builder.Add(outward, it.Value().Reversed());
+ return outward;
+}
+
+// `outward_solid` for every solid of a shape; the shape itself when nothing had to be turned.
+TopoDS_Shape outward_solids(const TopoDS_Shape& shape) {
+ if (shape.ShapeType() == TopAbs_SOLID) return outward_solid(TopoDS::Solid(shape));
+ if (shape.ShapeType() != TopAbs_COMPOUND) return shape;
+ BRep_Builder builder;
+ TopoDS_Compound group;
+ builder.MakeCompound(group);
+ bool turned = false;
+ for (TopoDS_Iterator it(shape); it.More(); it.Next()) {
+  const TopoDS_Shape part = outward_solids(it.Value());
+  turned |= !part.IsEqual(it.Value());
+  builder.Add(group, part);
+ }
+ return turned ? TopoDS_Shape(group) : shape;
+}
+
+// A Boolean operand. Files saved by earlier versions, and imported ones, may hold inside-out
+// solids, so operands are turned outward here and not only where bodies are made.
+TopoDS_Shape read_operand(const char* source, size_t length, const char* what) {
+ return outward_solids(read_shape(source, length, what));
 }
 
 TopoDS_Edge edge_at(const TopoDS_Shape& shape, int index, const char* what) {
@@ -420,8 +472,8 @@ static int boolean_dispatch(int op, int require_solids, const char* source_a, si
                                 Om9BrepSink sink, void* context, char* message, int capacity,
                                 Om9SourceSink source_sink) {
  try {
-  TopoDS_Shape a = read_shape(source_a, length_a, "boolean argument");
-  TopoDS_Shape b = read_shape(source_b, length_b, "boolean tool");
+  TopoDS_Shape a = read_operand(source_a, length_a, "boolean argument");
+  TopoDS_Shape b = read_operand(source_b, length_b, "boolean tool");
   if (require_solids) {
    TopTools_IndexedMapOfShape solids_a, solids_b;
    TopExp::MapShapes(a, TopAbs_SOLID, solids_a);
@@ -484,8 +536,8 @@ static int boolean_dispatch(int op, int require_solids, const char* source_a, si
    if (require_solids > 1 && op == 1 && has_nonempty_witness(a, b, false))
     throw std::runtime_error("boolean difference returned empty despite an interior witness");
    if (require_solids > 1 && op == 2) {
-    const TopoDS_Shape original_a=read_shape(source_a,length_a,"intersection original argument");
-    const TopoDS_Shape original_b=read_shape(source_b,length_b,"intersection original tool");
+    const TopoDS_Shape original_a=read_operand(source_a,length_a,"intersection original argument");
+    const TopoDS_Shape original_b=read_operand(source_b,length_b,"intersection original tool");
     if (has_nonempty_witness(original_a, original_b, true))
      throw std::runtime_error("boolean intersection returned empty despite an interior witness");
    }
@@ -498,8 +550,8 @@ static int boolean_dispatch(int op, int require_solids, const char* source_a, si
    if (op == 2) {
     // OCCT Boolean may alter its in-memory operands: witnesses must classify the
     // canonical inputs, re-read from the still-live immutable source buffers.
-    const TopoDS_Shape original_a=read_shape(source_a,length_a,"intersection original argument");
-    const TopoDS_Shape original_b=read_shape(source_b,length_b,"intersection original tool");
+    const TopoDS_Shape original_a=read_operand(source_a,length_a,"intersection original argument");
+    const TopoDS_Shape original_b=read_operand(source_b,length_b,"intersection original tool");
     if (has_nonempty_witness(result, original_a, false) || has_nonempty_witness(result, original_b, false))
      throw std::runtime_error("boolean intersection result extends outside an input solid");
     if (intersection_has_missing_witness(original_a, original_b, result))
@@ -534,10 +586,99 @@ extern "C" int om9_occt_boolean_source(int certified, const char* a, size_t alen
                          nullptr, context, message, capacity, sink);
 }
 
+// Whether two different tools of a finished cut meet anywhere (boxes of the letters round a
+// ring overlap although the letters do not).
+static bool tools_touch(BRepAlgoAPI_Cut& cut) {
+ const BOPDS_DS& ds = *cut.DSFiller()->PDS();
+ const auto cross = [&ds](const BOPDS_Interf& met) {
+  Standard_Integer a = 0, b = 0;
+  met.Indices(a, b);
+  // Rank 0 is the target; intersection points and sections of the cut itself have none.
+  const Standard_Integer first = a < ds.NbSourceShapes() ? ds.Rank(a) : -1;
+  const Standard_Integer second = b < ds.NbSourceShapes() ? ds.Rank(b) : -1;
+  return first > 0 && second > 0 && first != second;
+ };
+ BOPDS_DS& tables = const_cast<BOPDS_DS&>(ds);
+ for (const auto& met : tables.InterfVV()) if (cross(met)) return true;
+ for (const auto& met : tables.InterfVE()) if (cross(met)) return true;
+ for (const auto& met : tables.InterfVF()) if (cross(met)) return true;
+ for (const auto& met : tables.InterfEE()) if (cross(met)) return true;
+ for (const auto& met : tables.InterfEF()) if (cross(met)) return true;
+ // Face pairs are recorded when their boxes meet, also without a common point. Two faces on
+ // one surface (the tops of all letters lie on one cylinder) only meet when an edge of one
+ // lies on the other, which the tables above hold.
+ for (const auto& met : tables.InterfFF())
+  if (cross(met)) {
+   if (!met.Points().IsEmpty()) return true;
+   // A section curve without edges runs where the untrimmed walls meet, outside the faces.
+   for (const auto& curve : met.Curves()) if (!curve.PaveBlocks().IsEmpty()) return true;
+  }
+ return false;
+}
+
+// The result check of a cut whose tools do not meet: no more volume gone than the tools have,
+// and nothing left just inside a tool's faces (a tool OCCT could not classify stays in the
+// body as a loose piece). The snapshot checks the topology of every result. The full self-interference check of every face pair
+// takes several times as long as the cut itself.
+static void check_separate_cut(const TopoDS_Shape& target, const TopTools_ListOfShape& tools,
+                               const TopoDS_Shape& result) {
+ const auto volume = [](const TopoDS_Shape& shape) {
+  // The adaptive integral: the plain one is percents off on a face with many holes.
+  GProp_GProps props;
+  BRepGProp::VolumeProperties(shape, props, 1.0e-3, Standard_False, Standard_False);
+  return props.Mass();
+ };
+ double available = 0.0;
+ for (TopTools_ListOfShape::Iterator it(tools); it.More(); it.Next()) available += volume(it.Value());
+ const double before = volume(target), removed = before - volume(result), slack = 2.0e-3 * std::abs(before);
+ if (removed < -slack || removed > available + slack)
+  throw std::runtime_error("boolean difference removed a wrong volume");
+ TopTools_IndexedMapOfShape solids;
+ TopExp::MapShapes(result, TopAbs_SOLID, solids);
+ std::vector<std::unique_ptr<BRepClass3d_SolidClassifier>> left;
+ for (int i = 1; i <= solids.Extent(); ++i) left.push_back(std::make_unique<BRepClass3d_SolidClassifier>(solids(i)));
+ Handle(IntTools_Context) context = new IntTools_Context();
+ for (TopTools_ListOfShape::Iterator it(tools); it.More(); it.Next()) {
+  TopTools_IndexedMapOfShape faces;
+  TopExp::MapShapes(it.Value(), TopAbs_FACE, faces);
+  BRepClass3d_SolidClassifier inside(it.Value());
+  const int step = std::max(1, (faces.Extent() + 1) / 2);
+  for (int f = 1; f <= faces.Extent(); f += step) {
+   const TopoDS_Face& face = TopoDS::Face(faces(f));
+   gp_Pnt on;
+   gp_Pnt2d uv;
+   if (BOPTools_AlgoTools3D::PointInFace(face, on, uv, context) != 0) continue;
+   gp_Pnt p;
+   gp_Vec du, dv;
+   BRepAdaptor_Surface(face, false).D1(uv.X(), uv.Y(), p, du, dv);
+   gp_Vec normal = du.Crossed(dv);
+   if (normal.Magnitude() < 1.0e-12) continue;
+   normal.Normalize();
+   if (face.Orientation() == TopAbs_FORWARD) normal.Reverse();
+   // Two depths: the classifier's ray now and then grazes an edge and answers wrongly once.
+   const gp_Pnt witness[2] = {p.Translated(normal * 1.0e-3), p.Translated(normal * 3.0e-3)};
+   for (const auto& body : left) {
+    bool remains = true;
+    for (const gp_Pnt& w : witness) {
+     if (!remains) break;
+     body->Perform(w, 1.0e-6);
+     remains = body->State() == TopAbs_IN;
+    }
+    for (const gp_Pnt& w : witness) {
+     if (!remains) break;
+     inside.Perform(w, 1.0e-6);
+     remains = inside.State() == TopAbs_IN;
+    }
+    if (remains) throw std::runtime_error("boolean difference left material inside a cutting object");
+   }
+  }
+ }
+}
+
 // Subtracts all tools in one OCCT cut. `allow_overlap` false: status 4 when tool boxes
 // overlap or cannot be bounded (the caller's general path). `allow_overlap` true: tools may
-// overlap each other (OCCT's general fuse splits them together), and the result then gets the
-// user Boolean check once, instead of one checked union per tool.
+// overlap each other (OCCT's general fuse splits them together). Tools that really meet get
+// the user Boolean check of the result, once; separate ones the lighter [check_separate_cut].
 static int cut_tools(bool allow_overlap,
     const char* source, size_t source_len, const char* const* tool_sources,
     const size_t* lengths, size_t count, double deflection, size_t max_points,
@@ -546,7 +687,7 @@ static int cut_tools(bool allow_overlap,
  try {
   if (!tool_sources || !lengths || count == 0 || count > 128 || count > max_nodes)
    throw std::invalid_argument("invalid boolean tools");
-  const TopoDS_Shape target = read_shape(source, source_len, "boolean argument");
+  const TopoDS_Shape target = read_operand(source, source_len, "boolean argument");
   TopTools_IndexedMapOfShape solids;
   TopExp::MapShapes(target, TopAbs_SOLID, solids);
   if (solids.IsEmpty()) throw std::invalid_argument("boolean requires solid target");
@@ -554,9 +695,8 @@ static int cut_tools(bool allow_overlap,
   arguments.Append(target);
   std::vector<Bnd_Box> bounds;
   bounds.reserve(count);
-  bool overlapping = false;
-  for (size_t i = 0; i < count; ++i) {
-   const TopoDS_Shape tool = read_shape(tool_sources[i], lengths[i], "boolean tool");
+   for (size_t i = 0; i < count; ++i) {
+   const TopoDS_Shape tool = read_operand(tool_sources[i], lengths[i], "boolean tool");
    TopTools_IndexedMapOfShape tool_solids;
    TopExp::MapShapes(tool, TopAbs_SOLID, tool_solids);
    if (tool_solids.IsEmpty()) throw std::invalid_argument("boolean requires solid tool");
@@ -565,7 +705,6 @@ static int cut_tools(bool allow_overlap,
    bool overlap = box.IsVoid() || box.IsOpen();
    for (const Bnd_Box& existing : bounds) overlap |= !box.IsOut(existing);
    if (overlap && !allow_overlap) return 4;
-   overlapping |= overlap;
    bounds.push_back(box);
    tools.Append(tool);
   }
@@ -573,6 +712,7 @@ static int cut_tools(bool allow_overlap,
   cut.SetArguments(arguments);
   cut.SetTools(tools);
   cut.SetUseOBB(true);
+  cut.SetRunParallel(true);
   cut.Build();
   if (!cut.IsDone() || cut.HasErrors()) throw std::runtime_error("boolean difference failed");
   const TopoDS_Shape result = cut.Shape();
@@ -590,7 +730,8 @@ static int cut_tools(bool allow_overlap,
    }
    return 3;
   }
-  if (overlapping) check_boolean_result(result);
+  if (tools_touch(cut)) check_boolean_result(result);
+  else check_separate_cut(target, tools, result);
   return emit(result, deflection, max_points, max_nodes, max_bytes, sink, context, message, capacity);
  } catch (const Standard_Failure& e) {
   if (message && capacity > 0) std::snprintf(message, capacity, "%s", e.what()); return 2;
@@ -2736,7 +2877,7 @@ extern "C" int om9_occt_sew_many(const char* const* sources, const size_t* lengt
   if (closed && shells.Extent() == 1) {
    BRepBuilderAPI_MakeSolid solid(TopoDS::Shell(shells(1)));
    if (!solid.IsDone()) throw std::runtime_error("sew: closed shell cannot become a solid");
-   return emit(solid.Solid(), deflection, max_points, max_nodes, max_bytes, sink, context, message,
+   return emit(outward_solid(solid.Solid()), deflection, max_points, max_nodes, max_bytes, sink, context, message,
                capacity);
   }
   return emit(sewed, deflection, max_points, max_nodes, max_bytes, sink, context, message,

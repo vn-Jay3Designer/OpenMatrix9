@@ -1975,7 +1975,7 @@ fn band_font_text(
     let mut letters = Vec::new();
     let mut outlines = Vec::new();
     for g in &glyphs {
-        let contours: Vec<Vec<[f64; 2]>> = g.iter().map(|c| gallery::bezier_poly(c, &flat, 0.05)).collect();
+        let contours: Vec<Vec<[f64; 2]>> = g.iter().map(|c| c.iter().map(|p| flat(*p)).collect()).collect();
         let (made, lines) = gallery::wrapped_outlines(&cyl, &contours, r0, r1, solids)?;
         if solids && made.is_empty() && !contours.is_empty() {
             return Err("this font gives no closed letter outlines".into());

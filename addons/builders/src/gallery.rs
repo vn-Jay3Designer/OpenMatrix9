@@ -267,7 +267,13 @@ fn open_through(pts: &[Vec3]) -> Option<Nc> {
 /// curve per run between corners.
 pub(crate) fn loop_curves(cyl: &Cyl, poly: &[[f64; 2]]) -> Option<Vec<Nc>> {
     let n = poly.len();
-    let corners = corner_ids(poly);
+    let mut corners = corner_ids(poly);
+    // A loop with one corner (a teardrop) gets a second joint across from it: a single wall
+    // would meet itself at an angle there, a self-intersecting face to the kernel.
+    if let [only] = corners[..] {
+        corners.push((only + n / 2) % n);
+        corners.sort_unstable();
+    }
     if corners.is_empty() {
         // Resample evenly by length (60–160 points) and close a periodic cubic through them.
         let total: f64 = (0..n).map(|i| (poly[i][0] - poly[(i + 1) % n][0]).hypot(poly[i][1] - poly[(i + 1) % n][1])).sum();
@@ -572,6 +578,17 @@ mod tests {
     }
 
     #[test]
+    fn a_loop_with_one_corner_has_no_wall_closed_on_itself() {
+        // A teardrop: a circle pulled out to one point.
+        let mut drop = vec![[0.0, 1.6]];
+        drop.extend((0..60).map(|i| { let t = (150.0 + 240.0 * i as f64 / 59.0).to_radians(); [0.8 * t.cos(), 0.8 * t.sin()] }));
+        assert_eq!(corner_ids(&drop).len(), 1);
+        let curves = loop_curves(&cyl(), &drop).unwrap();
+        assert_eq!(curves.len(), 2);
+        assert!(curves.iter().all(|c| om9_addon_abi::session::dist(c.start(), c.end()) > 0.5));
+    }
+
+    #[test]
     fn display_is_closed_and_outward() {
         let c = cyl();
         let outline = vec![[-5.0, -3.0], [5.0, -3.0], [5.0, 3.0], [-5.0, 3.0]];
@@ -584,6 +601,46 @@ mod tests {
         }).sum();
         // Plate 10 × 6 mm, 0.8 thick, minus the holes.
         assert!(vol > 10.0 && vol < 10.0 * 6.0 * 0.85, "{vol}");
+    }
+
+    /// Letters of the installed fonts, 4 mm high on a ring: the outline curves stay on the
+    /// cylinder, within half a micron of the font's own outline, and close end to start.
+    #[test]
+    fn letter_curves_keep_the_font_outline() {
+        let c = Cyl { r: 10.6, ..cyl() };
+        let mut seen = 0;
+        for font in ["Arial", "Times New Roman", "Liberation Sans", "Liberation Serif", "DejaVu Serif", "FreeSerif"] {
+            let spec = om9_solid::text::Spec {
+                text: "OM9 &AaBgJäRS28".into(), font: font.into(), bold: false, italic: false,
+                height: 4.0, spacing: 0.0, small_caps: None,
+            };
+            let Ok(glyphs) = om9_solid::text::layout(&spec) else { continue };
+            for chain in glyphs.iter().flatten() {
+                let poly: Vec<[f64; 2]> = pieces(chain).iter().flat_map(|b| (0..200).map(|i| piece_at(b, i as f64 / 200.0))).collect();
+                let curves = outline_curves(&c, chain).unwrap();
+                // No wall closes on itself.
+                assert!(curves.len() >= 2 && curves.iter().all(|cv| om9_addon_abi::session::dist(cv.start(), cv.end()) > 1e-3));
+                for (k, cv) in curves.iter().enumerate() {
+                    let next = curves[(k + 1) % curves.len()].start();
+                    assert!(om9_addon_abi::session::dist(cv.end(), next) < 1e-9);
+                    for i in 0..=100 {
+                        let p = cv.eval(i as f64 / 100.0);
+                        let rho = p[0].hypot(p[2]);
+                        assert!((rho - c.r).abs() < 6e-5, "{font}: off the cylinder by {}", rho - c.r);
+                        let u = dot(p, c.e2).atan2(dot(p, c.e1)) * c.r;
+                        let round = TAU * c.r;
+                        let u = u + ((poly[0][0] - u) / round).round() * round;
+                        let d = dist_to_loop([u, p[1]], &poly).min({
+                            let u = if u > poly[0][0] { u - round } else { u + round };
+                            dist_to_loop([u, p[1]], &poly)
+                        });
+                        assert!(d < 5e-4, "{font}: {d} mm from the outline");
+                    }
+                }
+                seen += 1;
+            }
+        }
+        eprintln!("{seen} outlines");
     }
 }
 
@@ -617,20 +674,199 @@ pub(crate) fn bezier_poly(contour: &[[f64; 2]], map: &dyn Fn([f64; 2]) -> [f64; 
     out
 }
 
-/// Letters (or any closed outlines, in the cylinder's flat (arc length, width) coordinates)
+/// Joints of an outline turning more than this are corners: the curve ends there, so a letter
+/// keeps every corner its font draws. Smoother joints run through one curve.
+const JOINT_DEG: f64 = 1.0;
+/// How far smoothing a slighter joint may move it (mm).
+const JOINT_TOL: f64 = 3.0e-4;
+/// How far an outline curve may pass from the font's own curve wrapped on the band (mm).
+const OUTLINE_TOL: f64 = 5.0e-5;
+
+/// A cubic Bézier piece in the cylinder's flat coordinates.
+type Piece = [[f64; 2]; 4];
+
+fn piece_at(b: &Piece, t: f64) -> [f64; 2] {
+    let s = 1.0 - t;
+    let k = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+    [0, 1].map(|i| (0..4).map(|j| k[j] * b[j][i]).sum())
+}
+
+/// Unit direction of a piece at `t` (a control point lying on its end is passed over).
+fn piece_dir(b: &Piece, t: f64) -> [f64; 2] {
+    let s = 1.0 - t;
+    let d = |i: usize| (0..3).map(|j| [s * s, 2.0 * s * t, t * t][j] * (b[j + 1][i] - b[j][i])).sum::<f64>();
+    let size = (b[3][0] - b[0][0]).hypot(b[3][1] - b[0][1]).max(1e-9);
+    let mut v = [d(0), d(1)];
+    if v[0].hypot(v[1]) < 1e-6 * size {
+        let (p, q) = (piece_at(b, (t - 1e-3).max(0.0)), piece_at(b, (t + 1e-3).min(1.0)));
+        v = [q[0] - p[0], q[1] - p[1]];
+    }
+    let l = v[0].hypot(v[1]).max(1e-300);
+    [v[0] / l, v[1] / l]
+}
+
+/// The pieces of a closed Bézier chain `[p0, c1, c2, p1, …]`, without empty ones and with
+/// straight pieces that continue each other joined.
+fn pieces(chain: &[[f64; 2]]) -> Vec<Piece> {
+    let len = |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
+    let line = |a: [f64; 2], b: [f64; 2]| -> Piece {
+        let at = |t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        [a, at(1.0 / 3.0), at(2.0 / 3.0), b]
+    };
+    let straight = |b: &Piece| len(b[0], b[3]) > 1e-9 && seg_dist(b[1], b[0], b[3]) < 1e-7 && seg_dist(b[2], b[0], b[3]) < 1e-7;
+    let mut out: Vec<Piece> = Vec::new();
+    for k in 0..chain.len().saturating_sub(1) / 3 {
+        let mut b = [chain[3 * k], chain[3 * k + 1], chain[3 * k + 2], chain[3 * k + 3]];
+        if len(b[0], b[1]) + len(b[1], b[2]) + len(b[2], b[3]) < 1e-5 {
+            continue;
+        }
+        if let Some(last) = out.last_mut() {
+            b[0] = last[3];
+            if straight(last) && straight(&b) && turn(piece_dir(last, 1.0), piece_dir(&b, 0.0)) < 1e-6 {
+                *last = line(last[0], b[3]);
+                continue;
+            }
+        }
+        out.push(b);
+    }
+    // The chain closes on its first point, also when the last piece was an empty one.
+    if let Some(first) = out.first().map(|b| b[0]) {
+        out.last_mut().expect("a piece")[3] = first;
+    }
+    out
+}
+
+/// Angle between two unit directions.
+fn turn(a: [f64; 2], b: [f64; 2]) -> f64 {
+    (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]).abs()
+}
+
+/// A closed Bézier chain (flat coordinates) as curves on the base cylinder, end to end: one per
+/// run between corners. Every span is the cubic with the wrapped outline's own end points and
+/// tangents, halved until it lies within [`OUTLINE_TOL`] of the outline, so straight strokes
+/// stay straight and corners stay corners, with a quarter of the poles of a curve interpolated
+/// through sampled points.
+pub(crate) fn outline_curves(cyl: &Cyl, chain: &[[f64; 2]]) -> Option<Vec<Nc>> {
+    let ps = pieces(chain);
+    let n = ps.len();
+    if n < 2 {
+        return None;
+    }
+    let corner: Vec<bool> = (0..n)
+        .map(|i| {
+            let (a, b) = (&ps[(i + n - 1) % n], &ps[i]);
+            let angle = turn(piece_dir(a, 1.0), piece_dir(b, 0.0));
+            // Rounding a slight kink into one curve moves the joint by the angle times a third
+            // of the spans beside it: long strokes keep even a slight one.
+            let len = |p: &Piece| (p[3][0] - p[0][0]).hypot(p[3][1] - p[0][1]);
+            let (la, lb) = (len(a), len(b));
+            angle > JOINT_DEG.to_radians() || angle * la * lb / (la + lb).max(1e-9) / 3.0 > JOINT_TOL
+        })
+        .collect();
+    let mut starts: Vec<usize> = (0..n).filter(|&i| corner[i]).collect();
+    // An outline with one corner or none closes in two halves: the wall of a loop with one
+    // corner (the eye of an "&") would meet itself at an angle, which the kernel rightly
+    // refuses as a self-intersecting face.
+    if starts.is_empty() {
+        starts.push(0);
+    }
+    if starts.len() == 1 {
+        starts.push((starts[0] + n / 2) % n);
+        starts.sort_unstable();
+    }
+    let mut out = Vec::new();
+    for (k, &from) in starts.iter().enumerate() {
+        let count = (starts[(k + 1) % starts.len()] + n - from - 1) % n + 1;
+        let mut nodes: Vec<(Vec3, Vec3)> = Vec::new();
+        let mut spans: Vec<f64> = Vec::new();
+        for i in 0..count {
+            spans_of(cyl, &ps[(from + i) % n], 0.0, 1.0, 0, &mut nodes, &mut spans);
+        }
+        // A straight stroke along the finger lies on the cylinder as a line.
+        let (a, b) = (nodes[0], nodes[nodes.len() - 1]);
+        let chord = sub(b.0, a.0);
+        if nodes.iter().all(|(p, _)| norm(cross(sub(*p, a.0), chord)) < 1e-9 * norm(chord).max(1e-9))
+            && nodes.iter().all(|(_, d)| norm(cross(*d, unit(chord))) < 1e-7)
+        {
+            out.push(Nc { degree: 1, points: vec![h1(a.0), h1(b.0)], knots: vec![0.0, 0.0, 1.0, 1.0] });
+            continue;
+        }
+        // Unit speed at every node: the spans join with one tangent and one speed (C1).
+        let total: f64 = spans.iter().sum();
+        let (mut points, mut knots, mut at) = (vec![h1(a.0)], vec![0.0; 4], 0.0);
+        for (j, len) in spans.iter().enumerate() {
+            let (p, q) = (nodes[2 * j], nodes[2 * j + 1]);
+            points.push(h1(add(p.0, scale(p.1, len / 3.0))));
+            points.push(h1(sub(q.0, scale(q.1, len / 3.0))));
+            at += len;
+            if j + 1 < spans.len() {
+                knots.extend([at / total; 2]);
+            }
+        }
+        points.push(h1(b.0));
+        knots.extend([1.0; 4]);
+        out.push(Nc { degree: 3, points, knots });
+    }
+    Some(out)
+}
+
+/// The piece over `[a, b]` as cubic spans on the cylinder: two nodes (point, unit tangent) and
+/// the length per span.
+fn spans_of(cyl: &Cyl, b: &Piece, t0: f64, t1: f64, depth: usize, nodes: &mut Vec<(Vec3, Vec3)>, spans: &mut Vec<f64>) {
+    let node = |t: f64| {
+        let (p, d) = (piece_at(b, t), piece_dir(b, t));
+        let th = p[0] / cyl.r;
+        let round = sub(scale(cyl.e2, th.cos()), scale(cyl.e1, th.sin()));
+        (cyl.at(p, cyl.r), add(scale(round, d[0]), scale(cyl.axis, d[1])))
+    };
+    let (p, q) = (node(t0), node(t1));
+    // The outline's length over the span (the wrap keeps lengths).
+    let flat: Vec<[f64; 2]> = (0..=64).map(|i| piece_at(b, t0 + (t1 - t0) * i as f64 / 64.0)).collect();
+    let len: f64 = flat.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
+    let (c1, c2) = (add(p.0, scale(p.1, len / 3.0)), sub(q.0, scale(q.1, len / 3.0)));
+    let off = (1..8)
+        .map(|i| {
+            let t = i as f64 / 8.0;
+            let s = 1.0 - t;
+            let x = add(add(scale(p.0, s * s * s), scale(c1, 3.0 * s * s * t)), add(scale(c2, 3.0 * s * t * t), scale(q.0, t * t * t)));
+            let v = sub(x, cyl.center);
+            let (cx, cy) = (dot(v, cyl.e1), dot(v, cyl.e2));
+            let uv = [cy.atan2(cx) * cyl.r, dot(v, cyl.axis)];
+            // The same turn of the ring as the outline (text may run past the back).
+            let round = TAU * cyl.r;
+            let uv = [uv[0] + ((flat[32][0] - uv[0]) / round).round() * round, uv[1]];
+            let side = flat.windows(2).map(|w| seg_dist(uv, w[0], w[1])).fold(f64::MAX, f64::min);
+            side.max((cx.hypot(cy) - cyl.r).abs())
+        })
+        .fold(0.0, f64::max);
+    if (off > OUTLINE_TOL || turn(piece_dir(b, t0), piece_dir(b, t1)) > 0.8) && depth < 8 {
+        let m = (t0 + t1) / 2.0;
+        spans_of(cyl, b, t0, m, depth + 1, nodes, spans);
+        spans_of(cyl, b, m, t1, depth + 1, nodes, spans);
+        return;
+    }
+    nodes.extend([p, q]);
+    spans.push(len);
+}
+
+/// Letters (or any closed outlines, as closed Bézier chains in the cylinder's flat (arc length,
+/// width) coordinates)
 /// wrapped onto the cylinder between radii `r0` < `r1`: every outline bends with the ring as
 /// the Gallery plate does (both cylinders trimmed by the same loops, ruled walls between),
 /// so a letter sits flush on the band all along it. Outlines inside another are its holes.
 /// Returns the solids (only when `solids`) and the outlines on the outer radius as polylines.
 pub(crate) fn wrapped_outlines(
     cyl: &Cyl,
-    contours: &[Vec<[f64; 2]>],
+    chains: &[Vec<[f64; 2]>],
     r0: f64,
     r1: f64,
     solids: bool,
 ) -> Result<(Vec<Geo>, Vec<Geo>), String> {
-    let polys: Vec<Vec<[f64; 2]>> =
-        contours.iter().map(|c| clean(c.clone(), true)).filter(|p| p.len() >= 3 && area(p).abs() > 1e-8).collect();
+    let (chains, polys): (Vec<&Vec<[f64; 2]>>, Vec<Vec<[f64; 2]>>) = chains
+        .iter()
+        .map(|c| (c, clean(bezier_poly(c, &|p| p, 0.05), true)))
+        .filter(|(_, p)| p.len() >= 3 && area(p).abs() > 1e-8)
+        .unzip();
     // Nesting depth: even = an outline, odd = a hole of the smallest outline round it.
     let depth: Vec<usize> =
         (0..polys.len()).map(|i| (0..polys.len()).filter(|&j| j != i && inside(polys[i][0], &polys[j])).count()).collect();
@@ -648,6 +884,7 @@ pub(crate) fn wrapped_outlines(
     let mut lines = Vec::new();
     for (o, holes) in &groups {
         let outline = polys[*o].clone();
+        let loops: Vec<usize> = std::iter::once(*o).chain(holes.iter().copied()).collect();
         let holes: Vec<Vec<[f64; 2]>> = holes.iter().map(|&h| clean(polys[h].clone(), false)).collect();
         for poly in std::iter::once(&outline).chain(&holes) {
             let mut pts: Vec<Vec3> = densify(poly, 0.25).iter().map(|q| cyl.at(*q, r1)).collect();
@@ -658,8 +895,8 @@ pub(crate) fn wrapped_outlines(
             continue;
         }
         let mut loops_in: Vec<Vec<Nc>> = Vec::new();
-        for poly in std::iter::once(&outline).chain(&holes) {
-            loops_in.push(loop_curves(cyl, poly).ok_or("letter outline curves")?);
+        for i in loops {
+            loops_in.push(outline_curves(cyl, chains[i]).ok_or("letter outline curves")?);
         }
         let base = |r: f64| -> Vec<Vec<Nc>> { loops_in.iter().map(|lp| lp.iter().map(|c| scaled(cyl, c, r)).collect()).collect() };
         let (inner, outer) = (base(r0), base(r1));

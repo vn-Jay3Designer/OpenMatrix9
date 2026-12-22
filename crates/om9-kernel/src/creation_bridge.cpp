@@ -18,6 +18,10 @@
 #include <Geom2dAPI_PointsToBSpline.hxx>
 #include <Geom2d_BSplineCurve.hxx>
 #include <ShapeAnalysis_Surface.hxx>
+#include <Geom_Surface.hxx>
+#include <Geom_Curve.hxx>
+#include <BRep_Tool.hxx>
+#include <TopExp.hxx>
 #include <TColgp_Array1OfPnt2d.hxx>
 #include <Geom2d_Curve.hxx>
 #include <gp_Pnt2d.hxx>
@@ -398,6 +402,135 @@ std::string check_report(const TopoDS_Shape& shape) {
  return text.empty() ? std::string("no BRepCheck status") : text;
 }
 }  // namespace
+
+// Edge tolerances that hold every edge's distance from its p-curve. SameParameter measures it at
+// a few points only, so an edge of many spans could be found just outside its own tolerance.
+static void cover_pcurves(const TopoDS_Face& face) {
+ const Handle(Geom_Surface) surface = BRep_Tool::Surface(face);
+ BRep_Builder builder;
+ for (TopExp_Explorer it(face, TopAbs_EDGE); it.More(); it.Next()) {
+  const TopoDS_Edge& edge = TopoDS::Edge(it.Current());
+  Standard_Real a, b, a2, b2;
+  const Handle(Geom_Curve) curve = BRep_Tool::Curve(edge, a, b);
+  const Handle(Geom2d_Curve) on = BRep_Tool::CurveOnSurface(edge, face, a2, b2);
+  if (curve.IsNull() || on.IsNull()) continue;
+  const Handle(Geom_BSplineCurve) spline = Handle(Geom_BSplineCurve)::DownCast(curve);
+  const int samples = 10 * std::clamp(spline.IsNull() ? 4 : spline->NbKnots(), 4, 200);
+  double off = 0.0;
+  for (int i = 0; i <= samples; ++i) {
+   const double t = a + (b - a) * i / samples;
+   const gp_Pnt2d uv = on->Value(t);
+   off = std::max(off, curve->Value(t).Distance(surface->Value(uv.X(), uv.Y())));
+  }
+  // The p-curves share their curve's parameter by construction; SameParameter leaves the flag
+  // off when its own reparametrisation gives up.
+  if (off < 1.0e-3 && a == a2 && b == b2) {
+   builder.SameRange(edge, Standard_True);
+   builder.SameParameter(edge, Standard_True);
+  }
+  if (off * 1.05 <= BRep_Tool::Tolerance(edge)) continue;
+  builder.UpdateEdge(edge, off * 1.05);
+  TopoDS_Vertex from, to;
+  TopExp::Vertices(edge, from, to);
+  for (const TopoDS_Vertex& end : {from, to})
+   if (!end.IsNull()) builder.UpdateVertex(end, off * 1.05);
+ }
+}
+
+// The p-curve of a curve lying on a surface (within a few microns): on every knot span of the
+// curve the cubic with the surface parameters and their derivatives at both ends, halved until
+// it follows the curve within 5e-7 mm along the surface. Null when it cannot (a corner inside
+// the curve, a pole of the surface, a passage over a seam): the caller keeps OCCT's projection.
+static Handle(Geom2d_Curve) close_pcurve(const Handle(Geom_BSplineCurve)& curve,
+                                         const Handle(Geom_BSplineSurface)& surface) {
+ if (curve->Continuity() == GeomAbs_C0) return {};
+ Standard_Real u0, u1, v0, v1;
+ surface->Bounds(u0, u1, v0, v1);
+ ShapeAnalysis_Surface sas(surface);
+ struct Node { double t; gp_Pnt2d uv; gp_Vec2d d; };
+ // Least-squares (du, dv) whose surface step is `step`; false where the surface is singular.
+ const auto solve = [](const gp_Vec& su, const gp_Vec& sv, const gp_Vec& step, gp_Vec2d& out) {
+  const double a = su.Dot(su), b = su.Dot(sv), c = sv.Dot(sv), det = a * c - b * b;
+  if (!(det > 1.0e-12 * a * c)) return false;
+  const double p = su.Dot(step), q = sv.Dot(step);
+  out = gp_Vec2d((c * p - b * q) / det, (a * q - b * p) / det);
+  return true;
+ };
+ bool have_prev = false;
+ gp_Pnt2d prev;
+ const auto node = [&](double t, Node& n) {
+  gp_Pnt p, s;
+  gp_Vec d, su, sv;
+  gp_Vec2d step;
+  curve->D1(t, p, d);
+  gp_Pnt2d uv = have_prev ? sas.NextValueOfUV(prev, p, 1.0e-7) : sas.ValueOfUV(p, 1.0e-7);
+  for (int i = 0; i < 4; ++i) {
+   surface->D1(uv.X(), uv.Y(), s, su, sv);
+   if (!solve(su, sv, gp_Vec(s, p), step)) return false;
+   uv.SetCoord(std::clamp(uv.X() + step.X(), u0, u1), std::clamp(uv.Y() + step.Y(), v0, v1));
+  }
+  surface->D1(uv.X(), uv.Y(), s, su, sv);
+  if (s.Distance(p) > 1.0e-4 || !solve(su, sv, d, n.d)) return false;
+  if (have_prev && (std::abs(uv.X() - prev.X()) > 0.4 * (u1 - u0) || std::abs(uv.Y() - prev.Y()) > 0.4 * (v1 - v0)) &&
+      (surface->IsUClosed() || surface->IsVClosed()))
+   return false;
+  n.t = t;
+  n.uv = prev = uv;
+  have_prev = true;
+  return true;
+ };
+ const auto follows = [&](const Node& a, const Node& b) {
+  const double h = b.t - a.t;
+  for (int i = 1; i < 6; ++i) {
+   const double x = i / 6.0, y = 1.0 - x;
+   const double w[4] = {y * y * (1 + 2 * x), x * x * (3 - 2 * x), x * y * y * h, -x * x * y * h};
+   gp_Pnt s;
+   gp_Vec su, sv;
+   gp_Vec2d step;
+   surface->D1(w[0] * a.uv.X() + w[1] * b.uv.X() + w[2] * a.d.X() + w[3] * b.d.X(),
+               w[0] * a.uv.Y() + w[1] * b.uv.Y() + w[2] * a.d.Y() + w[3] * b.d.Y(), s, su, sv);
+   if (!solve(su, sv, gp_Vec(s, curve->Value(a.t + x * h)), step)) return false;
+   if ((su * step.X() + sv * step.Y()).Magnitude() > 5.0e-7) return false;
+  }
+  return true;
+ };
+ std::vector<Node> nodes(1);
+ if (!node(curve->FirstParameter(), nodes[0])) return {};
+ for (int k = curve->FirstUKnotIndex(); k < curve->LastUKnotIndex(); ++k) {
+  const double from = curve->Knot(k), to = curve->Knot(k + 1);
+  int parts = 1;
+  for (;; parts *= 2) {
+   if (parts > 32) return {};
+   const size_t keep = nodes.size();
+   prev = nodes.back().uv;
+   bool good = true;
+   for (int i = 1; i <= parts && good; ++i) {
+    Node n;
+    if (!node(i == parts ? to : from + (to - from) * i / parts, n)) return {};
+    good = follows(nodes.back(), n);
+    nodes.push_back(n);
+   }
+   if (good) break;
+   nodes.resize(keep);
+  }
+ }
+ const int spans = int(nodes.size()) - 1;
+ TColgp_Array1OfPnt2d poles(1, 2 * spans + 2);
+ TColStd_Array1OfReal at(1, spans + 1);
+ TColStd_Array1OfInteger times(1, spans + 1);
+ poles.SetValue(1, nodes.front().uv);
+ poles.SetValue(2 * spans + 2, nodes.back().uv);
+ for (int i = 0; i <= spans; ++i) {
+  at.SetValue(i + 1, nodes[i].t);
+  times.SetValue(i + 1, i == 0 || i == spans ? 4 : 2);
+  if (i == spans) break;
+  const double third = (nodes[i + 1].t - nodes[i].t) / 3.0;
+  poles.SetValue(2 * i + 2, nodes[i].uv.Translated(nodes[i].d * third));
+  poles.SetValue(2 * i + 3, nodes[i + 1].uv.Translated(nodes[i + 1].d * -third));
+ }
+ return new Geom2d_BSplineCurve(poles, at, times, 3);
+}
+
 extern "C" int om9_occt_trimmed_face(const size_t* shape, const double* poles, const double* weights,
                                      const double* u_knots, const double* v_knots, size_t curve_count,
                                      const size_t* curves, const double* curve_poles,
@@ -519,6 +652,13 @@ extern "C" int om9_occt_trimmed_face(const size_t* shape, const double* poles, c
    Handle(Geom_BSplineCurve) curve = new Geom_BSplineCurve(cp, cw, ka, ma, degree, false);
    Handle(Geom2d_Curve) on_surface =
        GeomProjLib::Curve2d(curve, curve->FirstParameter(), curve->LastParameter(), surface);
+   if (const Handle(Geom2d_BSplineCurve) heavy = Handle(Geom2d_BSplineCurve)::DownCast(on_surface);
+       on_surface.IsNull() || (!heavy.IsNull() && heavy->NbPoles() > curve->NbPoles())) {
+    // Not an exact projection: OCCT approximates it to about 1e-5 mm with several times the
+    // curve's poles, coarser than the 1e-6 mm its edges and vertices are joined with.
+    const Handle(Geom2d_Curve) close = close_pcurve(curve, surface);
+    if (!close.IsNull()) on_surface = close;
+   }
    if (on_surface.IsNull()) {
     // The projection gives up on some curves that do lie on the surface (a gallery outline
     // or a letter wrapped on a ring, within a few microns): fit the p-curve through the
@@ -576,6 +716,7 @@ extern "C" int om9_occt_trimmed_face(const size_t* shape, const double* poles, c
   {
    Om9Prof p("trimmed face same parameter");
    BRepLib::SameParameter(face, tol, Standard_True);
+   cover_pcurves(face);
   }
   const TopoDS_Face result = face;
   {

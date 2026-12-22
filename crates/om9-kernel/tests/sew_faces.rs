@@ -10,7 +10,7 @@ use om9_core::{
     surface_kernel,
 };
 use om9_kernel::{
-    brep::box_brep,
+    brep::{box_brep, read_brep, source_volume},
     creation::{self, Primitive, measure},
     editing::{self, BooleanOp, sew_faces},
     face_nurbs::{FaceNurbs, face_nurbs},
@@ -212,4 +212,78 @@ fn many_faces_sew_back_in_one_pass() {
     assert!((m.volume_mm3 - want).abs() < want * 1e-6, "{} vs {want}", m.volume_mm3);
     eprintln!("sew_faces: 42 faces in {took:?}");
     assert!(took.as_secs_f64() < 10.0, "{took:?}");
+}
+
+/// The box's faces with every plane's normal the other way round.
+fn turned_box_faces() -> Vec<Face> {
+    let (x, y, z) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]);
+    vec![
+        rect([0.0, 0.0, 0.0], y, x, 10.0, 10.0),
+        rect([0.0, 0.0, 10.0], y, x, 10.0, 10.0),
+        rect([0.0, 0.0, 0.0], z, x, 10.0, 10.0),
+        rect([0.0, 10.0, 0.0], z, x, 10.0, 10.0),
+        rect([0.0, 0.0, 0.0], z, y, 10.0, 10.0),
+        rect([10.0, 0.0, 0.0], z, y, 10.0, 10.0),
+    ]
+}
+
+fn moved(body: &om9_core::brep::Brep, by: Point3) -> om9_core::brep::Brep {
+    transform_brep(body, &Transform::translation(by), 0.05, &limits()).unwrap()
+}
+
+/// A sewn solid holds its material inside whichever way its faces were written and whichever
+/// face comes first (sewing takes the first face's side for the whole shell). An inside-out
+/// letter used to remove everything but itself from a ring.
+#[test]
+fn sewn_solids_face_outward_whatever_the_faces_sense() {
+    let l = limits();
+    let small = box_brep([4.0, 4.0, 4.0], 0.05, &l).unwrap();
+    for faces in [box_faces(), turned_box_faces()] {
+        for first in 0..faces.len() {
+            let mut faces = faces.clone();
+            faces.rotate_left(first);
+            let body = sew_faces(&faces, true, 0.01, 0.05, &l).unwrap();
+            let signed = source_volume(&body, &l).unwrap();
+            assert!((signed - 1000.0).abs() < 1e-6, "first face {first}: signed volume {signed}");
+            // As the target and as one of several tools of a Boolean Difference.
+            let cut = editing::cut_tools(&body, &[moved(&small, [8.0, 3.0, 3.0]), moved(&small, [-2.0, 3.0, 3.0])], 0.05, &l).unwrap();
+            let left = measure(cut.body().expect("the box with two notches"), &l).unwrap();
+            assert!((left.volume_mm3 - (1000.0 - 64.0)).abs() < 1e-6, "{left:?}");
+            let block = moved(&box_brep([20.0, 10.0, 10.0], 0.05, &l).unwrap(), [5.0, 0.0, 0.0]);
+            let cut = editing::boolean_checked(&block, &body, BooleanOp::Difference, 0.05, &l).unwrap();
+            let left = measure(cut.body().expect("the rest of the block"), &l).unwrap();
+            assert!((left.volume_mm3 - 1500.0).abs() < 1e-6, "{left:?}");
+        }
+    }
+}
+
+/// Solids already saved inside-out (add-on bodies of earlier versions) still cut and are cut
+/// as the bodies they show.
+#[test]
+fn booleans_turn_saved_inside_out_solids_outward() {
+    let l = limits();
+    let inside_out = |body: &om9_core::brep::Brep| {
+        let source = body.source().trim_end();
+        let at = source.rfind(['+', '-']).expect("the root shape's orientation");
+        let mut flipped = source.to_owned();
+        flipped.replace_range(at..=at, if &source[at..=at] == "+" { "-" } else { "+" });
+        flipped.push('\n');
+        let body = read_brep(&flipped, 0.05, &l).unwrap();
+        assert!(source_volume(&body, &l).unwrap() < 0.0, "an inside-out body");
+        body
+    };
+    let good = box_brep([10.0, 10.0, 10.0], 0.05, &l).unwrap();
+    let tool = moved(&good, [5.0, 0.0, 0.0]);
+    let (bad, bad_tool) = (inside_out(&good), inside_out(&tool));
+    for (a, b) in [(&bad, &tool), (&good, &bad_tool), (&bad, &bad_tool)] {
+        for (op, want) in [(BooleanOp::Difference, 500.0), (BooleanOp::Intersection, 500.0), (BooleanOp::Union, 1500.0)] {
+            let out = editing::boolean_checked(a, b, op, 0.05, &l).unwrap();
+            let body = out.body().expect("a body");
+            assert!((source_volume(body, &l).unwrap() - want).abs() < 1e-6, "{op:?}: {:?}", measure(body, &l));
+        }
+        let far = moved(b, [0.0, 0.0, 5.0]);
+        let out = editing::cut_tools(a, &[b.clone(), far], 0.05, &l).unwrap();
+        let left = source_volume(out.body().expect("a body"), &l).unwrap();
+        assert!((left - 500.0).abs() < 1e-6, "{left}");
+    }
 }

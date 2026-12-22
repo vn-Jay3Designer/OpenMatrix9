@@ -5467,12 +5467,11 @@ fn gem_cutter_boolean_cuts_a_solid_builder_ring() {
     fs::remove_dir_all(&tmp).unwrap();
 }
 
-/// Raised Band with recessed text: the band and the engraved text are OM9 solids, so OM9's
-/// own Boolean Difference cuts the text into the band (one solid, smaller volume). The letters'
-/// stroke solids overlap, so this also covers the one-cut path for overlapping cutters.
+/// Raised Band with recessed text (`set`: the panel's fields), then OM9's own Boolean
+/// Difference with the letters: (band before, letters, engraved band) and the cut's seconds.
 #[cfg(feature = "occt-brep")]
-#[test]
-fn raised_band_engraved_text_cuts_in_with_boolean_difference() {
+#[allow(clippy::type_complexity)]
+fn engrave_raised_band(set: &[(&str, &str)]) -> Result<([om9_kernel::creation::Measures; 2], f64, f64), String> {
     let tmp = std::env::temp_dir().join(format!("om9-builder-text-{}", uuid::Uuid::new_v4()));
     fs::create_dir_all(&tmp).unwrap();
     let feats = features();
@@ -5480,49 +5479,113 @@ fn raised_band_engraved_text_cuts_in_with_boolean_difference() {
     let mut c = Controller::new(Document::new("engraved"), Limits::default()).unwrap();
     c.attach_addons(host_with(&tmp, &["builders"]), &names);
     c.run_addon_command("BuilderRaised").unwrap();
-    c.set_builder_text("rb_text", "OM").unwrap();
-    c.set_builder_text("rb_raised_height", "-0.5").unwrap();
+    for (key, value) in set { c.set_builder_text(key, value).unwrap(); }
     c.submit("UpdateText").unwrap();
     c.submit("UpdateRing").unwrap();
-    c.submit("").unwrap();
-    assert!(c.addon_session().is_none(), "{}", c.prompt_text());
-    let volume = |c: &Controller, id| {
+    c.submit("").map_err(|e| format!("band: {e}"))?;
+    if c.addon_session().is_some() { return Err(format!("band: {}", c.prompt_text())); }
+    let measure = |c: &Controller, id| {
         let Geometry::Brep(b) = &c.document().entities[&id].geometry else { panic!("not a solid") };
+        // Material inside: an inside-out solid has a negative signed volume.
+        assert!(om9_kernel::brep::source_volume(b, c.coordinator().limits()).unwrap() > 0.0, "inside-out solid");
         om9_kernel::creation::measure(b, c.coordinator().limits()).unwrap()
     };
     // Every object is an OM9 solid; the band is the biggest, the rest are the text cutters.
     let mut ids: Vec<_> = c.document().entities.keys().copied().collect();
-    ids.sort_by(|a, b| volume(&c, *b).volume_mm3.total_cmp(&volume(&c, *a).volume_mm3));
+    ids.sort_by(|a, b| measure(&c, *b).volume_mm3.total_cmp(&measure(&c, *a).volume_mm3));
     let (band, cutters) = (ids[0], ids[1..].to_vec());
     assert!(!cutters.is_empty());
-    let before = volume(&c, band);
+    let before = measure(&c, band);
+    let letters: f64 = cutters.iter().map(|id| measure(&c, *id).volume_mm3).sum();
     c.select_objects(&[band]).unwrap();
     c.submit("BooleanDifference").unwrap();
     c.submit("").unwrap();
     c.select_objects(&cutters).unwrap();
     let started = std::time::Instant::now();
-    c.submit("").unwrap();
+    c.submit("").map_err(|e| format!("cut: {e}"))?;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(900);
     // Without the background worker the Boolean runs inside the submit.
     while c.boolean_union_worker_pending() {
         if let Some(r) = c.poll_boolean_union_worker() {
-            r.unwrap();
+            r.map_err(|e| format!("cut: {e}"))?;
             break;
         }
         assert!(std::time::Instant::now() < deadline, "Boolean worker timeout");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
-    eprintln!("Boolean Difference took {:.1} s", started.elapsed().as_secs_f64());
+    let took = started.elapsed().as_secs_f64();
     // Boolean Difference deletes the band (first set) and inserts the cut band; the cutters stay.
     let new: Vec<_> = c.document().entities.keys().copied().filter(|id| !ids.contains(id)).collect();
     assert_eq!(new.len(), 1, "one cut band");
-    let after = volume(&c, new[0]);
-    assert!(after.closed && after.solids == 1, "{after:?}");
-    // An inside-out tool would leave a letter-shaped fragment of the band.
-    let total_tool_volume: f64 = cutters.iter().map(|id| volume(&c, *id).volume_mm3).sum();
-    assert!(after.volume_mm3 >= before.volume_mm3 - total_tool_volume - 0.01, "{after:?}");
-    assert!(after.volume_mm3 < before.volume_mm3 - 0.5, "{} → {}", before.volume_mm3, after.volume_mm3);
+    let after = measure(&c, new[0]);
     fs::remove_dir_all(&tmp).unwrap();
+    Ok(([before, after], letters, took))
+}
+
+/// The engraved band is one closed solid that lost the letters' part inside the band: the
+/// letters stand 0.10 mm proud of it, so at least `share` of them.
+#[cfg(feature = "occt-brep")]
+fn assert_engraved(what: &str, [before, after]: &[om9_kernel::creation::Measures; 2], letters: f64, depth: f64) {
+    assert!(after.closed && after.solids == 1 && after.naked_edges == 0, "{what}: {after:?}");
+    let (removed, inside) = (before.volume_mm3 - after.volume_mm3, letters * depth / (depth + 0.10));
+    // The letters widen outward with the radius: a few percent over the slab's share.
+    assert!((removed - inside).abs() < inside * 0.03, "{what}: removed {removed}, letters inside the band {inside}");
+}
+
+/// Raised Band with recessed text: the band and the engraved text are OM9 solids, so OM9's
+/// own Boolean Difference cuts the text into the band (one solid, smaller volume).
+#[cfg(feature = "occt-brep")]
+#[test]
+fn raised_band_engraved_text_cuts_in_with_boolean_difference() {
+    let (bodies, letters, took) = engrave_raised_band(&[("rb_text", "OM"), ("rb_raised_height", "-0.5")]).unwrap();
+    eprintln!("Boolean Difference took {took:.1} s");
+    assert_engraved("OM", &bodies, letters, 0.5);
+}
+
+/// Letters whose boxes overlap round the ring, an "&" (its eye has one corner) and accents.
+#[cfg(feature = "occt-brep")]
+#[test]
+fn raised_band_engraves_ampersand_and_vietnamese_text() {
+    for (text, depth) in [("A&B 26", "-0.5"), ("Yêu Đặng", "-0.3")] {
+        let (bodies, letters, took) = engrave_raised_band(&[("rb_text", text), ("rb_raised_height", depth)]).unwrap();
+        eprintln!("{text}: Boolean Difference took {took:.1} s");
+        assert_engraved(text, &bodies, letters, -depth.parse::<f64>().unwrap());
+    }
+}
+
+/// Probe (run with --ignored): engraved text over fonts, letter heights, depths and texts
+/// (ENGRAVE_FONTS, ENGRAVE_TEXTS separated by "|"; ENGRAVE_STYLE "bold italic").
+#[cfg(feature = "occt-brep")]
+#[test]
+#[ignore]
+fn probe_engraved_text_fonts_sizes_and_depths() {
+    let mut bad = Vec::new();
+    let list = |key: &str, default: &str| -> Vec<String> {
+        std::env::var(key).unwrap_or_else(|_| default.into()).split('|').map(str::to_owned).collect()
+    };
+    for font in list("ENGRAVE_FONTS", "Liberation Sans|Liberation Serif|DejaVu Serif|FreeSerif") {
+        for text in list("ENGRAVE_TEXTS", "OM9|Forever|A&B 2026|Jäy ♥") {
+            for (width, depth) in [("3", "0.3"), ("5", "0.5"), ("8", "1.0")] {
+                let style = std::env::var("ENGRAVE_STYLE").unwrap_or_default();
+                let what = format!("{font} {style} / {text} / {width} mm / {depth} mm");
+                let depth_mm: f64 = depth.parse().unwrap();
+                let on = |name: &str| if style.contains(name) { "true" } else { "false" };
+                let set = [("rb_bold", on("bold")), ("rb_italic", on("italic")), ("rb_font_other", font.as_str()), ("rb_text", text.as_str()), ("rb_width", width),
+                    ("rb_raised_height", &format!("-{depth}"))];
+                let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let (bodies, letters, took) = engrave_raised_band(&set)?;
+                    assert_engraved(&what, &bodies, letters, depth_mm);
+                    Ok::<_, String>(took)
+                }));
+                match run {
+                    Ok(Ok(took)) => eprintln!("ENGRAVE ok   {what}: {took:.2} s"),
+                    Ok(Err(e)) => { eprintln!("ENGRAVE FAIL {what}: {e}"); bad.push(what); }
+                    Err(_) => { eprintln!("ENGRAVE FAIL {what}: check"); bad.push(what); }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
 }
 
 /// Probe (run with --ignored): what each Builder command commits, by object kind.
