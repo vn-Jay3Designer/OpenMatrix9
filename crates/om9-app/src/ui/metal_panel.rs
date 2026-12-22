@@ -155,7 +155,10 @@ impl MatrixApp {
         let mut add_order = false;
         #[cfg(feature = "occt-brep")]
         let mut cancel_calculation = false;
+        #[cfg(feature = "occt-brep")]
         let busy = self.controller.metal_worker_pending() || self.controller.metal_worker_active();
+        #[cfg(not(feature = "occt-brep"))]
+        let busy = false;
         let show_catalog = match self.controller.last_metal_kind() {
             Some(MetalReportKind::Catalog) => self.controller.metal_catalog_report().is_some(),
             Some(MetalReportKind::Single) => false,
