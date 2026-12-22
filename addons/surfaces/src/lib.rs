@@ -2434,6 +2434,13 @@ fn nested(curves: &[Nc]) -> (Vec<Option<(Vec3, Vec3)>>, Vec<(usize, Vec<usize>)>
 
 /// The trimmed plane of outline `c` with `holes`, moved by `v`.
 fn planar_face(c: &Nc, holes: &[&Nc], origin: Vec3, nrm: Vec3, v: Vec3) -> Geo {
+    let holes: Vec<Vec<Nc>> = holes.iter().map(|h| vec![(*h).clone()]).collect();
+    planar_cap(c, std::slice::from_ref(c), &holes, origin, nrm, v)
+}
+
+/// The trimmed plane of outline `c` drawn as the curves `outer` end to end, each hole as its
+/// own curves, moved by `v`.
+fn planar_cap(c: &Nc, outer: &[Nc], holes: &[Vec<Nc>], origin: Vec3, nrm: Vec3, v: Vec3) -> Geo {
     // The plane: a square round the outline in its plane, a little larger.
     let f = Frame::new(origin, nrm, [1.0, 0.0, 0.0]);
     let local: Vec<Vec3> = along(c, 128).iter().map(|p| f.local(*p)).collect();
@@ -2451,8 +2458,9 @@ fn planar_face(c: &Nc, holes: &[&Nc], origin: Vec3, nrm: Vec3, v: Vec3) -> Geo {
         weights: Vec::new(),
         knots: [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
     };
-    let mut loops = vec![vec![moved(c, v).to_geo()]];
-    loops.extend(holes.iter().map(|h| vec![moved(h, v).to_geo()]));
+    let ring = |cs: &[Nc]| -> Vec<Geo> { cs.iter().map(|c| moved(c, v).to_geo()).collect() };
+    let mut loops = vec![ring(outer)];
+    loops.extend(holes.iter().map(|h| ring(h)));
     Geo::Trimmed { surface: Box::new(plane), loops, display: None }
 }
 
@@ -2485,10 +2493,13 @@ pub fn extruded(curves: &[Nc], lo: Vec3, hi: Vec3, solid: bool) -> Vec<Geo> {
         let c = &curves[i];
         let (origin, nrm) = planes[i].unwrap();
         let holes: Vec<&Nc> = holes.iter().map(|&j| &curves[j]).collect();
-        let mut faces = vec![swept(c, lo, hi)];
-        faces.extend(holes.iter().map(|h| swept(h, lo, hi)));
-        faces.push(planar_face(c, &holes, origin, nrm, lo));
-        faces.push(planar_face(c, &holes, origin, nrm, hi));
+        // A wall per smooth piece of the outlines, corners between them; the caps stand on the
+        // same pieces.
+        let outer = c.smooth_pieces();
+        let inner: Vec<Vec<Nc>> = holes.iter().map(|h| h.smooth_pieces()).collect();
+        let mut faces: Vec<Geo> = outer.iter().chain(inner.iter().flatten()).map(|w| swept(w, lo, hi)).collect();
+        faces.push(planar_cap(c, &outer, &inner, origin, nrm, lo));
+        faces.push(planar_cap(c, &outer, &inner, origin, nrm, hi));
         // What a build without the B-Rep kernel shows: the same prism as a mesh.
         let hole_pts: Vec<Vec<Vec3>> = holes.iter().map(|h| along_spans(h, 8).iter().map(|p| add(*p, lo)).collect()).collect();
         let outline: Vec<Vec3> = along_spans(c, 8).iter().map(|p| add(*p, lo)).collect();

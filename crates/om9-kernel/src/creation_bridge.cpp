@@ -50,6 +50,9 @@
 #include <BRepCheck_Shell.hxx>
 #include <BRepLib.hxx>
 #include <Geom_Circle.hxx>
+#include <Geom_CylindricalSurface.hxx>
+#include <Geom_Plane.hxx>
+#include <Geom_SurfaceOfLinearExtrusion.hxx>
 #include <BRepOffsetAPI_MakeFilling.hxx>
 #include <BRepOffsetAPI_MakePipeShell.hxx>
 #include <BRepOffsetAPI_ThruSections.hxx>
@@ -437,12 +440,146 @@ static void cover_pcurves(const TopoDS_Face& face) {
  }
 }
 
+// A flat patch (a parallelogram: two poles each way, no weights) as the plane it lies in, same
+// side up. Null on any other surface. OCCT intersects planes and extruded walls directly where
+// it marches over general NURBS patches: Booleans run several times faster and leave edges
+// with tolerances some fifty times smaller.
+static Handle(Geom_Plane) flat_plane(const Handle(Geom_BSplineSurface)& surface) {
+ if (surface->UDegree() != 1 || surface->VDegree() != 1 || surface->NbUPoles() != 2 || surface->NbVPoles() != 2 ||
+     surface->IsURational() || surface->IsVRational())
+  return {};
+ const gp_Pnt origin = surface->Pole(1, 1);
+ const gp_Vec u(origin, surface->Pole(2, 1)), v(origin, surface->Pole(1, 2));
+ if (gp_Vec(surface->Pole(2, 1), surface->Pole(2, 2)).Subtracted(v).Magnitude() > 1.0e-9) return {};
+ const gp_Vec normal = u.Crossed(v);
+ if (!(normal.Magnitude() > 1.0e-6 * u.Magnitude() * v.Magnitude())) return {};
+ return new Geom_Plane(gp_Ax3(origin, gp_Dir(normal), gp_Dir(u)));
+}
+
+// The exact p-curve of a curve lying in a plane: its own poles in the plane's axes. Null when
+// it is off the plane by more than any trim curve may be.
+static Handle(Geom2d_Curve) flat_pcurve(const Handle(Geom_BSplineCurve)& curve, const Handle(Geom_Plane)& plane) {
+ const gp_Ax3& axes = plane->Position();
+ const int n = curve->NbPoles();
+ TColgp_Array1OfPnt2d poles(1, n);
+ TColStd_Array1OfReal weights(1, n), knots(1, curve->NbKnots());
+ TColStd_Array1OfInteger mults(1, curve->NbKnots());
+ for (int i = 1; i <= n; ++i) {
+  const gp_Vec d(axes.Location(), curve->Pole(i));
+  if (std::abs(d.Dot(gp_Vec(axes.Direction()))) > 0.01) return {};
+  poles.SetValue(i, gp_Pnt2d(d.Dot(gp_Vec(axes.XDirection())), d.Dot(gp_Vec(axes.YDirection()))));
+  weights.SetValue(i, curve->Weight(i));
+ }
+ curve->Knots(knots);
+ curve->Multiplicities(mults);
+ return new Geom2d_BSplineCurve(poles, weights, knots, mults, curve->Degree());
+}
+
+// A patch of a round cylinder that does not close on itself (an arc moved along its axis, either
+// way round) as that cylinder.
+struct RoundPatch {
+ Handle(Geom_CylindricalSurface) surface;
+ double u0 = 0.0, u1 = 0.0, v0 = 0.0, v1 = 0.0;
+ bool reversed = false;  // The patch's normal points to the axis, the cylinder's never does.
+};
+static RoundPatch round_patch(const Handle(Geom_BSplineSurface)& surface) {
+ for (const bool along_u : {true, false}) {
+  if ((along_u ? surface->UDegree() : surface->VDegree()) != 1 || (along_u ? surface->NbUPoles() : surface->NbVPoles()) != 2 ||
+      (along_u ? surface->VDegree() : surface->UDegree()) < 2)
+   continue;
+  const int n = along_u ? surface->NbVPoles() : surface->NbUPoles();
+  const auto pole = [&](int row, int j) { return along_u ? surface->Pole(row, j) : surface->Pole(j, row); };
+  const auto weight = [&](int row, int j) { return along_u ? surface->Weight(row, j) : surface->Weight(j, row); };
+  const gp_Vec along(pole(1, 1), pole(2, 1));
+  const double height = along.Magnitude();
+  if (!(height > 1.0e-6)) continue;
+  bool wall = true;
+  for (int j = 1; j <= n && wall; ++j)
+   wall = gp_Vec(pole(1, j), pole(2, j)).Subtracted(along).Magnitude() < 1.0e-9 && std::abs(weight(1, j) - weight(2, j)) < 1.0e-12;
+  if (!wall) continue;
+  Standard_Real u0, u1, v0, v1;
+  surface->Bounds(u0, u1, v0, v1);
+  const Handle(Geom_Curve) arc = along_u ? surface->UIso(u0) : surface->VIso(v0);
+  const double a = arc->FirstParameter(), b = arc->LastParameter();
+  const gp_Pnt p = arc->Value(a), q = arc->Value(a + (b - a) / 3.0), r = arc->Value(a + (b - a) * 2.0 / 3.0);
+  const gp_Dir axis(along);
+  const gp_Vec pq(p, q), pr(p, r), across = pq.Crossed(pr);
+  const double twice = across.Magnitude();
+  if (!(twice > 1.0e-6 * pq.Magnitude() * pr.Magnitude()) || !across.IsParallel(along, 1.0e-9)) continue;
+  // The circle through three points.
+  const gp_Vec to = (across.Crossed(pq) * pr.SquareMagnitude() + pr.Crossed(across) * pq.SquareMagnitude()) / (2.0 * twice * twice);
+  const gp_Pnt centre = p.Translated(to);
+  const double radius = to.Magnitude();
+  if (!(radius < 1.0e5)) continue;
+  double swept = 0.0;
+  gp_Vec last(centre, p);
+  bool round = true;
+  for (int k = 1; k <= 64 && round; ++k) {
+   const gp_Vec now(centre, arc->Value(a + (b - a) * k / 64.0));
+   round = std::abs(now.Magnitude() - radius) < 1.0e-8 && std::abs(now.Dot(gp_Vec(axis))) < 1.0e-8;
+   swept += last.AngleWithRef(now, gp_Vec(axis));
+   last = now;
+  }
+  if (!round || std::abs(swept) < 1.0e-6 || std::abs(swept) > 2.0 * M_PI - 0.05) continue;
+  // The seam lies opposite the patch.
+  RoundPatch out;
+  const double first = M_PI - swept / 2.0;
+  const gp_Dir start(gp_Vec(centre, p));
+  gp_Ax3 frame(centre, axis, start);
+  frame.Rotate(gp_Ax1(centre, axis), -first);
+  out.surface = new Geom_CylindricalSurface(frame, radius);
+  out.u0 = std::min(first, first + swept);
+  out.u1 = std::max(first, first + swept);
+  out.v1 = height;
+  gp_Pnt at;
+  gp_Vec du, dv;
+  surface->D1((u0 + u1) / 2.0, (v0 + v1) / 2.0, at, du, dv);
+  out.reversed = du.Crossed(dv).Dot(gp_Vec(centre, at)) < 0.0;
+  return out;
+ }
+ return {};
+}
+
+// A whole surface as a face: a flat patch in its plane, a round one on its cylinder, another
+// wall (a curve moved straight) as an extrusion, anything else as the NURBS surface it is.
+static TopoDS_Face whole_face(const Handle(Geom_BSplineSurface)& surface) {
+ if (const Handle(Geom_Plane) plane = flat_plane(surface); !plane.IsNull()) {
+  BRepBuilderAPI_MakePolygon edge(surface->Pole(1, 1), surface->Pole(2, 1), surface->Pole(2, 2), surface->Pole(1, 2), Standard_True);
+  if (edge.IsDone()) {
+   BRepBuilderAPI_MakeFace flat(plane, edge.Wire());
+   if (flat.IsDone()) return flat.Face();
+  }
+ }
+ if (const RoundPatch patch = round_patch(surface); !patch.surface.IsNull()) {
+  BRepBuilderAPI_MakeFace made(patch.surface, patch.u0, patch.u1, patch.v0, patch.v1, Precision::Confusion());
+  if (made.IsDone()) return patch.reversed ? TopoDS::Face(made.Face().Reversed()) : made.Face();
+ }
+ if (surface->UDegree() == 1 && surface->NbUPoles() == 2 && surface->VDegree() > 1) {
+  const gp_Vec along(surface->Pole(1, 1), surface->Pole(2, 1));
+  bool wall = along.Magnitude() > 1.0e-6;
+  for (int j = 1; j <= surface->NbVPoles() && wall; ++j)
+   wall = gp_Vec(surface->Pole(1, j), surface->Pole(2, j)).Subtracted(along).Magnitude() < 1.0e-9 &&
+          std::abs(surface->Weight(1, j) - surface->Weight(2, j)) < 1.0e-12;
+  if (wall) {
+   Standard_Real u0, u1, v0, v1;
+   surface->Bounds(u0, u1, v0, v1);
+   // Down the wall, so its normal stays on the surface's own side.
+   const Handle(Geom_Surface) extruded = new Geom_SurfaceOfLinearExtrusion(surface->UIso(u0), gp_Dir(along.Reversed()));
+   BRepBuilderAPI_MakeFace made(extruded, v0, v1, -along.Magnitude(), 0.0, Precision::Confusion());
+   if (made.IsDone()) return made.Face();
+  }
+ }
+ BRepBuilderAPI_MakeFace whole(surface, Precision::Confusion());
+ if (!whole.IsDone()) throw std::runtime_error("surface face build failed");
+ return whole.Face();
+}
+
 // The p-curve of a curve lying on a surface (within a few microns): on every knot span of the
 // curve the cubic with the surface parameters and their derivatives at both ends, halved until
 // it follows the curve within 5e-7 mm along the surface. Null when it cannot (a corner inside
 // the curve, a pole of the surface, a passage over a seam): the caller keeps OCCT's projection.
 static Handle(Geom2d_Curve) close_pcurve(const Handle(Geom_BSplineCurve)& curve,
-                                         const Handle(Geom_BSplineSurface)& surface) {
+                                         const Handle(Geom_Surface)& surface) {
  if (curve->Continuity() == GeomAbs_C0) return {};
  Standard_Real u0, u1, v0, v1;
  surface->Bounds(u0, u1, v0, v1);
@@ -561,14 +698,18 @@ extern "C" int om9_occt_trimmed_face(const size_t* shape, const double* poles, c
   Handle(Geom_BSplineSurface) surface =
       new Geom_BSplineSurface(net, net_weights, ua, va, uma, vma, du, dv, false, false);
   if (curve_count == 0) {
-   BRepBuilderAPI_MakeFace whole(surface, Precision::Confusion());
-   if (!whole.IsDone()) throw std::runtime_error("surface face build failed");
-   return om9_emit_brep_snapshot(checked(whole.Face(), "invalid surface face"), deflection, max_points,
+   return om9_emit_brep_snapshot(checked(whole_face(surface), "invalid surface face"), deflection, max_points,
                                  max_nodes, max_bytes, sink, context, message, capacity);
   }
   if (!curves || !curve_poles || !curve_weights || !curve_knots) throw std::invalid_argument("trimmed face curves");
   // The bare face of the surface: its wires are replaced by the loops below.
-  BRepBuilderAPI_MakeFace bare(surface, Precision::Confusion());
+  const Handle(Geom_Plane) plane = flat_plane(surface);
+  const RoundPatch patch = round_patch(surface);
+  const Handle(Geom_Surface) base = !plane.IsNull() ? Handle(Geom_Surface)(plane)
+                                  : !patch.surface.IsNull() ? Handle(Geom_Surface)(patch.surface) : Handle(Geom_Surface)(surface);
+  BRepBuilderAPI_MakeFace bare = !plane.IsNull() ? BRepBuilderAPI_MakeFace(plane, 0.0, 1.0, 0.0, 1.0, Precision::Confusion())
+                               : !patch.surface.IsNull() ? BRepBuilderAPI_MakeFace(patch.surface, patch.u0, patch.u1, patch.v0, patch.v1, Precision::Confusion())
+                               : BRepBuilderAPI_MakeFace(surface, Precision::Confusion());
   if (!bare.IsDone()) throw std::runtime_error("surface face build failed");
   TopoDS_Face face = TopoDS::Face(bare.Face().EmptyCopied());
   BRep_Builder builder;
@@ -625,9 +766,9 @@ extern "C" int om9_occt_trimmed_face(const size_t* shape, const double* poles, c
   // A closed surface (a cylinder's side opened at its seam) meets itself at both ends of a
   // parameter: the projection puts a seam curve on one side only, so each p-curve is moved by
   // whole periods to start where the previous one in its loop ends.
-  const bool u_closed = surface->IsUClosed(), v_closed = surface->IsVClosed();
+  const bool u_closed = base->IsUClosed(), v_closed = base->IsVClosed();
   Standard_Real su0, su1, sv0, sv1;
-  surface->Bounds(su0, su1, sv0, sv1);
+  base->Bounds(su0, su1, sv0, sv1);
   bool have_prev = false;
   gp_Pnt2d prev_end;
   for (size_t c = 0; c < curve_count; ++c) {
@@ -650,20 +791,27 @@ extern "C" int om9_occt_trimmed_face(const size_t* shape, const double* poles, c
    TColStd_Array1OfInteger ma(1, int(cm.size()));
    for (int i = 0; i < int(ck.size()); ++i) { ka.SetValue(i + 1, ck[i]); ma.SetValue(i + 1, cm[i]); }
    Handle(Geom_BSplineCurve) curve = new Geom_BSplineCurve(cp, cw, ka, ma, degree, false);
-   Handle(Geom2d_Curve) on_surface =
-       GeomProjLib::Curve2d(curve, curve->FirstParameter(), curve->LastParameter(), surface);
+   Handle(Geom2d_Curve) on_surface;
+   if (!plane.IsNull()) {
+    on_surface = flat_pcurve(curve, plane);
+    if (on_surface.IsNull()) throw std::invalid_argument("a trim curve does not lie on the surface");
+   } else {
+    if (!patch.surface.IsNull()) on_surface = close_pcurve(curve, base);
+    if (on_surface.IsNull())
+     on_surface = GeomProjLib::Curve2d(curve, curve->FirstParameter(), curve->LastParameter(), base);
+   }
    if (const Handle(Geom2d_BSplineCurve) heavy = Handle(Geom2d_BSplineCurve)::DownCast(on_surface);
-       on_surface.IsNull() || (!heavy.IsNull() && heavy->NbPoles() > curve->NbPoles())) {
+       plane.IsNull() && patch.surface.IsNull() && (on_surface.IsNull() || (!heavy.IsNull() && heavy->NbPoles() > curve->NbPoles()))) {
     // Not an exact projection: OCCT approximates it to about 1e-5 mm with several times the
     // curve's poles, coarser than the 1e-6 mm its edges and vertices are joined with.
-    const Handle(Geom2d_Curve) close = close_pcurve(curve, surface);
+    const Handle(Geom2d_Curve) close = close_pcurve(curve, base);
     if (!close.IsNull()) on_surface = close;
    }
    if (on_surface.IsNull()) {
     // The projection gives up on some curves that do lie on the surface (a gallery outline
     // or a letter wrapped on a ring, within a few microns): fit the p-curve through the
     // surface parameters of points along the curve, at the curve's own parameters.
-    ShapeAnalysis_Surface sas(surface);
+    ShapeAnalysis_Surface sas(base);
     const int samples = std::max(64, int(n) * 4);
     TColgp_Array1OfPnt2d uv(1, samples + 1);
     TColStd_Array1OfReal at(1, samples + 1);
@@ -718,7 +866,7 @@ extern "C" int om9_occt_trimmed_face(const size_t* shape, const double* poles, c
    BRepLib::SameParameter(face, tol, Standard_True);
    cover_pcurves(face);
   }
-  const TopoDS_Face result = face;
+  const TopoDS_Face result = patch.reversed ? TopoDS::Face(face.Reversed()) : face;
   {
    Om9Prof p("trimmed face check");
    if (!BRepCheck_Analyzer(result).IsValid()) {

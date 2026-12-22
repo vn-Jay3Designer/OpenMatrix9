@@ -5553,6 +5553,150 @@ fn raised_band_engraves_ampersand_and_vietnamese_text() {
     }
 }
 
+/// A 60 × 20 × 5 plate and `text` as Text solids `spacing` apart, standing `depth` under its
+/// top and 1 mm proud of it: the drawing, the plate and the letters.
+#[cfg(feature = "occt-brep")]
+#[allow(clippy::type_complexity)]
+fn text_on_plate(font: &str, text: &str, spacing: f64, depth: f64)
+    -> Result<(Controller, om9_core::identity::ObjectId, Vec<om9_core::identity::ObjectId>), String> {
+    use om9_addons::settings::SettingValue as V;
+    let tmp = std::env::temp_dir().join(format!("om9-text-cut-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let mut doc = Document::new("overlapping text");
+    let rect = om9_core::curve_build::polyline(&[[-6.0, -7.0, 0.0], [54.0, -7.0, 0.0], [54.0, 13.0, 0.0], [-6.0, 13.0, 0.0], [-6.0, -7.0, 0.0]]).unwrap();
+    let rect = om9_core::model::Entity::new("plate", Geometry::Curve(rect), doc.current_layer);
+    let id = rect.id;
+    doc.entities.insert(id, rect);
+    let mut c = Controller::new(doc, Limits::default()).unwrap();
+    c.attach_addons(host(&tmp), &names);
+    c.select_objects(&[id]).unwrap();
+    c.run_addon_command("SurfaceGVDExtrudeAll").unwrap();
+    c.submit("Solid").unwrap();
+    c.submit("5").unwrap();
+    let plate = c.document().entities.keys().copied().find(|e| *e != id).unwrap();
+    c.run_addon_command("SolidText").unwrap();
+    for (k, v) in [("text_string", V::Str(text.into())), ("text_font_other", V::Str(font.into())), ("text_height", V::Float(6.0)),
+        ("text_depth", V::Float(depth + 1.0)), ("text_spacing", V::Float(spacing))] {
+        c.set_builder_value(k, v).unwrap();
+    }
+    c.session_point([0.0, 0.0, 5.0 - depth]).map_err(|e| format!("text: {e}"))?;
+    let letters: Vec<_> = c.document().entities.keys().copied().filter(|e| *e != plate && *e != id).collect();
+    if letters.is_empty() { return Err(format!("text: {}", c.prompt_text())); }
+    let _ = fs::remove_dir_all(&tmp);
+    Ok((c, plate, letters))
+}
+
+#[cfg(feature = "occt-brep")]
+fn solid_measures(c: &Controller, id: om9_core::identity::ObjectId) -> om9_kernel::creation::Measures {
+    let Geometry::Brep(b) = &c.document().entities[&id].geometry else { panic!("not a solid") };
+    om9_kernel::creation::measure(b, c.coordinator().limits()).unwrap()
+}
+
+/// Starts the solid command's worker with Enter and takes in its result.
+#[cfg(feature = "occt-brep")]
+fn finish_boolean(c: &mut Controller) -> Result<(), String> {
+    c.submit("").map_err(|e| format!("boolean: {e}"))?;
+    while c.boolean_union_worker_pending() {
+        if let Some(r) = c.poll_boolean_union_worker() { r.map_err(|e| format!("boolean: {e}"))?; break; }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    Ok(())
+}
+
+/// `text` as Text solids `spacing` apart, cut into a plate with Boolean Difference: the letters'
+/// total volume, the volume the plate lost, the letters' display triangles (all, degenerate)
+/// and the cut's seconds.
+#[cfg(feature = "occt-brep")]
+fn cut_text_into_plate(font: &str, text: &str, spacing: f64, depth: f64) -> Result<(f64, f64, [usize; 2], f64), String> {
+    let (mut c, plate, letters) = text_on_plate(font, text, spacing, depth)?;
+    let mut triangles = [0usize; 2];
+    for id in &letters {
+        let Geometry::Brep(b) = &c.document().entities[id].geometry else { panic!("not a solid") };
+        let shape = om9_kernel::brep::read_brep(b.source(), 0.05, c.coordinator().limits()).unwrap();
+        let d = shape.display();
+        for t in d.triangles.iter() {
+            let [p, q, r] = [0, 1, 2].map(|k| d.points[t[k] as usize]);
+            let (u, v) = ([0, 1, 2].map(|k| q[k] - p[k]), [0, 1, 2].map(|k| r[k] - p[k]));
+            let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+            triangles[0] += 1;
+            triangles[1] += usize::from((n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt() < 1e-9);
+        }
+    }
+    let total: f64 = letters.iter().map(|id| solid_measures(&c, *id).volume_mm3).sum();
+    let before = solid_measures(&c, plate).volume_mm3;
+    c.select_objects(&[plate]).unwrap();
+    c.submit("BooleanDifference").unwrap();
+    c.submit("").unwrap();
+    c.select_objects(&letters).unwrap();
+    let old: Vec<_> = c.document().entities.keys().copied().collect();
+    let started = std::time::Instant::now();
+    finish_boolean(&mut c)?;
+    let took = started.elapsed().as_secs_f64();
+    let cut = c.document().entities.keys().copied().find(|e| !old.contains(e)).ok_or("no cut plate")?;
+    let after = solid_measures(&c, cut);
+    if !after.closed || after.solids != 1 { return Err(format!("{after:?}")); }
+    Ok((total * depth / (depth + 1.0), before - after.volume_mm3, triangles, took))
+}
+
+/// Text solids set so close that the letters lie over each other cut cleanly: everything under
+/// the letters goes, what two letters share once; the letters show without empty triangles.
+#[cfg(feature = "occt-brep")]
+#[test]
+fn overlapping_text_cuts_into_a_plate() {
+    for (text, spacing, overlap) in [("WAVE", -0.6, 0.0..0.01), ("WAVE", -2.0, 0.02..0.08), ("OO&g", -2.0, 0.05..0.25)] {
+        // The same letter shapes and widths under two names.
+        let (letters, removed, [all, empty], took) = cut_text_into_plate("Liberation Sans", text, spacing, 1.0)
+            .or_else(|_| cut_text_into_plate("Arial", text, spacing, 1.0)).unwrap();
+        eprintln!("{text} {spacing}: {took:.1} s, letters {letters:.4}, removed {removed:.4}, {all} triangles");
+        let shared = 1.0 - removed / letters;
+        assert!(shared > -1e-4 && (shared < overlap.end && shared >= overlap.start - 1e-4), "{text} {spacing}: letters {letters}, removed {removed}");
+        assert_eq!(empty, 0, "{text}: empty triangles");
+        assert!(all < 5000, "{text}: {all} triangles");
+    }
+}
+
+/// Letters lying over each other unite into one solid, what they share counted once.
+#[cfg(feature = "occt-brep")]
+#[test]
+fn overlapping_text_unites_into_one_solid() {
+    let (mut c, _, letters) = text_on_plate("Liberation Sans", "WAVE", -3.0, 1.0).or_else(|_| text_on_plate("Arial", "WAVE", -3.0, 1.0)).unwrap();
+    let total: f64 = letters.iter().map(|id| solid_measures(&c, *id).volume_mm3).sum();
+    let old: Vec<_> = c.document().entities.keys().copied().collect();
+    c.select_objects(&letters).unwrap();
+    c.submit("BooleanUnion").unwrap();
+    if !c.document().entities.keys().any(|id| !old.contains(id)) { finish_boolean(&mut c).unwrap(); }
+    let made: Vec<_> = c.document().entities.keys().copied().filter(|id| !old.contains(id)).collect();
+    assert_eq!(made.len(), 1, "{}", c.prompt_text());
+    let whole = solid_measures(&c, made[0]);
+    assert!(whole.closed && whole.solids == 1, "{whole:?}");
+    assert!(whole.volume_mm3 < total * 0.98 && whole.volume_mm3 > total * 0.8, "{} of {total}", whole.volume_mm3);
+}
+
+/// Probe (run with --ignored): Text solids cut into a plate over fonts, texts and spacings.
+#[cfg(feature = "occt-brep")]
+#[test]
+#[ignore]
+fn probe_overlapping_text_cuts() {
+    let list = |key: &str, default: &str| -> Vec<String> {
+        std::env::var(key).unwrap_or_else(|_| default.into()).split('|').map(str::to_owned).collect()
+    };
+    let mut bad = 0;
+    for font in list("ENGRAVE_FONTS", "Liberation Sans") {
+        for text in list("ENGRAVE_TEXTS", "WAVE") {
+            for spacing in list("ENGRAVE_SPACINGS", "0|-0.6") {
+                let what = format!("{font} / {text} / {spacing}");
+                match cut_text_into_plate(&font, &text, spacing.parse().unwrap(), 1.0) {
+                    Ok((letters, removed, t, took)) => eprintln!("CUT ok   {what}: {took:.2} s, letters {letters:.4}, removed {removed:.4}, triangles {t:?}"),
+                    Err(e) => { bad += 1; eprintln!("CUT FAIL {what}: {}", &e[..e.len().min(200)]); }
+                }
+            }
+        }
+    }
+    assert_eq!(bad, 0);
+}
+
 /// Probe (run with --ignored): engraved text over fonts, letter heights, depths and texts
 /// (ENGRAVE_FONTS, ENGRAVE_TEXTS separated by "|"; ENGRAVE_STYLE "bold italic").
 #[cfg(feature = "occt-brep")]

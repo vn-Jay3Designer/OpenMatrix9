@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <vector>
+#include <BRepBuilderAPI_NurbsConvert.hxx>
 
 // Descriptor visitation is opt-in and only valid during the snapshot sink.
 // Subshape bytes are streamed to Rust for hashing; no native descriptor string
@@ -724,9 +725,18 @@ extern "C" int om9_occt_brep_measure(const char* source, size_t length, double* 
    if (adaptor.UContinuity() == GeomAbs_C0 || adaptor.UContinuity() == GeomAbs_C1) {
     ShapeUpgrade_ShapeDivideContinuity split(face);
     split.SetSurfaceCriterion(GeomAbs_C2);
-    if (!split.Perform() || split.Result().IsNull() || !BRepCheck_Analyzer(split.Result()).IsValid())
-     throw std::runtime_error("surface integration continuity split failed");
-    integration_shape = split.Result();
+    if (split.Perform() && !split.Result().IsNull() && BRepCheck_Analyzer(split.Result()).IsValid())
+     integration_shape = split.Result();
+    else {
+     // OCCT cannot cut some short curved walls (a letter's) at their knots. As a NURBS face
+     // the integration breaks at the knots by itself.
+     BRepBuilderAPI_NurbsConvert nurbs(face, Standard_True);
+     if (!nurbs.IsDone() || nurbs.Shape().IsNull())
+      throw std::runtime_error("surface integration continuity split failed");
+     BRepGProp::SurfaceProperties(nurbs.Shape(), after, 1.0e-12);
+     *area += std::fabs(after.Mass()) - std::fabs(before.Mass());
+     continue;
+    }
    }
    ShapeUpgrade_ShapeDivideArea divide(integration_shape);
    divide.SetSplittingByNumber(true);

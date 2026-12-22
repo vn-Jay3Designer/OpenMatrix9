@@ -1089,7 +1089,7 @@ fn text(e: &Event) -> Reply {
         e,
         &|_, h| Show {
             // The outlines follow the pointer (the solids are made on the click).
-            geo: h.and_then(|p| outlines(p).ok()).map(|cs| cs.iter().map(|c| c.to_geo()).collect()).unwrap_or_default(),
+            geo: h.and_then(|p| outlines(p).ok()).map(|cs| cs.iter().flatten().map(|c| c.to_geo()).collect()).unwrap_or_default(),
             ..Default::default()
         },
         &|c| {

@@ -11,6 +11,7 @@
 #include <Bnd_Box.hxx>
 #include <BRepAlgoAPI_Common.hxx>
 #include <BRepAlgoAPI_Check.hxx>
+#include <BRepAlgoAPI_BooleanOperation.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepAlgoAPI_Fuse.hxx>
 #include <BRepAlgoAPI_Splitter.hxx>
@@ -675,10 +676,100 @@ static void check_separate_cut(const TopoDS_Shape& target, const TopTools_ListOf
  }
 }
 
+// A point just inside a face of a solid, or false when that face gives none.
+static bool point_behind(const TopoDS_Face& face, double depth, const Handle(IntTools_Context)& context, gp_Pnt& out) {
+ gp_Pnt on;
+ gp_Pnt2d uv;
+ if (BOPTools_AlgoTools3D::PointInFace(face, on, uv, context) != 0) return false;
+ gp_Vec du, dv;
+ BRepAdaptor_Surface(face, false).D1(uv.X(), uv.Y(), on, du, dv);
+ gp_Vec normal = du.Crossed(dv);
+ if (normal.Magnitude() < 1.0e-12) return false;
+ normal.Normalize();
+ if (face.Orientation() == TopAbs_FORWARD) normal.Reverse();
+ out = on.Translated(normal * depth);
+ return true;
+}
+
+// Whether a cut whose tools meet is proven right without the full self-interference check
+// (which takes several times as long as the cut itself). OCCT splits the target into cells
+// and sorts them into the cut and the common part; that is right when
+//  - both parts together have the target's volume,
+//  - a point inside every solid of the cut lies outside all tools, one inside every solid of
+//    the common part inside a tool, and
+//  - nothing is left just inside the tools' own faces.
+// False says only that this could not be shown: the caller runs the full check then.
+static bool overlapping_cut_proven(BRepAlgoAPI_Cut& cut, const TopTools_ListOfShape& arguments,
+                                   const TopTools_ListOfShape& tools, const TopoDS_Shape& result) {
+ BRepAlgoAPI_BooleanOperation shared(*cut.DSFiller());
+ shared.SetArguments(arguments);
+ shared.SetTools(tools);
+ shared.SetOperation(BOPAlgo_COMMON);
+ shared.SetRunParallel(true);
+ shared.Build();
+ if (!shared.IsDone() || shared.HasErrors()) return false;
+ const auto volume = [](const TopoDS_Shape& shape) {
+  GProp_GProps props;
+  BRepGProp::VolumeProperties(shape, props, 1.0e-4, Standard_False, Standard_False);
+  return props.Mass();
+ };
+ const double before = volume(arguments.First()), left = volume(result), gone = volume(shared.Shape());
+ if (!(gone > 0.0) || std::abs(before - left - gone) > 1.0e-4 * std::abs(before)) return false;
+ Handle(IntTools_Context) context = new IntTools_Context();
+ std::vector<std::unique_ptr<BRepClass3d_SolidClassifier>> cutters, kept;
+ for (TopTools_ListOfShape::Iterator it(tools); it.More(); it.Next())
+  cutters.push_back(std::make_unique<BRepClass3d_SolidClassifier>(it.Value()));
+ const auto in_cutter = [&](const gp_Pnt& p) {
+  return std::any_of(cutters.begin(), cutters.end(), [&](const auto& c) { c->Perform(p, 1.0e-6); return c->State() == TopAbs_IN; });
+ };
+ // Every solid of one part on the side of the tools it belongs to.
+ const auto sorted = [&](const TopoDS_Shape& part, bool inside) {
+  for (TopExp_Explorer it(part, TopAbs_SOLID); it.More(); it.Next()) {
+   BRepClass3d_SolidClassifier own(it.Current());
+   bool found = false;
+   for (TopExp_Explorer f(it.Current(), TopAbs_FACE); f.More() && !found; f.Next())
+    for (const double depth : {1.0e-2, 1.0e-3, 1.0e-4}) {
+     gp_Pnt p;
+     if (!point_behind(TopoDS::Face(f.Current()), depth, context, p)) break;
+     own.Perform(p, 1.0e-6);
+     if (own.State() != TopAbs_IN) continue;
+     // The classifier's ray now and then grazes an edge: another face gets its say.
+     found = in_cutter(p) == inside;
+     break;
+    }
+   if (!found) return false;
+   if (!inside) kept.push_back(std::make_unique<BRepClass3d_SolidClassifier>(it.Current()));
+  }
+  return true;
+ };
+ if (!sorted(result, false) || !sorted(shared.Shape(), true)) return false;
+ size_t k = 0;
+ for (TopTools_ListOfShape::Iterator it(tools); it.More(); it.Next(), ++k) {
+  TopTools_IndexedMapOfShape faces;
+  TopExp::MapShapes(it.Value(), TopAbs_FACE, faces);
+  const int step = std::max(1, (faces.Extent() + 23) / 24);
+  for (int f = 1; f <= faces.Extent(); f += step) {
+   bool remains = true;
+   for (const double depth : {1.0e-3, 3.0e-3}) {
+    gp_Pnt p;
+    if (!remains || !point_behind(TopoDS::Face(faces(f)), depth, context, p)) { remains = false; break; }
+    cutters[k]->Perform(p, 1.0e-6);
+    remains = cutters[k]->State() == TopAbs_IN && std::any_of(kept.begin(), kept.end(), [&](const auto& c) {
+     c->Perform(p, 1.0e-6);
+     return c->State() == TopAbs_IN;
+    });
+   }
+   if (remains) return false;
+  }
+ }
+ return true;
+}
+
 // Subtracts all tools in one OCCT cut. `allow_overlap` false: status 4 when tool boxes
 // overlap or cannot be bounded (the caller's general path). `allow_overlap` true: tools may
-// overlap each other (OCCT's general fuse splits them together). Tools that really meet get
-// the user Boolean check of the result, once; separate ones the lighter [check_separate_cut].
+// overlap each other (OCCT's general fuse splits them together). Tools that really meet are
+// proven by [overlapping_cut_proven], else by the user Boolean check of the result; separate
+// ones by the lighter [check_separate_cut].
 static int cut_tools(bool allow_overlap,
     const char* source, size_t source_len, const char* const* tool_sources,
     const size_t* lengths, size_t count, double deflection, size_t max_points,
@@ -730,8 +821,8 @@ static int cut_tools(bool allow_overlap,
    }
    return 3;
   }
-  if (tools_touch(cut)) check_boolean_result(result);
-  else check_separate_cut(target, tools, result);
+  if (!tools_touch(cut)) check_separate_cut(target, tools, result);
+  else if (!overlapping_cut_proven(cut, arguments, tools, result)) check_boolean_result(result);
   return emit(result, deflection, max_points, max_nodes, max_bytes, sink, context, message, capacity);
  } catch (const Standard_Failure& e) {
   if (message && capacity > 0) std::snprintf(message, capacity, "%s", e.what()); return 2;

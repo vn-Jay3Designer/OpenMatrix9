@@ -309,12 +309,105 @@ impl Nc {
         out
     }
 
-    /// The parameter of the point nearest `p` (dense scan then Newton-free refinement).
     /// The exact piece of the curve between parameters `a` and `b` (normalised, a < b).
     pub fn part(&self, a: f64, b: f64) -> Option<Nc> {
         clamp_to(self, a, b)
     }
 
+    /// The curve as smooth pieces, end to end, broken where it turns a corner: what the walls
+    /// of an extrusion stand on (Rhino breaks them there too). One wall over a whole kinked
+    /// outline is a face the B-Rep kernel refuses as cutting itself.
+    ///
+    /// Inside a piece, joints that are only smooth in shape (as between a letter's Bézier
+    /// arcs) become smooth in parameter too; a turn under [`KINK_DEG`] is rounded away when
+    /// that moves the curve less than [`KINK_TOL`]. A straight piece becomes one line. A closed
+    /// curve with one corner gives two pieces, for a wall must not meet itself at an angle.
+    pub fn smooth_pieces(&self) -> Vec<Nc> {
+        // Some callers keep the document's own knots: clamp and bring them to [0, 1] first.
+        let mut unit_range = self.clone();
+        if unit_range.clamp().is_none() || unit_range.normalise().is_none() {
+            return vec![self.clone()];
+        }
+        unit_range.break_at_corners()
+    }
+
+    fn break_at_corners(&self) -> Vec<Nc> {
+        let p = self.degree;
+        let mut cuts = vec![0.0];
+        for u in distinct_interior(&self.knots) {
+            if self.knots.iter().filter(|k| (**k - u).abs() <= 1e-14).count() >= p {
+                cuts.push(u);
+            }
+        }
+        cuts.push(1.0);
+        let closed = self.closed(1e-9);
+        let whole = || vec![self.clone()];
+        let Some(mut arcs) = cuts.windows(2).map(|w| self.part(w[0], w[1])).collect::<Option<Vec<Nc>>>() else {
+            return whole();
+        };
+        arcs.retain(|a| a.points.iter().any(|q| dist(euclid(*q), a.start()) > 1e-9));
+        let n = arcs.len();
+        if n < 2 && !closed {
+            return if arcs.first().is_some_and(Nc::straight) { vec![line(self.start(), self.end())] } else { whole() };
+        }
+        if n == 0 {
+            return whole();
+        }
+        // The joint at the end of arc i: a corner, or smooth.
+        let corner: Vec<bool> = (0..n)
+            .map(|i| {
+                if i + 1 == n && !closed {
+                    return true;
+                }
+                let j = (i + 1) % n;
+                !joined(&mut arcs, i, j)
+            })
+            .collect();
+        let mut ends: Vec<usize> = (0..n).filter(|i| corner[*i]).collect();
+        if ends.len() == 1 && closed && n > 1 {
+            ends.push((ends[0] + n / 2) % n);
+            ends.sort_unstable();
+        } else if ends.len() == 1 && closed {
+            // One arc that comes back to its start at an angle (a drop).
+            return match (arcs[0].part(0.0, 0.5), arcs[0].part(0.5, 1.0)) {
+                (Some(a), Some(b)) => vec![a, b],
+                _ => whole(),
+            };
+        }
+        if ends.is_empty() {
+            return fused(&arcs).map_or_else(whole, |c| vec![c]);
+        }
+        let mut out = Vec::new();
+        for (k, end) in ends.iter().enumerate() {
+            let from = (ends[(k + ends.len() - 1) % ends.len()] + 1) % n;
+            let run: Vec<Nc> = (0..(end + n - from) % n + 1).map(|i| arcs[(from + i) % n].clone()).collect();
+            match fused(&run) {
+                Some(c) => out.push(c),
+                None => out.extend(run),
+            }
+        }
+        out
+    }
+
+    /// All poles on the segment between the ends, in order.
+    fn straight(&self) -> bool {
+        let (a, b) = (self.start(), self.end());
+        let len = dist(a, b);
+        if len < 1e-9 {
+            return false;
+        }
+        let d = unit(sub(b, a));
+        let mut last = -1e-9;
+        self.points.iter().all(|q| {
+            let v = sub(euclid(*q), a);
+            let t = v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
+            let ok = t >= last - 1e-9 && dist(v, scale(d, t)) < 1e-9 * len.max(1.0);
+            last = t;
+            ok
+        })
+    }
+
+    /// The parameter of the point nearest `p` (dense scan then Newton-free refinement).
     pub fn closest(&self, p: Vec3) -> f64 {
         let n = 256;
         let mut best = (f64::MAX, 0.0);
@@ -754,6 +847,91 @@ pub fn chain(curves: &[Nc], tol: f64) -> Option<Vec<Nc>> {
     Some(out)
 }
 
+/// A turn up to this angle (degrees) may be rounded away inside a smooth piece...
+const KINK_DEG: f64 = 1.0;
+/// ...when the curve moves by no more than this (mm).
+const KINK_TOL: f64 = 1.0e-4;
+
+fn line(a: Vec3, b: Vec3) -> Nc {
+    Nc { degree: 1, points: vec![h(a, 1.0), h(b, 1.0)], knots: vec![0.0, 0.0, 1.0, 1.0] }
+}
+
+/// Whether arc `j` goes on smoothly from arc `i`; their end poles are turned onto one tangent
+/// when they are off it by less than the kink limits.
+fn joined(arcs: &mut [Nc], i: usize, j: usize) -> bool {
+    let p = arcs[i].degree;
+    let n = arcs[i].points.len();
+    let plain = |c: &Nc| c.points.iter().all(|q| (q[3] - 1.0).abs() < 1e-12);
+    let at = arcs[j].start();
+    let (a, b) = (sub(at, euclid(arcs[i].points[n - 2])), sub(euclid(arcs[j].points[1]), at));
+    let (la, lb) = (dist(a, [0.0; 3]), dist(b, [0.0; 3]));
+    if la < 1e-7 || lb < 1e-7 {
+        return false;
+    }
+    let (ua, ub) = (unit(a), unit(b));
+    let angle = dist(ua, ub);
+    if angle < 1e-9 {
+        return true;
+    }
+    // Arcs of circles (weights) stay as they are, and a polyline's joints cannot be rounded.
+    if p < 2 || !plain(&arcs[i]) || !plain(&arcs[j]) {
+        return p >= 2 && angle < 1e-6;
+    }
+    // The end poles move by their length times their share of the turn; the curve by 4/9 of it.
+    let off = 4.0 / 9.0 * angle * la * lb / (la + lb);
+    if angle > KINK_DEG.to_radians() || off > KINK_TOL {
+        return false;
+    }
+    // The longer side turns less, so both poles move alike.
+    let t = unit(add(scale(ua, la), scale(ub, lb)));
+    arcs[i].points[n - 2] = h(sub(at, scale(t, la)), 1.0);
+    arcs[j].points[1] = h(add(at, scale(t, lb)), 1.0);
+    true
+}
+
+/// Arcs that join smoothly as one curve. `None` when their speeds are too unlike to be one.
+fn fused(arcs: &[Nc]) -> Option<Nc> {
+    let p = arcs[0].degree;
+    if arcs.iter().all(Nc::straight) {
+        // They turn nowhere (or by less than the limit between two arcs, never here).
+        let l = line(arcs[0].start(), arcs[arcs.len() - 1].end());
+        let on = |q: Vec3| dist(l.eval(l.closest(q)), q) < 1e-7;
+        if arcs.iter().all(|a| on(a.start())) {
+            return Some(l);
+        }
+    }
+    let mut points = arcs[0].points.clone();
+    let mut knots = vec![0.0; p + 1];
+    let (mut from, mut width) = (0.0, 1.0);
+    for (k, a) in arcs.iter().enumerate() {
+        let n = a.points.len();
+        if k > 0 {
+            // The width that lets the arc start at the speed the last one ended with.
+            let b = &arcs[k - 1];
+            let m = b.points.len();
+            let ends = dist(euclid(b.points[m - 1]), euclid(b.points[m - 2])) / (width * (1.0 - b.knots[m - 1]));
+            let starts = dist(euclid(a.points[1]), euclid(a.points[0])) / a.knots[p + 1];
+            from += width;
+            width = starts / ends;
+            if !(1e-3..=1e3).contains(&width) {
+                return None;
+            }
+            // One tangent and one speed: the joint's own pole is not needed.
+            let smooth = p >= 2 && a.points.iter().chain(&b.points).all(|q| (q[3] - 1.0).abs() < 1e-12);
+            if smooth {
+                points.pop();
+            }
+            knots.extend(std::iter::repeat_n(from, if smooth { p - 1 } else { p }));
+            points.extend_from_slice(&a.points[1..]);
+        }
+        knots.extend(a.knots[p + 1..n].iter().map(|u| from + u * width));
+    }
+    let total = from + width;
+    knots.iter_mut().for_each(|u| *u /= total);
+    knots.extend(std::iter::repeat_n(1.0, p + 1));
+    Some(Nc { degree: p, points, knots })
+}
+
 /// The piece of an (unclamped) curve over `[a, b]`, clamped and normalised.
 pub(crate) fn clamp_to(c: &Nc, a: f64, b: f64) -> Option<Nc> {
     let p = c.degree;
@@ -1017,6 +1195,40 @@ mod periodic_tests {
             assert!((a1 - b1).abs() < 1e-2 * a1.abs().max(1.0), "q {q} slope {a1} {b1}");
             if q == 3 {
                 assert!((d2(2.0 * e) - d2(1.0 - 2.0 * e)).abs() < 0.05 * d2(2.0 * e).abs().max(1.0));
+            }
+        }
+    }
+
+    /// A square, a drop (one corner), an S-smooth outline and an open bend break only at
+    /// their corners, end to end, and keep their shape.
+    #[test]
+    fn smooth_pieces_break_at_corners_only() {
+        let bez = |ps: &[[f64; 2]]| {
+            let segs = (ps.len() - 1) / 3;
+            let mut knots = vec![0.0; 4];
+            (1..segs).for_each(|k| knots.extend([k as f64 / segs as f64; 3]));
+            knots.extend([1.0; 4]);
+            Nc { degree: 3, points: ps.iter().map(|p| [p[0], p[1], 0.0, 1.0]).collect(), knots }
+        };
+        let square = Nc::from_geo(&Geo::Polyline { points: vec![[0.0; 3], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0], [3.0, 3.0, 0.0], [0.0, 3.0, 0.0]], closed: true }).unwrap();
+        let drop = bez(&[[0.0, 0.0], [3.0, 1.0], [3.0, 3.0], [0.0, 3.0], [-1.0, 3.0], [-3.0, 1.0], [0.0, 0.0]]);
+        let one = bez(&[[0.0, 0.0], [3.0, 3.0], [-3.0, 3.0], [0.0, 0.0]]);
+        let round = bez(&[[0.0, 0.0], [2.0, 0.0], [2.0, 3.0], [0.0, 3.0], [-1.0, 3.0], [-1.0, 0.0], [0.0, 0.0]]);
+        let wide = Nc { knots: square.knots.iter().map(|k| k * 7.0 + 2.0).collect(), ..square.clone() };
+        assert_eq!(wide.smooth_pieces().len(), 4, "knots over another range");
+        for (what, c, pieces) in [("square", square, 4), ("drop", drop, 2), ("one arc", one, 2), ("round", round, 1)] {
+            let ps = c.smooth_pieces();
+            assert_eq!(ps.len(), pieces, "{what}: {ps:?}");
+            for (i, p) in ps.iter().enumerate() {
+                assert_eq!(p.knots.len(), p.points.len() + p.degree + 1, "{what}");
+                let next = &ps[(i + 1) % ps.len()];
+                assert!(dist(p.end(), next.start()) < 1e-12, "{what} {i}: {:?} {:?}", p.end(), next.start());
+                // Smooth in parameter: no interior knot as often as the degree.
+                assert!(distinct_interior(&p.knots).iter().all(|u| p.knots.iter().filter(|k| *k == u).count() < p.degree), "{what}");
+                for k in 0..=20 {
+                    let q = p.eval(k as f64 / 20.0);
+                    assert!(dist(c.eval(c.closest(q)), q) < 1e-7, "{what} {i} {k}");
+                }
             }
         }
     }

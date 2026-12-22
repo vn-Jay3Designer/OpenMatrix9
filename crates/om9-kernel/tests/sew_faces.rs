@@ -287,3 +287,50 @@ fn booleans_turn_saved_inside_out_solids_outward() {
         assert!((left - 500.0).abs() < 1e-6, "{left}");
     }
 }
+
+/// A flat patch, a round one and an oval wall become a plane, a cylinder and an extrusion in
+/// the kernel: each keeps its size and the side its NURBS surface faces, whichever way it runs.
+#[test]
+fn flat_and_round_patches_keep_their_side() {
+    let q = std::f64::consts::FRAC_1_SQRT_2;
+    let knots = |n: usize| if n == 2 { vec![0.0, 0.0, 1.0, 1.0] } else { vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0] };
+    let flat = [[2.0, 0.0, 0.0], [0.0, 3.0, 0.0]];
+    let arc = [[2.0, 0.0, 0.0], [2.0, 2.0, 0.0], [0.0, 2.0, 0.0]];
+    let oval = [[4.0, 0.0, 0.0], [4.0, 2.0, 0.0], [0.0, 2.0, 0.0]];
+    for (what, row, weights, area) in [
+        ("flat", &flat[..], vec![1.0; 2], Some(5.0 * 13f64.sqrt())),
+        ("round", &arc[..], vec![1.0, q, 1.0], Some(5.0 * std::f64::consts::PI)),
+        ("oval", &oval[..], vec![1.0, q, 1.0], None),
+    ] {
+        for turned in [false, true] {
+            let n = row.len();
+            let mut row: Vec<Point3> = row.to_vec();
+            if turned { row.reverse(); }
+            let up: Vec<Point3> = row.iter().map(|p| [p[0], p[1], 5.0]).collect();
+            let s = NurbsSurface {
+                degree: [1, n - 1],
+                size: [2, n],
+                poles: [row.clone(), up].concat(),
+                weights: [weights.clone(), weights.clone()].concat(),
+                knots: [knots(2), knots(n)],
+                domain: [[0.0, 1.0]; 2],
+                periodic: [false; 2],
+                reversed: false,
+            };
+            let face = creation::trimmed_face(&s, &[], creation::DEFAULT_DEFLECTION_MM, &limits()).unwrap();
+            let d = face.display();
+            // Up × along: the surface's own normal at the first corner of the wall.
+            let along = [row[n - 1][0] - row[0][0], row[n - 1][1] - row[0][1]];
+            let normal = [-along[1], along[0]];
+            let mut total = 0.0;
+            for t in d.triangles.iter() {
+                let [a, b, c] = [0, 1, 2].map(|k| d.points[t[k] as usize]);
+                let (u, v) = ([0, 1, 2].map(|k| b[k] - a[k]), [0, 1, 2].map(|k| c[k] - a[k]));
+                let m = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+                assert!(m[0] * normal[0] + m[1] * normal[1] > 0.0, "{what} turned={turned}: faces the other way");
+                total += (m[0] * m[0] + m[1] * m[1] + m[2] * m[2]).sqrt() / 2.0;
+            }
+            if let Some(area) = area { assert!((total - area).abs() < 0.02 * area, "{what}: {total} of {area}"); }
+        }
+    }
+}

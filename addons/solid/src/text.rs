@@ -255,9 +255,9 @@ pub fn layout(spec: &Spec) -> Result<Vec<Glyph>, String> {
 }
 
 /// The text's outlines, laid out on `frame` (x along the line, y up), starting at its origin.
-/// Each contour is one closed cubic NURBS curve.
-pub fn outlines(spec: &Spec, frame: &Frame) -> Result<Vec<Nc>, String> {
-    Ok(layout(spec)?.iter().flatten().map(|contour| contour_curve(contour, frame)).collect())
+/// One list per letter; each contour is one closed cubic NURBS curve.
+pub fn outlines(spec: &Spec, frame: &Frame) -> Result<Vec<Vec<Nc>>, String> {
+    Ok(layout(spec)?.iter().map(|glyph| glyph.iter().map(|contour| contour_curve(contour, frame)).collect()).collect())
 }
 
 fn contour_curve(contour: &[[f64; 2]], frame: &Frame) -> Nc {
@@ -369,11 +369,17 @@ pub fn rounded(glyphs: &[Glyph], frame: &Frame, thickness: f64, radius: f64, hei
     out
 }
 
-/// The created objects: the outline curves, the planar faces, or the solids.
-pub fn build(curves: &[Nc], create: &str, thickness: f64, normal: Vec3) -> Vec<Geo> {
-    match create {
-        "curves" => curves.iter().map(|c| c.to_geo()).collect(),
-        "surfaces" => om9_surfaces::planar_faces(curves),
-        _ => om9_surfaces::extruded(curves, [0.0; 3], [normal[0] * thickness, normal[1] * thickness, normal[2] * thickness], true),
-    }
+/// The created objects: the outline curves, the planar faces, or the solids. Each letter by
+/// itself, for a contour is a hole in its own letter only: letters set close (a negative
+/// spacing, script fonts) lie over each other's holes.
+pub fn build(letters: &[Vec<Nc>], create: &str, thickness: f64, normal: Vec3) -> Vec<Geo> {
+    let up = [normal[0] * thickness, normal[1] * thickness, normal[2] * thickness];
+    letters
+        .iter()
+        .flat_map(|curves| match create {
+            "curves" => curves.iter().map(|c| c.to_geo()).collect(),
+            "surfaces" => om9_surfaces::planar_faces(curves),
+            _ => om9_surfaces::extruded(curves, [0.0; 3], up, true),
+        })
+        .collect()
 }
