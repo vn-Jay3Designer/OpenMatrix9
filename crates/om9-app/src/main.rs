@@ -254,6 +254,9 @@ fn run() -> std::result::Result<(), om9_app::startup::StartupFailure> {
     if args.is_empty() {
         return om9_app::ui::launch_classified(Document::with_template_tolerance("Untitled"), None);
     }
+    if let Some(path) = file_argument(&args) {
+        return om9_app::ui::launch_file_classified(path);
+    }
     let command = args[0].to_str();
     match command {
         Some("--plugin-run") if args.len() == 5 => document_stage(run_plugin(
@@ -349,10 +352,17 @@ fn run() -> std::result::Result<(), om9_app::startup::StartupFailure> {
         }
     }
 }
+/// `om9 drawing.om9`: a double click, "Open with", or a file dropped on the
+/// executable. OM9 shows one drawing, so only the first file is opened.
+fn file_argument(args: &[std::ffi::OsString]) -> Option<&Path> {
+    let path = Path::new(args.first()?);
+    (!args[0].as_encoded_bytes().starts_with(b"--") && om9_app::foreign_files::is_supported(path)).then_some(path)
+}
 /// Only a real window start owns a user-visible startup dialog; file commands
 /// and audits keep the receipt and stderr diagnostic.
 fn displays_a_window(args: &[std::ffi::OsString]) -> bool {
     args.is_empty()
+        || file_argument(args).is_some()
         || matches!(
             args.first().and_then(|arg| arg.to_str()),
             Some("--ui" | "--ui-audit")

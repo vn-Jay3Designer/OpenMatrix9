@@ -545,6 +545,8 @@ pub struct MatrixApp {
     /// Dropped files for which Open or Import is not chosen yet.
     drop_prompt: Vec<PathBuf>,
     dropped_open: Option<PathBuf>,
+    /// A file named on the command line (double click, Open with).
+    startup_open: Option<PathBuf>,
     opening_foreign: Option<crate::foreign_files::ForeignKind>,
     /// File ▸ Export Selected is waiting for the native `.stl` save dialog.
     stl_request: bool,
@@ -1328,6 +1330,7 @@ impl MatrixApp {
             importing: None,
             drop_prompt: Vec::new(),
             dropped_open: None,
+            startup_open: None,
             opening_foreign: None,
             stl_request: false,
             stl_profile_draft: None,
@@ -5712,6 +5715,7 @@ impl MatrixApp {
         self.update_file_title(&ctx);
         self.service_autosave(&ctx);
         self.recovery_window(&ctx);
+        self.autosave_warning(&ctx);
         if self.focus_cmd && self.profile_editor.is_none()
             && !egui::Popup::is_any_open(&ctx)
             && self.controller.layer_dialog().is_none()
@@ -11388,6 +11392,17 @@ pub fn launch_file_classified(
     // Explicit own-app audit retains the normal --ui path constructor and
     // native window. No synthetic startup document or input events are used.
     let audit = std::env::var_os("OM9_UI_AUDIT_STARTUP_DIRECTORY").map(PathBuf::from);
+    if audit.is_none() {
+        // The same start as without a file, so Options, shortcuts and auto save
+        // are in place; the window then opens the file as File > Open does.
+        if !path.is_file() || !crate::foreign_files::is_supported(path) {
+            return Err(StartupFailure::new(StartupStage::Document, &format!("cannot open {}", path.display())));
+        }
+        let config = AppConfig::interactive("Untitled", None);
+        let mut app = MatrixApp::start(&config)?;
+        app.open_at_startup(std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
+        return launch_with(app, &config).map_err(|error| StartupFailure::from_error(StartupStage::Renderer, &error));
+    }
     let mut config = AppConfig::interactive("Untitled", audit);
     let app = MatrixApp::from_file(path)
         .map_err(|error| StartupFailure::from_error(StartupStage::Document, &error))?;

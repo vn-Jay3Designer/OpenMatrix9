@@ -40,7 +40,9 @@ pub(super) struct Autosave {
     /// The state in `copy`.
     stored: Option<u64>,
     changed_since: Option<Instant>,
-    error_reported: bool,
+    /// Why the last copy could not be written; shown until one succeeds.
+    failed: Option<String>,
+    failure_hidden: bool,
     recovered: Vec<Recovered>,
     offer: bool,
     opening: Option<Recovered>,
@@ -141,6 +143,8 @@ impl Autosave {
         self.job = None;
         self.stored = None;
         self.changed_since = None;
+        self.failed = None;
+        self.failure_hidden = false;
         if let Some(copy) = self.copy.take() { let _ = std::fs::remove_file(copy); }
     }
 }
@@ -174,7 +178,8 @@ impl MatrixApp {
                                 let _ = std::fs::remove_file(old);
                             }
                             self.autosave.stored = Some(epoch);
-                            self.autosave.error_reported = false;
+                            self.autosave.failed = None;
+                            self.autosave.failure_hidden = false;
                         }
                         Err(Error::Canceled) => {}
                         Err(error) => self.autosave_error(&error),
@@ -190,7 +195,7 @@ impl MatrixApp {
             self.autosave.document = Some(document);
         }
         if !self.controller.is_dirty().unwrap_or(true) {
-            if self.autosave.copy.is_some() { self.autosave.forget(); }
+            if self.autosave.copy.is_some() || self.autosave.failed.is_some() { self.autosave.forget(); }
             self.autosave.changed_since = None;
             return;
         }
@@ -231,9 +236,38 @@ impl MatrixApp {
     }
 
     fn autosave_error(&mut self, error: &Error) {
-        if !std::mem::replace(&mut self.autosave.error_reported, true) {
-            self.transcript.append_history(&format!("Auto save: {error}"));
+        let text = error.to_string();
+        if self.autosave.failed.as_ref() != Some(&text) {
+            let vi = self.controller.tr().lang() == om9_addons::i18n::Lang::Vi;
+            self.transcript.append_history(&if vi { format!("Tự lưu không ghi được: {text}") } else { format!("Auto save failed: {text}") });
+            self.autosave.failure_hidden = false;
         }
+        self.autosave.failed = Some(text);
+    }
+
+    /// A drawing without its safety copy must not look protected.
+    pub(super) fn autosave_warning(&mut self, ctx: &egui::Context) {
+        if self.autosave.failure_hidden || !self.options.preferences.autosave.enabled || self.undo_settings_draft.is_some() { return; }
+        let Some(reason) = self.autosave.failed.clone() else { return };
+        let vi = self.controller.tr().lang() == om9_addons::i18n::Lang::Vi;
+        let (mut save, mut hide) = (false, false);
+        let area = egui::Area::new(egui::Id::new("autosave-warning")).order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_TOP, [0., 90.]).show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_max_width(460.);
+                    ui.colored_label(Color32::from_rgb(255, 110, 90), egui::RichText::new(
+                        if vi { "Tự lưu không ghi được bản vẽ này" } else { "Auto save could not write this drawing" }).strong());
+                    ui.label(reason);
+                    ui.label(if vi { "Bạn hãy lưu file ngay. OM9 sẽ thử tự lưu lại sau." } else { "Save the file now. OM9 will try the copy again later." });
+                    ui.horizontal(|ui| {
+                        save = ui.button(if vi { "Lưu" } else { "Save" }).clicked();
+                        hide = ui.button(if vi { "Ẩn" } else { "Hide" }).clicked();
+                    });
+                });
+            });
+        ctx.data_mut(|data| data.insert_temp(egui::Id::new("autosave-warning-rect"), area.response.rect));
+        self.autosave.failure_hidden = save || hide;
+        if save { self.invoke(FileKind::Save.feature_id(), InvocationOrigin::Menu); }
     }
 
     /// Open a copy left by an earlier session as an unsaved drawing.
@@ -376,6 +410,7 @@ impl MatrixApp {
 impl MatrixApp {
     pub fn test_autosave_interval(&mut self, interval: Duration) { self.autosave.interval = Some(interval); }
     pub fn test_autosave_copy(&self) -> Option<&std::path::Path> { self.autosave.copy.as_deref() }
+    pub fn test_autosave_failure(&self) -> Option<&str> { self.autosave.failed.as_deref() }
     pub fn test_recovered_count(&self) -> usize { self.autosave.recovered.len() }
     pub fn test_open_recovered(&mut self, ctx: &egui::Context) -> Result<()> { self.open_recovered(ctx, 0) }
 }

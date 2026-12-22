@@ -1002,6 +1002,7 @@ impl MatrixApp {
     /// document; otherwise the user chooses between Open and Import.
     pub(super) fn dropped_models_frame(&mut self, ctx: &egui::Context) {
         let vi = self.controller.tr().lang() == om9_addons::i18n::Lang::Vi;
+        if let Some(path) = self.startup_open.take() { self.open_dropped(ctx, path); }
         let own = |path: &std::path::Path| path.extension().is_some_and(|e| ["zip", "txt"].iter().any(|own| e.eq_ignore_ascii_case(own)));
         let dropped: Vec<PathBuf> = ctx.input(|input| input.raw.dropped_files.iter().map(|file| file.path().to_path_buf())
             .filter(|path| !own(path)).collect());
@@ -1062,6 +1063,9 @@ impl MatrixApp {
                 });
         }
     }
+
+    /// Open this file in the first frame, as if it were dropped on the window.
+    pub fn open_at_startup(&mut self, path: PathBuf) { self.startup_open = Some(path); }
 
     fn open_dropped(&mut self, ctx: &egui::Context, path: PathBuf) {
         self.dropped_open = Some(path);

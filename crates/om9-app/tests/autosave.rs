@@ -117,3 +117,64 @@ fn a_crashed_drawing_opens_again_as_unsaved() {
 fn a_crashed_solid_drawing_opens_again_as_unsaved() {
     big_stack(|| crash_and_recover("solid", &["Sphere", "0,0,0", "5"], 1));
 }
+
+#[test]
+fn a_failed_copy_is_shown_until_one_is_written() {
+    big_stack(|| {
+        let folder = Folder::new("failure");
+        // A file where the folder belongs: no copy can be written.
+        std::fs::write(folder.0.join("autosave"), b"").unwrap();
+        let (mut app, ctx) = folder.start();
+        run(&mut app, &["Point", "1,2,3"]);
+        until(&mut app, &ctx, "failure", |app| app.test_autosave_failure().is_some());
+        frame(&mut app, &ctx);
+        assert!(ctx.data(|data| data.get_temp::<egui::Rect>(egui::Id::new("autosave-warning-rect"))).is_some());
+        assert!(app.transcript.history().contains(app.test_autosave_failure().unwrap()));
+        std::fs::remove_file(folder.0.join("autosave")).unwrap();
+        until(&mut app, &ctx, "copy", |app| app.test_autosave_copy().is_some());
+        assert!(app.test_autosave_failure().is_none());
+    });
+}
+
+#[test]
+fn a_file_named_at_start_opens_with_the_users_settings_and_auto_save() {
+    big_stack(|| {
+        let folder = Folder::new("startup");
+        let path = folder.0.join("drawing.om9");
+        let (mut app, _) = folder.start();
+        run(&mut app, &["Point", "1,2,3"]);
+        save_as(&mut app, &path);
+        drop(app);
+        let (mut app, ctx) = folder.start();
+        app.open_at_startup(path.clone());
+        until(&mut app, &ctx, "open", |app| app.controller.active_file_path() == Some(path.as_path()));
+        assert_eq!(app.controller.document().entities.len(), 1);
+        run(&mut app, &["Point", "4,5,6"]);
+        until(&mut app, &ctx, "copy", |app| app.test_autosave_copy().is_some());
+    });
+}
+
+#[test]
+fn typed_file_commands_are_not_completed_to_other_names() {
+    big_stack(|| {
+        let folder = Folder::new("typed");
+        for (typed, kind) in [("save", FileKind::Save), ("saveas", FileKind::SaveAs), ("Save", FileKind::Save)] {
+            let (mut app, ctx) = folder.start();
+            app.test_autosave_interval(Duration::from_secs(600));
+            run(&mut app, &["Point", "1,2,3"]);
+            frame(&mut app, &ctx);
+            ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("matrix-command-transcript")));
+            frame(&mut app, &ctx);
+            for event in [egui::Event::Text(typed.into()),
+                egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }] {
+                let mut output = ctx.run_ui(egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(1280., 900.))),
+                    focused: true, events: vec![event], ..Default::default()
+                }, |ui| app.show(ui));
+                output.textures_delta.clear();
+            }
+            let operation = app.controller.file_operation().unwrap_or_else(|| panic!("{typed}: {}", app.transcript.history()));
+            assert_eq!(operation.intent(), om9_app::file_lifecycle::FileIntent::Command(kind), "{typed}");
+        }
+    });
+}

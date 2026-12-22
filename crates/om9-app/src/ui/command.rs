@@ -95,6 +95,8 @@ pub(super) fn consume_command_shortcut(ctx: &egui::Context, shortcut: char) -> b
         hit
     })
 }
+/// Typed commands that belong to the window rather than to a feature.
+const WINDOW_COMMANDS: [&str; 7] = ["New", "Open", "Save", "SaveAs", "Undo", "Redo", "Options"];
 /// The most command names the suggestion list holds (it scrolls past [`SUGGESTION_ROWS`]).
 const SUGGESTION_LIMIT: usize = 200;
 /// Rows the suggestion list shows before it scrolls.
@@ -120,6 +122,9 @@ impl MatrixApp {
             .chain(self.controller.addon_typeable_names().iter().cloned())
             // App commands with no icon.
             .chain(["AutoCheckMenu", "TSClayHub"].into_iter().map(str::to_owned))
+            // File and history commands the window itself runs. Without them
+            // Enter on `save` took the nearest name, SaveStyle.
+            .chain(WINDOW_COMMANDS.iter().map(|name| (*name).to_owned()))
             // The Builder menu's own command names (`BuilderRaised`, `TextOnCurve`) are typed
             // as they are, although they are menu codes too.
             .chain(crate::autocheck::BUILDER_MENU.iter()
