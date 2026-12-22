@@ -529,14 +529,17 @@ impl GemBuilderPick {
     pub(crate) fn accepts(self, document: &om9_core::model::Document, entity: &Entity) -> bool {
         match self {
             Self::RowCurve | Self::MultiPrimary | Self::MultiSecondary | Self::SurfaceGuide | Self::ProfileRail => matches!(entity.geometry, Geometry::Curve(_)),
+            // A TSClay object: the command continues in the add-on, on its smooth surface.
             Self::Surface => matches!(entity.geometry, Geometry::Surface(_))
-                || (cfg!(feature = "occt-brep") && matches!(entity.geometry, Geometry::Brep(_))),
+                || (cfg!(feature = "occt-brep") && matches!(entity.geometry, Geometry::Brep(_)))
+                || om9_core::model::is_tspline_box_cage(entity),
             Self::CuletGuide => matches!(entity.geometry, Geometry::Point(_) | Geometry::Curve(_) | Geometry::Surface(_)),
             Self::CuletPoint => matches!(entity.geometry, Geometry::Point(_)),
             Self::CuletCurve => matches!(entity.geometry, Geometry::Curve(_)),
             Self::CuletSurface => matches!(entity.geometry, Geometry::Surface(_)),
             Self::SplopSurface => matches!(entity.geometry, Geometry::Surface(_))
-                || (cfg!(feature = "occt-brep") && matches!(entity.geometry, Geometry::Brep(_))),
+                || (cfg!(feature = "occt-brep") && matches!(entity.geometry, Geometry::Brep(_)))
+                || om9_core::model::is_tspline_box_cage(entity),
             Self::SplopCenter => false,
             Self::FlowBase | Self::FlowTarget => matches!(entity.geometry, Geometry::Curve(_) | Geometry::Surface(_)),
             Self::FlowGem => gem_record(entity).is_some(),
@@ -4716,6 +4719,18 @@ impl Controller {
         let entity = document.entities.get(&id).ok_or(Error::Missing("gem target"))?;
         if !pick.accepts(document, entity) {
             return Err(Error::Invalid("object does not match the gem builder input"));
+        }
+        // Stones on a TSClay object: the add-on's command places them on its smooth surface.
+        if matches!(pick, GemBuilderPick::Surface | GemBuilderPick::SplopSurface)
+            && om9_core::model::is_tspline_box_cage(entity)
+        {
+            let session = self.gem_placement.as_ref().expect("active gem command");
+            let (builtin, stones, spec) = if pick == GemBuilderPick::Surface {
+                (ON_SURFACE, Vec::new(), Some(session.spec.clone()))
+            } else {
+                (SPLOP, session.splop_sources.iter().map(|s| s.stamp.object).collect(), None)
+            };
+            return self.tsclay_gem_handoff(builtin, id, &stones, spec);
         }
         let limits = self.coordinator.limits();
         let mut session = self.gem_placement.clone().expect("active gem command");

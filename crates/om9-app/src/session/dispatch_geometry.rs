@@ -10,6 +10,12 @@ impl Controller {
         feature: &str,
         _origin: InvocationOrigin,
     ) -> Result<()> {
+        // Stones on a selected TSClay object: the add-on's command (limit surface).
+        if !self.is_running()
+            && let Some(result) = self.dispatch_tsclay_gem(feature)
+        {
+            return result;
+        }
         if let Some(result) = self.dispatch_shared_gem(feature) {
             return result;
         }

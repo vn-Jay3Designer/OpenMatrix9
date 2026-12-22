@@ -664,7 +664,19 @@ fn chain_order(stones: Vec<GemStone>) -> Vec<GemStone> {
     if remaining.len() < 3 {
         return remaining;
     }
-    let mut ordered = vec![remaining.remove(0)];
+    // Start at an end of the row: the stone farthest from the row's centre. Starting at the
+    // first selected stone (often one in the middle, by window or selection order) walked to
+    // one end and then doubled back past the other, and the walls swept along that path
+    // crossed at the end of the bar.
+    let n = remaining.len() as f64;
+    let centroid = remaining.iter().fold([0.0; 3], |a, s| [a[0] + s.center[0] / n, a[1] + s.center[1] / n, a[2] + s.center[2] / n]);
+    let far = |s: &GemStone| (0..3).map(|axis| (s.center[axis] - centroid[axis]).powi(2)).sum::<f64>();
+    // Of the two ends (equally far on a straight row), the one selected first.
+    let most = remaining.iter().map(far).fold(0.0, f64::max);
+    let start = (0..remaining.len())
+        .find(|i| far(&remaining[*i]) >= most * (1.0 - 1e-9))
+        .unwrap_or(0);
+    let mut ordered = vec![remaining.remove(start)];
     while !remaining.is_empty() {
         let last = ordered[ordered.len() - 1].center;
         let mut best = 0;
@@ -2515,6 +2527,12 @@ impl Controller {
         if ids.is_empty() {
             return Err(Error::Missing("selection"));
         }
+        // A TSClay object: Prong on Surface continues in the add-on, on its smooth surface.
+        if self.is_tsclay_object(ids[0])
+            && matches!(self.settings_pending.as_ref().map(|p| &p.draft), Some(SettingsDraft::ProngSurface { pick_surface: true, .. }))
+        {
+            return self.tsclay_gem_handoff(PRONG_ON_SURFACE, ids[0], &[], None);
+        }
         let limits = *self.coordinator.limits();
         let mut pending = self
             .settings_pending
@@ -2610,6 +2628,12 @@ impl Controller {
     }
 
     pub fn prong_pick_object(&mut self, id: om9_core::identity::ObjectId) -> Result<()> {
+        // A TSClay object: Prong on Surface continues in the add-on, on its smooth surface.
+        if self.is_tsclay_object(id)
+            && matches!(self.settings_pending.as_ref().map(|p| &p.draft), Some(SettingsDraft::ProngSurface { pick_surface: true, .. }))
+        {
+            return self.tsclay_gem_handoff(PRONG_ON_SURFACE, id, &[], None);
+        }
         let limits = *self.coordinator.limits();
         let mut pending = self
             .settings_pending
@@ -3439,4 +3463,28 @@ fn metal_piece_for(
         return build_metal_along_curve(row, curve, params, limits);
     }
     build_metal_piece(row, params)
+}
+
+#[cfg(test)]
+mod chain_order_tests {
+    use super::*;
+
+    #[test]
+    fn a_line_selected_from_its_middle_is_ordered_end_to_end() {
+        // Ten stones on a 20 mm line, selected starting with the next-to-last one (as a
+        // window selection can list them): the row must still run end to end, never
+        // turning back (the Metal from Gems walls crossed at the end of the bar).
+        let centers: Vec<f64> = (0..10).map(|i| i as f64 * 2.0).collect();
+        let mut order: Vec<usize> = vec![8, 9];
+        order.extend(0..8);
+        let stones: Vec<GemStone> = order
+            .iter()
+            .map(|&i| GemStone::round(i.to_string(), [centers[i], 0.0, 0.0], 1.5, [0.0, 0.0, 1.0]).unwrap())
+            .collect();
+        let row = chain_order(stones);
+        let xs: Vec<f64> = row.iter().map(|s| s.center[0]).collect();
+        let rising = xs.windows(2).all(|w| w[1] > w[0]);
+        let falling = xs.windows(2).all(|w| w[1] < w[0]);
+        assert!(rising || falling, "{xs:?}");
+    }
 }

@@ -306,7 +306,9 @@ impl Controller {
             setting::PRONG_BUILDER => !ids.iter().any(|id| self.document().entities.get(id)
                 .is_some_and(|e| e.extension(om9_core::model::GEM_EXTENSION_SLOT).is_some()
                     && om9_core::gem::gem_record_in(self.document(), *id).is_none())),
-            head::BEZEL_CUTTER | setting::PRONG_ON_SURFACE=>true,
+            head::BEZEL_CUTTER=>true,
+            // On a TSClay object the add-on's own Prong on Surface works on the smooth surface.
+            setting::PRONG_ON_SURFACE=>!ids.iter().any(|id| self.is_tsclay_object(*id)),
             setting::PRONG_EDITOR=>ids.iter().all(|id| self.document().entities.get(id).is_some_and(|e|e.extension(setting::PRONG_SLOT).is_some())),
             setting::CHANNEL_BORDER | setting::METAL_PIECE=>ids.iter().filter(|id|om9_core::gem::gem_record_in(self.document(),**id).is_some()).count()>=2,
             setting::PULL_TO_RAIL=>!ids.is_empty() && self.document().entities.values().any(|e|{

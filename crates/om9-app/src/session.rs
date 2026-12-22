@@ -4932,6 +4932,7 @@ mod gem_style_worker;
 pub mod gem_curve_gpu;
 pub mod gem_pave;
 pub mod gem_placement;
+mod tsclay_gems;
 pub mod gumball_numeric;
 pub mod head_commands;
 mod heightfield;
@@ -7164,6 +7165,7 @@ impl Controller {
         feature: &str,
         origin: InvocationOrigin,
     ) -> Result<DispatchOutcome> {
+        let invoked = feature;
         let feature = registry::setting_command_key(feature);
         if self.request_command_history(feature) {
             return Ok(DispatchOutcome::Command);
@@ -7181,6 +7183,14 @@ impl Controller {
         // Command Line always belongs to the run the user just started
         // (OM9-L3-03-20-005).
         self.last_measurement = None;
+        // Stones, prongs and beads on a selected TSClay object: the add-on's command, which
+        // works on the object's smooth (limit) surface.
+        if !self.is_running()
+            && let Some(result) = self.dispatch_tsclay_gem(invoked)
+                .or_else(|| self.dispatch_tsclay_gem(feature))
+        {
+            return result.map(|_| DispatchOutcome::Command);
+        }
         if let Some(id) = crate::offline::command(feature) {
             return self.studio_action(id, "").map(|_| DispatchOutcome::Command);
         }
@@ -8097,6 +8107,12 @@ impl Controller {
             !(matches!(preset, context_presets::ContextPreset::Builder(_)) && !self.is_running()
                 && self.addon_code(text.trim()).is_some())) {
             return self.dispatch_effect(text,InvocationOrigin::Cmd);
+        }
+        // Stones on a selected TSClay object: the add-on's command (limit surface).
+        if !self.is_running()
+            && let Some(result) = self.dispatch_tsclay_gem(text)
+        {
+            return result.map(|_| DispatchOutcome::Command);
         }
         if let Some(result) = self.dispatch_shared_gem_edits(text) {
             return result.map(|_| DispatchOutcome::Command);

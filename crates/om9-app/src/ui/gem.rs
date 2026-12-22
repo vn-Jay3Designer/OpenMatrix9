@@ -535,7 +535,8 @@ impl MatrixApp {
                 let document = self.controller.document();
                 let hit = hits.iter().find(|hit| hit.path.is_empty()
                     && document.entities.get(&hit.root).is_some_and(|entity|
-                        matches!(entity.geometry, om9_core::geometry::Geometry::Surface(_))))
+                        matches!(entity.geometry, om9_core::geometry::Geometry::Surface(_))
+                            || om9_core::model::is_tspline_box_cage(entity)))
                     .ok_or(Error::Missing("select a pave surface"))?;
                 hit.revalidate_in_scene(self.controller.coordinator(), Some(scene), &view.camera, viewport)?;
                 self.controller.gem_pave_pick_surface(hit.root)

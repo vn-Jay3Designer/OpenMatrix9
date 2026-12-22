@@ -1479,6 +1479,16 @@ impl Controller {
     }
 
     pub fn gem_pave_pick_surface(&mut self, id: ObjectId) -> Result<()> {
+        // Stones on a TSClay object: the add-on's command places them on its smooth surface.
+        if self.is_tsclay_object(id)
+            && let Some(session) = self.gem_pave.as_ref()
+            && !session.bottom_pick
+            && matches!(session.tool, PaveTool::Auto | PaveTool::Manual | PaveTool::Springs)
+        {
+            let builtin = session.tool.command();
+            let stones = session.gems.clone();
+            return self.tsclay_gem_handoff(builtin, id, &stones, None);
+        }
         let (source, surface) = selected_surface(self, &[id])?;
         let mut session = self.gem_pave.clone().ok_or(Error::Missing("pave session"))?;
         if session.bottom_pick {
