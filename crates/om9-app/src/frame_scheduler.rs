@@ -58,6 +58,12 @@ impl PreviewQuality {
         }
     }
 }
+/// Local navigation cadence. The renderer keeps one scene frame in flight, so a scene slower than
+/// this simply runs at its own pace; waiting for a coarser clock would only delay it further.
+const LOCAL_HZ: u32 = 60;
+/// Remote Desktop encodes about 30 frames per second, with 24 as the fallback under load.
+const REMOTE_HZ: u32 = 30;
+
 pub struct WindowFrameScheduler {
     hz: u32,
     fixed: bool,
@@ -75,12 +81,16 @@ impl WindowFrameScheduler {
             .ok()
             .and_then(|v| v.parse::<f64>().ok())
             .filter(|v| v.is_finite());
-        Self::new(hz, Instant::now())
+        Self::for_session(hz, om9_native_owner::remote_desktop_session(), Instant::now())
     }
     pub fn new(fixed: Option<f64>, now: Instant) -> Self {
-        let fixed = fixed.filter(|v| *v == 24. || *v == 30.);
+        Self::for_session(fixed, false, now)
+    }
+    pub fn for_session(fixed: Option<f64>, remote_session: bool, now: Instant) -> Self {
+        let fixed = fixed.filter(|v| *v == 24. || *v == 30. || *v == 60.);
+        let default = if remote_session { REMOTE_HZ } else { LOCAL_HZ };
         Self {
-            hz: fixed.map_or(30, |v| v as u32),
+            hz: fixed.map_or(default, |v| v as u32),
             fixed: fixed.is_some(),
             quality: PreviewQuality::Q0,
             next: None,
@@ -101,16 +111,18 @@ impl WindowFrameScheduler {
         // Winit/vsync may deliver the frame a fraction early. Refusing that opportunity would
         // present the cached image and postpone a ready camera by an entire refresh interval.
         // This is CPU dispatch lead, never future camera sampling; the absolute cadence stays fixed.
-        self.next.is_none_or(|n| {
-            now >= n || n.saturating_duration_since(now) <= Duration::from_millis(1)
-        })
+        // At 60 Hz the lead reaches the closest refresh before the deadline, so 75, 90 and 144 Hz
+        // monitors get evenly spaced frames instead of alternating short and long ones.
+        let lead = Duration::from_millis(if self.hz == LOCAL_HZ { 6 } else { 1 });
+        self.next.is_none_or(|n| n.saturating_duration_since(now) <= lead)
     }
     /// Called once per rendered window frame, never from a pane or a layout retry.
     pub fn begin(&mut self, now: Instant) {
         self.interval = self.last.map(|last| now.saturating_duration_since(last));
         self.last = Some(now);
         let period = self.target();
-        let mut next = self.next.unwrap_or(now) + period;
+        let from = if self.hz == LOCAL_HZ { now } else { self.next.unwrap_or(now) };
+        let mut next = from + period;
         if next <= now {
             next = now + period;
         }
@@ -151,7 +163,7 @@ impl WindowFrameScheduler {
         {
             self.history.pop_front();
         }
-        if self.fixed {
+        if self.fixed || self.hz == LOCAL_HZ {
             return;
         }
         let can_switch = now.saturating_duration_since(self.switched) >= Duration::from_secs(5);
@@ -213,21 +225,22 @@ mod tests {
             assert_eq!(s.quality.scale(), 1.0);
             assert_eq!(s.quality.samples(), 4);
         }
-        assert_eq!(s.hz(), 24);
+        assert_eq!(s.hz(), 60, "a heavy scene keeps the local cadence");
     }
     #[test]
     fn invalid_hz_never_panics() {
         let s = WindowFrameScheduler::new(Some(f64::NAN), Instant::now());
-        assert_eq!(s.hz(), 30);
-        assert_eq!(
-            WindowFrameScheduler::new(Some(60.), Instant::now()).hz(),
-            30
-        );
+        assert_eq!(s.hz(), 60);
+        assert_eq!(WindowFrameScheduler::new(Some(45.), Instant::now()).hz(), 60);
+        for hz in [24, 30, 60] {
+            assert_eq!(WindowFrameScheduler::new(Some(f64::from(hz)), Instant::now()).hz(), hz);
+        }
     }
     #[test]
     fn auto_fallback_and_recovery_require_sustained_windows() {
         let now = Instant::now();
-        let mut s = WindowFrameScheduler::new(None, now);
+        let mut s = WindowFrameScheduler::for_session(None, true, now);
+        assert_eq!(s.hz(), 30, "Remote Desktop keeps its cadence");
         for i in 0..=360 {
             s.observe_load(
                 now + Duration::from_millis(i * 34),
@@ -247,5 +260,45 @@ mod tests {
         s.idle();
         assert!(s.recovery.is_none());
         assert!(s.history.is_empty());
+    }
+    /// Replays `count` frames of constant work on a monitor and returns the frame intervals in ms.
+    fn replay(s: &mut WindowFrameScheduler, monitor_hz: f64, work_ms: f64, count: usize) -> Vec<f64> {
+        let mut now = Instant::now();
+        let refresh = Duration::from_secs_f64(1. / monitor_hz);
+        let busy = refresh * (work_ms / 1000. * monitor_hz).ceil().max(1.) as u32;
+        let mut out = Vec::new();
+        while out.len() < count {
+            if s.due(now) {
+                s.begin(now);
+                out.extend(s.interval.map(|d| d.as_secs_f64() * 1000.));
+                now += busy;
+            } else {
+                now += refresh;
+            }
+        }
+        out
+    }
+    #[test]
+    fn light_scene_is_even_on_common_monitors() {
+        for (monitor, wanted) in [(59.94, 16.68), (60., 16.67), (60.3, 16.58), (75., 13.33), (90., 11.11),
+            (100., 20.), (120., 16.67), (144., 13.89), (165., 12.12), (240., 12.5)] {
+            let mut s = WindowFrameScheduler::new(None, Instant::now());
+            for dt in replay(&mut s, monitor, 5., 600) {
+                assert!((dt - wanted).abs() < 0.05, "{monitor} Hz monitor: {dt} ms");
+            }
+        }
+    }
+    #[test]
+    fn heavy_scene_never_waits_longer_than_on_the_30_hz_clock() {
+        for monitor in [60., 75., 120., 144.] {
+            for work in [12., 18., 25., 30., 40., 70.] {
+                let now = Instant::now();
+                let new = replay(&mut WindowFrameScheduler::new(None, now), monitor, work, 200);
+                let old = replay(&mut WindowFrameScheduler::new(Some(30.), now), monitor, work, 200);
+                let max = |v: &[f64]| v.iter().copied().fold(0., f64::max);
+                assert!(new.iter().sum::<f64>() <= old.iter().sum::<f64>() + 0.01);
+                assert!(max(&new) <= max(&old) + 0.01, "{monitor} Hz monitor, {work} ms work");
+            }
+        }
     }
 }
