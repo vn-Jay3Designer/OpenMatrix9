@@ -744,6 +744,12 @@ pub struct MatrixApp {
     camera_audit: Option<CameraAudit>,
     /// Window-owned navigation; cameras remain in workspace.
     navigation: crate::navigation::NavigationController,
+    /// 3Dconnexion device state; the listener feeds it from its own thread.
+    pub space_mouse: crate::space_mouse::SpaceMouse,
+    /// Orbit center of the running 3D mouse motion; `None` while the cap rests.
+    space_mouse_motion: Option<(ViewId, Option<Point3>)>,
+    #[cfg(windows)]
+    space_mouse_listener: Option<crate::space_mouse::Listener>,
     scheduler: crate::frame_scheduler::WindowFrameScheduler,
     nav_frame_token: Option<u64>,
     nav_logged_token: Option<u64>,
@@ -1146,6 +1152,10 @@ impl MatrixApp {
             shared_scene: Default::default(),
             interaction_log: crate::interaction_log::InteractionLog::from_env(),
             navigation: Default::default(),
+            space_mouse: Default::default(),
+            space_mouse_motion: None,
+            #[cfg(windows)]
+            space_mouse_listener: None,
             scheduler: crate::frame_scheduler::WindowFrameScheduler::from_env(),
             nav_frame_token: None,
             nav_logged_token: None,
@@ -5917,6 +5927,12 @@ impl MatrixApp {
             self.navigation.end_drag();
         }
         self.nav_render_due = self.scheduler.due(now) || !self.navigation.needs_tick();
+        if blocked {
+            // Motion made while a dialog or a gumball drag owns the view must not jump out later.
+            self.space_mouse.take(now);
+            self.space_mouse.take_fit();
+            self.space_mouse_motion = None;
+        }
         if self.nav_render_due {
             for (id, camera) in std::mem::take(&mut self.nav_cameras) {
                 if let Some(view) = self.controller.workspace.views.get_mut(&id)
@@ -5925,6 +5941,9 @@ impl MatrixApp {
                     view.camera = camera;
                     self.nav_actions.entry(id).or_insert("camera");
                 }
+            }
+            if !blocked {
+                self.space_mouse_frame(ui.ctx().pixels_per_point(), panes, now);
             }
             for (id, _, _) in panes {
                 if let Some(view) = self.controller.workspace.views.get(id)
@@ -5939,6 +5958,63 @@ impl MatrixApp {
             } else {
                 self.scheduler.idle();
             }
+        }
+    }
+    /// Applies the 3D mouse to the active view, once per rendered frame.
+    fn space_mouse_frame(
+        &mut self,
+        pixels_per_point: f32,
+        panes: &[(ViewId, Rect, egui::Response)],
+        now: std::time::Instant,
+    ) {
+        if self.space_mouse.take_fit() {
+            let command = if self.controller.selected().is_empty() {
+                crate::session::ZOOM_EXTENTS
+            } else {
+                crate::session::ZOOM_SELECTED
+            };
+            // An empty document has nothing to fit; the key then does nothing.
+            let _ = self.apply_view_command(command);
+        }
+        let motion = self.space_mouse.take(now);
+        let travelled = motion.shift != [0.; 3] || motion.turn != [0.; 3];
+        let id = self.controller.workspace.active;
+        let Some((_, rect, _)) = panes.iter().find(|pane| (motion.active || travelled) && pane.0 == id) else {
+            self.space_mouse_motion = None;
+            return;
+        };
+        let viewport = Viewport {
+            origin: [rect.min.x as f64, rect.min.y as f64],
+            size: [rect.width() as f64, rect.height() as f64],
+        };
+        let Some(view) = self.controller.workspace.views.get(&id) else { return };
+        let perspective = matches!(view.camera.projection, om9_scene::camera::Projection::Perspective { .. });
+        let mut camera = view.camera.clone();
+        let running = self.space_mouse_motion.filter(|(view, _)| *view == id);
+        let center = if let Some((_, center)) = running {
+            center
+        } else if travelled {
+            let center = self.controller.scene().filter(|_| perspective)
+                .and_then(|scene| crate::space_mouse::orbit_center(scene, &camera, viewport));
+            self.space_mouse_motion = Some((id, center));
+            // Zoom approaches the target, so it moves to the depth of the orbit center.
+            if let Some(retargeted) = center.and_then(|center| crate::space_mouse::retarget(&camera, center)) {
+                camera = retargeted;
+            }
+            center
+        } else {
+            None
+        };
+        if !motion.active {
+            self.space_mouse_motion = None;
+        }
+        let rotate = perspective || self.sculpt.is_some();
+        let height = viewport.size[1] * f64::from(pixels_per_point);
+        if let Some(camera) = self.navigation.fly(id, &camera, height, motion, center, rotate, now)
+            && let Some(view) = self.controller.workspace.views.get_mut(&id)
+        {
+            view.camera = camera;
+            self.nav_actions.insert(id, "space_mouse");
         }
     }
     fn navigation_frame_finished(&mut self, ui: &mut egui::Ui, started: std::time::Instant) {
@@ -10899,6 +10975,9 @@ impl eframe::App for MatrixApp {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         value_drag::filter_raw(ctx, raw);
+        if self.space_mouse.owns_wheel(std::time::Instant::now()) {
+            raw.events.retain(|event| !matches!(event, egui::Event::MouseWheel { .. }));
+        }
         #[cfg(feature = "test-fixtures")]
         if std::env::var_os("OM9_SCULPT_BENCH").is_some() {
             sculpt_replay::bench::frame(self,ctx,raw);
@@ -11355,6 +11434,11 @@ fn launch_with(mut app: MatrixApp, config: &crate::startup::AppConfig) -> Result
             }
             if let Some(zoom)=navigation_zoom {cc.egui_ctx.set_zoom_factor(zoom);}
             app.configure_style(&cc.egui_ctx);
+            #[cfg(windows)]
+            match app.space_mouse.listen(cc.egui_ctx.clone()) {
+                Ok(listener) => app.space_mouse_listener = Some(listener),
+                Err(error) => app.transcript.append_history(&format!("3D mouse: {error}")),
+            }
             match crate::mcp::live::LiveHost::start(cc.egui_ctx.clone()) {
                 Ok(host) => app.live_mcp = Some(host),
                 Err(error) => app.transcript.append_history(&format!("MCP live: {error}")),

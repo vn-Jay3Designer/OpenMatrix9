@@ -80,6 +80,7 @@ pub mod project_catalog;
 pub mod report;
 pub mod session;
 pub mod solid_menu;
+pub mod space_mouse;
 pub mod startup;
 pub mod status_surface;
 pub mod superselect;

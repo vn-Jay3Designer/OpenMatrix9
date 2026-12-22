@@ -266,6 +266,20 @@ impl CameraRig {
         self.clamp_elevation();
     }
 
+    /// Removes roll, so that world Z is upright on screen. A view along Z has no horizon to level.
+    pub fn level(&mut self) {
+        let back = self.orientation.rotate([0.0, 0.0, 1.0]);
+        let up = self.orientation.rotate([0.0, 1.0, 0.0]);
+        if back[2].abs() > 0.02_f64.cos() {
+            return;
+        }
+        // An upside-down view stays upside down instead of flipping over.
+        let z = [0.0, 0.0, if up[2] < 0.0 { -1.0 } else { 1.0 }];
+        if let Some(right) = normalize(cross(z, back)) {
+            self.orientation = Quat::from_basis(right, cross(back, right), back);
+        }
+    }
+
     fn clamp_elevation(&mut self) {
         let limit = std::f64::consts::FRAC_PI_2 - 0.02;
         let forward = self.orientation.rotate([0.0, 0.0, -1.0]);

@@ -19,6 +19,8 @@ pub mod dialog_probe;
 pub mod file_dialog;
 #[cfg(windows)]
 pub mod print_image;
+#[cfg(windows)]
+pub mod space_mouse;
 #[cfg(target_os = "macos")]
 #[path = "file_dialog_macos.rs"]
 pub mod file_dialog;

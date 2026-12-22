@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! Ephemeral navigation state. Workspace Camera remains the persisted pose.
-use crate::camera_rig::CameraRig;
+use crate::{
+    camera_rig::{CameraRig, Quat},
+    space_mouse::Motion,
+};
 use om9_scene::{
     camera::{Camera, Projection, Viewport},
     workspace::ViewId,
@@ -242,6 +245,71 @@ impl NavigationController {
         s.generation = s.generation.wrapping_add(1);
         Some(out)
     }
+    /// Applies one frame of 3D mouse motion with Blender's defaults: the cap holds the model, the
+    /// horizon stays level and the response is linear. `center` is the orbit center; `None` keeps
+    /// the camera target. `rotate` is false in parallel views, which only pan and zoom, as with
+    /// the ordinary mouse. The view keeps ticking while the cap is deflected.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fly(
+        &mut self,
+        id: ViewId,
+        camera: &Camera,
+        height_pixels: f64,
+        motion: Motion,
+        center: Option<[f64; 3]>,
+        rotate: bool,
+        now: Instant,
+    ) -> Option<Camera> {
+        // Rates at nominal full deflection, per second.
+        const PAN_PIXELS: f64 = 2400.;
+        const ZOOM: f64 = 4.;
+        const TURN: f64 = 4.;
+        let still = motion.shift == [0.; 3] && (!rotate || motion.turn == [0.; 3]);
+        if still && !motion.active {
+            return None;
+        }
+        let s = self.state(id, camera, now);
+        s.zoom = None;
+        s.phase = NavigationPhase::Dragging;
+        s.last_input = now;
+        s.generation = s.generation.wrapping_add(1);
+        if still {
+            return None;
+        }
+        let mut rig = CameraRig::from_camera(camera)?;
+        if rotate && motion.turn != [0.; 3] {
+            let turn = motion.turn.map(|v| v * TURN);
+            let before = rig.orientation;
+            rig.level();
+            rig.orbit_turntable(-turn[1], -turn[0]);
+            if let Some(center) = center {
+                // The center keeps its place on screen while the target turns around it.
+                let undo = Quat { w: before.w, x: -before.x, y: -before.y, z: -before.z };
+                let turned = rig.orientation.multiply(undo);
+                let arm = turned.rotate(std::array::from_fn(|a| rig.pivot[a] - center[a]));
+                rig.pivot = std::array::from_fn(|a| center[a] + arm[a]);
+            }
+        }
+        let height = match camera.projection {
+            Projection::Orthographic { vertical_span_mm } => vertical_span_mm,
+            Projection::Perspective { vertical_fov_rad } => {
+                2. * rig.distance * (vertical_fov_rad * 0.5).tan()
+            }
+        };
+        let speed = PAN_PIXELS * height / height_pixels.max(1.);
+        let [x, y, z] = motion.shift;
+        let right = rig.orientation.rotate([1., 0., 0.]);
+        let up = rig.orientation.rotate([0., 1., 0.]);
+        rig.pan(std::array::from_fn(|a| -speed * (x * right[a] + y * up[a])));
+        rig.zoom((-ZOOM * z).exp());
+        let mut out = rig.to_camera(camera)?;
+        if rotate {
+            // A close orbit center shortens the target distance; the background must stay visible.
+            out.far_mm = out.far_mm.max(camera.far_mm);
+        }
+        self.views.get_mut(&id)?.expected_camera = out.clone();
+        Some(out)
+    }
     #[allow(clippy::too_many_arguments)]
     pub fn wheel(
         &mut self,
@@ -395,6 +463,60 @@ mod tests {
         assert_eq!(nav.generation(id), generation, "repeated input blocking must not invalidate an in-flight publication");
         nav.completed(id, generation);
         assert_eq!(nav.views[&id].phase, NavigationPhase::Idle);
+    }
+    #[test]
+    fn space_mouse_moves_the_model_with_the_cap() {
+        let now = Instant::now();
+        let id = ViewId::Perspective;
+        let start = camera();
+        let vp = Viewport { origin: [0.; 2], size: [800., 600.] };
+        let fly = |camera: &Camera, shift, turn, center| {
+            NavigationController::default()
+                .fly(id, camera, 600., Motion { shift, turn, active: true }, center, true, now)
+                .unwrap()
+        };
+        let on_screen = |camera: &Camera, point| camera.project(point, vp).unwrap().unwrap().screen;
+        let origin = on_screen(&start, [0.; 3]);
+        let shifted = on_screen(&fly(&start, [0.01, 0., 0.], [0.; 3], None), [0.; 3]);
+        assert!((shifted[0] - origin[0] - 24.).abs() < 1e-6 && (shifted[1] - origin[1]).abs() < 1e-6);
+        assert!(on_screen(&fly(&start, [0., 0.01, 0.], [0.; 3], None), [0.; 3])[1] < origin[1]);
+        let distance = |c: &Camera| CameraRig::from_camera(c).unwrap().distance;
+        assert!(distance(&fly(&start, [0., 0., 0.1], [0.; 3], None)) < distance(&start));
+        assert!(distance(&fly(&start, [0., 0., -0.1], [0.; 3], None)) > distance(&start));
+        // The point nearest the user goes right when the cap is twisted counterclockwise.
+        let near = [0., -5., 0.];
+        let turned = fly(&start, [0.; 3], [0., 0.05, 0.], None);
+        assert!(on_screen(&turned, near)[0] > on_screen(&start, near)[0]);
+        assert!((distance(&turned) - distance(&start)).abs() < 1e-9);
+        // Tilting the cap towards the user brings the top of the model closer.
+        assert!(fly(&start, [0.; 3], [0.05, 0., 0.], None).eye[2] > start.eye[2]);
+        // The horizon stays level.
+        let rolled = fly(&start, [0.; 3], [0.01, 0.02, 0.1], None);
+        assert!(CameraRig::from_camera(&rolled).unwrap().orientation.rotate([1., 0., 0.])[2].abs() < 1e-9);
+        // An orbit center away from the target keeps its place on screen.
+        let center = [6., 2., 3.];
+        let around = fly(&start, [0.; 3], [0.03, 0.05, 0.], Some(center));
+        let (a, b) = (on_screen(&start, center), on_screen(&around, center));
+        assert!((a[0] - b[0]).abs() < 1e-6 && (a[1] - b[1]).abs() < 1e-6 && around.target != start.target);
+    }
+    #[test]
+    fn space_mouse_keeps_ticking_only_while_deflected() {
+        let now = Instant::now();
+        let id = ViewId::LookingDown;
+        let top = om9_scene::workspace::Workspace::default_camera(id);
+        let mut nav = NavigationController::default();
+        let twist = |active| Motion { shift: [0.; 3], turn: [0.1; 3], active };
+        assert!(nav.fly(id, &top, 600., twist(false), None, false, now).is_none());
+        assert!(!nav.needs_tick(), "a parallel view ignores the twist");
+        let held = Motion { active: true, ..Default::default() };
+        assert!(nav.fly(id, &top, 600., held, None, false, now).is_none());
+        assert!(nav.needs_tick() && nav.moving(id));
+        nav.tick(id, &top, now + Duration::from_millis(100));
+        assert_eq!(nav.views[&id].phase, NavigationPhase::Refining);
+        let push = Motion { shift: [0., 0., 0.1], turn: [0.1; 3], active: true };
+        let zoomed = nav.fly(id, &top, 600., push, None, false, now).unwrap();
+        let (a, b) = (CameraRig::from_camera(&top).unwrap(), CameraRig::from_camera(&zoomed).unwrap());
+        assert!(b.ortho_span < a.ortho_span && (a.orientation.dot(b.orientation).abs() - 1.).abs() < 1e-12);
     }
     #[test]
     fn wheel_conserves_burst_and_finishes_exactly() {

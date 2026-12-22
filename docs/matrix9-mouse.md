@@ -43,3 +43,17 @@ Recent menu là lựa chọn mặc định tạm thời vì cấu hình nút gi�
 Theo yêu cầu mới nhất ngày 2026-10-05, tạm hoãn thay đổi mặc định nút giữa sang pan để người dùng kiểm tra trực tiếp trên Matrix9. Bản đang mở vẫn dùng cấu hình tạm thời trước đó; không coi đây là hành vi Matrix9 đã xác nhận.
 
 Chọn vùng giao dùng kiểm tra hình học của FreeCAD; chọn vùng chứa lọc thêm bounding box chiếu lên màn hình, theo từng subelement. Phép chứa này có thể bảo thủ với hình học phức tạp. Các tay nắm builder, gumball/kéo biến đổi đối tượng, lệnh thay thế khi nhấp phải icon và mọi thao tác riêng của từng công cụ chưa hoàn thành trong phần này. Tài liệu kiểm chứng: `docs/validation/2026-10-05-core-mouse.md`.
+
+## Chuột 3D (3Dconnexion)
+
+Bản OM9 độc lập trên Windows đọc trực tiếp báo cáo HID của SpaceMouse/SpaceNavigator qua Raw Input (`crates/om9-native-owner/src/space_mouse.rs`), không dùng SDK 3Dconnexion. Giải mã, tích phân chuyển động và tâm xoay nằm trong `crates/om9-app/src/space_mouse.rs`; camera do `NavigationController::fly` điều khiển.
+
+| Thao tác | Hành vi |
+| --- | --- |
+| Đẩy núm trái/phải, nhấc/ấn | Pan viewport đang active |
+| Kéo núm về phía mình / đẩy ra xa | Zoom vào / zoom ra |
+| Xoay, nghiêng núm | Xoay Perspective; các viewport song song chỉ pan và zoom |
+
+Hướng, tốc độ và tâm xoay theo mặc định của Blender: núm giữ mô hình, chân trời luôn thẳng, đáp ứng tuyến tính. Tâm xoay được chọn lúc bắt đầu chuyển động: giữa mô hình khi mô hình nằm trong khung nhìn, nếu không thì là bề mặt ở giữa khung nhìn. OM9 không có trang cài đặt riêng.
+
+Phím phải (Fit) đưa đối tượng đang chọn, hoặc toàn bộ mô hình, vào khung nhìn. OM9 không xử lý các phím khác: người dùng gán phím tắt hoặc radial menu trong phần mềm 3Dconnexion; tổ hợp phím tới OM9 như bàn phím thường (ví dụ F6 mở bảng lệnh theo ngữ cảnh). Khi núm đang lệch, sự kiện con lăn bị bỏ qua, vì driver 3DxWare giả lập con lăn trong ứng dụng mà nó chưa biết. Chuột 3D tạm dừng khi đang kéo gumball hoặc khi có hộp thoại/menu mở.
