@@ -73,6 +73,29 @@ fn file_name(name: &str) -> String {
     format!("{}.om9", if clean.is_empty() { "drawing" } else { clean })
 }
 
+/// Open the system's file window: at a file with the file selected, or in a
+/// folder, which is made first if nothing was written there yet.
+fn show_in_folder(place: &std::path::Path) -> Result<()> {
+    let io = |error: std::io::Error| Error::Io(format!("open folder: {error}"));
+    let file = place.is_file();
+    if !file { std::fs::create_dir_all(place).map_err(io)?; }
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        let mut command = std::process::Command::new("explorer.exe");
+        // Explorer wants the quotes around the path only, after "/select,".
+        command.raw_arg(format!("{}\"{}\"", if file { "/select," } else { "" }, place.display()));
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut command = std::process::Command::new(if cfg!(target_os = "macos") { "open" } else { "xdg-open" });
+        command.arg(if file { place.parent().unwrap_or(place) } else { place });
+        command
+    };
+    command.spawn().map(drop).map_err(io)
+}
+
 impl Autosave {
     pub(super) fn load(&mut self, root: PathBuf) {
         self.recovered = Self::scan(&root);
@@ -327,11 +350,20 @@ impl MatrixApp {
         }));
         ui.label(if vi { "OM9 ghi một bản riêng ở nền, không ghi đè file của bạn. Bản này tự xoá khi bạn lưu hoặc đóng bình thường." }
             else { "OM9 writes a separate copy in the background and never touches your file. The copy goes away when you save or close normally." });
-        if let Some(root) = &self.autosave.root {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(if vi { "Thư mục:" } else { "Folder:" });
-                ui.weak(root.display().to_string());
-            });
+        if let Some(root) = self.autosave.root.clone() {
+            // The copy of this drawing if there is one, else where it will be.
+            let place = self.autosave.copy.clone().unwrap_or(root);
+            ui.add_space(4.);
+            ui.label(if self.autosave.copy.is_some() {
+                if vi { "Bản tự lưu của bản vẽ này:" } else { "Copy of this drawing:" }
+            } else if vi { "Nơi lưu:" } else { "Location:" });
+            let link = ui.link(place.display().to_string());
+            let button = ui.button(if vi { "Mở thư mục" } else { "Open folder" });
+            ui.data_mut(|data| data.insert_temp(egui::Id::new("options-autosave-folder-rect"), button.rect));
+            if link.clicked() || button.clicked() {
+                let result = show_in_folder(&place);
+                self.feedback(result);
+            }
         }
         ui.separator();
         ui.strong(if vi { "Bản tự lưu chưa mở lại" } else { "Copies from earlier sessions" });

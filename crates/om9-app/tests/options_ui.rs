@@ -304,3 +304,23 @@ fn a_new_text_height_changes_the_drawing_dimensions_in_one_undo_step() {
     app.controller.undo().unwrap();
     assert_eq!(heights(&app), [2.5, 2.5]);
 }
+
+/// Files names the folder of the automatic copies and has a button for it.
+/// OM9_SHOT_DIR=<dir> also writes a picture.
+#[test]
+fn the_files_page_shows_where_copies_are_kept() {
+    std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+        let directory = std::env::temp_dir().join(format!("om9-options-files-{}", std::process::id()));
+        let config = om9_app::startup::AppConfig { layout_path: Some(directory.join("layout.json")), ..Default::default() };
+        let mut app = MatrixApp::start(&config).unwrap();
+        let ctx = egui::Context::default();
+        open_page(&mut app, &ctx, "Files");
+        text_position(&mut app, &ctx, &directory.join("autosave").display().to_string());
+        control_position(&mut app, &ctx, "options-autosave-folder-rect");
+        if let Some(dir) = std::env::var_os("OM9_SHOT_DIR") {
+            om9_app::ui_replay::screenshot(&mut app, [1280., 900.], 1.5, 20, &std::path::Path::new(&dir).join("options-files-folder.png")).unwrap();
+        }
+        drop(app);
+        let _ = std::fs::remove_dir_all(directory);
+    }).unwrap().join().unwrap();
+}
