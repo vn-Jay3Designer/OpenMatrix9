@@ -2067,98 +2067,7 @@ fn recompute_with_style_input(controller: &Controller, session: &mut GemEditsSes
             session.map_estimated_carats = estimated_carats;
         }
         GemEditsTool::Reporter => {
-            let mut records = Vec::new();
-            let mut volumes = Vec::new();
-            let mut dimensions = Vec::new();
-            let mut roots = Vec::new();
-            // Definitions can contain many occurrences of the very same mesh.
-            // The immutable document remains borrowed throughout this report, so
-            // its mesh addresses identify sources only for this recomputation.
-            let mut mesh_volumes = std::collections::BTreeMap::<*const om9_core::geometry::Mesh, f64>::new();
-            #[cfg(feature = "occt-brep")]
-            let mut brep_volumes = std::collections::BTreeMap::<om9_core::brep::BrepSourceIdentity, f64>::new();
-            for target in &session.targets {
-                let entity = controller
-                    .document()
-                    .entities
-                    .get(target)
-                    .ok_or(Error::Stale("gem report target"))?;
-                let sources = report_gem_sources(controller, entity)?;
-                if sources.is_empty() { return Err(Error::Stale("gem report target")); }
-                for source in sources {
-                    if records.len() as u64 >= controller.coordinator.limits().max_outputs { return Err(Error::Budget("gem report occurrences")); }
-                    let (member, _) = report_definition_member(controller.document(), entity, &source.2)?;
-                    let transform = source.1;
-                    let scales = report_orthogonal_scales(transform)?;
-                    let unequal_girdle = (scales[0] - scales[1]).abs() > scales[0].max(scales[1]) * 1e-7;
-                    let (record, occurrence_dimensions) = if unequal_girdle {
-                        let mut record = source.0;
-                        if matches!(entity.geometry, Geometry::Instance(_)) { record.gem_id = GemId(entity.id); }
-                        let dimensions = [record.spec.length_mm * scales[0], record.spec.width_mm * scales[1],
-                            record.spec.depth_mm() * scales[2]];
-                        (record, Some(dimensions))
-                    } else {
-                        (report_gem_occurrence(entity, source)?.0, None)
-                    };
-                    let matrix = transform.0;
-                    let volume_scale = (matrix[0][0] * (matrix[1][1] * matrix[2][2] - matrix[1][2] * matrix[2][1])
-                        - matrix[0][1] * (matrix[1][0] * matrix[2][2] - matrix[1][2] * matrix[2][0])
-                        + matrix[0][2] * (matrix[1][0] * matrix[2][1] - matrix[1][1] * matrix[2][0])).abs();
-                    let measured = match &member.geometry {
-                        Geometry::Mesh(mesh) => {
-                            let key = std::ptr::from_ref(mesh);
-                            let volume = if let Some(volume) = mesh_volumes.get(&key) { *volume } else {
-                                mesh.validate(controller.coordinator.limits())?;
-                                let volume = om9_core::settings::inspect_oriented_solid(mesh)?.volume_mm3;
-                                mesh_volumes.insert(key, volume);
-                                volume
-                            };
-                            Some(volume * volume_scale)
-                        }
-                        #[cfg(feature = "occt-brep")]
-                        Geometry::Brep(brep) => {
-                            let volume = if let Some(volume) = brep_volumes.get(&brep.identity()) { *volume } else {
-                                let held = controller.scene_cache_usage()?;
-                                let physical = || om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes));
-                                let mut reservation = controller.coordinator.reserve_external_memory_with_held(
-                                    om9_core::budget::memory::MemoryClass::Kernel, 1, physical(), held)?;
-                                let tol = controller.document().effective_tolerance().map(|t| t.absolute_mm).unwrap_or(0.001);
-                                let volume = super::metal::measure_metal_leaf_admitted(member, Transform::identity(), tol,
-                                    controller.coordinator.limits(), &Default::default(), &mut |live, pending| {
-                                        let needed = live.checked_add(pending).ok_or(Error::Overflow("gem report B-rep memory"))?.max(1);
-                                        if needed > reservation.bytes() {
-                                            let additional = needed - reservation.bytes();
-                                            controller.coordinator.grow_external_memory_with_held(
-                                                &mut reservation, additional, physical(), held)?;
-                                        }
-                                        reservation.set_allocated_bytes(live)?;
-                                        reservation.recheck_pending()
-                                    }).map_err(|error| match error {
-                                Error::Invalid("metal weight geometry") => Error::Invalid("gem report B-rep geometry"),
-                                Error::Invalid("metal weight requires a closed solid") => Error::Invalid("gem report requires a closed B-rep solid"),
-                                other => other,
-                                    })?;
-                                brep_volumes.insert(brep.identity(), volume);
-                                volume
-                            };
-                            Some(volume * volume_scale)
-                        }
-                        _ => {
-                            if unequal_girdle { return Err(Error::Unsupported("gem report needs source volume for unequally scaled gems")); }
-                            let planar = (0..3).map(|i| transform.0[i][0].powi(2)).sum::<f64>().sqrt();
-                            let depth = (0..3).map(|i| transform.0[i][2].powi(2)).sum::<f64>().sqrt();
-                            if (planar - depth).abs() > planar.max(depth) * 1e-7 {
-                                return Err(Error::Unsupported("gem report needs source volume for depth-scaled gems"));
-                            }
-                            None
-                        },
-                    };
-                    records.push(record);
-                    volumes.push(measured);
-                    dimensions.push(occurrence_dimensions);
-                    roots.push(*target);
-                }
-            }
+            let (records, volumes, dimensions, roots) = gem_report_inputs(controller, &session.targets)?;
             let report = gem_report_with_dimensions(&records, &volumes, &dimensions, session.density)?;
             let key = |shape: GemShape, cut: GemCut, dims: [f64; 3], material: &str| {
                 (shape.tag().to_owned(), cut.tag().to_owned(), (dims[0] * 1e6).round() as u64,
@@ -4414,4 +4323,104 @@ impl Controller {
         if !mutations.is_empty() { self.commit_gem("Set Gem Material", mutations)?; }
         self.gem_report_refresh()
     }
+}
+
+/// Records, measured world volumes and occurrence sizes of every stone under `targets`, one entry
+/// per placed stone (blocks expanded). Shared by the gem reporter and Metal Weights.
+pub(super) type GemReportInputs = (Vec<GemRecord>, Vec<Option<f64>>, Vec<Option<[f64; 3]>>, Vec<ObjectId>);
+
+pub(super) fn gem_report_inputs(controller: &Controller, targets: &[ObjectId]) -> Result<GemReportInputs> {
+    let mut records = Vec::new();
+    let mut volumes = Vec::new();
+    let mut dimensions = Vec::new();
+    let mut roots = Vec::new();
+    // Definitions can contain many occurrences of the very same mesh.
+    // The immutable document remains borrowed throughout this report, so
+    // its mesh addresses identify sources only for this recomputation.
+    let mut mesh_volumes = std::collections::BTreeMap::<*const om9_core::geometry::Mesh, f64>::new();
+    #[cfg(feature = "occt-brep")]
+    let mut brep_volumes = std::collections::BTreeMap::<om9_core::brep::BrepSourceIdentity, f64>::new();
+    for target in targets {
+        let entity = controller
+            .document()
+            .entities
+            .get(target)
+            .ok_or(Error::Stale("gem report target"))?;
+        let sources = report_gem_sources(controller, entity)?;
+        if sources.is_empty() { return Err(Error::Stale("gem report target")); }
+        for source in sources {
+            if records.len() as u64 >= controller.coordinator.limits().max_outputs { return Err(Error::Budget("gem report occurrences")); }
+            let (member, _) = report_definition_member(controller.document(), entity, &source.2)?;
+            let transform = source.1;
+            let scales = report_orthogonal_scales(transform)?;
+            let unequal_girdle = (scales[0] - scales[1]).abs() > scales[0].max(scales[1]) * 1e-7;
+            let (record, occurrence_dimensions) = if unequal_girdle {
+                let mut record = source.0;
+                if matches!(entity.geometry, Geometry::Instance(_)) { record.gem_id = GemId(entity.id); }
+                let dimensions = [record.spec.length_mm * scales[0], record.spec.width_mm * scales[1],
+                    record.spec.depth_mm() * scales[2]];
+                (record, Some(dimensions))
+            } else {
+                (report_gem_occurrence(entity, source)?.0, None)
+            };
+            let matrix = transform.0;
+            let volume_scale = (matrix[0][0] * (matrix[1][1] * matrix[2][2] - matrix[1][2] * matrix[2][1])
+                - matrix[0][1] * (matrix[1][0] * matrix[2][2] - matrix[1][2] * matrix[2][0])
+                + matrix[0][2] * (matrix[1][0] * matrix[2][1] - matrix[1][1] * matrix[2][0])).abs();
+            let measured = match &member.geometry {
+                Geometry::Mesh(mesh) => {
+                    let key = std::ptr::from_ref(mesh);
+                    let volume = if let Some(volume) = mesh_volumes.get(&key) { *volume } else {
+                        mesh.validate(controller.coordinator.limits())?;
+                        let volume = om9_core::settings::inspect_oriented_solid(mesh)?.volume_mm3;
+                        mesh_volumes.insert(key, volume);
+                        volume
+                    };
+                    Some(volume * volume_scale)
+                }
+                #[cfg(feature = "occt-brep")]
+                Geometry::Brep(brep) => {
+                    let volume = if let Some(volume) = brep_volumes.get(&brep.identity()) { *volume } else {
+                        let held = controller.scene_cache_usage()?;
+                        let physical = || om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes));
+                        let mut reservation = controller.coordinator.reserve_external_memory_with_held(
+                            om9_core::budget::memory::MemoryClass::Kernel, 1, physical(), held)?;
+                        let tol = controller.document().effective_tolerance().map(|t| t.absolute_mm).unwrap_or(0.001);
+                        let volume = super::metal::measure_metal_leaf_admitted(member, Transform::identity(), tol,
+                            controller.coordinator.limits(), &Default::default(), &mut |live, pending| {
+                                let needed = live.checked_add(pending).ok_or(Error::Overflow("gem report B-rep memory"))?.max(1);
+                                if needed > reservation.bytes() {
+                                    let additional = needed - reservation.bytes();
+                                    controller.coordinator.grow_external_memory_with_held(
+                                        &mut reservation, additional, physical(), held)?;
+                                }
+                                reservation.set_allocated_bytes(live)?;
+                                reservation.recheck_pending()
+                            }).map_err(|error| match error {
+                        Error::Invalid("metal weight geometry") => Error::Invalid("gem report B-rep geometry"),
+                        Error::Invalid("metal weight requires a closed solid") => Error::Invalid("gem report requires a closed B-rep solid"),
+                        other => other,
+                            })?;
+                        brep_volumes.insert(brep.identity(), volume);
+                        volume
+                    };
+                    Some(volume * volume_scale)
+                }
+                _ => {
+                    if unequal_girdle { return Err(Error::Unsupported("gem report needs source volume for unequally scaled gems")); }
+                    let planar = (0..3).map(|i| transform.0[i][0].powi(2)).sum::<f64>().sqrt();
+                    let depth = (0..3).map(|i| transform.0[i][2].powi(2)).sum::<f64>().sqrt();
+                    if (planar - depth).abs() > planar.max(depth) * 1e-7 {
+                        return Err(Error::Unsupported("gem report needs source volume for depth-scaled gems"));
+                    }
+                    None
+                },
+            };
+            records.push(record);
+            volumes.push(measured);
+            dimensions.push(occurrence_dimensions);
+            roots.push(*target);
+        }
+    }
+    Ok((records, volumes, dimensions, roots))
 }

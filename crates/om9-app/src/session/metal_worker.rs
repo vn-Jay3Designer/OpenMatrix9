@@ -28,8 +28,11 @@ struct Inputs {
     epoch: u64,
     selection_revision: u64,
     generation: u64,
+    weld: bool,
+    cutters: Vec<ObjectId>,
 }
 enum Output { Report(MetalWeightReport), Catalog(MetalCatalogReport) }
+type Weld = Option<Arc<super::metal_weld::WeldReport>>;
 impl Output {
     fn retained_bytes(&self) -> Result<u64> {
         let mut bytes = 4096u64;
@@ -60,7 +63,7 @@ impl Output {
 }
 enum Event {
     Grow { bytes: u64, reply: mpsc::SyncSender<Result<ExternalMemoryReservation>> },
-    Finished(Result<Output>, ExternalMemoryReservation),
+    Finished(Result<(Output, Weld)>, ExternalMemoryReservation),
 }
 struct Permit(Arc<AtomicBool>);
 impl Drop for Permit { fn drop(&mut self) { self.0.store(false, Ordering::Release); } }
@@ -99,7 +102,7 @@ fn estimate_metadata(c: &Controller, ids: &[ObjectId]) -> Result<u64> {
 
 impl MetalJob {
     fn start(c: &Controller) -> Result<Self> {
-        let ids = c.selected_ordered();
+        let ids = c.metal_selection();
         if ids.is_empty() { return Err(Error::Missing("metal weight selection")); }
         let metadata = estimate_metadata(c, &ids)?;
         let reserved = metadata.checked_add(NATIVE_START).ok_or(Error::Overflow("metal worker memory"))?;
@@ -111,7 +114,7 @@ impl MetalJob {
         let input = Arc::new(Inputs { document, ids, registry: c.metal_registry.clone(),
             bindings: c.metal_material_bindings.clone(), mode: Mode::current(c), limits: *c.coordinator.limits(),
             epoch: c.coordinator.epoch(), selection_revision: c.selection_revision,
-            generation: c.metal_request_generation });
+            generation: c.metal_request_generation, weld: c.metal_weld, cutters: c.cutter_selection() });
         if c.metal_worker_active.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire).is_err() { return Err(Error::Busy); }
         let permit = Permit(c.metal_worker_active.clone());
         let cancel = Cancellation::default();
@@ -126,9 +129,9 @@ impl MetalJob {
                 grow(&sender, &worker_cancel, &mut reservation, required)?;
                 reservation.recheck_pending()
             };
-            let result = compute(&worker_input, &worker_cancel, &mut admit).and_then(|output| {
-                admit(output.retained_bytes()?, 0)?;
-                Ok(output)
+            let result = compute(&worker_input, &worker_cancel, &mut admit).and_then(|(output, weld)| {
+                admit(output.retained_bytes()?.saturating_add(weld_bytes(&weld)), 0)?;
+                Ok((output, weld))
             });
             drop(admit);
             drop(permit);
@@ -145,7 +148,7 @@ impl MetalJob {
             && Mode::current(c) == self.input.mode
     }
 
-    fn poll(&mut self, c: &Controller) -> Option<Result<(Output, ExternalMemoryReservation)>> {
+    fn poll(&mut self, c: &Controller) -> Option<Result<(Output, Weld, ExternalMemoryReservation)>> {
         if !self.current(c) { self.cancel.cancel(); return Some(Err(Error::Stale("metal weight context"))); }
         if self.cancel.is_canceled() { return Some(Err(Error::Canceled)); }
         match self.receiver.try_recv() {
@@ -157,14 +160,20 @@ impl MetalJob {
                 let _ = reply.send(result);
                 None
             }
-            Ok(Event::Finished(result, reservation)) => Some(result.map(|output| (output, reservation))),
+            Ok(Event::Finished(result, reservation)) => Some(result.map(|(output, weld)| (output, weld, reservation))),
             Err(mpsc::TryRecvError::Empty) => None,
             Err(mpsc::TryRecvError::Disconnected) => Some(Err(Error::Io("metal worker exited".into()))),
         }
     }
 }
 
-fn compute(input: &Inputs, cancel: &Cancellation, admit: &mut dyn FnMut(u64, u64) -> Result<()>) -> Result<Output> {
+/// Memory the weld report keeps (its check meshes).
+fn weld_bytes(weld: &Weld) -> u64 {
+    weld.as_ref().map_or(0, |w| w.meshes.iter().map(|(_, m)| (m.points.len() * 24 + m.triangles.len() * (12 + 80)) as u64)
+        .sum::<u64>().saturating_add(w.parts.len() as u64 * 256))
+}
+
+fn compute(input: &Inputs, cancel: &Cancellation, admit: &mut dyn FnMut(u64, u64) -> Result<()>) -> Result<(Output, Weld)> {
     if cancel.is_canceled() { return Err(Error::Canceled); }
     if input.mode == Mode::ObjectMaterials {
         let (parts, objects) = Controller::collect_object_metal_parts(&input.document, &input.ids, &input.limits,
@@ -172,7 +181,7 @@ fn compute(input: &Inputs, cancel: &Cancellation, admit: &mut dyn FnMut(u64, u64
         if cancel.is_canceled() { return Err(Error::Canceled); }
         let report = Controller::build_metal_parts_report(parts, objects, &input.registry)?;
         if cancel.is_canceled() { return Err(Error::Canceled); }
-        return Ok(Output::Report(report));
+        return Ok((Output::Report(report), None));
     }
     let material_count = match &input.mode {
         Mode::One(id) => { input.registry.get(id)?; 1 },
@@ -196,7 +205,16 @@ fn compute(input: &Inputs, cancel: &Cancellation, admit: &mut dyn FnMut(u64, u64
     let mut volumes = Vec::new();
     volumes.try_reserve_exact(input.ids.len()).map_err(|_| Error::Budget("metal worker volumes"))?;
     let mut occurrences = 0;
-    for id in &input.ids {
+    let mut weld = None;
+    if input.weld {
+        let report = super::metal_weld::weld_minus(&input.document, &input.ids, &input.cutters, &input.limits, cancel)?;
+        for id in &input.ids {
+            let entity = input.document.entities.get(id).ok_or(Error::Missing("metal weight object"))?;
+            volumes.push((*id, metal::entity_label(entity, id), report.share_of(*id)));
+        }
+        weld = Some(Arc::new(report));
+    }
+    for id in input.ids.iter().filter(|_| !input.weld) {
         if cancel.is_canceled() { return Err(Error::Canceled); }
         let entity = input.document.entities.get(id).ok_or(Error::Missing("metal weight object"))?;
         let mut validation = |live: u64, pending: u64| admit(report_bytes.checked_add(live).ok_or(Error::Overflow("metal worker memory"))?, pending);
@@ -217,7 +235,7 @@ fn compute(input: &Inputs, cancel: &Cancellation, admit: &mut dyn FnMut(u64, u64
         Mode::ObjectMaterials => unreachable!(),
     };
     if cancel.is_canceled() { return Err(Error::Canceled); }
-    Ok(output)
+    Ok((output, weld))
 }
 
 impl Controller {
@@ -236,8 +254,9 @@ impl Controller {
         match job.poll(self) {
             None => { self.metal_worker = Some(job); None }
             Some(result) => {
-                let final_result = result.and_then(|(output, mut reservation)| {
-                    let bytes = output.retained_bytes()?.max(1);
+                let final_result = result.and_then(|(output, weld, mut reservation)| {
+                    let bytes = output.retained_bytes()?.saturating_add(weld_bytes(&weld)).max(1);
+                    self.last_weld_report = weld;
                     reservation.set_allocated_bytes(bytes)?;
                     reservation.shrink_to(bytes)?;
                     let held = self.scene_cache_usage()?;

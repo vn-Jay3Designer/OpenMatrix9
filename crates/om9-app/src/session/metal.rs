@@ -165,6 +165,8 @@ pub struct MetalSelectionSummary {
     pub meshes: usize,
     pub instances: usize,
     pub gems: usize,
+    /// Stone-seat cutters (subtracted, never weighed).
+    pub cutters: usize,
     pub other: usize,
 }
 
@@ -296,10 +298,28 @@ impl Controller {
         &mut self.metal_registry
     }
 
+    pub fn metal_density_set(&self) -> om9_core::metal_table::DensitySet { self.metal_density_set }
+
+    /// Switch the built-in metals between the Matrix 9 table and real-alloy densities. User
+    /// materials are kept; the last report is cleared because its grams used the other column.
+    pub fn set_metal_density_set(&mut self, set: om9_core::metal_table::DensitySet) -> Result<()> {
+        if set == self.metal_density_set { return Ok(()); }
+        let mut registry = MetalMaterialRegistry::builtin_for(set);
+        for material in self.metal_registry.iter().filter(|m| !self.metal_registry.is_reference(&m.id)) {
+            registry.insert(material.clone())?;
+        }
+        self.metal_registry = registry;
+        self.metal_density_set = set;
+        self.last_metal_report = None;
+        self.last_metal_catalog_report = None;
+        self.last_metal_kind = None;
+        Ok(())
+    }
+
     /// Replace the user catalog only after the complete candidate validates.
     pub fn apply_user_metal_catalog(&mut self, catalog: &super::metal_catalog::UserMetalCatalog) -> Result<()> {
         catalog.validate()?;
-        let mut registry = MetalMaterialRegistry::builtin();
+        let mut registry = MetalMaterialRegistry::builtin_for(self.metal_density_set);
         for material in &catalog.materials { registry.insert(material.clone())?; }
         self.metal_registry = registry;
         Ok(())
@@ -311,7 +331,7 @@ impl Controller {
         if catalog.bindings.len() as u64 > self.coordinator.limits().max_outputs {
             return Err(Error::Budget("metal material bindings"));
         }
-        let mut registry = MetalMaterialRegistry::builtin();
+        let mut registry = MetalMaterialRegistry::builtin_for(self.metal_density_set);
         for material in &catalog.materials { registry.insert(material.clone())?; }
         let mut bindings = std::collections::BTreeMap::new();
         for binding in &catalog.bindings {
@@ -352,8 +372,13 @@ impl Controller {
             || om9_core::gem::gem_record_in(self.document(), entity.id).is_some()
     }
 
+    fn is_cutter_entity(entity: &Entity) -> bool {
+        matches!(crate::display::category_of(entity), crate::display::DisplayCategory::Cutter)
+    }
+
     fn is_metal_candidate(&self, entity: &Entity) -> bool {
         !self.is_gem_entity(entity)
+            && !Self::is_cutter_entity(entity)
             && matches!(
                 entity.geometry,
                 Geometry::Brep(_) | Geometry::NativeBrep(_) | Geometry::Mesh(_) | Geometry::Instance(_)
@@ -367,6 +392,8 @@ impl Controller {
             summary.total += 1;
             if self.is_gem_entity(entity) {
                 summary.gems += 1;
+            } else if Self::is_cutter_entity(entity) {
+                summary.cutters += 1;
             } else {
                 match entity.geometry {
                     Geometry::Brep(_) => summary.breps += 1,
@@ -391,7 +418,7 @@ impl Controller {
                     self.document()
                         .entities
                         .get(id)
-                        .is_some_and(|e| self.is_metal_candidate(e))
+                        .is_some_and(|e| self.is_metal_candidate(e) || (self.metal_subtract_seats && Self::is_cutter_entity(e)))
                 })
                 .collect()
         } else if let Some(scene) = self.scene.as_ref() {
@@ -427,6 +454,40 @@ impl Controller {
     }
 
     pub fn metal_panel_open(&self) -> bool { self.metal_panel_open }
+
+    /// Whether Metal Weights welds the selected bodies before weighing (default on).
+    pub fn metal_weld(&self) -> bool { self.metal_weld }
+
+    pub fn set_metal_weld(&mut self, enabled: bool) { self.metal_weld = enabled; }
+
+    /// The weld behind the last report, when welding was on.
+    #[cfg(feature = "occt-brep")]
+    pub fn metal_weld_report(&self) -> Option<&std::sync::Arc<super::metal_weld::WeldReport>> { self.last_weld_report.as_ref() }
+
+    /// Per-object volumes for the selection: welded shares when welding is on, else each body's
+    /// own volume. Returns (object, label, volume).
+    pub(super) fn selection_volumes(&mut self, ids: &[om9_core::identity::ObjectId], weld: bool) -> Result<Vec<(om9_core::identity::ObjectId, String, f64)>> {
+        #[cfg(feature = "occt-brep")]
+        if weld && self.metal_weld {
+            let cutters = self.cutter_selection();
+            let report = super::metal_weld::weld_minus(self.document(), ids, &cutters, self.coordinator.limits(), &Default::default())?;
+            let volumes = ids.iter().map(|id| {
+                let entity = &self.document().entities[id];
+                (*id, entity_label(entity, id), report.share_of(*id))
+            }).collect();
+            self.last_weld_report = Some(std::sync::Arc::new(report));
+            return Ok(volumes);
+        }
+        #[cfg(feature = "occt-brep")]
+        { self.last_weld_report = None; }
+        let mut volumes = Vec::new();
+        volumes.try_reserve_exact(ids.len()).map_err(|_| Error::Budget("metal catalog bodies"))?;
+        for id in ids {
+            let entity = self.document().entities.get(id).ok_or(Error::Missing("metal weight object"))?;
+            volumes.push((*id, entity_label(entity, id), self.measure_metal_entity(entity)?));
+        }
+        Ok(volumes)
+    }
 
     pub fn close_metal_panel(&mut self) {
         #[cfg(feature = "occt-brep")]
@@ -489,8 +550,50 @@ impl Controller {
         Ok(())
     }
 
+    /// Selected objects weighed as metal: everything but stones and stone-seat cutters.
+    pub(super) fn metal_selection(&self) -> Vec<om9_core::identity::ObjectId> {
+        self.selected_ordered().into_iter()
+            .filter(|id| self.document().entities.get(id).is_some_and(|e| !self.is_gem_entity(e) && !Self::is_cutter_entity(e))).collect()
+    }
+
+    /// Selected stone-seat cutters, taken out of the metal when "subtract seats" is on.
+    pub(super) fn cutter_selection(&self) -> Vec<om9_core::identity::ObjectId> {
+        if !self.metal_subtract_seats { return Vec::new(); }
+        self.selected_ordered().into_iter()
+            .filter(|id| self.document().entities.get(id).is_some_and(Self::is_cutter_entity)).collect()
+    }
+
+    pub fn metal_subtract_seats(&self) -> bool { self.metal_subtract_seats }
+
+    pub fn set_metal_subtract_seats(&mut self, enabled: bool) { self.metal_subtract_seats = enabled; }
+
+    /// Selected stones: each is weighed on its own and summed, never welded to metal or each other.
+    pub(super) fn stone_selection(&self) -> Vec<om9_core::identity::ObjectId> {
+        self.selected_ordered().into_iter()
+            .filter(|id| self.document().entities.get(id).is_some_and(|e| self.is_gem_entity(e))).collect()
+    }
+
+    /// Weigh the selected stones (measured volume × material density, carat = 0.2 g).
+    pub fn calculate_stone_weights(&mut self) -> Result<Option<&om9_core::gem_edits::GemReport>> {
+        let stones = self.stone_selection();
+        self.last_stone_report = None;
+        if stones.is_empty() { return Ok(None); }
+        let (records, volumes, dimensions, _) = super::gem_edits::gem_report_inputs(self, &stones)?;
+        let report = om9_core::gem_edits::gem_report_with_dimensions(&records, &volumes, &dimensions, None)?;
+        self.last_stone_report = Some(report);
+        Ok(self.last_stone_report.as_ref())
+    }
+
+    /// The stones of the last Metal Weights run.
+    pub fn stone_report(&self) -> Option<&om9_core::gem_edits::GemReport> { self.last_stone_report.as_ref() }
+
     pub fn calculate_metal_panel(&mut self) -> Result<()> {
         self.last_metal_error = None;
+        if let Err(error) = self.calculate_stone_weights() {
+            self.last_metal_error = Some(error.to_string());
+            return Err(error);
+        }
+        if self.metal_selection().is_empty() && self.last_stone_report.is_some() { return Ok(()); }
         #[cfg(feature = "occt-brep")]
         if self.background_metal {
             let result = self.start_metal_worker();
@@ -519,7 +622,7 @@ impl Controller {
     /// material or density rejects the entire report before publication.
     #[cfg(feature = "occt-brep")]
     pub fn calculate_object_metal_weights(&mut self) -> Result<MetalWeightReport> {
-        let ids = self.selected_ordered();
+        let ids = self.metal_selection();
         let cancellation = om9_core::transaction::Cancellation::default();
         let mut admit = |_, _| Ok(());
         let (parts, objects) = Self::collect_object_metal_parts(self.document(), &ids, self.coordinator.limits(),
@@ -622,7 +725,7 @@ impl Controller {
     }
 
     pub fn calculate_metal_weights_filtered(&mut self, reference: bool, user: bool) -> Result<MetalCatalogReport> {
-        let ids = self.selected_ordered();
+        let ids = self.metal_selection();
         if ids.is_empty() { return Err(Error::Missing("metal weight selection")); }
         let selected = |material: &&om9_core::metal_weight::MetalMaterial| {
             if self.metal_registry.is_reference(&material.id) { reference } else { user }
@@ -631,12 +734,8 @@ impl Controller {
         let count = ids.len().checked_mul(material_count).ok_or(Error::Overflow("metal catalog entries"))?;
         if count as u64 > self.coordinator.limits().max_outputs { return Err(Error::Budget("metal catalog entries")); }
         if material_count == 0 { return Err(Error::Missing("metal material density")); }
-        let mut volumes = Vec::new();
-        volumes.try_reserve_exact(ids.len()).map_err(|_| Error::Budget("metal catalog bodies"))?;
-        for id in &ids {
-            let entity = self.document().entities.get(id).ok_or(Error::Missing("metal weight object"))?;
-            volumes.push((format!("{} [{id}]", entity_label(entity, id)), self.measure_metal_entity(entity)?));
-        }
+        let volumes = self.selection_volumes(&ids, true)?.into_iter()
+            .map(|(id, label, volume)| (format!("{label} [{id}]"), volume)).collect();
         self.publish_metal_catalog(volumes, reference, user)
     }
 
@@ -682,7 +781,7 @@ impl Controller {
 
     /// Calculate the report for the current selection using one material.
     pub fn calculate_metal_weights(&mut self, material: Option<&str>) -> Result<MetalWeightReport> {
-        let ids = self.selected_ordered();
+        let ids = self.metal_selection();
         if ids.is_empty() {
             return Err(Error::Missing("metal weight selection"));
         }
@@ -697,7 +796,7 @@ impl Controller {
         &mut self,
         assignments: &[(om9_core::identity::ObjectId, &str)],
     ) -> Result<MetalWeightReport> {
-        let ids = self.selected_ordered();
+        let ids = self.metal_selection();
         if ids.is_empty() {
             return Err(Error::Missing("metal weight selection"));
         }
@@ -716,19 +815,14 @@ impl Controller {
 
         let mut parts = Vec::with_capacity(ids.len());
         let mut objects = Vec::with_capacity(ids.len());
-        for id in &ids {
-            let entity = self
-                .document()
-                .entities
-                .get(id)
-                .ok_or(Error::Missing("metal weight object"))?;
-            let volume = self.measure_metal_entity(entity)?;
+        // Different metals are never welded together.
+        let one_metal = assigned.values().collect::<std::collections::BTreeSet<_>>().len() <= 1;
+        for (id, label, volume) in self.selection_volumes(&ids, one_metal)? {
             let material = assigned
-                .remove(id)
+                .remove(&id)
                 .ok_or(Error::Missing("metal material assignment"))?;
-            let label = entity_label(entity, id);
             parts.push(MassPart::new(format!("{label} [{id}]"), volume, material));
-            objects.push((*id, label));
+            objects.push((id, label));
         }
         self.publish_metal_parts(parts, objects)
     }

@@ -1,62 +1,133 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-//! Dedicated floating/dockable Metal Weights panel (`OM9-L2-04-19`).
+//! Metal Weights panel (Tools > Metal Weights, `OM9-L2-04-19`): the welded body, every metal with
+//! gram / chỉ / DWT / price per chỉ / amount, per-part shares, stones, the item total and the
+//! order list. Heavy work (weld, volumes, price fetch) runs off the UI thread.
 use super::{MatrixApp, theme};
 use crate::session::{
     measure::Measurement,
     metal::MetalReportKind,
+    metal_price::{OrderItem, PriceOrigin},
 };
-use eframe::egui::{self, RichText};
-use om9_core::metal_weight::{GRAMS_PER_CHI, grams_to_chi};
+use eframe::egui::{self, Color32, RichText};
+use om9_core::metal_price::PriceSource;
+use om9_core::metal_table::{DEFAULT_PINNED, DensitySet, METAL_TABLE, MetalGroup, spec};
+use om9_core::metal_weight::{GRAMS_PER_CHI, MassBreakdown, grams_to_chi};
 
-fn is_highlight_alloy(id: &str) -> bool {
-    matches!(
-        id,
-        "gold_24k"
-            | "gold_18k_yellow"
-            | "gold_18k_white"
-            | "gold_14k_yellow"
-            | "gold_14k_white"
-            | "platinum_950"
-            | "sterling_silver"
-    )
+/// Bold yellow for prices older than one hour.
+const STALE: Color32 = Color32::from_rgb(255, 214, 10);
+const BAR: Color32 = Color32::from_rgb(74, 144, 217);
+const SECTION: Color32 = Color32::from_rgb(253, 196, 64);
+
+/// Rows listed before "show all": the karats the shop works with, plus anything pinned.
+const MAIN_ROWS: &[&str] = &[
+    "gold_8k_yellow", "gold_10k_yellow", "gold_14k_yellow", "gold_18k_yellow",
+    "gold_8k_white", "gold_10k_white", "gold_14k_white", "gold_18k_white",
+    "gold_8k_rose", "gold_10k_rose", "gold_14k_rose", "gold_18k_rose",
+    "sterling_silver", "platinum_950", "platinum_950_ru",
+];
+
+fn chi(grams: f64) -> f64 {
+    grams_to_chi(grams).unwrap_or(grams / GRAMS_PER_CHI)
 }
 
 fn format_chi(grams: f64) -> String {
-    let chi = grams_to_chi(grams).unwrap_or(grams / GRAMS_PER_CHI);
-    format!("{chi:.3}")
+    format!("{:.3}", chi(grams))
 }
 
-fn format_catalog_tsv(catalog: &crate::session::metal::MetalCatalogReport) -> String {
-    let mut lines = vec![String::from("Metal\tDensity(g/cm3)\tVolume(mm3)\tGrams(g)\tDWT\tChi(VN)\tUncertainty(g)")];
+/// 9146000 → "9.146.000" (đồng).
+fn money(value: f64) -> String {
+    let digits = format!("{:.0}", value.max(0.0));
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push('.'); }
+        out.push(c);
+    }
+    out
+}
+
+fn parse_money(text: &str) -> Option<f64> {
+    let clean: String = text.chars().filter(char::is_ascii_digit).collect();
+    clean.parse::<f64>().ok().filter(|v| *v > 0.0)
+}
+
+/// "Vàng vàng 18K (18KY)", "Vàng vàng 8K (tính thêm)", or the user material's own name.
+fn row_name(id: &str, fallback: &str, vi: bool) -> String {
+    let Some(spec) = spec(id) else { return fallback.to_owned() };
+    let code = spec.mt9_name.rsplit(':').next().unwrap_or("").trim();
+    if !code.is_empty() && !spec.name(vi).contains(&format!("({code})")) && code != spec.name_en {
+        format!("{} ({code})", spec.name(vi))
+    } else if spec.mt9.is_none() {
+        format!("{} ({})", spec.name(vi), if vi { "tính thêm" } else { "computed" })
+    } else {
+        spec.name(vi).to_owned()
+    }
+}
+
+fn shape_name(tag: &str, vi: bool) -> String {
+    if !vi { return tag.to_owned(); }
+    match tag {
+        "round" => "Tròn",
+        "oval" => "Oval",
+        "princess" | "square" => "Vuông",
+        "cushion" | "cushion_square" => "Gối",
+        "emerald" | "emerald_square" => "Emerald",
+        "pear" => "Giọt nước",
+        "marquise" => "Hạt gạo",
+        "heart" => "Trái tim",
+        "baguette" => "Baguette",
+        "trillion" | "triangle" => "Tam giác",
+        other => other,
+    }
+    .to_owned()
+}
+
+fn material_name(material: &str, vi: bool) -> String {
+    if !vi { return material.to_owned(); }
+    match material {
+        "diamond" => "Kim cương",
+        "moissanite" => "Moissanite",
+        "cz" | "cubic zirconia" => "CZ",
+        "ruby" => "Ruby",
+        "sapphire" => "Sapphire",
+        "emerald" => "Ngọc lục bảo",
+        other => other,
+    }
+    .to_owned()
+}
+
+fn section(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(4.);
+    ui.label(RichText::new(text).strong().color(SECTION));
+}
+
+fn part_label(key: &str) -> &str {
+    key.rsplit_once(" [").map_or(key, |(label, _)| label)
+}
+
+fn format_catalog_csv(catalog: &crate::session::metal::MetalCatalogReport, prices: &crate::session::metal_price::MetalPricing) -> String {
+    let mut lines = vec![String::from("Metal;Density(g/cm3);Volume(mm3);Grams(g);Chi;DWT;Price/chi(VND);Amount(VND)")];
     for (name, breakdown) in &catalog.estimates {
+        let id = breakdown.entries.first().map(|e| e.material_id.as_str()).unwrap_or("");
         let density = breakdown.entries.first().map(|e| e.density_g_cm3).unwrap_or(0.0);
-        let chi = grams_to_chi(breakdown.total_grams).unwrap_or(0.0);
-        lines.push(format!(
-            "{name}\t{density:.2}\t{:.3}\t{:.3}\t{:.3}\t{:.3}\t{:.3}",
-            breakdown.total_volume_mm3,
-            breakdown.total_grams,
-            breakdown.total_dwt,
-            chi,
-            breakdown.total_uncertainty_grams
-        ));
+        let price = prices.price(id).map(|p| p.per_chi);
+        lines.push(format!("{name};{density:.3};{:.3};{:.3};{:.3};{:.3};{};{}",
+            breakdown.total_volume_mm3, breakdown.total_grams, chi(breakdown.total_grams), breakdown.total_dwt,
+            price.map(|p| format!("{p:.0}")).unwrap_or_default(),
+            price.map(|p| format!("{:.0}", p * chi(breakdown.total_grams))).unwrap_or_default()));
     }
     lines.join("\n")
 }
 
 fn format_report_tsv(report: &crate::session::metal::MetalWeightReport) -> String {
-    let chi = grams_to_chi(report.grams).unwrap_or(0.0);
     let mut lines = vec![format!(
         "Total\t{}\t{:.3} mm3\t{:.3} g\t{:.3} dwt\t{:.3} chi\t±{:.3} g",
-        report.material_id, report.volume_mm3, report.grams, report.dwt, chi, report.uncertainty_grams
+        report.material_id, report.volume_mm3, report.grams, report.dwt, chi(report.grams), report.uncertainty_grams
     )];
     if !report.parts.is_empty() {
         lines.push(String::from("Object\tMaterial\tVolume(mm3)\tGrams(g)\tDWT\tChi(VN)"));
         for part in &report.parts {
-            let part_chi = grams_to_chi(part.grams).unwrap_or(0.0);
-            lines.push(format!(
-                "{}\t{}\t{:.3}\t{:.3}\t{:.3}\t{:.3}",
-                part.label, part.material_id, part.volume_mm3, part.grams, part.dwt, part_chi
-            ));
+            lines.push(format!("{}\t{}\t{:.3}\t{:.3}\t{:.3}\t{:.3}",
+                part.label, part.material_id, part.volume_mm3, part.grams, part.dwt, chi(part.grams)));
         }
     }
     lines.join("\n")
@@ -65,240 +136,49 @@ fn format_report_tsv(report: &crate::session::metal::MetalWeightReport) -> Strin
 impl MatrixApp {
     pub(super) fn metal_weights_panel_ui(&mut self, ui: &mut egui::Ui) {
         let vi = self.controller.tr().lang() == om9_addons::i18n::Lang::Vi;
+        if self.builder_ui.metal_pins.is_none() {
+            self.builder_ui.metal_pins = Some(DEFAULT_PINNED.iter().map(|s| (*s).to_owned()).collect());
+        }
+        // Prices: collect a finished fetch, start one when the table is missing or over an hour old.
+        {
+            let pricing = self.controller.metal_pricing_mut();
+            pricing.poll();
+            if pricing.auto_fetch() && pricing.needs_refresh() && !pricing.fetching() && pricing.error.is_none() { pricing.refresh(); }
+            if pricing.fetching() { ui.ctx().request_repaint_after(std::time::Duration::from_millis(300)); }
+        }
         let summary = self.controller.metal_selection_summary();
 
-        // Selection summary & quick "Metal Only" filter for .3dm files with gems/curves.
-        egui::Frame::new()
-            .fill(theme::TOOL_FIELD)
-            .stroke(egui::Stroke::new(1., theme::EDGE))
-            .corner_radius(4)
-            .inner_margin(6)
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let sel_text = if summary.total == 0 {
-                        if vi {
-                            "Chưa chọn vật thể — bấm \"Chỉ lấy kim loại\" hoặc chọn khối kín trong khung nhìn."
-                                .to_owned()
-                        } else {
-                            "No selection — click \"Metal Only\" or pick closed solids in the viewport."
-                                .to_owned()
-                        }
-                    } else if vi {
-                        format!(
-                            "Đang chọn: {} ({} B-Rep · {} 3DM · {} Mesh · {} Instance · {} Đá quý · {} Khác)",
-                            summary.total,
-                            summary.breps,
-                            summary.native_breps,
-                            summary.meshes,
-                            summary.instances,
-                            summary.gems,
-                            summary.other
-                        )
-                    } else {
-                        format!(
-                            "Selected: {} ({} B-Rep · {} 3DM · {} Mesh · {} Instance · {} Gems · {} Other)",
-                            summary.total,
-                            summary.breps,
-                            summary.native_breps,
-                            summary.meshes,
-                            summary.instances,
-                            summary.gems,
-                            summary.other
-                        )
-                    };
-                    ui.label(RichText::new(sel_text).color(theme::MUTED));
-                    let filter_label = if vi { "Chỉ lấy kim loại" } else { "Metal Only" };
-                    let filter_hover = if vi {
-                        "Lọc giữ lại các khối kim loại (bỏ qua đá quý & đường cong), hoặc chọn toàn bộ kim loại đang hiển thị nếu chưa chọn gì"
-                    } else {
-                        "Keep only metal solids (exclude gems & curves), or select all visible metal bodies when nothing is selected"
-                    };
-                    if ui.button(filter_label).on_hover_text(filter_hover).clicked() {
-                        match self.controller.select_metal_candidates() {
-                            Ok(count) => {
-                                self.controller.set_last_metal_error(None);
-                                self.status.info(&if vi {
-                                    format!("Đã chọn {count} khối kim loại")
-                                } else {
-                                    format!("Selected {count} metal object(s)")
-                                });
-                            }
-                            Err(error) => self.feedback(Err(error)),
-                        }
-                    }
-                });
-            });
-
-        ui.add_space(4.);
-
-        // Material mode & density filters.
-        let materials: Vec<_> = self
-            .controller
-            .metal_registry()
-            .iter()
-            .map(|material| (material.id.clone(), material.name.clone()))
-            .collect();
-        let mut use_object_materials = self.controller.metal_panel_object_materials();
-        if ui
-            .checkbox(
-                &mut use_object_materials,
-                if vi { "Dùng vật liệu đối tượng" } else { "Use Object Materials" },
-            )
-            .changed()
-        {
-            self.controller
-                .set_metal_panel_object_materials(use_object_materials);
-        }
-
-        if use_object_materials {
-            ui.label(
-                RichText::new(if self.metal_catalog_path.is_some() {
-                    if vi {
-                        "Gán khối lượng riêng cho từng vật liệu kết xuất (lưu cho tài liệu này)."
-                    } else {
-                        "Assign a density to each render material (saved for this document)."
-                    }
-                } else if vi {
-                    "Gán khối lượng riêng cho từng vật liệu kết xuất (trong phiên này)."
-                } else {
-                    "Assign a density to each render material (this session)."
-                })
-                .color(theme::MUTED),
-            );
-            let render_materials: Vec<_> = self
-                .controller
-                .document()
-                .exchange
-                .materials
-                .values()
-                .map(|material| (material.id, material.name.clone()))
-                .collect();
-            if render_materials.is_empty() {
-                ui.label(if vi {
-                    "Chưa có vật liệu kết xuất trong tài liệu."
-                } else {
-                    "No render materials in this document."
-                });
-            }
-            for (id, name) in render_materials {
-                self.metal_binding_ui(ui, id, &name, &materials);
-            }
-        } else {
-            let (mut reference, mut user) = self.controller.metal_panel_filters();
-            ui.horizontal_wrapped(|ui| {
-                let mut gv = false;
-                ui.add_enabled(false, egui::Checkbox::new(&mut gv, "GV"))
-                    .on_disabled_hover_text(if vi {
-                        "Danh mục vật liệu Gemvision không khả dụng"
-                    } else {
-                        "Gemvision material catalog is not available"
-                    });
-                ui.checkbox(&mut reference, if vi { "Tham chiếu OM9" } else { "OM9 reference" });
-                ui.checkbox(&mut user, if vi { "Người dùng" } else { "User" });
-                ui.add_space(6.);
-                self.controller.set_metal_panel_filters(reference, user);
-                let visible: Vec<_> = materials
-                    .iter()
-                    .filter(|(id, _)| {
-                        if self.controller.metal_registry().is_reference(id) {
-                            reference
-                        } else {
-                            user
-                        }
-                    })
-                    .collect();
-                let mut material = self.controller.metal_panel_material().map(str::to_owned);
-                if material.as_ref().is_some_and(|id| {
-                    !visible
-                        .iter()
-                        .any(|(candidate, _)| candidate.eq_ignore_ascii_case(id))
-                }) {
-                    material = None;
-                    let _ = self.controller.set_metal_panel_material(None);
-                }
-                let all_materials = if vi {
-                    "Tất cả vật liệu hiển thị"
-                } else {
-                    "All visible materials"
-                };
-                let selected = material
-                    .as_ref()
-                    .and_then(|id| {
-                        visible
-                            .iter()
-                            .find(|(candidate, _)| candidate.eq_ignore_ascii_case(id))
-                    })
-                    .map(|(_, name)| name.as_str())
-                    .unwrap_or(all_materials);
-                egui::ComboBox::from_id_salt("metal-weight-material")
-                    .selected_text(selected)
-                    .width(210.)
-                    .height(360.)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut material, None, all_materials);
-                        for (id, name) in visible {
-                            ui.selectable_value(&mut material, Some(id.clone()), name);
-                        }
-                    });
-                if material.as_deref() != self.controller.metal_panel_material() {
-                    let result = self.controller.set_metal_panel_material(material.as_deref());
-                    self.feedback(result);
-                }
-            });
-        }
-
-        ui.add_space(4.);
-
-        // Primary action bar.
+        // ── Command bar ────────────────────────────────────────────────────────────────────
         let mut calculate = false;
         let mut close = false;
+        let mut export_mesh = false;
+        let mut add_order = false;
         #[cfg(feature = "occt-brep")]
         let mut cancel_calculation = false;
-        let calc_label = if vi { "Tính toán" } else { "Calculate" };
-        let cancel_calc_label = if vi { "Huỷ tính" } else { "Cancel calculation" };
-        let copy_label = if vi { "Sao chép" } else { "Copy" };
-        let close_label = if vi { "Đóng" } else { "Close" };
-
+        let busy = self.controller.metal_worker_pending() || self.controller.metal_worker_active();
         let show_catalog = match self.controller.last_metal_kind() {
             Some(MetalReportKind::Catalog) => self.controller.metal_catalog_report().is_some(),
             Some(MetalReportKind::Single) => false,
             None => self.controller.metal_catalog_report().is_some(),
         };
-        let copy_payload = if show_catalog {
-            self.controller
-                .metal_catalog_report()
-                .map(format_catalog_tsv)
-        } else {
-            self.controller.metal_report().map(format_report_tsv)
-        };
-
         ui.horizontal_wrapped(|ui| {
-            #[cfg(feature = "occt-brep")]
-            {
-                let enabled =
-                    !self.controller.metal_worker_pending() && !self.controller.metal_worker_active();
-                calculate = ui.add_enabled(enabled, theme::apply_button(calc_label)).clicked();
-            }
-            #[cfg(not(feature = "occt-brep"))]
-            {
-                calculate = ui.add(theme::apply_button(calc_label)).clicked();
-            }
+            let calc_label = if vi { "▶ Đo" } else { "Calculate" };
+            calculate = ui.add_enabled(!busy, theme::apply_button(calc_label)).clicked();
             #[cfg(feature = "occt-brep")]
             if self.controller.metal_worker_pending() {
-                cancel_calculation = ui.button(cancel_calc_label).clicked();
+                cancel_calculation = ui.button(if vi { "Huỷ tính" } else { "Cancel calculation" }).clicked();
             }
-            if let Some(tsv) = &copy_payload
-                && ui.button(copy_label).clicked()
+            #[cfg(feature = "occt-brep")]
             {
-                ui.ctx().copy_text(tsv.clone());
-                self.status.info(if vi {
-                    "Đã sao chép bảng cân nặng"
-                } else {
-                    "Copied metal weights table"
-                });
+                let has_weld = self.controller.metal_weld_report().is_some_and(|w| !w.meshes.is_empty());
+                export_mesh = ui.add_enabled(has_weld, egui::Button::new(if vi { "Xuất mesh kiểm tra" } else { "Export check mesh" }))
+                    .on_hover_text(if vi { "Ghi khối đã hàn (lưới kiểm tra) ra file STL để mở xem ở phần mềm khác" }
+                        else { "Write the welded body (check mesh) as STL to inspect in any viewer" })
+                    .clicked();
             }
-            close = ui.button(close_label).clicked();
-
+            let orders = self.controller.metal_pricing().order.len();
+            add_order = ui.add_enabled(show_catalog, egui::Button::new(if vi { format!("+ Thêm vào đơn ({orders})") } else { format!("+ Add to order ({orders})") })).clicked();
+            close = ui.button(if vi { "Đóng" } else { "Close" }).clicked();
             #[cfg(feature = "occt-brep")]
             if self.controller.metal_worker_pending() {
                 ui.spinner();
@@ -307,6 +187,224 @@ impl MatrixApp {
                 ui.label(if vi { "Đang huỷ…" } else { "Canceling…" });
             }
         });
+
+        // ── Selection, density set, price source, weld ──────────────────────────────────────
+        egui::Frame::new()
+            .fill(theme::TOOL_FIELD)
+            .stroke(egui::Stroke::new(1., theme::EDGE))
+            .corner_radius(4)
+            .inner_margin(6)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let sel_text = if summary.total == 0 {
+                        if vi { "Chưa chọn vật thể — bấm \"Chỉ lấy kim loại\" hoặc chọn khối kín trong khung nhìn.".to_owned() }
+                        else { "No selection — click \"Metal Only\" or pick closed solids in the viewport.".to_owned() }
+                    } else if vi {
+                        format!("Đang chọn: {} ({} B-Rep · {} 3DM · {} Mesh · {} Instance · {} Đá quý · {} Cutter · {} Khác)",
+                            summary.total, summary.breps, summary.native_breps, summary.meshes, summary.instances, summary.gems, summary.cutters, summary.other)
+                    } else {
+                        format!("Selected: {} ({} B-Rep · {} 3DM · {} Mesh · {} Instance · {} Gems · {} Cutters · {} Other)",
+                            summary.total, summary.breps, summary.native_breps, summary.meshes, summary.instances, summary.gems, summary.cutters, summary.other)
+                    };
+                    ui.label(RichText::new(sel_text).color(theme::MUTED));
+                    let filter_hover = if vi {
+                        "Lọc giữ lại các khối kim loại (bỏ qua đá quý & đường cong), hoặc chọn toàn bộ kim loại đang hiển thị nếu chưa chọn gì"
+                    } else {
+                        "Keep only metal solids (exclude gems & curves), or select all visible metal bodies when nothing is selected"
+                    };
+                    if ui.button(if vi { "Chỉ lấy kim loại" } else { "Metal Only" }).on_hover_text(filter_hover).clicked() {
+                        match self.controller.select_metal_candidates() {
+                            Ok(count) => {
+                                self.controller.set_last_metal_error(None);
+                                self.status.info(&if vi { format!("Đã chọn {count} khối kim loại") } else { format!("Selected {count} metal object(s)") });
+                            }
+                            Err(error) => self.feedback(Err(error)),
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(if vi { "Bộ số:" } else { "Densities:" });
+                    let mut set = self.controller.metal_density_set();
+                    ui.radio_value(&mut set, DensitySet::Matrix9, if vi { "Giống MT9" } else { "Matrix 9" })
+                        .on_hover_text(if vi { "Tỷ trọng đọc từ Matrix 9 (khối 20 mm), cân ra giống MT9" } else { "Matrix 9 densities (20 mm cube)" });
+                    ui.radio_value(&mut set, DensitySet::RealAlloy, if vi { "Hợp kim thật" } else { "Real alloy" })
+                        .on_hover_text(if vi { "Tỷ trọng tính từ thành phần hợp kim" } else { "Density from the alloy composition" });
+                    if set != self.controller.metal_density_set() {
+                        let result = self.controller.set_metal_density_set(set);
+                        self.feedback(result);
+                    }
+                    ui.add_space(8.);
+                    ui.label(if vi { "Giá:" } else { "Price:" });
+                    let mut source = self.controller.metal_pricing().source;
+                    egui::ComboBox::from_id_salt("metal-price-source")
+                        .selected_text(source.label(vi))
+                        .width(90.)
+                        .show_ui(ui, |ui| {
+                            for candidate in PriceSource::ALL { ui.selectable_value(&mut source, candidate, candidate.label(vi)); }
+                        });
+                    if source != self.controller.metal_pricing().source {
+                        let result = self.controller.metal_pricing_mut().set_source(source);
+                        self.feedback(result);
+                    }
+                    if source != PriceSource::Manual
+                        && ui.add_enabled(!self.controller.metal_pricing().fetching(), egui::Button::new("⟳").small())
+                            .on_hover_text(if vi { "Tải lại giá" } else { "Reload prices" }).clicked()
+                    {
+                        let pricing = self.controller.metal_pricing_mut();
+                        pricing.error = None;
+                        pricing.refresh();
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    let mut weld = self.controller.metal_weld();
+                    if ui.checkbox(&mut weld, if vi { "Tự hàn khối" } else { "Weld bodies" })
+                        .on_hover_text(if vi { "Gộp các khối chồng nhau thành 1 khối kín trước khi cân (phần trùng chỉ tính 1 lần)" }
+                            else { "Weld overlapping bodies into one closed body before weighing (shared metal counts once)" })
+                        .changed()
+                    {
+                        self.controller.set_metal_weld(weld);
+                    }
+                    let mut seats = self.controller.metal_subtract_seats();
+                    if ui.add_enabled(weld, egui::Checkbox::new(&mut seats, if vi { "Trừ lỗ ngồi đá" } else { "Subtract stone seats" }))
+                        .on_hover_text(if vi { "Khối cắt lỗ ngồi đá (Cutter) đang chọn được trừ khỏi kim loại, không tính là vàng" }
+                            else { "Selected stone-seat cutters are taken out of the metal, never weighed" })
+                        .changed()
+                    {
+                        self.controller.set_metal_subtract_seats(seats);
+                    }
+                });
+            });
+
+        ui.add_space(2.);
+        // ── Materials (object materials, filters, single material) ──────────────────────────
+        egui::CollapsingHeader::new(if vi { "Vật liệu & bộ lọc" } else { "Materials & filters" })
+            .id_salt("metal-material-options")
+            .default_open(true)
+            .show(ui, |ui| {
+                // Material mode & density filters.
+                // Pinned metals first, then the panel's table order, then user materials.
+                let pins = self.builder_ui.metal_pins.clone().unwrap_or_default();
+                let rank = |id: &str| {
+                    let table = METAL_TABLE.iter().position(|row| row.id.eq_ignore_ascii_case(id)).unwrap_or(usize::MAX);
+                    (!pins.contains(id), table)
+                };
+                let mut materials: Vec<_> = self
+                    .controller
+                    .metal_registry()
+                    .iter()
+                    .map(|material| (material.id.clone(), material.name.clone()))
+                    .collect();
+                materials.sort_by_key(|(id, _)| rank(id));
+                let mut use_object_materials = self.controller.metal_panel_object_materials();
+                if ui
+                    .checkbox(
+                        &mut use_object_materials,
+                        if vi { "Dùng vật liệu đối tượng" } else { "Use Object Materials" },
+                    )
+                    .changed()
+                {
+                    self.controller
+                        .set_metal_panel_object_materials(use_object_materials);
+                }
+
+                if use_object_materials {
+                    ui.label(
+                        RichText::new(if self.metal_catalog_path.is_some() {
+                            if vi {
+                                "Gán khối lượng riêng cho từng vật liệu kết xuất (lưu cho tài liệu này)."
+                            } else {
+                                "Assign a density to each render material (saved for this document)."
+                            }
+                        } else if vi {
+                            "Gán khối lượng riêng cho từng vật liệu kết xuất (trong phiên này)."
+                        } else {
+                            "Assign a density to each render material (this session)."
+                        })
+                        .color(theme::MUTED),
+                    );
+                    let render_materials: Vec<_> = self
+                        .controller
+                        .document()
+                        .exchange
+                        .materials
+                        .values()
+                        .map(|material| (material.id, material.name.clone()))
+                        .collect();
+                    if render_materials.is_empty() {
+                        ui.label(if vi {
+                            "Chưa có vật liệu kết xuất trong tài liệu."
+                        } else {
+                            "No render materials in this document."
+                        });
+                    }
+                    for (id, name) in render_materials {
+                        self.metal_binding_ui(ui, id, &name, &materials);
+                    }
+                } else {
+                    let (mut reference, mut user) = self.controller.metal_panel_filters();
+                    ui.horizontal_wrapped(|ui| {
+                        let mut gv = false;
+                        ui.add_enabled(false, egui::Checkbox::new(&mut gv, "GV"))
+                            .on_disabled_hover_text(if vi {
+                                "Danh mục vật liệu Gemvision không khả dụng"
+                            } else {
+                                "Gemvision material catalog is not available"
+                            });
+                        ui.checkbox(&mut reference, if vi { "Tham chiếu OM9" } else { "OM9 reference" });
+                        ui.checkbox(&mut user, if vi { "Người dùng" } else { "User" });
+                        ui.add_space(6.);
+                        self.controller.set_metal_panel_filters(reference, user);
+                        let visible: Vec<_> = materials
+                            .iter()
+                            .filter(|(id, _)| {
+                                if self.controller.metal_registry().is_reference(id) {
+                                    reference
+                                } else {
+                                    user
+                                }
+                            })
+                            .collect();
+                        let mut material = self.controller.metal_panel_material().map(str::to_owned);
+                        if material.as_ref().is_some_and(|id| {
+                            !visible
+                                .iter()
+                                .any(|(candidate, _)| candidate.eq_ignore_ascii_case(id))
+                        }) {
+                            material = None;
+                            let _ = self.controller.set_metal_panel_material(None);
+                        }
+                        let all_materials = if vi {
+                            "Tất cả vật liệu hiển thị"
+                        } else {
+                            "All visible materials"
+                        };
+                        let selected = material
+                            .as_ref()
+                            .and_then(|id| {
+                                visible
+                                    .iter()
+                                    .find(|(candidate, _)| candidate.eq_ignore_ascii_case(id))
+                            })
+                            .map(|(_, name)| name.as_str())
+                            .unwrap_or(all_materials);
+                        egui::ComboBox::from_id_salt("metal-weight-material")
+                            .selected_text(selected)
+                            .width(210.)
+                            .height(360.)
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut material, None, all_materials);
+                                for (id, name) in visible {
+                                    ui.selectable_value(&mut material, Some(id.clone()), name);
+                                }
+                            });
+                        if material.as_deref() != self.controller.metal_panel_material() {
+                            let result = self.controller.set_metal_panel_material(material.as_deref());
+                            self.feedback(result);
+                        }
+                    });
+                }
+
+            });
 
         #[cfg(feature = "occt-brep")]
         if cancel_calculation {
@@ -321,197 +419,91 @@ impl MatrixApp {
             self.controller.close_metal_panel();
             return;
         }
+        #[cfg(feature = "occt-brep")]
+        if export_mesh && let Some(weld) = self.controller.metal_weld_report().cloned() {
+            let path = self.controller.active_file_path()
+                .map(|p| p.with_extension("metal-check.stl"))
+                .unwrap_or_else(|| std::env::temp_dir().join("om9-metal-check.stl"));
+            match weld.write_check_stl(&path) {
+                Ok(triangles) => { self.status.info(&if vi { format!("Đã ghi mesh kiểm tra ({triangles} tam giác): {}", path.display()) }
+                    else { format!("Wrote check mesh ({triangles} triangles): {}", path.display()) }); }
+                Err(error) => self.feedback(Err(error)),
+            }
+        }
 
         if let Some(err) = self.controller.last_metal_error() {
             ui.add_space(3.);
             ui.colored_label(theme::ERROR, err);
         }
 
-        ui.separator();
+        // ── Welded body ────────────────────────────────────────────────────────────────────
+        #[cfg(feature = "occt-brep")]
+        if let Some(weld) = self.controller.metal_weld_report().cloned() {
+            use crate::session::metal_weld::{WeldMethod, WeldStatus};
+            section(ui, if vi { "KHỐI ĐÃ HÀN" } else { "WELDED BODY" });
+            ui.horizontal_wrapped(|ui| {
+                let ok = weld.status == WeldStatus::Verified;
+                ui.label(RichText::new(if ok { "✔" } else { "⚠" }).color(if ok { theme::ACCENT } else { STALE }));
+                ui.label(if vi { format!("{} khối → 1 khối kín", weld.parts.len()) } else { format!("{} bodies → 1 closed body", weld.parts.len()) });
+                ui.label(RichText::new("·").color(theme::MUTED));
+                ui.label(if vi { "Thể tích" } else { "Volume" });
+                ui.label(RichText::new(format!("{} mm³", Measurement::format_value(weld.union_mm3))).strong().color(theme::TITLE));
+                if weld.overlap_mm3() > 0.0 {
+                    ui.label(RichText::new("·").color(theme::MUTED));
+                    ui.label(if vi { "Trùng đã loại" } else { "Overlap removed" });
+                    ui.label(RichText::new(format!("{} mm³", Measurement::format_value(weld.overlap_mm3()))).strong());
+                }
+            });
+            if weld.cutters > 0 {
+                ui.label(if vi { format!("Lỗ ngồi đá đã trừ: {} khối cắt, {} mm³", weld.cutters, Measurement::format_value(weld.removed_mm3)) }
+                    else { format!("Stone seats subtracted: {} cutter(s), {} mm³", weld.cutters, Measurement::format_value(weld.removed_mm3)) });
+            }
+            let method = match weld.method {
+                WeldMethod::Single => if vi { "1 khối, không cần hàn".to_owned() } else { "single body".to_owned() },
+                WeldMethod::Disjoint => if vi { "các khối rời nhau, cộng thẳng".to_owned() } else { "separate bodies, summed".to_owned() },
+                WeldMethod::Occt { fuzzy_mm } => if vi { format!("NURBS (OCCT), dung sai hàn {fuzzy_mm} mm") } else { format!("NURBS (OCCT), weld tolerance {fuzzy_mm} mm") },
+                WeldMethod::RayCast => if vi { "lưới (đo tia), không dùng Boolean".to_owned() } else { "mesh ray cast, no Boolean".to_owned() },
+            };
+            let check = weld.check_relative().map(|r| if vi { format!(" · kiểm chéo lệch {:.3}%", r * 100.0) } else { format!(" · cross-check {:.3}%", r * 100.0) }).unwrap_or_default();
+            let status = if weld.status == WeldStatus::Verified { "" } else if vi { " · CHƯA KHỚP, xem lại khối" } else { " · NOT VERIFIED, check the bodies" };
+            ui.label(RichText::new(format!("{}{method}{check}{status} · {} ms", if vi { "Cách: " } else { "Method: " }, weld.elapsed_ms))
+                .small().color(theme::MUTED));
+        }
 
-        // Dedicated readable results section.
+
+        // ── Metals ─────────────────────────────────────────────────────────────────────────
+        let mut copy_payload = None;
         if show_catalog {
             if let Some(catalog) = self.controller.metal_catalog_report().cloned() {
-                let (vol_mm3, count) = catalog
-                    .estimates
-                    .first()
-                    .map(|(_, b)| (b.total_volume_mm3, b.entries.len()))
-                    .unwrap_or((0.0, 0));
-                let vol_cm3 = vol_mm3 / 1000.0;
-                egui::Frame::new()
-                    .fill(theme::TOOL_FIELD)
-                    .stroke(egui::Stroke::new(1., theme::EDGE))
-                    .corner_radius(4)
-                    .inner_margin(6)
-                    .show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.label(
-                                RichText::new(if vi {
-                                    format!("Tổng thể tích ({count} khối):")
-                                } else {
-                                    format!("Total Volume ({count} object(s)):")
-                                })
-                                .color(theme::MUTED),
-                            );
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} mm³  ({} cm³)",
-                                    Measurement::format_value(vol_mm3),
-                                    Measurement::format_value(vol_cm3)
-                                ))
-                                .strong()
-                                .color(theme::TITLE),
-                            );
-                        });
-                    });
-                ui.add_space(4.);
-                egui::ScrollArea::vertical()
-                    .id_salt("metal-catalog-results")
-                    .max_height(240.)
-                    .show(ui, |ui| {
-                        egui::Grid::new("metal-catalog-table")
-                            .striped(true)
-                            .num_columns(6)
-                            .spacing([10., 4.])
-                            .show(ui, |ui| {
-                                ui.label(RichText::new(if vi { "Kim loại" } else { "Metal" }).strong().color(theme::TITLE));
-                                ui.label(RichText::new("g/cm³").strong().color(theme::TITLE));
-                                ui.label(RichText::new("Gram (g)").strong().color(theme::TITLE));
-                                ui.label(RichText::new("DWT").strong().color(theme::TITLE));
-                                ui.label(RichText::new(if vi { "Chỉ (VN)" } else { "Chỉ (3.75g)" }).strong().color(theme::TITLE));
-                                ui.label(RichText::new("± g").strong().color(theme::TITLE));
-                                ui.end_row();
-                                for (name, breakdown) in &catalog.estimates {
-                                    let mat_id = breakdown
-                                        .entries
-                                        .first()
-                                        .map(|e| e.material_id.as_str())
-                                        .unwrap_or("");
-                                    let density = breakdown
-                                        .entries
-                                        .first()
-                                        .map(|e| e.density_g_cm3)
-                                        .unwrap_or(0.0);
-                                    let hi = is_highlight_alloy(mat_id);
-                                    let name_color = if hi { theme::INK } else { theme::MUTED };
-                                    let display_name = if hi { format!("★ {name}") } else { name.clone() };
-                                    ui.label(RichText::new(display_name).color(name_color));
-                                    ui.label(format!("{density:.2}"));
-                                    ui.label(
-                                        RichText::new(format!("{:.3} g", breakdown.total_grams))
-                                            .strong()
-                                            .color(if hi { theme::ACCENT } else { theme::INK }),
-                                    );
-                                    ui.label(format!("{:.3}", breakdown.total_dwt));
-                                    let chi = grams_to_chi(breakdown.total_grams).unwrap_or(0.0);
-                                    ui.label(format_chi(breakdown.total_grams)).on_hover_text(
-                                        format!("{:.2} phân (1 chỉ = 3.75 g)", chi * 10.0),
-                                    );
-                                    ui.label(
-                                        RichText::new(format!("±{:.3}", breakdown.total_uncertainty_grams))
-                                            .color(theme::MUTED),
-                                    );
-                                    ui.end_row();
-                                }
-                            });
-                    });
+                copy_payload = Some(format_catalog_csv(&catalog, self.controller.metal_pricing()));
+                self.metal_catalog_tables_ui(ui, &catalog, vi, add_order);
             }
         } else if let Some(report) = self.controller.metal_report().cloned() {
-            let chi = grams_to_chi(report.grams).unwrap_or(0.0);
-            let vol_cm3 = report.volume_mm3 / 1000.0;
-            egui::Frame::new()
-                .fill(theme::TOOL_FIELD)
-                .stroke(egui::Stroke::new(1., theme::EDGE))
-                .corner_radius(4)
-                .inner_margin(6)
-                .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(format!(
-                                "{} ({} g/cm³)",
-                                report.material_id,
-                                Measurement::format_value(report.density_g_cm3)
-                            ))
-                            .strong()
-                            .color(theme::TITLE),
-                        );
-                        ui.label(
-                            RichText::new(format!(
-                                "• {} mm³ ({} cm³)",
-                                Measurement::format_value(report.volume_mm3),
-                                Measurement::format_value(vol_cm3)
-                            ))
-                            .color(theme::MUTED),
-                        );
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            RichText::new(format!("{} g", Measurement::format_value(report.grams)))
-                                .strong()
-                                .size(15.)
-                                .color(theme::ACCENT),
-                        );
-                        ui.label(
-                            RichText::new(format!("• {} dwt", Measurement::format_value(report.dwt)))
-                                .strong()
-                                .color(theme::INK),
-                        );
-                        ui.label(
-                            RichText::new(format!("• {chi:.3} chỉ ({:.2} phân)", chi * 10.0))
-                                .strong()
-                                .color(theme::TITLE),
-                        );
-                        if report.uncertainty_grams > 0.0 {
-                            ui.label(
-                                RichText::new(format!(
-                                    "• ±{} g",
-                                    Measurement::format_value(report.uncertainty_grams)
-                                ))
-                                .color(theme::MUTED),
-                            );
-                        }
-                    });
-                });
-            if !report.parts.is_empty() {
-                ui.add_space(4.);
-                egui::ScrollArea::vertical()
-                    .id_salt("metal-parts-results")
-                    .max_height(190.)
-                    .show(ui, |ui| {
-                        egui::Grid::new("metal-parts-table")
-                            .striped(true)
-                            .num_columns(6)
-                            .spacing([8., 4.])
-                            .show(ui, |ui| {
-                                ui.label(RichText::new(if vi { "Đối tượng" } else { "Object" }).strong().color(theme::TITLE));
-                                ui.label(RichText::new(if vi { "Vật liệu" } else { "Material" }).strong().color(theme::TITLE));
-                                ui.label(RichText::new("mm³").strong().color(theme::TITLE));
-                                ui.label(RichText::new("g").strong().color(theme::TITLE));
-                                ui.label(RichText::new("dwt").strong().color(theme::TITLE));
-                                ui.label(RichText::new("Chỉ").strong().color(theme::TITLE));
-                                ui.end_row();
-                                for part in &report.parts {
-                                    ui.label(&part.label);
-                                    ui.label(&part.material_id);
-                                    ui.label(Measurement::format_value(part.volume_mm3));
-                                    ui.label(RichText::new(format!("{:.3}", part.grams)).strong().color(theme::ACCENT));
-                                    ui.label(format!("{:.3}", part.dwt));
-                                    ui.label(format_chi(part.grams));
-                                    ui.end_row();
-                                }
-                            });
-                    });
-            }
+            copy_payload = Some(format_report_tsv(&report));
+            self.metal_single_report_ui(ui, &report, vi);
         } else {
-            ui.label(
-                RichText::new(if vi {
-                    "Chọn khối B-Rep, 3DM hoặc Mesh kín rồi bấm Tính toán để xem bảng cân nặng theo từng loại vàng / bạc / platin."
-                } else {
-                    "Select closed B-Rep, 3DM, or Mesh solids and click Calculate to view weights across alloys."
-                })
-                .color(theme::MUTED),
-            );
+            ui.label(RichText::new(if vi {
+                "Chọn khối B-Rep, 3DM hoặc Mesh kín (và đá nếu muốn cân đá) rồi bấm Đo. Các khối chồng nhau được hàn thành 1 khối, phần trùng chỉ tính 1 lần."
+            } else {
+                "Select closed B-Rep, 3DM or Mesh solids (and stones to weigh them) and click Calculate. Overlapping bodies are welded; shared metal counts once."
+            })
+            .color(theme::MUTED));
         }
+        if !show_catalog { self.metal_stones_ui(ui, vi); }
+
+        ui.horizontal_wrapped(|ui| {
+            if let Some(text) = &copy_payload
+                && ui.button(if vi { "Sao chép CSV" } else { "Copy CSV" }).clicked()
+            {
+                ui.ctx().copy_text(text.clone());
+                self.status.info(if vi { "Đã sao chép bảng cân nặng" } else { "Copied metal weights table" });
+            }
+            let orders = self.controller.metal_pricing().order.len();
+            if ui.selectable_label(self.builder_ui.metal_order_open, if vi { format!("Xem đơn ({orders} món)") } else { format!("Order ({orders} items)") }).clicked() {
+                self.builder_ui.metal_order_open = !self.builder_ui.metal_order_open;
+            }
+        });
+        if self.builder_ui.metal_order_open { self.metal_order_ui(ui, vi); }
 
         ui.separator();
 
@@ -702,6 +694,359 @@ impl MatrixApp {
                 self.builder_ui.metal_editing = None;
             }
             self.feedback(result);
+        }
+    }
+}
+
+impl MatrixApp {
+    /// The metal table (grouped, pinned rows first), per-part shares, stones and the item total.
+    fn metal_catalog_tables_ui(&mut self, ui: &mut egui::Ui, catalog: &crate::session::metal::MetalCatalogReport, vi: bool, add_order: bool) {
+        let by_id: Vec<(String, String, &MassBreakdown)> = catalog.estimates.iter()
+            .filter_map(|(name, b)| b.entries.first().map(|e| (e.material_id.clone(), name.clone(), b)))
+            .collect();
+        let find = |id: &str| by_id.iter().find(|(m, _, _)| m.eq_ignore_ascii_case(id));
+        let pins = self.builder_ui.metal_pins.clone().unwrap_or_default();
+        if self.builder_ui.metal_row.as_deref().is_none_or(|id| find(id).is_none()) {
+            self.builder_ui.metal_row = DEFAULT_PINNED.iter().chain(pins.iter().map(String::as_str).collect::<Vec<_>>().iter())
+                .find(|id| find(id).is_some()).map(|s| (*s).to_owned())
+                .or_else(|| by_id.first().map(|(id, _, _)| id.clone()));
+        }
+        let volume = by_id.first().map(|(_, _, b)| b.total_volume_mm3).unwrap_or(0.0);
+        let bodies = by_id.first().map(|(_, _, b)| b.entries.len()).unwrap_or(0);
+
+        section(ui, if vi { "KIM LOẠI" } else { "METALS" });
+        ui.label(RichText::new(if vi { format!("Tổng thể tích ({bodies} khối): {} mm³  ({} cm³)", Measurement::format_value(volume), Measurement::format_value(volume / 1000.0)) }
+            else { format!("Total Volume ({bodies} object(s)): {} mm³  ({} cm³)", Measurement::format_value(volume), Measurement::format_value(volume / 1000.0)) })
+            .color(theme::MUTED));
+
+        // Rows: pinned first, then each colour group in table order, then user materials.
+        let mut groups: Vec<(String, Vec<&(String, String, &MassBreakdown)>)> = Vec::new();
+        let pinned: Vec<_> = by_id.iter().filter(|(id, _, _)| pins.contains(id)).collect();
+        if !pinned.is_empty() { groups.push((if vi { "Ghim ★" } else { "Pinned ★" }.to_owned(), pinned)); }
+        let mut hidden = 0usize;
+        let mut last_group: Option<MetalGroup> = None;
+        for row in METAL_TABLE {
+            let Some(entry) = find(row.id) else { continue };
+            if pins.contains(&entry.0) { continue; }
+            if !self.builder_ui.metal_show_all && !MAIN_ROWS.contains(&row.id) { hidden += 1; continue; }
+            let label = match row.group {
+                MetalGroup::Silver | MetalGroup::Platinum => if vi { "Bạc / Platin" } else { "Silver / Platinum" },
+                group => group.label(vi),
+            };
+            let merge = matches!((last_group, row.group), (Some(MetalGroup::Silver), MetalGroup::Platinum));
+            if last_group != Some(row.group) && !merge { groups.push((label.to_owned(), Vec::new())); }
+            last_group = Some(row.group);
+            if let Some(group) = groups.last_mut() { group.1.push(entry); }
+        }
+        let user: Vec<_> = by_id.iter().filter(|(id, _, _)| spec(id).is_none() && !pins.contains(id)).collect();
+        if !user.is_empty() { groups.push((if vi { "Vật liệu riêng" } else { "User materials" }.to_owned(), user)); }
+
+        let mut toggle_pin = None;
+        let mut select = None;
+        let mut begin_edit = None;
+        let mut commit_edit = None;
+        egui::ScrollArea::vertical().id_salt("metal-catalog-results").max_height(320.).show(ui, |ui| {
+            egui::Grid::new("metal-catalog-table").striped(true).num_columns(6).spacing([10., 3.]).show(ui, |ui| {
+                for header in [if vi { "Kim loại" } else { "Metal" }, "Gram", if vi { "Chỉ" } else { "Chỉ (3.75g)" }, "DWT",
+                    if vi { "Giá/chỉ (đ)" } else { "Price/chỉ (VND)" }, if vi { "Thành tiền (đ)" } else { "Amount (VND)" }] {
+                    ui.label(RichText::new(header).strong().color(theme::TITLE));
+                }
+                ui.end_row();
+                for (label, rows) in &groups {
+                    ui.label(RichText::new(label).small().strong().color(BAR));
+                    ui.end_row();
+                    for (id, name, breakdown) in rows {
+                        let pinned = pins.contains(id);
+                        let selected = self.builder_ui.metal_row.as_deref() == Some(id.as_str());
+                        ui.horizontal(|ui| {
+                            if ui.add(egui::Button::new(RichText::new(if pinned { "★" } else { "☆" }).color(if pinned { theme::TITLE } else { theme::MUTED })).frame(false))
+                                .on_hover_text(if vi { "Ghim lên đầu" } else { "Pin to top" }).clicked() { toggle_pin = Some(id.clone()); }
+                            let text = RichText::new(row_name(id, name, vi)).color(if pinned || selected { theme::INK } else { theme::MUTED });
+                            if ui.selectable_label(selected, text).on_hover_text(if vi { "Bấm để đưa xuống Tổng món" } else { "Use this metal for the item total" }).clicked() {
+                                select = Some(id.clone());
+                            }
+                        });
+                        ui.label(RichText::new(format!("{:.3} g", breakdown.total_grams)).strong().color(if pinned { theme::ACCENT } else { theme::INK }))
+                            .on_hover_text(format!("±{:.3} g · {:.3} g/cm³", breakdown.total_uncertainty_grams,
+                                breakdown.entries.first().map(|e| e.density_g_cm3).unwrap_or(0.0)));
+                        ui.label(format_chi(breakdown.total_grams)).on_hover_text(format!("{:.2} phân (1 chỉ = 3.75 g)", chi(breakdown.total_grams) * 10.0));
+                        ui.label(format!("{:.2}", breakdown.total_dwt));
+                        let editing = self.builder_ui.metal_price_edit.as_ref().filter(|(e, _)| e == id).map(|(_, t)| t.clone());
+                        let price = self.controller.metal_pricing().price(id);
+                        if let Some(mut text) = editing {
+                            let response = ui.add(egui::TextEdit::singleline(&mut text).desired_width(96.).hint_text(if vi { "đ/chỉ" } else { "VND/chỉ" }));
+                            response.request_focus();
+                            if response.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                commit_edit = Some((id.clone(), text.clone()));
+                            }
+                            self.builder_ui.metal_price_edit = Some((id.clone(), text));
+                        } else {
+                            let (text, color, strong) = match price {
+                                Some(p) if p.origin == PriceOrigin::Typed => (format!("✎ {}", money(p.per_chi)), theme::INK, false),
+                                Some(p) if p.stale => (format!("{} ({})", money(p.per_chi), if vi { "giá giờ cũ" } else { "old price" }), STALE, true),
+                                Some(p) => (money(p.per_chi), theme::INK, false),
+                                None => (if vi { "✎ nhập".to_owned() } else { "✎ type".to_owned() }, theme::MUTED, false),
+                            };
+                            let mut rich = RichText::new(text).color(color);
+                            if strong { rich = rich.strong(); }
+                            if ui.add(egui::Button::new(rich).frame(false)).on_hover_text(if vi { "Bấm để nhập giá 1 chỉ của tiệm (để trống = dùng giá online)" }
+                                else { "Click to type the shop price per chỉ (empty = online price)" }).clicked() {
+                                begin_edit = Some((id.clone(), price.filter(|p| p.origin == PriceOrigin::Typed).map(|p| money(p.per_chi)).unwrap_or_default()));
+                            }
+                        }
+                        ui.label(price.map(|p| money(p.per_chi * chi(breakdown.total_grams))).unwrap_or_default());
+                        ui.end_row();
+                    }
+                }
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            if hidden > 0 || self.builder_ui.metal_show_all {
+                let text = if self.builder_ui.metal_show_all { if vi { "▾ Thu gọn".to_owned() } else { "▾ Fewer rows".to_owned() } }
+                    else if vi { format!("▸ Thêm {hidden} dòng (9K, 22K, PdW, xanh, palladium…)") } else { format!("▸ {hidden} more rows (9K, 22K, PdW, green, palladium…)") };
+                if ui.add(egui::Button::new(RichText::new(text).small()).frame(false)).clicked() { self.builder_ui.metal_show_all = !self.builder_ui.metal_show_all; }
+            }
+            ui.label(RichText::new(if vi { "· ★ = ghim lên đầu · Bạc/platin: giá tự gõ" } else { "· ★ = pin · Silver/platinum: typed price" }).small().color(theme::MUTED));
+        });
+        if let Some(id) = toggle_pin && let Some(pins) = self.builder_ui.metal_pins.as_mut() && !pins.remove(&id) { pins.insert(id); }
+        if let Some(id) = select { self.builder_ui.metal_row = Some(id); }
+        if let Some(edit) = begin_edit { self.builder_ui.metal_price_edit = Some(edit); }
+        if let Some((id, text)) = commit_edit {
+            self.builder_ui.metal_price_edit = None;
+            let value = if text.trim().is_empty() { None } else { parse_money(&text) };
+            let result = if value.is_none() && !text.trim().is_empty() { Err(om9_core::Error::Invalid("metal price per chi")) }
+                else { self.controller.metal_pricing_mut().set_typed(&id, value) };
+            self.feedback(result);
+        }
+
+        // ── Per part ──────────────────────────────────────────────────────────────────────
+        let row = self.builder_ui.metal_row.clone().and_then(|id| find(&id).map(|(id, name, b)| (id.clone(), name.clone(), (*b).clone())));
+        if let Some((_, _, breakdown)) = &row && breakdown.entries.len() > 1 && breakdown.total_grams > 0.0 {
+            section(ui, if vi { "TỪNG BỘ PHẬN" } else { "PER PART" });
+            let mut parts: Vec<_> = breakdown.entries.iter().collect();
+            parts.sort_by(|a, b| b.grams.total_cmp(&a.grams));
+            egui::Grid::new("metal-parts-share").num_columns(3).spacing([10., 3.]).show(ui, |ui| {
+                for (i, part) in parts.iter().enumerate() {
+                    let share = part.grams / breakdown.total_grams;
+                    let label = RichText::new(part_label(&part.key));
+                    ui.label(if i == 0 { label.strong() } else { label });
+                    ui.horizontal(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(egui::vec2(160., 12.), egui::Sense::hover());
+                        ui.painter().rect_filled(rect, 2., theme::TOOL_FIELD);
+                        let mut bar = rect;
+                        bar.set_width((rect.width() * share as f32).max(1.));
+                        ui.painter().rect_filled(bar, 2., BAR);
+                        let pct = RichText::new(format!("{:.0}%", share * 100.0));
+                        ui.label(if i == 0 { pct.strong() } else { pct });
+                    });
+                    ui.label(format!("{:.3} g", part.grams));
+                    ui.end_row();
+                }
+            });
+        }
+
+        // ── Stones ────────────────────────────────────────────────────────────────────────
+        self.metal_stones_ui(ui, vi);
+
+        // ── Item total ────────────────────────────────────────────────────────────────────
+        let Some((id, name, breakdown)) = row else { return };
+        let stones = self.controller.stone_report().map(|s| (s.total_grams, s.total_carat)).unwrap_or((0.0, 0.0));
+        let price = self.controller.metal_pricing().price(&id);
+        let amount = price.map(|p| p.per_chi * chi(breakdown.total_grams));
+        let display = row_name(&id, &name, vi);
+        section(ui, &if vi { format!("TỔNG MÓN (dòng đang chọn: {display})") } else { format!("ITEM TOTAL (selected row: {display})") });
+        let mut line = if vi { format!("Kim loại {:.3} g ({} chỉ)", breakdown.total_grams, format_chi(breakdown.total_grams)) }
+            else { format!("Metal {:.3} g ({} chỉ)", breakdown.total_grams, format_chi(breakdown.total_grams)) };
+        if stones.0 > 0.0 {
+            line += &if vi { format!(" + đá {:.3} g = {:.3} g", stones.0, breakdown.total_grams + stones.0) } else { format!(" + stones {:.3} g = {:.3} g", stones.0, breakdown.total_grams + stones.0) };
+        }
+        if let Some(amount) = amount { line += &if vi { format!(" · Tiền {} đ", money(amount)) } else { format!(" · {} VND", money(amount)) }; }
+        ui.label(RichText::new(line).strong().size(15.).color(theme::INK));
+        let (casting, polish) = *self.builder_ui.metal_loss.get_or_insert((8.0, 3.0));
+        ui.horizontal_wrapped(|ui| {
+            let blank = breakdown.total_grams * (1.0 + (casting + polish) / 100.0);
+            ui.label(RichText::new(if vi { format!("Tham khảo: phôi cần ~{blank:.2} g (hao hụt đúc {casting}% + đánh bóng {polish}%)") }
+                else { format!("Reference: casting needs ~{blank:.2} g ({casting}% casting + {polish}% polishing loss)") }).small().color(theme::MUTED));
+            ui.menu_button(RichText::new("✎").small(), |ui| {
+                let (mut c, mut p) = (casting, polish);
+                ui.add(egui::DragValue::new(&mut c).range(0.0..=30.0).speed(0.1).suffix(if vi { "% đúc" } else { "% casting" }));
+                ui.add(egui::DragValue::new(&mut p).range(0.0..=30.0).speed(0.1).suffix(if vi { "% bóng" } else { "% polish" }));
+                self.builder_ui.metal_loss = Some((c, p));
+            });
+        });
+        let status = self.controller.metal_pricing().status_line(vi);
+        if !status.is_empty() { ui.label(RichText::new(status).small().color(theme::MUTED)); }
+
+        if add_order {
+            let label = format!("{} · {}", self.controller.document().name, display);
+            let item = OrderItem { label, material_id: id.clone(), metal_grams: breakdown.total_grams, stone_grams: stones.0,
+                stone_carat: stones.1, price_per_chi: price.map(|p| p.per_chi) };
+            let result = self.controller.metal_pricing_mut().add_to_order(item);
+            if result.is_ok() { self.status.info(if vi { "Đã thêm vào đơn" } else { "Added to order" }); }
+            self.feedback(result);
+        }
+    }
+
+    /// Stones: grouped by material, shape and size; each stone weighed on its own, then summed.
+    fn metal_stones_ui(&mut self, ui: &mut egui::Ui, vi: bool) {
+        let Some(report) = self.controller.stone_report().cloned() else { return };
+        section(ui, if vi { "ĐÁ (tính từng viên, không hàn)" } else { "STONES (each stone, never welded)" });
+        egui::Grid::new("metal-stones").striped(true).num_columns(6).spacing([10., 3.]).show(ui, |ui| {
+            for header in [if vi { "Loại" } else { "Material" }, if vi { "Dáng" } else { "Shape" }, if vi { "Cỡ mm" } else { "Size mm" },
+                if vi { "Viên" } else { "Count" }, if vi { "ct/viên" } else { "ct/stone" }, if vi { "Tổng ct" } else { "Total ct" }] {
+                ui.label(RichText::new(header).strong().color(theme::TITLE));
+            }
+            ui.end_row();
+            for row in &report.rows {
+                ui.label(material_name(&row.material, vi));
+                ui.label(shape_name(row.shape.tag(), vi));
+                ui.label(if (row.length_mm - row.width_mm).abs() < 1e-6 { format!("{:.2}", row.length_mm) } else { format!("{:.2}×{:.2}", row.length_mm, row.width_mm) });
+                ui.label(row.count.to_string());
+                ui.label(format!("{:.3}", row.carat / row.count.max(1) as f64));
+                ui.label(RichText::new(format!("{:.2}", row.carat)).strong());
+                ui.end_row();
+            }
+        });
+        ui.label(RichText::new(if vi { format!("Tổng đá: {} viên · {:.2} ct = {:.3} g", report.total_count, report.total_carat, report.total_grams) }
+            else { format!("Stones: {} · {:.2} ct = {:.3} g", report.total_count, report.total_carat, report.total_grams) }).strong());
+        let mut note = if vi { "Tính theo thể tích thật của viên đá".to_owned() } else { "From each stone's true volume".to_owned() };
+        if let Some(formula) = report.total_carat_formula {
+            note += &if vi { format!(" · công thức thợ: {formula:.2} ct") } else { format!(" · trade formula: {formula:.2} ct") };
+        }
+        if report.assumed_density > 0 {
+            note += &if vi { format!(" · {} viên chưa rõ loại, tính như kim cương", report.assumed_density) } else { format!(" · {} unknown material, diamond basis", report.assumed_density) };
+        }
+        ui.label(RichText::new(note).small().color(theme::MUTED));
+    }
+
+    /// One-material report (material picked in the dropdown or object materials).
+    fn metal_single_report_ui(&mut self, ui: &mut egui::Ui, report: &crate::session::metal::MetalWeightReport, vi: bool) {
+        section(ui, if vi { "KIM LOẠI" } else { "METAL" });
+        let name = self.controller.metal_registry().get(&report.material_id).map(|m| row_name(&m.id, &m.name, vi)).unwrap_or_else(|_| report.material_id.clone());
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("{name} ({} g/cm³)", Measurement::format_value(report.density_g_cm3))).strong().color(theme::TITLE));
+            ui.label(RichText::new(format!("• {} mm³ ({} cm³)", Measurement::format_value(report.volume_mm3), Measurement::format_value(report.volume_mm3 / 1000.0))).color(theme::MUTED));
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("{} g", Measurement::format_value(report.grams))).strong().size(15.).color(theme::ACCENT));
+            ui.label(RichText::new(format!("• {} dwt", Measurement::format_value(report.dwt))).strong());
+            ui.label(RichText::new(format!("• {} chỉ ({:.2} phân)", format_chi(report.grams), chi(report.grams) * 10.0)).strong().color(theme::TITLE));
+            if report.uncertainty_grams > 0.0 { ui.label(RichText::new(format!("• ±{} g", Measurement::format_value(report.uncertainty_grams))).color(theme::MUTED)); }
+            if let Some(price) = self.controller.metal_pricing().price(&report.material_id) {
+                ui.label(RichText::new(format!("• {} đ", money(price.per_chi * chi(report.grams)))).strong());
+            }
+        });
+        if report.parts.len() > 1 && report.grams > 0.0 {
+            section(ui, if vi { "TỪNG BỘ PHẬN" } else { "PER PART" });
+            egui::Grid::new("metal-parts-table").striped(true).num_columns(5).spacing([8., 3.]).show(ui, |ui| {
+                for header in [if vi { "Đối tượng" } else { "Object" }, if vi { "Vật liệu" } else { "Material" }, "g", "%", if vi { "Chỉ" } else { "Chỉ" }] {
+                    ui.label(RichText::new(header).strong().color(theme::TITLE));
+                }
+                ui.end_row();
+                for part in &report.parts {
+                    ui.label(&part.label);
+                    ui.label(&part.material_id);
+                    ui.label(RichText::new(format!("{:.3}", part.grams)).strong().color(theme::ACCENT));
+                    ui.label(format!("{:.0}%", part.grams / report.grams * 100.0));
+                    ui.label(format_chi(part.grams));
+                    ui.end_row();
+                }
+            });
+        }
+    }
+
+    /// The order list ("Thêm vào đơn"): every item, then gram / chỉ / amount totals.
+    fn metal_order_ui(&mut self, ui: &mut egui::Ui, vi: bool) {
+        let order = self.controller.metal_pricing().order.clone();
+        if order.is_empty() {
+            ui.label(RichText::new(if vi { "Đơn trống — bấm \"+ Thêm vào đơn\" sau khi Đo." } else { "Empty — click \"+ Add to order\" after Calculate." }).color(theme::MUTED));
+            return;
+        }
+        let mut remove = None;
+        egui::Grid::new("metal-order").striped(true).num_columns(6).spacing([10., 3.]).show(ui, |ui| {
+            for header in [if vi { "Món" } else { "Item" }, "Gram", if vi { "Chỉ" } else { "Chỉ" }, if vi { "Đá ct" } else { "Stone ct" }, if vi { "Tiền (đ)" } else { "Amount" }, ""] {
+                ui.label(RichText::new(header).strong().color(theme::TITLE));
+            }
+            ui.end_row();
+            for (i, item) in order.iter().enumerate() {
+                ui.label(&item.label);
+                ui.label(format!("{:.3} g", item.metal_grams));
+                ui.label(format_chi(item.metal_grams));
+                ui.label(if item.stone_carat > 0.0 { format!("{:.2}", item.stone_carat) } else { String::new() });
+                ui.label(item.amount().map(money).unwrap_or_else(|| if vi { "chưa có giá".into() } else { "no price".into() }));
+                if ui.small_button("✕").clicked() { remove = Some(i); }
+                ui.end_row();
+            }
+        });
+        let grams: f64 = order.iter().map(|i| i.metal_grams).sum();
+        let stones: f64 = order.iter().map(|i| i.stone_grams).sum();
+        let amount: f64 = order.iter().filter_map(OrderItem::amount).sum();
+        let unpriced = order.iter().filter(|i| i.amount().is_none()).count();
+        let mut total = if vi { format!("Tổng đơn: {} món · {grams:.3} g ({} chỉ)", order.len(), format_chi(grams)) }
+            else { format!("Order total: {} items · {grams:.3} g ({} chỉ)", order.len(), format_chi(grams)) };
+        if stones > 0.0 { total += &if vi { format!(" + đá {stones:.3} g") } else { format!(" + stones {stones:.3} g") }; }
+        total += &if vi { format!(" · Tiền {} đ", money(amount)) } else { format!(" · {} VND", money(amount)) };
+        ui.label(RichText::new(total).strong().color(theme::INK));
+        if unpriced > 0 {
+            ui.label(RichText::new(if vi { format!("{unpriced} món chưa có giá, chưa cộng tiền") } else { format!("{unpriced} item(s) without a price are not in the amount") }).small().color(STALE));
+        }
+        ui.horizontal(|ui| {
+            if ui.small_button(if vi { "Xoá đơn" } else { "Clear order" }).clicked() { self.controller.metal_pricing_mut().order.clear(); }
+        });
+        if let Some(i) = remove { self.controller.metal_pricing_mut().order.remove(i); }
+    }
+}
+
+#[cfg(feature = "occt-brep")]
+impl MatrixApp {
+    /// While Metal Weights is open after a measurement, the part under the pointer shows its
+    /// share of the weight, the metal and the wall thickness there, so heavy zones can be thinned.
+    pub(super) fn metal_hover_ui(&mut self, ui: &mut egui::Ui, response: &egui::Response, camera: &om9_scene::camera::Camera,
+        viewport: om9_scene::camera::Viewport) {
+        if !self.controller.metal_panel_open() { return; }
+        let Some(weld) = self.controller.metal_weld_report().cloned() else { return };
+        let Some(pointer) = response.hover_pos() else { return };
+        let Ok(ray) = camera.eye_visible_ray([pointer.x as f64, pointer.y as f64], viewport) else { return };
+        let Some(hit) = weld.index.raycast(ray.origin, ray.direction) else { return };
+        let Some(part) = weld.parts.get(hit.part) else { return };
+        let vi = self.controller.tr().lang() == om9_addons::i18n::Lang::Vi;
+        let row = self.builder_ui.metal_row.clone().unwrap_or_else(|| "gold_18k_yellow".to_owned());
+        let Ok(material) = self.controller.metal_registry().get(&row).cloned() else { return };
+        let grams = part.share_mm3 * material.density_g_cm3 / 1000.0;
+        let share = if weld.union_mm3 > 0.0 { part.share_mm3 / weld.union_mm3 } else { 0.0 };
+        let thickness = weld.index.thickness(hit.point, hit.normal);
+        let mut lines = vec![
+            (part.label.clone(), theme::TITLE, true),
+            (row_name(&material.id, &material.name, vi), theme::INK, false),
+            (format!("{grams:.3} g · {} {} · {:.1}%", format_chi(grams), if vi { "chỉ" } else { "chỉ" }, share * 100.0), theme::ACCENT, true),
+        ];
+        if part.own_mm3 > part.share_mm3 + 1e-6 {
+            lines.push((if vi { format!("Phần trùng đã chia: {:.3} mm³", part.own_mm3 - part.share_mm3) }
+                else { format!("Shared overlap split: {:.3} mm³", part.own_mm3 - part.share_mm3) }, theme::MUTED, false));
+        }
+        if let Some(t) = thickness {
+            lines.push((if vi { format!("Độ dày tại đây: {t:.2} mm") } else { format!("Wall thickness here: {t:.2} mm") }, theme::INK, false));
+        }
+        let painter = ui.painter().clone();
+        let galleys: Vec<_> = lines.into_iter().map(|(text, color, strong)| {
+            let font = if strong { egui::FontId::proportional(13.5) } else { egui::FontId::proportional(12.5) };
+            painter.layout_no_wrap(text, font, color)
+        }).collect();
+        let width = galleys.iter().map(|g| g.size().x).fold(0.0, f32::max) + 14.;
+        let height = galleys.iter().map(|g| g.size().y + 2.).sum::<f32>() + 10.;
+        let mut origin = pointer + egui::vec2(18., 14.);
+        let clip = response.rect;
+        if origin.x + width > clip.right() { origin.x = pointer.x - width - 12.; }
+        if origin.y + height > clip.bottom() { origin.y = pointer.y - height - 12.; }
+        let rect = egui::Rect::from_min_size(origin, egui::vec2(width, height));
+        painter.circle_stroke(pointer, 5., egui::Stroke::new(1.5, theme::TITLE));
+        painter.rect_filled(rect, 4., Color32::from_rgba_unmultiplied(10, 24, 18, 235));
+        painter.rect_stroke(rect, 4., egui::Stroke::new(1., theme::EDGE), egui::StrokeKind::Inside);
+        let mut y = rect.top() + 5.;
+        for galley in galleys {
+            let h = galley.size().y;
+            painter.galley(egui::pos2(rect.left() + 7., y), galley, theme::INK);
+            y += h + 2.;
         }
     }
 }

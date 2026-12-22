@@ -149,12 +149,12 @@ fn mass_is_volume_over_one_thousand_times_density_in_grams_and_dwt() {
 fn a_builtin_material_carries_provenance_and_an_uncertainty_band() {
     let registry = MetalMaterialRegistry::builtin();
     let gold = registry.get("gold_18k_yellow").unwrap();
-    assert_eq!(gold.name, "18k yellow gold");
+    assert_eq!(gold.name, "18K yellow gold");
     assert!(!gold.provenance.is_empty());
-    assert_eq!(gold.uncertainty_percent, 1.0);
+    assert_eq!(gold.uncertainty_percent, 0.5);
     let estimate = MetalEstimate::new(100.0, gold).unwrap();
-    close(estimate.grams, 1.55);
-    close(estimate.uncertainty_grams, 0.0155);
+    close(estimate.grams, 1.541);
+    close(estimate.uncertainty_grams, 0.007705);
 }
 
 #[test]

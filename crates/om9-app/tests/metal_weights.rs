@@ -194,7 +194,7 @@ fn object_materials_resolve_instance_parent_object_and_layer_without_partial_rep
     let report = controller.metal_report().unwrap().clone();
     assert_eq!(report.parts.len(), 3);
     assert_close(report.volume_mm3, 300.);
-    assert_close(report.grams, 5.71);
+    assert_close(report.grams, 5.561);
     assert_eq!(report.parts[0].material_id, "gold_18k_yellow");
     assert_eq!(report.parts[1].material_id, "platinum_950");
     assert_eq!(report.parts[2].material_id, "platinum_950");
@@ -251,7 +251,7 @@ fn nested_instance_selection_routes_and_refusals_keep_document_and_undo() {
     calculate_gold(&mut controller).unwrap();
     let report = controller.metal_report().unwrap().clone();
     assert_close(report.volume_mm3, 700.);
-    assert_close(report.grams, 10.85);
+    assert_close(report.grams, 10.787);
     controller.submit("gvMetalWeights").unwrap();
     calculate_gold(&mut controller).unwrap();
     assert_eq!(controller.metal_report(), Some(&report));
@@ -291,7 +291,7 @@ fn the_icon_reports_a_closed_box_in_grams_and_pennyweights_without_editing() {
     let report = controller.metal_report().expect("report");
     assert_close(report.volume_mm3, 100.0);
     assert_eq!(report.material_id, DEFAULT_MATERIAL_ID);
-    assert_close(report.grams, 100.0 / 1000.0 * 15.5);
+    assert_close(report.grams, 100.0 / 1000.0 * 15.41);
     assert_close(report.dwt, report.grams / 1.555_173_84);
     assert_eq!(report.parts.len(), 1);
     assert_eq!(report.parts[0].object, id);
@@ -322,7 +322,7 @@ fn the_command_line_matches_the_icon_and_accepts_a_material() {
     let platinum = controller.metal_report().expect("report");
     assert_eq!(platinum.material_id, "platinum_950");
     assert!(platinum.grams > default.grams);
-    assert!(platinum.text.contains("Platinum 950"));
+    assert!(platinum.text.contains("Platinum (PLAT)"));
     assert_eq!(
         controller.submit("MetalWeights material="),
         Err(Error::Missing("metal material id"))
@@ -447,7 +447,7 @@ fn a_translated_solid_keeps_its_source_volume_and_undo() {
     controller.submit("gvMetalWeights").unwrap();
     calculate_gold(&mut controller).unwrap();
     assert_close(controller.metal_report().unwrap().volume_mm3, 6000.0);
-    assert_close(controller.metal_report().unwrap().grams, 93.0);
+    assert_close(controller.metal_report().unwrap().grams, 92.46);
     assert_eq!(controller.document(), &before);
     assert_eq!(controller.coordinator().undo_len(), undo);
 }
@@ -466,7 +466,7 @@ fn a_scaled_solid_uses_placed_volume_without_editing() {
     controller.submit("gvMetalWeights").unwrap();
     calculate_gold(&mut controller).unwrap();
     assert_close(controller.metal_report().unwrap().volume_mm3, 600.0);
-    assert_close(controller.metal_report().unwrap().grams, 9.3);
+    assert_close(controller.metal_report().unwrap().grams, 9.246);
     assert_eq!(controller.document(), &before);
     assert_eq!(controller.coordinator().undo_len(), undo);
 }
@@ -484,7 +484,17 @@ fn catalog_command_reports_all_densities_and_refuses_without_losing_report() {
     controller.select_objects(&[first_id, second_id]).unwrap();
     let document = controller.document().clone();
     let undo = controller.coordinator().undo_len();
+    // Welded (default): the smaller box lies inside the bigger one, so its metal counts once.
+    assert!(controller.metal_weld());
     controller.submit("gvMetalWeights all").unwrap();
+    let welded = controller.metal_catalog_report().unwrap().clone();
+    let (_, fixture) = welded.estimates.iter().find(|(_, b)| b.entries[0].material_id == "fixture_10").unwrap();
+    assert_close(fixture.total_volume_mm3, 200.);
+    assert!(controller.metal_weld_report().is_some());
+    // Unwelded: each body is weighed on its own.
+    controller.set_metal_weld(false);
+    controller.submit("gvMetalWeights all").unwrap();
+    assert!(controller.metal_weld_report().is_none());
     let report = controller.metal_catalog_report().unwrap().clone();
     assert_eq!(report.estimates.len(), controller.metal_registry().len());
     let (_, fixture) = report.estimates.iter().find(|(_, b)| b.entries[0].material_id == "fixture_10").unwrap();
@@ -686,8 +696,9 @@ fn native_3dm_brep_and_closed_mesh_measure_accurately() {
     controller.dispatch("OM9-TOOLS-006", InvocationOrigin::Menu).unwrap();
     calculate_gold(&mut controller).unwrap();
     let report = controller.metal_report().unwrap().clone();
-    assert_close(report.volume_mm3, 300.0);
-    assert_close(report.grams, 4.65);
+    // The 10x5x2 box lies inside the 10x10x2 mesh: welded, the shared metal counts once.
+    assert_close(report.volume_mm3, 200.0);
+    assert_close(report.grams, 3.082);
 
     controller.set_metal_panel_material(None).unwrap();
     controller.enable_background_metal_weights();
@@ -700,8 +711,9 @@ fn native_3dm_brep_and_closed_mesh_measure_accurately() {
     }
     let catalog = controller.metal_catalog_report().unwrap().clone();
     let (_, gold) = catalog.estimates.iter().find(|(_, b)| b.entries[0].material_id == DEFAULT_MATERIAL_ID).unwrap();
-    assert_close(gold.total_volume_mm3, 300.0);
-    assert_close(gold.total_grams, 4.65);
+    assert_close(gold.total_volume_mm3, 200.0);
+    assert_close(gold.total_grams, 3.082);
+    assert!(controller.metal_weld_report().is_some());
 
     // Open mesh is refused without clobbering the prior valid report.
     controller.select_objects(&[open_id]).unwrap();

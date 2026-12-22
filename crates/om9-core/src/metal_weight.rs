@@ -155,110 +155,28 @@ impl MetalMaterialRegistry {
         Self::default()
     }
 
-    /// The small built-in reference set. Densities are nominal alloy values with their
-    /// provenance recorded; a supplier lot must still be verified before a quote.
+    /// The built-in reference set with Matrix 9 densities (see [`crate::metal_table`]).
     pub fn builtin() -> Self {
+        Self::builtin_for(crate::metal_table::DensitySet::Matrix9)
+    }
+
+    /// The built-in reference set using one density column of [`crate::metal_table`].
+    pub fn builtin_for(set: crate::metal_table::DensitySet) -> Self {
+        use crate::metal_table::{DensitySet, METAL_TABLE};
         let mut registry = Self::empty();
-        let entries = [
-            (
-                "gold_18k_yellow",
-                "18k yellow gold",
-                15.5,
-                "OM9 reference nominal 18k yellow gold density (g/cm^3); alloy lot varies",
-            ),
-            (
-                "gold_14k_yellow",
-                "14k yellow gold",
-                13.5,
-                "OM9 reference nominal 14k yellow gold density (g/cm^3); alloy lot varies",
-            ),
-            (
-                "gold_18k_white",
-                "18k white gold",
-                15.8,
-                "OM9 reference nominal 18k white gold density (g/cm^3); alloy lot varies",
-            ),
-            (
-                "platinum_950",
-                "Platinum 950",
-                20.8,
-                "OM9 reference nominal Pt950 density (g/cm^3); alloy lot varies",
-            ),
-            (
-                "palladium_950",
-                "Palladium 950",
-                12.0,
-                "OM9 reference nominal Pd950 density (g/cm^3); alloy lot varies",
-            ),
-            (
-                "sterling_silver",
-                "Sterling silver",
-                10.36,
-                "OM9 reference nominal sterling silver density (g/cm^3); alloy lot varies",
-            ),
-            (
-                "gold_24k",
-                "24k fine gold (999)",
-                19.32,
-                "OM9 reference nominal 24k fine gold density (g/cm^3); alloy lot varies",
-            ),
-            (
-                "gold_22k_yellow",
-                "22k yellow gold",
-                17.7,
-                "OM9 reference nominal 22k yellow gold density (g/cm^3); alloy lot varies",
-            ),
-            (
-                "gold_18k_rose",
-                "18k rose gold",
-                15.4,
-                "OM9 reference nominal 18k rose gold density (g/cm^3); alloy lot varies",
-            ),
-            (
-                "gold_14k_white",
-                "14k white gold",
-                13.9,
-                "OM9 reference nominal 14k white gold density (g/cm^3); alloy lot varies",
-            ),
-            (
-                "gold_14k_rose",
-                "14k rose gold",
-                13.1,
-                "OM9 reference nominal 14k rose gold density (g/cm^3); alloy lot varies",
-            ),
-            (
-                "gold_10k_yellow",
-                "10k yellow gold",
-                11.57,
-                "OM9 reference nominal 10k yellow gold density (g/cm^3); alloy lot varies",
-            ),
-            (
-                "gold_10k_white",
-                "10k white gold",
-                11.0,
-                "OM9 reference nominal 10k white gold density (g/cm^3); alloy lot varies",
-            ),
-            (
-                "wax_casting",
-                "Casting wax / resin",
-                1.0,
-                "OM9 reference nominal casting wax/resin density (g/cm^3); alloy lot varies",
-            ),
-        ];
-        for (id, name, density, provenance) in entries {
-            let material = MetalMaterial::new(
-                id,
-                name,
-                density,
-                DensityUnit::GramsPerCubicCentimeter,
-                provenance,
-            )
-            .and_then(|material| material.with_uncertainty_percent(1.0))
-            .expect("built-in materials are valid constants");
-            registry
-                .insert(material)
-                .expect("built-in material insertion");
-            registry.reference_ids.insert(normalized_id(id));
+        for row in METAL_TABLE {
+            let (density, provenance, uncertainty) = match (set, row.mt9, row.real()) {
+                (DensitySet::Matrix9, Some(d), _) => (d, "Matrix 9 metal table, read from a 20 mm cube (g/8); alloy lot varies", 0.5),
+                (DensitySet::RealAlloy, _, Some(d)) => (d, "computed from the stated alloy composition (inverse rule of mixtures)", 1.0),
+                (_, Some(d), None) => (d, "Matrix 9 metal table, read from a 20 mm cube (g/8); no composition stated", 0.5),
+                (_, None, Some(d)) => (d, "computed from the stated alloy composition; no Matrix 9 row", 2.0),
+                (_, None, None) => (1.0, "OM9 nominal casting wax/resin density", 5.0),
+            };
+            let material = MetalMaterial::new(row.id, row.name_en, density, DensityUnit::GramsPerCubicCentimeter, provenance)
+                .and_then(|material| material.with_uncertainty_percent(uncertainty))
+                .expect("built-in materials are valid constants");
+            registry.insert(material).expect("built-in material insertion");
+            registry.reference_ids.insert(normalized_id(row.id));
         }
         registry
     }

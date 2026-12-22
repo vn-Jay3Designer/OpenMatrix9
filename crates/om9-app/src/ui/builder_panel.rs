@@ -46,6 +46,16 @@ pub(crate) struct BuilderUi {
     pub metal_user_provenance: String,
     pub metal_user_uncertainty: String,
     pub metal_editing: Option<String>,
+    /// Metal Weights table: pinned rows (★), `None` until the defaults are loaded.
+    pub metal_pins: Option<std::collections::BTreeSet<String>>,
+    /// The row the total, the price and the per-part bars follow.
+    pub metal_row: Option<String>,
+    pub metal_show_all: bool,
+    /// The price cell being typed: (material id, text).
+    pub metal_price_edit: Option<(String, String)>,
+    /// Casting and polishing loss (%), reference only.
+    pub metal_loss: Option<(f64, f64)>,
+    pub metal_order_open: bool,
     /// Quick-add stone size text for Eternity Band Gem List.
     pub et_add_size: String,
     /// Quick-add stone shape for Eternity Band Gem List.

@@ -4946,7 +4946,10 @@ mod mesh_curve;
 pub mod metal;
 pub mod metal_catalog;
 #[cfg(feature = "occt-brep")]
+pub mod metal_weld;
+#[cfg(feature = "occt-brep")]
 mod metal_worker;
+pub mod metal_price;
 mod offset;
 mod offset_normal;
 mod offset_on_surface;
@@ -5677,6 +5680,17 @@ pub struct Controller {
     background_metal: bool,
     metal_panel_reference: bool,
     metal_panel_user: bool,
+    /// Weld the selected bodies into one before weighing (Tools > Metal Weights).
+    metal_weld: bool,
+    /// Take the selected stone-seat cutters out of the metal (default on).
+    metal_subtract_seats: bool,
+    metal_pricing: self::metal_price::MetalPricing,
+    /// Which density column the built-in metals use (Matrix 9 table by default).
+    metal_density_set: om9_core::metal_table::DensitySet,
+    /// Stones in the last Metal Weights selection, each stone weighed on its own (never welded).
+    last_stone_report: Option<om9_core::gem_edits::GemReport>,
+    #[cfg(feature = "occt-brep")]
+    last_weld_report: Option<std::sync::Arc<self::metal_weld::WeldReport>>,
     metal_material_bindings: std::collections::BTreeMap<(om9_core::identity::DocumentId, om9_core::identity::MaterialId), String>,
     /// Staged head/bezel command (`OM9-L2-04-14`).
     head_pending: Option<self::head_commands::HeadPending>,
@@ -6258,6 +6272,13 @@ impl Controller {
             background_metal: false,
             metal_panel_reference: true,
             metal_panel_user: true,
+            metal_weld: true,
+            metal_subtract_seats: true,
+            metal_pricing: Default::default(),
+            metal_density_set: om9_core::metal_table::DensitySet::Matrix9,
+            last_stone_report: None,
+            #[cfg(feature = "occt-brep")]
+            last_weld_report: None,
             metal_material_bindings: std::collections::BTreeMap::new(),
             head_pending: None,
             head_sequence: 0,

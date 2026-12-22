@@ -70,7 +70,7 @@ fn builder_opens_without_selection_and_calculates_after_selecting_a_solid() {
     let report = app.controller.metal_catalog_report().expect("catalog report");
     let gold = report.estimates.iter().find(|(_, result)| result.entries[0].material_id == "gold_18k_yellow").unwrap();
     assert!((gold.1.total_volume_mm3 - 6000.).abs() < 1e-6);
-    assert!((gold.1.total_grams - 93.).abs() < 1e-6);
+    assert!((gold.1.total_grams - 92.46).abs() < 1e-6);
     let previous = report.clone();
     let out = frame(&mut app, &ctx, vec![]);
     let reference = out.shapes.iter().find_map(|item| find_text(&item.shape, "OM9 reference")).unwrap();
@@ -80,15 +80,17 @@ fn builder_opens_without_selection_and_calculates_after_selecting_a_solid() {
     assert_eq!(app.controller.metal_catalog_report(), Some(&previous));
     click(&mut app, &ctx, reference);
     let out = frame(&mut app, &ctx, vec![]);
-    let dropdown = out.shapes.iter().find_map(|item| find_text(&item.shape, "All visible materials")).unwrap();
+    let dropdown = out.shapes.iter().find_map(|item| find_text(&item.shape, "All visible materials"))
+        .unwrap_or_else(|| { let mut found = Vec::new(); for item in &out.shapes { texts(&item.shape, &mut found); } panic!("dropdown: {found:?}") });
     click(&mut app, &ctx, dropdown);
     let out = frame(&mut app, &ctx, vec![]);
-    let platinum = out.shapes.iter().find_map(|item| find_text(&item.shape, "Platinum 950")).expect("material dropdown");
+    // The open dropdown paints last; the metal table also lists the row.
+    let platinum = out.shapes.iter().filter_map(|item| find_text(&item.shape, "Platinum (PLAT)")).last().expect("material dropdown");
     click(&mut app, &ctx, platinum);
     assert_eq!(app.controller.metal_panel_material(), Some("platinum_950"));
     app.controller.submit("Calculate").unwrap();
     wait_metal(&mut app, &ctx);
-    assert!((app.controller.metal_report().unwrap().grams - 124.8).abs() < 1e-6);
+    assert!((app.controller.metal_report().unwrap().grams - 120.6).abs() < 1e-6);
     app.controller.submit("MetalWeights all").unwrap();
     assert!(app.controller.metal_worker_pending());
     wait_metal(&mut app, &ctx);
@@ -96,7 +98,7 @@ fn builder_opens_without_selection_and_calculates_after_selecting_a_solid() {
     app.controller.submit("MetalWeights material=platinum_950").unwrap();
     assert!(app.controller.metal_worker_pending());
     wait_metal(&mut app, &ctx);
-    assert!((app.controller.metal_report().unwrap().grams - 124.8).abs() < 1e-6);
+    assert!((app.controller.metal_report().unwrap().grams - 120.6).abs() < 1e-6);
     assert_eq!(app.controller.document(), &before);
     assert_eq!(app.controller.coordinator().undo_len(), undo);
 }
@@ -135,14 +137,14 @@ fn object_material_panel_binds_density_and_calculates_selected_instance() {
     let dropdown = out.shapes.iter().find_map(|item| find_text(&item.shape, "Unassigned")).unwrap();
     click(&mut app, &ctx, dropdown);
     let out = frame(&mut app, &ctx, vec![]);
-    let platinum = out.shapes.iter().find_map(|item| find_text(&item.shape, "Platinum 950")).unwrap();
+    let platinum = out.shapes.iter().find_map(|item| find_text(&item.shape, "Platinum (PLAT)")).unwrap();
     click(&mut app, &ctx, platinum);
     assert_eq!(app.controller.bound_metal_material(render), Some("platinum_950"));
     app.controller.submit("Calculate").unwrap();
     wait_metal(&mut app, &ctx);
     let report = app.controller.metal_report().unwrap();
     assert!((report.volume_mm3 - 100.).abs() < 1e-6);
-    assert!((report.grams - 2.08).abs() < 1e-6);
+    assert!((report.grams - 2.01).abs() < 1e-6);
     let mut reopened = MatrixApp::new(seed).unwrap();
     reopened.load_user_metal_catalog(&path).unwrap();
     assert_eq!(reopened.controller.bound_metal_material(render), Some("platinum_950"));
@@ -227,8 +229,8 @@ fn metal_panel_renders_catalog_table_with_grams_dwt_and_chi() {
         texts(&item.shape, &mut visible_texts);
     }
     assert!(visible_texts.iter().any(|t| t.contains("6000")), "expected volume in panel: {visible_texts:?}");
-    assert!(visible_texts.iter().any(|t| t.contains("93.000 g")), "expected 18k gold grams in table: {visible_texts:?}");
-    assert!(visible_texts.iter().any(|t| t.contains("24.800")), "expected chi in table: {visible_texts:?}");
+    assert!(visible_texts.iter().any(|t| t.contains("92.460 g")), "expected 18k gold grams in table: {visible_texts:?}");
+    assert!(visible_texts.iter().any(|t| t.contains("24.656")), "expected chi in table: {visible_texts:?}");
 }
 
 #[cfg(feature = "test-fixtures")]
@@ -265,6 +267,78 @@ fn metal_panel_renders_catalog_and_single_results_table_and_metal_only_filter() 
         texts(&item.shape, &mut visible_texts);
     }
     assert!(visible_texts.iter().any(|t| t.contains("6000")), "expected volume in panel: {visible_texts:?}");
-    assert!(visible_texts.iter().any(|t| t.contains("93.000 g")), "expected 18k gold grams in table: {visible_texts:?}");
-    assert!(visible_texts.iter().any(|t| t.contains("24.800")), "expected chi in table: {visible_texts:?}");
+    assert!(visible_texts.iter().any(|t| t.contains("92.460 g")), "expected 18k gold grams in table: {visible_texts:?}");
+    assert!(visible_texts.iter().any(|t| t.contains("24.656")), "expected chi in table: {visible_texts:?}");
+}
+
+#[test]
+fn panel_shows_the_welded_body_parts_price_and_order_total() {
+    let mut app = MatrixApp::new(Document::with_template_tolerance("metal weld ui")).unwrap();
+    app.controller.submit("Box 10 10 10").unwrap();
+    app.controller.submit("Box 10 10 20").unwrap();
+    let ids: Vec<_> = app.controller.document().entities.keys().copied().collect();
+    app.controller.select_objects(&ids).unwrap();
+    app.controller.dispatch("OM9-TOOLS-006", InvocationOrigin::Menu).unwrap();
+    app.controller.metal_pricing_mut().set_typed("gold_18k_yellow", Some(9_146_000.0)).unwrap();
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, vec![]);
+    let out = frame(&mut app, &ctx, vec![]);
+    let calc = out.shapes.iter().find_map(|item| find_text(&item.shape, "Calculate")).unwrap();
+    click(&mut app, &ctx, calc);
+    wait_metal(&mut app, &ctx);
+    let weld = app.controller.metal_weld_report().expect("weld report").clone();
+    assert!((weld.union_mm3 - 2000.0).abs() < 1e-6, "{}", weld.union_mm3);
+    assert!((weld.overlap_mm3() - 1000.0).abs() < 1e-6);
+    let out = frame(&mut app, &ctx, vec![]);
+    let mut seen = Vec::new();
+    for item in &out.shapes { texts(&item.shape, &mut seen); }
+    let add = out.shapes.iter().find_map(|item| find_text(&item.shape, "+ Add to order (0)")).unwrap();
+    click(&mut app, &ctx, add);
+    // The lower sections sit below the fold of the builder panel: scroll it.
+    let over = out.shapes.iter().find_map(|item| find_text(&item.shape, "WELDED BODY")).unwrap();
+    frame(&mut app, &ctx, vec![Event::PointerMoved(over), Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0., -1000.), modifiers: Modifiers::NONE, phase: egui::TouchPhase::Move,
+    }]);
+    let scrolled = frame(&mut app, &ctx, vec![]);
+    for item in &scrolled.shapes { texts(&item.shape, &mut seen); }
+    for needle in ["WELDED BODY", "Overlap removed", "PER PART", "ITEM TOTAL", "30.820 g", "✎ 9.146.000"] {
+        assert!(seen.iter().any(|t| t.contains(needle)), "missing {needle}: {seen:?}");
+    }
+    // 30.82 g = 8.21867 chỉ × 9.146.000 đ = 75.167.925 đ.
+    assert!(seen.iter().any(|t| t.contains("75.167.925")), "amount: {seen:?}");
+    assert_eq!(app.controller.metal_pricing().order.len(), 1);
+    let order = &app.controller.metal_pricing().order[0];
+    assert!((order.metal_grams - 30.82).abs() < 1e-9);
+    assert!((order.amount().unwrap() - 30.82 / 3.75 * 9_146_000.0).abs() < 1e-3);
+}
+
+#[test]
+fn hovering_the_welded_body_shows_its_share_metal_and_thickness() {
+    let mut app = MatrixApp::new(Document::with_template_tolerance("metal hover ui")).unwrap();
+    app.controller.submit("Box 10 10 10").unwrap();
+    let ids: Vec<_> = app.controller.document().entities.keys().copied().collect();
+    app.controller.select_objects(&ids).unwrap();
+    app.controller.dispatch("OM9-TOOLS-006", InvocationOrigin::Menu).unwrap();
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, vec![]);
+    let out = frame(&mut app, &ctx, vec![]);
+    let calc = out.shapes.iter().find_map(|item| find_text(&item.shape, "Calculate")).unwrap();
+    click(&mut app, &ctx, calc);
+    wait_metal(&mut app, &ctx);
+    assert!(app.controller.metal_weld_report().is_some());
+    let mut found = None;
+    'scan: for y in (60..880).step_by(20) {
+        for x in (320..1260).step_by(20) {
+            let out = frame(&mut app, &ctx, vec![Event::PointerMoved(Pos2::new(x as f32, y as f32))]);
+            let mut seen = Vec::new();
+            for item in &out.shapes { texts(&item.shape, &mut seen); }
+            if let Some(line) = seen.iter().find(|t| t.starts_with("Wall thickness here")) {
+                assert!(seen.iter().any(|t| t.contains("15.410 g") && t.contains("100.0%")), "{seen:?}");
+                found = Some(line.clone());
+                break 'scan;
+            }
+        }
+    }
+    let line = found.expect("hover tooltip over the measured box");
+    assert!(line.contains("10.00 mm"), "{line}");
 }

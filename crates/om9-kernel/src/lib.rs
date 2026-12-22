@@ -24,6 +24,7 @@ pub mod face_nurbs;
 pub mod gem;
 pub mod intersect;
 pub mod measurement;
+pub mod metal;
 pub mod transform_ops;
 
 /// A kernel call that did not produce a value.

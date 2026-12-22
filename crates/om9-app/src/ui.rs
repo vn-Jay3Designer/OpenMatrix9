@@ -1114,6 +1114,7 @@ impl MatrixApp {
             if let Err(error) = app.load_user_metal_catalog(&path.with_file_name("metal-catalog.json")) {
                 app.transcript.append_history(&format!("Metal catalog: {error}"));
             }
+            app.controller.metal_pricing_mut().load(&path.with_file_name("metal-prices.json"));
             if let Err(error) = app.controller.load_ring_rail_library(path.with_file_name("ring-rail-library.json")) {
                 app.transcript.append_history(&format!("Ring Rail library: {error}"));
             }
@@ -6457,6 +6458,8 @@ impl MatrixApp {
             && published_scene_content_current
         {
             if published_scene_current { self.hover_frame(ui, &response, &view, viewport, rect); }
+            #[cfg(feature = "occt-brep")]
+            self.metal_hover_ui(ui, &response, &view.camera, viewport);
             ambiguous_popup_owns_pointer = self.ambiguous_popup(ui);
         } else if id == self.controller.workspace.active {
             // No hover can be current while interaction is gated against the
