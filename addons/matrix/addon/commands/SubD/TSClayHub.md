@@ -1,6 +1,6 @@
 # TSClay Hub
 
-Bảng TSClay: mọi công cụ TSClay (Clayoo + T-Splines) trong một lệnh. Chọn công cụ trong bảng BUILDERS (hoặc gõ Tool=…), lệnh chạy công cụ đó ngay; chuột phải để chạy lại công cụ vừa dùng.
+Bảng TSClay: mọi công cụ TSClay trong một lệnh. Chọn công cụ trong bảng BUILDERS (hoặc gõ Tool=…), lệnh chạy công cụ đó ngay; chuột phải để chạy lại công cụ vừa dùng.
 
 - **Mã lệnh:** `TSClayHub`
 - **Vị trí:** menu SubD, sau các icon có sẵn (icon đi kèm add-on, chỉ hiện khi add-on bật)

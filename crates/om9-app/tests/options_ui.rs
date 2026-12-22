@@ -170,3 +170,45 @@ fn check_single_click_maximize() {
     );
     std::fs::remove_file(preferences_file).unwrap();
 }
+
+/// Every page in the tree opens with working content: no placeholder rows, no old names.
+/// OM9_SHOT_DIR=<dir> also writes a picture of each page.
+#[test]
+fn options_lists_only_working_pages() {
+    fn texts(shape: &Shape, out: &mut Vec<String>) {
+        match shape {
+            Shape::Text(text) => out.push(text.galley.job.text.clone()),
+            Shape::Vec(shapes) => shapes.iter().for_each(|shape| texts(shape, out)),
+            _ => {}
+        }
+    }
+    let mut app = MatrixApp::new(Document::with_template_tolerance("Options pages")).unwrap();
+    let ctx = egui::Context::default();
+    open_options(&mut app, &ctx);
+    let mut heights = Vec::new();
+    // View is the page shown first; its name is also a menu, so it is not clicked.
+    for page in [
+        "View", "Document Properties", "Dimensions", "Grid", "Units", "OM9 Options", "General", "Gumball",
+        "Keyboard", "Modeling Aids", "Display Modes", "OpenGL",
+    ] {
+        if page != "View" {
+            let label = text_position(&mut app, &ctx, page);
+            heights.push(label.y);
+            click(&mut app, &ctx, label);
+        }
+        frame(&mut app, &ctx, vec![]);
+        let mut shown = Vec::new();
+        for shape in frame(&mut app, &ctx, vec![]).shapes {
+            texts(&shape.shape, &mut shown);
+        }
+        assert!(shown.iter().filter(|text| *text == page).count() >= 2, "{page}: tree label and heading");
+        for old in ["Unavailable", "Clayoo", "Web Browser", "Idle Processor", "Alerter", "Rhino Options"] {
+            assert!(!shown.iter().any(|text| text.contains(old)), "{page} shows {old}");
+        }
+        if let Some(dir) = std::env::var_os("OM9_SHOT_DIR") {
+            let out = std::path::Path::new(&dir).join(format!("options-{}.png", page.replace(' ', "-").to_lowercase()));
+            om9_app::ui_replay::screenshot(&mut app, [1280., 900.], 1.5, 20, &out).unwrap();
+        }
+    }
+    assert!(heights.windows(2).all(|pair| pair[0] < pair[1]), "tree order {heights:?}");
+}

@@ -274,7 +274,7 @@ fn subd_bezel(e: &Event) -> Reply {
     let mut profile_error = None;
     let mut reply = built(
         e,
-        "Clayoo Bezel",
+        "TSClay Bezel",
         "select stones (and the finger rail to trim against), Enter",
         || {
             let (gems, _) = selected_gems(e);
@@ -299,7 +299,7 @@ fn subd_bezel(e: &Event) -> Reply {
     if !reply.preview.is_empty() {
         reply.state = json!({ "clay_bezel_handles": handles });
     } else if let Some(error) = profile_error {
-        reply.prompt = format!("Clayoo Bezel: {error}");
+        reply.prompt = format!("TSClay Bezel: {error}");
     }
     reply
 }

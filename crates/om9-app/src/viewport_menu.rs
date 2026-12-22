@@ -108,7 +108,7 @@ pub const ENTRIES: &[MenuEntry] = &[
     item("Art Color", A::Preset(P::ArtColor)),
     item("Art Color Wires", A::Preset(P::ArtColorWires)),
     item("Chalk", A::Preset(P::Chalk)),
-    item("ClayooSculpt", A::Preset(P::ClayooSculpt)),
+    item("TSClay Sculpt", A::Preset(P::ClayooSculpt)),
     item("Detect All", A::Preset(P::DetectAll)),
     item("Detect Backfaces", A::Preset(P::DetectBackfaces)),
     item("Detect Naked Edges", A::Preset(P::DetectNakedEdges)),

@@ -1,6 +1,6 @@
 # TSClay Cone
 
-Nón Clayoo: Radius, Top Radius (> 0 là nón cụt), Height, Sides, Segments, nắp.
+Nón TSClay: Radius, Top Radius (> 0 là nón cụt), Height, Sides, Segments, nắp.
 
 - **Mã lệnh:** `TSClayCone`
 - **Vị trí:** menu TSClay, ô số 24

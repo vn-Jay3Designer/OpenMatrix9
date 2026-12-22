@@ -672,7 +672,7 @@ impl MatrixApp {
                     clicks.points_on_surface = true;
                 }
                 ui.separator();
-                if icon_button(ui, Icon::HotKeys, hotkeys, hotkeys, "Phím tắt Clayoo: A S D F, W E R, Tab. Giữ phím ` để gõ lệnh.").clicked() {
+                if icon_button(ui, Icon::HotKeys, hotkeys, hotkeys, "Phím tắt TSClay: A S D F, W E R, Tab. Giữ phím ` để gõ lệnh.").clicked() {
                     clicks.hotkeys = true;
                 }
             }

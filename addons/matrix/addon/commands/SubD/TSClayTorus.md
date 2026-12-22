@@ -1,6 +1,6 @@
 # TSClay Torus
 
-Xuyến Clayoo: Radius, Tube Radius, Sides, Segments.
+Xuyến TSClay: Radius, Tube Radius, Sides, Segments.
 
 - **Mã lệnh:** `TSClayTorus`
 - **Vị trí:** menu TSClay, ô số 25

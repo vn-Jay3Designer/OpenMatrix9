@@ -1,6 +1,6 @@
 # TSClay Box
 
-Hộp Clayoo (lồng tứ giác) như Matrix 9: Size X/Y/Z, Segments X/Y/Z trong bảng, xem trước bản mịn kèm lồng.
+Hộp TSClay (lồng tứ giác) như Matrix 9: Size X/Y/Z, Segments X/Y/Z trong bảng, xem trước bản mịn kèm lồng.
 
 - **Mã lệnh:** `TSClayBox`
 - **Vị trí:** menu TSClay, ô số 21

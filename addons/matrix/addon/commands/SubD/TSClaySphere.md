@@ -1,6 +1,6 @@
 # TSClay Sphere
 
-Cầu Clayoo: Radius, Sides, Segments Z; kiểu Quad (lồng dạng hộp, mọi mặt 4 cạnh) hoặc Polygonal.
+Cầu TSClay: Radius, Sides, Segments Z; kiểu Quad (lồng dạng hộp, mọi mặt 4 cạnh) hoặc Polygonal.
 
 - **Mã lệnh:** `TSClaySphere`
 - **Vị trí:** menu TSClay, ô số 22

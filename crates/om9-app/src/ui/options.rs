@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 use super::*;
-use crate::viewport_menu::{DisplayPreset, ENTRIES, MenuAction};
 
 const SNAP_STEPS: [f64; 4] = [0.1, 0.25, 0.5, 1.0];
 
@@ -182,41 +181,8 @@ impl MatrixApp {
     }
 
     pub(super) fn options_page(&self, ui: &mut egui::Ui, selection: Selection, draft: &mut Draft) {
-        let page = selection.page;
-        if let Some((preset, name)) = selection.mode {
-            ui.label(format!("Display Modes  /  {name}"));
-            ui.heading(page.label);
-            if MenuAction::Preset(preset).availability().is_err() {
-                ui.weak("This display mode is unavailable in the OM9 viewport.");
-            } else if page.label == "Grid" {
-                let grid = match preset {
-                    DisplayPreset::Wireframe => &mut draft.preferences.wireframe_grid,
-                    DisplayPreset::Shaded => &mut draft.preferences.shaded_grid,
-                    DisplayPreset::Ghosted => &mut draft.preferences.ghosted_grid,
-                    _ => return,
-                };
-                ui.checkbox(&mut grid.lines, "Show grid lines");
-                ui.checkbox(&mut grid.axes, "Show grid axes");
-                fields(
-                    ui,
-                    &[
-                        "Use document grid",
-                        "World axes",
-                        "Grid on top",
-                        "Grid transparency",
-                    ],
-                );
-                return;
-            }
-            if page.label == name {
-                ui.label("Expand this mode to view Grid, Objects, Shadows and Other Settings.");
-                return;
-            }
-            fields(ui, page.fields);
-            return;
-        }
-        ui.heading(page.label);
-        match page.label {
+        ui.heading(selection.page.label);
+        match selection.page.label {
             "View" => view_page(ui, &mut draft.preferences),
             "Grid" => {
                 let response = ui.checkbox(&mut draft.grid_snap, "Grid snap");
@@ -230,9 +196,8 @@ impl MatrixApp {
                             ui.selectable_value(&mut draft.snap_step, step, step.to_string());
                         }
                     });
-                fields(ui, page.fields);
             }
-            "Model" => {
+            "Units" => {
                 let doc = self.controller.document();
                 ui.label(format!("Units: {:?}", doc.page_unit));
                 if let Some(tolerance) = doc.tolerance() {
@@ -245,16 +210,8 @@ impl MatrixApp {
                 } else {
                     ui.weak("This document has no stored tolerance.");
                 }
-                fields(ui, page.fields);
             }
-            "Mesh" => {
-                ui.label(format!(
-                    "Viewport approximation: {}",
-                    self.controller.viewport_detail().label()
-                ));
-                fields(ui, page.fields);
-            }
-            "Current dimension defaults" => {
+            "Dimensions" => {
                 let style = &mut draft.dimension_style;
                 ui.label("Used for new annotations in this session.");
                 egui::Grid::new("dimension-default-fields").show(ui, |ui| {
@@ -272,16 +229,12 @@ impl MatrixApp {
                     ui.end_row();
                 });
             }
-            "Smart Track" => {
-                ui.checkbox(&mut draft.smarttrack, "Enable Smart Track");
-                fields(ui, page.fields);
-            }
             "Modeling Aids" => {
                 ui.checkbox(&mut draft.object_snaps, "Enable object snaps");
                 ui.checkbox(&mut draft.ortho, "Ortho");
                 ui.checkbox(&mut draft.planar, "Planar");
                 ui.checkbox(&mut draft.project, "Project snaps to CPlane");
-                fields(ui, page.fields);
+                ui.checkbox(&mut draft.smarttrack, "Smart Track");
             }
             "Gumball" => {
                 use crate::session::GumballAlignment;
@@ -326,15 +279,6 @@ impl MatrixApp {
                 {
                     draft.gumball_settings.drag_strength = strength_percent / 100.;
                 }
-                fields(ui, page.fields);
-            }
-            "Plug-ins" => {
-                ui.label(if self.controller.addon_host().is_some() {
-                    "OM9 add-on host connected"
-                } else {
-                    "OM9 add-on host unavailable"
-                });
-                fields(ui, page.fields);
             }
             "OpenGL" => {
                 if let Some(state) = &self.gpu_state {
@@ -344,39 +288,31 @@ impl MatrixApp {
                 } else {
                     ui.label("GPU adapter unavailable in this session");
                 }
-                fields(ui, page.fields);
             }
             "Display Modes" => {
-                ui.label("Select a display mode to inspect its properties.");
-                ui.label("Available in the viewport: Wireframe, Shaded and Ghosted.");
+                ui.label("Grid in each display mode:");
+                let preferences = &mut draft.preferences;
+                egui::Grid::new("display-mode-grids").num_columns(3).spacing(egui::vec2(24., 6.)).show(ui, |ui| {
+                    for (name, grid) in [
+                        ("Wireframe", &mut preferences.wireframe_grid),
+                        ("Shaded", &mut preferences.shaded_grid),
+                        ("Ghosted", &mut preferences.ghosted_grid),
+                    ] {
+                        ui.label(name);
+                        ui.checkbox(&mut grid.lines, "Show grid lines");
+                        ui.checkbox(&mut grid.axes, "Show grid axes");
+                        ui.end_row();
+                    }
+                });
             }
             "Document Properties" => {
                 ui.label(&self.controller.document().name);
             }
-            "Rhino Options" => {
-                ui.label("Application settings");
+            _ => {
+                ui.label("Choose a page on the left.");
             }
-            _ => fields(ui, page.fields),
         }
     }
-}
-
-fn fields(ui: &mut egui::Ui, fields: &[&str]) {
-    if fields.is_empty() {
-        return;
-    }
-    let label_font = super::typography::semibold(ui.ctx(), 13.);
-    egui::Grid::new(ui.next_auto_id())
-        .num_columns(2)
-        .spacing(egui::vec2(24., 6.))
-        .striped(true)
-        .show(ui, |ui| {
-            for field in fields {
-                ui.label(egui::RichText::new(*field).font(label_font.clone()));
-                ui.weak("Unavailable");
-                ui.end_row();
-            }
-        });
 }
 
 fn view_page(ui: &mut egui::Ui, draft: &mut Preferences) {
@@ -393,522 +329,113 @@ fn view_page(ui: &mut egui::Ui, draft: &mut Preferences) {
     let response = ui.checkbox(&mut draft.single_click_maximize, "Single-click maximize");
     ui.ctx()
         .data_mut(|data| data.insert_temp(egui::Id::new("options-maximize-rect"), response.rect));
-    fields(
-        ui,
-        &[
-            "Linked viewports",
-            "Wrap cursor at viewport borders",
-            "Default 35mm camera lens length",
-        ],
-    );
-    ui.separator();
-    ui.strong("Pan");
-    fields(
-        ui,
-        &[
-            "Screen fraction",
-            "Reverse keyboard action",
-            "Always pan parallel views",
-            "Auto adjust camera target after Pan and Zoom",
-        ],
-    );
-    ui.strong("Named views");
-    fields(
-        ui,
-        &[
-            "Named views set CPlane",
-            "Named views set projection",
-            "Named views set clipping planes",
-        ],
-    );
-    ui.strong("Rotate");
-    fields(
-        ui,
-        &[
-            "Increment in divisions of a circle",
-            "Reverse keyboard action",
-            "Rotation axes",
-        ],
-    );
-    ui.strong("Dynamic redraw");
-    fields(ui, &["Frames per second"]);
 }
 
+/// Only pages that work are listed. Add a page here together with its content.
 #[derive(Clone, Copy)]
 struct Page {
     label: &'static str,
-    fields: &'static [&'static str],
     children: &'static [Page],
 }
 
-const fn leaf(label: &'static str, fields: &'static [&'static str]) -> Page {
-    Page {
-        label,
-        fields,
-        children: &[],
-    }
+const fn leaf(label: &'static str) -> Page {
+    Page { label, children: &[] }
 }
 
-const fn branch(
-    label: &'static str,
-    fields: &'static [&'static str],
-    children: &'static [Page],
-) -> Page {
-    Page {
-        label,
-        fields,
-        children,
-    }
-}
-
-const GENERAL: Page = leaf("General", &[]);
-const KEYBOARD: Page = leaf("Keyboard", &[]);
-const VIEW: Page = branch(
-    "View",
-    &[],
-    &[
-        leaf("Display Modes", &[]),
-        leaf(
-            "OpenGL",
-            &[
-                "Hardware acceleration",
-                "Display anti-aliasing",
-                "Driver-specific options",
-            ],
-        ),
-    ],
-);
-const DOCUMENT: Page = branch(
-    "Document Properties",
-    &[],
-    &[
-        branch(
-            "Annotation",
-            &["Annotation scale"],
-            &[
-                branch(
-                    "Dimensions",
-                    &["Named document dimension styles"],
-                    &[leaf("Current dimension defaults", &[])],
-                ),
-                leaf(
-                    "Hatch",
-                    &["Hatch patterns", "Pattern scale", "Pattern rotation"],
-                ),
-                leaf(
-                    "Linetypes",
-                    &["Line types", "Current linetype", "Linetype scale"],
-                ),
-            ],
-        ),
-        leaf(
-            "Grid",
-            &[
-                "Grid line count",
-                "Grid line spacing",
-                "Major line interval",
-                "Grid axes",
-                "World axes",
-            ],
-        ),
-        leaf(
-            "Mesh",
-            &[
-                "Render mesh settings",
-                "Density",
-                "Maximum angle",
-                "Edge length",
-                "Refine mesh",
-            ],
-        ),
-        leaf(
-            "Notes",
-            &["Document notes", "Show notes when opening the document"],
-        ),
-        leaf(
-            "Render",
-            &["Renderer", "Image dimensions", "Background", "Lighting"],
-        ),
-        branch(
-            "Rendering",
-            &["Render environment", "Ground plane"],
-            &[leaf(
-                "Safe Frame",
-                &["Show safe frame", "Action area", "Title area"],
-            )],
-        ),
-        branch(
-            "Units",
-            &["Model and layout unit policies"],
-            &[
-                leaf("Model", &["Change model units", "Scale model geometry"]),
-                leaf(
-                    "Layout",
-                    &["Layout units", "Layout precision", "Layout tolerances"],
-                ),
-            ],
-        ),
-        leaf("Web Browser", &["Document browser settings"]),
-    ],
-);
-const APPLICATION: Page = branch(
-    "Rhino Options",
-    &[],
-    &[
-        leaf("Alerter", &["Warning preferences"]),
-        leaf(
-            "Aliases",
-            &["Alias", "Command macro", "Import and export aliases"],
-        ),
-        branch(
-            "Appearance",
-            &["Language", "Command prompt", "Interface style"],
-            &[leaf(
-                "Colors",
-                &[
-                    "Viewport background",
-                    "Grid colors",
-                    "Axis colors",
-                    "Selection color",
-                ],
-            )],
-        ),
-        branch(
-            "Clayoo",
-            &["Requires the Clayoo plug-in"],
-            &[
-                leaf("License", &["Clayoo license status"]),
-                leaf("Hotkeys", &["Clayoo shortcut assignments"]),
-                leaf(
-                    "Update and statistics",
-                    &["Clayoo update preferences", "Clayoo statistics preferences"],
-                ),
-            ],
-        ),
-        branch(
-            "Context Menu",
-            &["Context menu configuration"],
-            &[
-                leaf("Control Point Menu", &["Control point actions"]),
-                leaf("Object Menu", &["Object actions"]),
-            ],
-        ),
-        branch(
-            "Files",
-            &["Templates", "Autosave", "File locations"],
-            &[leaf("Search Paths", &["Search path list", "Search order"])],
-        ),
-        GENERAL,
-        leaf("Idle Processor", &["Idle processing"]),
-        KEYBOARD,
-        leaf("Libraries", &["Library locations", "Library configuration"]),
-        leaf("Licenses", &["Application license information"]),
-        branch(
-            "Modeling Aids",
-            &["Ortho angle"],
-            &[
-                leaf("Nudge", &["Nudge coordinate system", "Nudge increments"]),
-                leaf(
-                    "Smart Track",
-                    &[
-                        "Activation delay",
-                        "Tracking lines",
-                        "Smart point appearance",
-                    ],
-                ),
-                leaf(
-                    "Cursor ToolTips",
-                    &["Enable cursor tooltips", "Tooltip content", "Position"],
-                ),
-                leaf("Gumball", &["Handle appearance", "Handle sizes"]),
-            ],
-        ),
-        leaf("Mouse", &["Mouse buttons", "Viewport selection gestures"]),
-        leaf(
-            "Plug-ins",
-            &["Rhino plug-in settings", "Plug-in load policy"],
-        ),
-        leaf("Rendering", &["Renderer preferences"]),
-        leaf(
-            "RhinoScript",
-            &["Startup script list", "RhinoScript preferences"],
-        ),
-        leaf(
-            "Selection Menu",
-            &["Overlapping object selection menu", "Menu appearance"],
-        ),
-        branch(
-            "Toolbars",
-            &["Toolbar collections", "Toolbar layout"],
-            &[leaf(
-                "Size and Styles",
-                &["Button size", "Toolbar appearance"],
-            )],
-        ),
-        leaf(
-            "Updates and Statistics",
-            &["Update preferences", "Statistics preferences"],
-        ),
-        VIEW,
-    ],
-);
-
-const POINTS: Page = leaf(
-    "Points",
-    &[
-        "Show points",
-        "Point style and size",
-        "Show point clouds",
-        "Point cloud style and size",
-    ],
-);
-const CURVES: Page = leaf(
-    "Curves",
-    &[
-        "Show curves",
-        "Curve color",
-        "Thickness",
-        "Transparency",
-        "Line pattern",
-        "Line caps and joins",
-    ],
-);
-const OBJECTS: &[Page] = &[
-    POINTS,
-    CURVES,
-    leaf(
-        "Surfaces",
-        &[
-            "Surface visibility",
-            "Surface edges",
-            "Isocurves",
-            "Backface appearance",
-        ],
-    ),
-    leaf(
-        "Meshes",
-        &["Mesh visibility", "Mesh wires", "Mesh wire thickness"],
-    ),
-];
-const LINE_OBJECTS: &[Page] = &[
-    POINTS,
-    CURVES,
-    leaf("Lines", &["Line color", "Line width", "Line pattern"]),
-];
+const GENERAL: Page = leaf("General");
+const KEYBOARD: Page = leaf("Keyboard");
+const VIEW: Page = Page { label: "View", children: &[leaf("Display Modes"), leaf("OpenGL")] };
+const DOCUMENT: Page = Page {
+    label: "Document Properties",
+    children: &[leaf("Dimensions"), leaf("Grid"), leaf("Units")],
+};
+const APPLICATION: Page = Page {
+    label: "OM9 Options",
+    children: &[GENERAL, leaf("Gumball"), KEYBOARD, leaf("Modeling Aids"), VIEW],
+};
 
 #[derive(Clone, Copy)]
 pub(super) struct Selection {
     page: Page,
-    mode: Option<(DisplayPreset, &'static str)>,
     id: egui::Id,
 }
 
 impl Selection {
+    const fn of(page: Page) -> Self {
+        Self { page, id: egui::Id::NULL }
+    }
+
     pub(super) fn id(self) -> egui::Id {
         self.id
     }
 
     pub(super) fn is_keyboard(self) -> bool {
-        self.page.label == KEYBOARD.label && self.mode.is_none()
+        self.page.label == KEYBOARD.label
     }
 
     pub(super) fn is_general(self) -> bool {
-        self.page.label == GENERAL.label && self.mode.is_none()
+        self.page.label == GENERAL.label
     }
 }
 
-fn tree_node(
-    ui: &mut egui::Ui,
-    selected: &mut Option<Selection>,
-    parent: egui::Id,
-    depth: usize,
-    page: Page,
-    mode: Option<(DisplayPreset, &'static str)>,
-) {
+fn tree_node(ui: &mut egui::Ui, selected: &mut Option<Selection>, parent: egui::Id, depth: usize, page: Page) {
     let id = parent.with(page.label);
-    let display_modes = page.label == "Display Modes" && mode.is_none();
-    let has_children = display_modes || !page.children.is_empty();
     let open_id = id.with("expanded");
-    let mut open = ui.ctx().data(|data| {
-        data.get_temp::<bool>(open_id)
-            .unwrap_or(depth == 0 || page.label == "View")
-    });
+    let mut open = ui.ctx().data(|data| data.get_temp::<bool>(open_id).unwrap_or(true));
     ui.horizontal(|ui| {
         ui.add_space(depth as f32 * 15.);
-        if has_children {
-            if ui
-                .small_button(if open { "−" } else { "+" })
-                .on_hover_text(if open { "Collapse" } else { "Expand" })
-                .clicked()
-            {
-                open = !open;
-                ui.ctx().data_mut(|data| data.insert_temp(open_id, open));
-            }
-        } else {
+        if page.children.is_empty() {
             ui.add_space(16.);
+        } else if ui
+            .small_button(if open { "−" } else { "+" })
+            .on_hover_text(if open { "Collapse" } else { "Expand" })
+            .clicked()
+        {
+            open = !open;
+            ui.ctx().data_mut(|data| data.insert_temp(open_id, open));
         }
-        let current = selected.map_or(page.label == "View", |entry| {
+        let current = selected.map_or(page.label == VIEW.label, |entry| {
             entry.id == id || entry.id == egui::Id::NULL && entry.page.label == page.label
         });
-        let label = if depth == 0 || current {
-            egui::RichText::new(page.label).font(super::typography::semibold(ui.ctx(), 13.))
-        } else {
-            egui::RichText::new(page.label)
-        };
+        let mut label = egui::RichText::new(page.label);
+        if depth == 0 || current {
+            label = label.font(super::typography::semibold(ui.ctx(), 13.));
+        }
         let response = ui.selectable_label(current, label);
-        if mode.is_none() && page.label == "Grid" {
+        if page.label == "Grid" {
             ui.ctx().data_mut(|data| {
                 data.insert_temp(egui::Id::new("options-tree-grid-rect"), response.rect)
             });
         }
         if response.clicked() {
-            *selected = Some(Selection { page, mode, id });
-        }
-    });
-    if !open {
-        return;
-    }
-    if display_modes {
-        for entry in ENTRIES {
-            let Some(MenuAction::Preset(preset)) = entry.action else {
-                continue;
-            };
-            let name = match preset {
-                DisplayPreset::ClayooSculpt => "Clayoo Sculpt",
-                DisplayPreset::DetectNakedEdges => "Detect Naked Edge",
-                _ => entry.label,
-            };
-            let object_pages = match preset {
-                DisplayPreset::Artistic
-                | DisplayPreset::Pen
-                | DisplayPreset::ArtColor
-                | DisplayPreset::ArtColorWires
-                | DisplayPreset::Chalk
-                | DisplayPreset::Floorplan
-                | DisplayPreset::Legacy
-                | DisplayPreset::MatrixBlue
-                | DisplayPreset::MatrixWhite
-                | DisplayPreset::Pastel => LINE_OBJECTS,
-                _ => OBJECTS,
-            };
-            let pages = [
-                leaf(
-                    "Grid",
-                    &[
-                        "Use document grid",
-                        "Show grid",
-                        "Grid axes",
-                        "World axes",
-                        "Grid on top",
-                        "Grid transparency",
-                    ],
-                ),
-                branch(
-                    "Objects",
-                    &["Object visibility", "Object colors", "Object material"],
-                    object_pages,
-                ),
-                leaf(
-                    "Shadows",
-                    &[
-                        "Shadow map size",
-                        "Shadow color",
-                        "Bias",
-                        "Blur",
-                        "Clipping radius",
-                    ],
-                ),
-                leaf(
-                    "Other Settings",
-                    &["Background", "Shading", "Lighting", "Technical display"],
-                ),
-            ];
-            let preset_id = id.with(name);
-            mode_row(ui, selected, id, depth + 1, name, preset, &pages, preset_id);
-        }
-    } else {
-        for &child in page.children {
-            tree_node(ui, selected, id, depth + 1, child, mode);
-        }
-    }
-}
-
-fn mode_row(
-    ui: &mut egui::Ui,
-    selected: &mut Option<Selection>,
-    parent: egui::Id,
-    depth: usize,
-    name: &'static str,
-    preset: DisplayPreset,
-    pages: &[Page],
-    id: egui::Id,
-) {
-    let mode = Some((preset, name));
-    let open_id = id.with("expanded");
-    let mut open = ui
-        .ctx()
-        .data(|data| data.get_temp::<bool>(open_id).unwrap_or(false));
-    ui.horizontal(|ui| {
-        ui.add_space(depth as f32 * 15.);
-        if ui.small_button(if open { "−" } else { "+" }).clicked() {
-            open = !open;
-            ui.ctx().data_mut(|data| data.insert_temp(open_id, open));
-        }
-        let current = selected.is_some_and(|entry| entry.id == id);
-        let label = if current {
-            egui::RichText::new(name).font(super::typography::semibold(ui.ctx(), 13.))
-        } else {
-            egui::RichText::new(name)
-        };
-        if ui.selectable_label(current, label).clicked() {
-            *selected = Some(Selection {
-                page: leaf(name, &["Grid", "Objects", "Shadows", "Other Settings"]),
-                mode,
-                id,
-            });
+            *selected = Some(Selection { page, id });
         }
     });
     if open {
-        for &page in pages {
-            tree_node(ui, selected, parent.with(name), depth + 1, page, mode);
+        for &child in page.children {
+            tree_node(ui, selected, id, depth + 1, child);
         }
     }
 }
 
 pub(super) fn tree(ui: &mut egui::Ui, selected: &mut Option<Selection>) {
     let root = ui.id();
-    tree_node(ui, selected, root, 0, DOCUMENT, None);
-    tree_node(ui, selected, root, 0, APPLICATION, None);
+    tree_node(ui, selected, root, 0, DOCUMENT);
+    tree_node(ui, selected, root, 0, APPLICATION);
 }
 
 pub(super) fn view() -> Selection {
-    Selection {
-        page: VIEW,
-        mode: None,
-        id: egui::Id::NULL,
-    }
+    Selection::of(VIEW)
 }
 
 pub(super) fn keyboard() -> Selection {
-    Selection {
-        page: KEYBOARD,
-        mode: None,
-        id: egui::Id::NULL,
-    }
+    Selection::of(KEYBOARD)
 }
 
 pub(super) fn general() -> Selection {
-    Selection {
-        page: GENERAL,
-        mode: None,
-        id: egui::Id::NULL,
-    }
+    Selection::of(GENERAL)
 }
 
 pub(super) fn document_properties() -> Selection {
-    Selection {
-        page: DOCUMENT,
-        mode: None,
-        id: egui::Id::NULL,
-    }
+    Selection::of(DOCUMENT)
 }

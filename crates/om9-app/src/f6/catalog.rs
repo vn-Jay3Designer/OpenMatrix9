@@ -112,7 +112,7 @@ impl Category {
             Self::Setting => "Setting",
             Self::Cutters => "Cutters",
             Self::Targets => "Targets",
-            Self::Clayoo => "Clayoo",
+            Self::Clayoo => "TSClay",
             Self::Render => "Render",
         }
     }

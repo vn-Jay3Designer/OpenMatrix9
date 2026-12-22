@@ -21,7 +21,7 @@ the icon table and the bundled add-on manifests. Do not edit by hand; regenerate
 | Top 11 buttons | 11 | 11 | 0 | 11 |
 | Curve | 58 | 58 | 0 | 58 |
 | Surface | 38 | 40 | 0 | 40 |
-| Solid | 35 | 9 | 0 | 43 |
+| Solid | 35 | 10 | 0 | 43 |
 | Transform | 37 | 40 | 0 | 40 |
 | SubD (Clayoo) | 3 | 58 | 0 | 58 |
 | Builder | 0 | 16 | 0 | 16 |
@@ -162,7 +162,7 @@ Menu colour: Green. OM9 built in: 38, OM9 Matrix add-on: 40, neither: 0 of 40.
 
 ## Solid
 
-Menu colour: Purple. OM9 built in: 35, OM9 Matrix add-on: 9, neither: 0 of 43.
+Menu colour: Purple. OM9 built in: 35, OM9 Matrix add-on: 10, neither: 0 of 43.
 
 | Position | Code | Name | Icon | Runs |
 |---|---|---|---|---|
@@ -174,7 +174,7 @@ Menu colour: Purple. OM9 built in: 35, OM9 Matrix add-on: 9, neither: 0 of 43.
 | 6 | `SolidExtractSurface` | Extract Surface | `solid-minimal/SolidExtractSurface.svg` | OM9 |
 | 7 | `SolidFilletEdgeFilletEdge` | Fillet Edge | `solid-minimal/SolidFilletEdgeFilletEdge.svg` | OM9 |
 | 8 | `SolidText` | Text | `solid-minimal/SolidText.svg` | add-on `om9_matrix` (OM9 also has it) |
-| 9 | `SolidExtrudePlanarCurveStraight` | Extrude Curve Straight | `solid-minimal/SolidExtrudePlanarCurveStraight.svg` | OM9 |
+| 9 | `SolidExtrudePlanarCurveStraight` | Extrude Curve Straight | `solid-minimal/SolidExtrudePlanarCurveStraight.svg` | add-on `om9_matrix` (OM9 also has it) |
 | 10 | `SolidGVDAllExtrude` | Solid Extrude All | `solid-minimal/SolidGVDAllExtrude.svg` | OM9 |
 | 11 | `SolidPipe` | Pipe | `solid-minimal/SolidPipe.svg` | OM9 |
 | 12 | `SolidBoxCornertoCornerHeight` | Box | `solid-minimal/SolidBoxCornertoCornerHeight.svg` | OM9 |

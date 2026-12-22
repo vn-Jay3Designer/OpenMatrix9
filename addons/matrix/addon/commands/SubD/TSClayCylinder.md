@@ -1,6 +1,6 @@
 # TSClay Cylinder
 
-Trụ Clayoo: Radius, Height, Sides, Segments Z, nắp trên/dưới Polygonal, Ngon hoặc None.
+Trụ TSClay: Radius, Height, Sides, Segments Z, nắp trên/dưới Polygonal, Ngon hoặc None.
 
 - **Mã lệnh:** `TSClayCylinder`
 - **Vị trí:** menu TSClay, ô số 23

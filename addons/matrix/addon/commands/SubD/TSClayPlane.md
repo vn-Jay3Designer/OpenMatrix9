@@ -1,6 +1,6 @@
 # TSClay Plane
 
-Mặt phẳng Clayoo: Size X/Y, Segments X/Y.
+Mặt phẳng TSClay: Size X/Y, Segments X/Y.
 
 - **Mã lệnh:** `TSClayPlane`
 - **Vị trí:** menu TSClay, ô số 26

@@ -72,7 +72,9 @@ impl CustomMenu {
                     .trim();
                 let category = super::catalog::Category::ALL
                     .into_iter()
-                    .find(|c| c.label().eq_ignore_ascii_case(category_name))
+                    .find(|c| c.label().eq_ignore_ascii_case(category_name)
+                        // Matrix 9 files call the TSClay group by its old name.
+                        || *c == super::catalog::Category::Clayoo && category_name.eq_ignore_ascii_case("Clayoo"))
                     .unwrap_or_default();
                 // These legacy buttons now live in the mode strip and footer.
                 if ["_gvObjectActionsMode", "_gvObjectActionsEdit"]

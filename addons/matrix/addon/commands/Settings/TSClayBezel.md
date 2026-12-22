@@ -1,4 +1,4 @@
-# SubD Bezel
+# TSClay Bezel
 
 Tạo bezel mềm (thành bo tròn) quanh đá; tự cắt phần chạm finger rail nếu chọn rail.
 
