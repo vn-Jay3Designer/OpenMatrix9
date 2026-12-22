@@ -165,9 +165,9 @@ bool intersection_has_missing_witness(const TopoDS_Shape& a, const TopoDS_Shape&
   }
   return false;
  };
- for (int axis=0;axis<3;++axis) for (double near : {1./16.,15./16.})
+ for (int axis=0;axis<3;++axis) for (double entry : {1./16.,15./16.})
   for (double first : {3./16.,13./16.}) for (double second : {3./16.,13./16.}) {
-   double fraction[3]; fraction[axis]=near; fraction[(axis+1)%3]=first; fraction[(axis+2)%3]=second;
+   double fraction[3]; fraction[axis]=entry; fraction[(axis+1)%3]=first; fraction[(axis+2)%3]=second;
    const gp_Pnt p(low[0]+span[0]*fraction[0],low[1]+span[1]*fraction[1],low[2]+span[2]*fraction[2]);
    if (!inside(left,p) || !inside(right,p)) continue;
    bool outside=true;
