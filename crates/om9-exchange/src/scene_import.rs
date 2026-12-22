@@ -27,6 +27,8 @@ pub struct SceneObject {
     pub pattern: Option<Uuid>,
     /// Part of a block definition, not of the model itself.
     pub member: bool,
+    /// Rhino's "Show surface isocurve" of the object.
+    pub isocurves: bool,
     pub shape: SceneShape,
 }
 #[derive(Debug, Clone, PartialEq)]
@@ -92,7 +94,7 @@ impl SceneFile {
     fn push(&mut self, name: String, color: Option<[u8; 4]>, geometry: Geometry) {
         self.objects.push(SceneObject {
             id: Uuid::new_v4(), name, layer: None, hidden: false, locked: false, color, groups: Vec::new(),
-            pattern: None, member: false, shape: SceneShape::Geometry(geometry),
+            pattern: None, member: false, isocurves: true, shape: SceneShape::Geometry(geometry),
         });
     }
     pub fn skip(&mut self, reason: &str, count: u64) {
@@ -107,6 +109,7 @@ const MAGIC: &[u8; 8] = b"OM9SCN01";
 
 #[derive(Deserialize)]
 struct MeshInfo { vertices: usize, faces: usize, normals: bool, colors: bool }
+fn shown() -> bool { true }
 #[derive(Deserialize)]
 struct ObjectRecord {
     id: Uuid,
@@ -115,6 +118,8 @@ struct ObjectRecord {
     hidden: bool,
     locked: bool,
     member: bool,
+    #[serde(default = "shown")]
+    isocurves: bool,
     color: Option<[u8; 4]>,
     groups: Vec<i32>,
     pattern: Option<Uuid>,
@@ -231,7 +236,7 @@ pub fn decode_native_scene(bytes: &[u8], canceled: impl Fn() -> bool) -> Result<
                 _ => return Err(Error::Invalid("scene object kind")),
             };
             file.objects.push(SceneObject { id: object.id, name: object.name, layer: object.layer, hidden: object.hidden,
-                locked: object.locked, color: object.color, groups: object.groups, pattern: object.pattern, member: object.member, shape });
+                locked: object.locked, color: object.color, groups: object.groups, pattern: object.pattern, member: object.member, isocurves: object.isocurves, shape });
             continue;
         }
         match serde_json::from_slice::<TableRecord>(text).map_err(json)? {

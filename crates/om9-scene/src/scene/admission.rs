@@ -243,7 +243,7 @@ impl Planner<'_> {
             None => None,
         };
         let binding = if let Some(old) = reused {
-            Some(Usage { points: buffer_usage(old.buffers.as_ref())?.points, ..Usage::default() })
+            Some(Usage { points: old.buffers.usage()?.points, ..Usage::default() })
         } else if self.seen.contains(&key) {
             Some(Usage::default())
         } else {

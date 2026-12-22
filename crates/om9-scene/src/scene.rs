@@ -474,7 +474,7 @@ mod allocation_tests {
     #[test]
     fn shared_buffers_reject_a_different_brep_receipt() {
         use std::sync::Arc;
-        let buffers = Arc::new(super::BufferPayload { data: super::RenderBuffers::Points { points: vec![[0., 0., 0.]], native_indices: vec![0] }, bounds: std::sync::OnceLock::new(), lease: std::sync::OnceLock::new(), trim_fallback: false, interior_wires_prepared: false });
+        let buffers = Arc::new(super::BufferPayload { data: super::RenderBuffers::Points { points: vec![[0., 0., 0.]], native_indices: vec![0] }, bounds: std::sync::OnceLock::new(), lease: std::sync::OnceLock::new(), trim_fallback: false, interior_wires_prepared: false, surface: super::SurfaceDisplay::default() });
         let first = Some(super::BrepDisplayReceipt::Occt([1; 32]));
         let entry = super::SharedBuffer { buffers: buffers.clone(), receipt: first.clone() };
         assert!(Arc::ptr_eq(&entry.get(&first).unwrap(), &buffers));
@@ -707,9 +707,38 @@ pub struct PreparedBrepBuffers {
     display: om9_core::brep::BrepDisplayIdentity,
     fingerprint: [u8; 32],
     interior_wires_prepared: bool,
+    surface: SurfaceDisplay,
+}
+/// What only a solid's exact surfaces can tell about its display mesh.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct SurfaceDisplay {
+    /// Unit normal of the surface at each display vertex; zero, or absent past
+    /// the end, where shading must follow the triangles.
+    normals: Vec<[f32; 3]>,
+    /// Isocurves start here in the edge list; the faces' real edges precede them.
+    isocurves: Option<usize>,
+}
+impl SurfaceDisplay {
+    fn bytes(&self) -> Result<u64> { Ok(Usage::array::<[f32; 3]>(self.normals.capacity())?.bytes) }
 }
 impl PreparedBrepBuffers {
     pub fn as_ref(&self) -> &RenderBuffers { &self.buffers }
+    fn usage(&self) -> Result<Usage> {
+        let mut usage = buffer_usage(&self.buffers)?;
+        usage.bytes = usage.bytes.checked_add(self.surface.bytes()?).ok_or(Error::Overflow("scene buffer bytes"))?;
+        Ok(usage)
+    }
+    /// Shade with these normals, one per display point of the solid. Returns
+    /// the usage of the buffers including them.
+    pub fn with_surface_normals(mut self, normals: Vec<[f32; 3]>) -> Result<(Self, Usage)> {
+        let RenderBuffers::Mesh { vertices, .. } = &self.buffers else { return Err(Error::Invalid("BRep normal buffers")); };
+        if normals.len() > vertices.len() || normals.iter().flatten().any(|v| !v.is_finite()) {
+            return Err(Error::Invalid("BRep surface normals"));
+        }
+        self.surface.normals = normals;
+        let usage = self.usage()?;
+        Ok((self, usage))
+    }
 
     /// Sample source-derived NURBS wires using the ordinary curve display
     /// policy, including every interior knot. The returned temporary is owned
@@ -809,7 +838,9 @@ impl PreparedBrepBuffers {
                 segments.checked_add(wire.len()-1).ok_or(Error::Overflow("BRep interior wire segments"))?))
         })?;
         u32::try_from(points).map_err(|_| Error::Overflow("BRep interior wire indices"))?;
-        let old = buffer_usage(&self.buffers)?;
+        let old = self.usage()?;
+        let normal_bytes = self.surface.bytes()?;
+        let first_isocurve = edges.len();
         let mut estimate = Usage { bytes: std::mem::size_of::<BufferPayload>() as u64 + 16,
             points: u64::try_from(points).map_err(|_| Error::Overflow("BRep interior wire points"))?, ..Usage::default() };
         estimate.add(Usage::array::<Point3>(points)?,limits)?;
@@ -832,12 +863,14 @@ impl PreparedBrepBuffers {
             }
         }
         let buffers=RenderBuffers::Mesh { vertices:new_vertices, triangles:new_triangles, edges:new_edges };
-        let actual=buffer_usage(&buffers)?;
-        actual.check(limits)?;
+        let mut actual=buffer_usage(&buffers)?;
         admit(old.bytes,actual.bytes)?;
-        let PreparedBrepBuffers { display, fingerprint, .. } = self;
+        actual.bytes=actual.bytes.checked_add(normal_bytes).ok_or(Error::Overflow("BRep interior wire bytes"))?;
+        actual.check(limits)?;
+        let PreparedBrepBuffers { display, fingerprint, mut surface, .. } = self;
+        surface.isocurves=Some(first_isocurve);
         admit(actual.bytes,0)?;
-        Ok((Self { buffers, display, fingerprint, interior_wires_prepared: true },actual))
+        Ok((Self { buffers, display, fingerprint, interior_wires_prepared: true, surface },actual))
     }
 }
 #[derive(Debug, Clone)]
@@ -883,8 +916,18 @@ struct BufferPayload {
     lease: OnceLock<DisplayLease>,
     trim_fallback: bool,
     interior_wires_prepared: bool,
+    surface: SurfaceDisplay,
 }
 impl SceneBuffers {
+    /// Exact surface normals of the leading vertices, see [`PreparedBrepBuffers::with_surface_normals`].
+    pub fn surface_normals(&self) -> &[[f32; 3]] { &self.inner.surface.normals }
+    /// Where the isocurves of a solid start in its edge list.
+    pub fn first_isocurve(&self) -> Option<usize> { self.inner.surface.isocurves }
+    fn usage(&self) -> Result<Usage> {
+        let mut usage = buffer_usage(&self.inner.data)?;
+        usage.bytes = usage.bytes.checked_add(self.inner.surface.bytes()?).ok_or(Error::Overflow("scene buffer bytes"))?;
+        Ok(usage)
+    }
     /// Presentation-only buffers; their accounting follows every cloned buffer.
     pub fn transient(data: RenderBuffers, owner: Arc<dyn Send + Sync>) -> Self {
         Self::owned(data, Some(DisplayLease(owner)))
@@ -894,14 +937,14 @@ impl SceneBuffers {
         Self::owned_with_trim_fallback(data,lease,false)
     }
     fn owned_with_trim_fallback(data: RenderBuffers, lease: Option<DisplayLease>, trim_fallback: bool) -> Self {
-        Self::owned_with_flags(data, lease, trim_fallback, false)
+        Self::owned_with_flags(data, lease, trim_fallback, false, SurfaceDisplay::default())
     }
-    fn owned_with_flags(data: RenderBuffers, lease: Option<DisplayLease>, trim_fallback: bool, interior_wires_prepared: bool) -> Self {
+    fn owned_with_flags(data: RenderBuffers, lease: Option<DisplayLease>, trim_fallback: bool, interior_wires_prepared: bool, surface: SurfaceDisplay) -> Self {
         let slot = OnceLock::new();
         if let Some(lease) = lease { let _ = slot.set(lease); }
         let bounds = OnceLock::new();
         let _ = bounds.set(display_bounds(&data));
-        Self::new(Arc::new(BufferPayload { data, bounds, lease: slot, trim_fallback, interior_wires_prepared }))
+        Self::new(Arc::new(BufferPayload { data, bounds, lease: slot, trim_fallback, interior_wires_prepared, surface }))
     }
     pub fn as_ref(&self) -> &RenderBuffers { &self.inner.data }
     /// Immutable display bounds shared with every scene/selection occurrence.
@@ -918,13 +961,14 @@ impl SceneBuffers {
         if self.inner.lease.get().is_some() { return Err(Error::Invalid("registered scene buffer is immutable")); }
         let payload = Arc::make_mut(&mut self.inner);
         payload.bounds.take();
+        payload.surface = SurfaceDisplay::default();
         Ok(&mut payload.data)
     }
 }
 impl PartialEq for SceneBuffers {
     fn eq(&self, other: &Self) -> bool {
         self.inner.trim_fallback == other.inner.trim_fallback && self.inner.interior_wires_prepared == other.inner.interior_wires_prepared
-            && self.inner.data == other.inner.data
+            && self.inner.surface == other.inner.surface && self.inner.data == other.inner.data
     }
 }
 fn display_bounds(data: &RenderBuffers) -> Option<([f64;3],[f64;3])> {
@@ -2081,7 +2125,7 @@ fn reusable_brep_wire_matching<'a>(previous: &'a Scene, index: &[usize], root: O
     let matches_display = old.brep_pick_display.as_ref().is_some_and(|pin|
         representations.get(source).is_ok_and(|display| std::ptr::eq(pin.display(), display.display())));
     if unique && matches_source && matches_display && old.registered_display_bytes != 0
-        && old.registered_display_bytes == buffer_usage(old.buffers.as_ref())?.bytes
+        && old.registered_display_bytes == old.buffers.usage()?.bytes
         && previous.brep_occurrence_has_interior_wires(old)? { Ok(Some(old)) } else { Ok(None) }
 }
 impl SharedBuffer {
@@ -2158,7 +2202,7 @@ impl Capture<'_> {
         };
         let buffers = if let Some(old) = reused {
             if self.reused_buffers.insert(Arc::as_ptr(&old.buffers.inner) as usize) {
-                let actual = buffer_usage(old.buffers.as_ref())?;
+                let actual = old.buffers.usage()?;
                 // The previous scene's independent owner is already charged.
                 // Count this allocation once even when occurrences share it.
                 self.usage.add(Usage { points: actual.points, ..Usage::default() }, self.limits)?;
@@ -2179,7 +2223,7 @@ impl Capture<'_> {
                         .add(actual, self.limits)?;
                     let bounds = OnceLock::new();
                     let _ = bounds.set(display_bounds(&buffers));
-                    let buffers = Arc::new(BufferPayload { data: buffers, bounds, lease: OnceLock::new(), trim_fallback: fallback, interior_wires_prepared: false });
+                    let buffers = Arc::new(BufferPayload { data: buffers, bounds, lease: OnceLock::new(), trim_fallback: fallback, interior_wires_prepared: false, surface: SurfaceDisplay::default() });
                     self.shared.insert(key, SharedBuffer { buffers: buffers.clone(), receipt: receipt.clone() });
                     buffers
                 }
@@ -2359,8 +2403,8 @@ impl Scene {
         }
         self.entity_for(&self.document, object)?;
         let old_is_shared = self.shared_buffer_is_consistent(index)?;
-        let old = buffer_usage(object.buffers.as_ref())?;
-        let new = buffer_usage(representation.buffers.as_ref())?;
+        let old = object.buffers.usage()?;
+        let new = representation.buffers.usage()?;
         if new.bytes != representation.buffer_bytes { return Err(Error::Invalid("remesh representation accounting")); }
         let mut new_already_present = false;
         for (i, other) in self.objects.iter().enumerate() {
@@ -2477,7 +2521,7 @@ impl Scene {
         let actual = charge_buffer_capacity(&mut usage, 0, &buffers, limits)?;
         admit(actual.bytes, 0)?;
         Ok((PreparedBrepBuffers { buffers, display: shape.display_identity(), interior_wires_prepared: false,
-            fingerprint: shape.display_fingerprint() }, actual))
+            surface: SurfaceDisplay::default(), fingerprint: shape.display_fingerprint() }, actual))
     }
     /// Prepare a private root display replacement. The caller must first prove
     /// the candidate topology mapping and must keep the buffer and display
@@ -2516,15 +2560,15 @@ impl Scene {
                 _ => [0; 2],
             }
         };
-        let old = buffer_usage(object.buffers.as_ref())?;
-        let new = buffer_usage(&prepared.buffers)?;
+        let old = object.buffers.usage()?;
+        let new = prepared.usage()?;
         let mut totals = self.buffers_usage;
         totals.bytes = totals.bytes.checked_sub(old.bytes).ok_or(Error::Invalid("prepared wire bytes"))?;
         totals.points = totals.points.checked_sub(old.points).ok_or(Error::Invalid("prepared wire points"))?;
         totals.add(new, &self.limits)?;
         let mut scene = self.try_render_snapshot()?;
         let target = &mut scene.objects[index];
-        target.buffers = SceneBuffers::owned_with_flags(prepared.buffers, Some(DisplayLease(buffer_lease)), false, true);
+        target.buffers = SceneBuffers::owned_with_flags(prepared.buffers, Some(DisplayLease(buffer_lease)), false, true, prepared.surface);
         target.registered_display_bytes = new.bytes;
         target.remesh_profile = profile;
         scene.buffers_usage = totals;
@@ -2566,7 +2610,8 @@ impl Scene {
             return Err(Error::Stale("remesh display buffers"));
         }
         let interior_wires_prepared = prepared.interior_wires_prepared;
-        let buffers = prepared.buffers;
+        let new = prepared.usage()?;
+        let PreparedBrepBuffers { buffers, surface, .. } = prepared;
         let mut found = self.objects.iter().enumerate().filter(|(_, object)| object.root == stamp.object && object.path == path);
         let (index, object) = found.next().ok_or(Error::Missing("remesh scene occurrence"))?;
         if found.next().is_some() || object.source != *stamp || (path.is_empty() && object.leaf != stamp.object) {
@@ -2593,8 +2638,7 @@ impl Scene {
                 }
             }
         }
-        let old = buffer_usage(object.buffers.as_ref())?;
-        let new = buffer_usage(&buffers)?;
+        let old = object.buffers.usage()?;
         let mut totals = self.buffers_usage;
         if !old_is_shared || replace_shared {
             totals.bytes = totals.bytes.checked_sub(old.bytes).ok_or(Error::Invalid("remesh buffer accounting"))?;
@@ -2602,7 +2646,7 @@ impl Scene {
         }
         totals.add(new, &self.limits)?;
         let mut scene = self.try_render_snapshot()?;
-        let replacement = SceneBuffers::owned_with_flags(buffers, Some(DisplayLease(buffer_lease)), false, interior_wires_prepared);
+        let replacement = SceneBuffers::owned_with_flags(buffers, Some(DisplayLease(buffer_lease)), false, interior_wires_prepared, surface);
         let pin = candidate.pin_display(display_lease);
         for (i, target) in scene.objects.iter_mut().enumerate() {
             if i == index || (replace_shared && object.buffers.ptr_eq(&target.buffers)) {

@@ -239,6 +239,9 @@ pub const EXTRUSION_EXTENSION_SLOT: &str = "om9.extrusion";
 pub const IMPORTED_BEZEL_STYLE_SLOT: &str = "om9.settings.imported-bezel";
 /// OM9-generated sampled prongs from a user-provided style.
 pub const IMPORTED_PRONG_STYLE_SLOT: &str = "om9.settings.imported-prong";
+/// How the wires of a solid are drawn: `{"isocurves": false}` hides its isocurves, as Rhino's
+/// "Show surface isocurve" of an object. Absent when they are shown.
+pub const DISPLAY_WIRES_SLOT: &str = "om9.display.wires";
 pub fn extension_slot_known(slot: &str) -> bool {
     matches!(
         slot,
@@ -260,6 +263,7 @@ pub fn extension_slot_known(slot: &str) -> bool {
             | MESH_UV_EXTENSION_SLOT
             | EXTRUSION_EXTENSION_SLOT
             | IMPORTED_BEZEL_STYLE_SLOT
+            | DISPLAY_WIRES_SLOT
             | IMPORTED_PRONG_STYLE_SLOT
             | TSPLINE_BOX_CAGE_SLOT
             | crate::sculpt_levels::SLOT

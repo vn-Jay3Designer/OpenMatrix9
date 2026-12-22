@@ -54,6 +54,7 @@ fn main() {
         .file("src/measurement_bridge.cpp")
         .file("src/face_nurbs_bridge.cpp")
         .file("src/metal_bridge.cpp")
+        .file("src/display_normals_bridge.cpp")
         // OCCT hides M_PI under strict C++17 and its headers use std::min/std::max.
         .define("_USE_MATH_DEFINES", None)
         .define("NOMINMAX", None)
@@ -184,4 +185,6 @@ fn main() {
     println!("cargo:rerun-if-changed=src/intersect_bridge.cpp");
     println!("cargo:rerun-if-changed=src/measurement_bridge.cpp");
     println!("cargo:rerun-if-changed=src/metal_bridge.cpp");
+    println!("cargo:rerun-if-changed=src/display_normals_bridge.cpp");
+    println!("cargo:rerun-if-changed=src/face_iso_spans.hxx");
 }

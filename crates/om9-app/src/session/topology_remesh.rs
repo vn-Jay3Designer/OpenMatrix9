@@ -472,8 +472,18 @@ pub(super) fn prepare_source_buffers(source: &str, candidate: &om9_core::brep::B
     let (lines, line_bytes) = om9_scene::scene::PreparedBrepBuffers::sample_interior_curves(&curves, limits,
         |live, pending| admit(curve_bytes.checked_add(live).ok_or(Error::Overflow("source wire reservation"))?, pending))?;
     let wire_bytes = curve_bytes.checked_add(line_bytes).ok_or(Error::Overflow("source wire storage"))?;
-    let (buffers, _) = om9_scene::scene::Scene::prepare_brep_buffers(candidate, limits,
+    let (buffers, mesh) = om9_scene::scene::Scene::prepare_brep_buffers(candidate, limits,
         |live, pending| admit(wire_bytes.checked_add(live).ok_or(Error::Overflow("source wire reservation"))?, pending))?;
+    // Shade the solid by its surfaces. Without them it is still drawn, by its triangles.
+    let (result, scratch) = om9_kernel::display_normals::display_normals_bytes(candidate.display().points.len())?;
+    let held = wire_bytes.checked_add(mesh.bytes).ok_or(Error::Overflow("source wire reservation"))?;
+    admit(held, result.checked_add(scratch).ok_or(Error::Overflow("source normal reservation"))?)?;
+    let normals = match om9_kernel::display_normals::display_normals(source, candidate.display(), || admit(held, result)) {
+        Err(error @ (Error::Canceled | Error::Budget(_))) => return Err(error),
+        result => result.unwrap_or_default(),
+    };
+    let (buffers, shaded) = buffers.with_surface_normals(normals)?;
+    admit(wire_bytes.checked_add(shaded.bytes).ok_or(Error::Overflow("source wire reservation"))?, 0)?;
     buffers.with_interior_wires(&lines, limits,
         |live, pending| admit(wire_bytes.checked_add(live).ok_or(Error::Overflow("source wire reservation"))?, pending))
 }

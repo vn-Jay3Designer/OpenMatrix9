@@ -585,10 +585,10 @@ impl BrepRestoreHost {
         if is_mixed_archive(input) {
             let native = NativeBrepRestoreHost::admit_packaged(solid_worker_limits())?;
             self.restore_mixed_document(&native, coordinator, input, input_accounted,
-                om9_kernel::creation::DEFAULT_DEFLECTION_MM, 0.3, held, cancel)?.bind(coordinator, held, cancel)
+                om9_kernel::creation::DEFAULT_DEFLECTION_MM, om9_kernel::brep::DISPLAY_ANGLE, held, cancel)?.bind(coordinator, held, cancel)
         } else {
             self.restore_document(coordinator, input, input_accounted,
-                om9_kernel::creation::DEFAULT_DEFLECTION_MM, 0.3, held, cancel)?.bind(coordinator, held, cancel)
+                om9_kernel::creation::DEFAULT_DEFLECTION_MM, om9_kernel::brep::DISPLAY_ANGLE, held, cancel)?.bind(coordinator, held, cancel)
         }
     }
 
@@ -1404,7 +1404,7 @@ impl BrepRestoreHost {
             .map_err(|error| Error::Io(error.to_string()))?;
         let staging = StagedInput(path);
         let mut writer = RequestWriter { file, hash: Sha256::new(), bytes: 0, limit: input_limit, cancel, error: None };
-        if let Err(error) = serde_json::to_writer(&mut writer, &(1u32, source, topology, packet, deflection, angular)) {
+        if let Err(error) = serde_json::to_writer(&mut writer, &(1u32, source, topology, packet, deflection, om9_kernel::brep::display_angle(source, angular))) {
             return Err(writer.error.take().unwrap_or_else(|| Error::Io(error.to_string())));
         }
         writer.flush().map_err(|error| Error::Io(error.to_string()))?;

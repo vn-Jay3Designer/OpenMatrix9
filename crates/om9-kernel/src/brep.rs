@@ -1773,6 +1773,17 @@ pub fn display_deflection(source: &str, base: f64) -> f64 {
     if diagonal.is_finite() { base.max((diagonal * 2.5e-4).min(1.0)) } else { base }
 }
 
+/// Largest angle between the normals of neighbouring display points, in radians.
+/// At 0.3 the tight corners of a prong show teeth when shaded.
+pub const DISPLAY_ANGLE: f64 = 0.2;
+
+/// The angle for the stored display of a solid: `angular`, but not below 0.3 for a
+/// heavy one. Its dense splines already give a fine mesh, and a smaller angle only
+/// costs time: 4 s instead of 0.7 s for a ring of 0.7 MB.
+pub fn display_angle(source: &str, angular: f64) -> f64 {
+    if source.len() > 500_000 { angular.max(0.3) } else { angular }
+}
+
 /// What a failed meshing attempt calls for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MeshRetry { Coarser, Finer, Stop }

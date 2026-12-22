@@ -55,6 +55,8 @@ struct PresentationObject {
     gem_wire_color: Option<[u8; 4]>,
     round_topology_edges: Option<usize>,
     procedural_cut: Option<om9_core::gem::GemCut>,
+    /// The object asks not to show the isocurves of its surfaces.
+    hide_isocurves: bool,
     visible: bool,
     buffers: om9_scene::scene::SceneBuffers,
 }
@@ -181,6 +183,7 @@ fn presentation_snapshot(
             leaf_geometry_revision: object.leaf_geometry_revision, root: object.root, leaf: object.leaf, transform: object.transform,
             color: object.color, gem_wire_color, round_topology_edges,
             procedural_cut: match profile { Some(crate::session::gem::GemWireStyle::Procedural(cut)) => Some(cut), _ => None },
+            hide_isocurves: leaf.extension(om9_core::model::DISPLAY_WIRES_SLOT).is_some_and(|x| hides_isocurves(&x.payload)),
             visible: object.visible, buffers: object.buffers.clone() });
     }
     if let Some((buffers, stamps, _)) = temporary {
@@ -188,7 +191,7 @@ fn presentation_snapshot(
         let color = controller.sculpt_buffers().and_then(|_| scene.objects.iter().find(|o|o.root==root)).map_or([40, 200, 150, 255],|o|o.color);
         objects.push(PresentationObject { stroke: om9_render::overlay::MESH_STROKE, sculpt_surface: controller.sculpt_buffers().is_some(), smooth_cage: false, cage: false, source: stamps[0], leaf_generation: 0, leaf_geometry_revision: 0,
             root, leaf: root, transform: om9_core::geometry::Transform::identity(),
-            color, gem_wire_color: None, round_topology_edges: None, procedural_cut: None, visible: true, buffers: buffers.clone() });
+            color, gem_wire_color: None, round_topology_edges: None, procedural_cut: None, hide_isocurves: false, visible: true, buffers: buffers.clone() });
     }
     let scene = PresentationScene { document: scene.document.id, epoch: scene.epoch,
         publication: scene.publication_id(), objects };
@@ -2068,8 +2071,8 @@ impl GpuViewport {
                             } else if object.smooth_cage {
                                 // Normals blend across cage faces; creases still break above 45°.
                                 let one: Vec<_> = triangles.iter().map(|(t, _)| (*t, 0)).collect();
-                                local_display_mesh(vertices, &one, target, object.procedural_cut)
-                            } else { local_display_mesh(vertices, triangles, target, object.procedural_cut) })
+                                local_display_mesh(vertices, &one, &[], target, object.procedural_cut)
+                            } else { local_display_mesh(vertices, triangles, object.buffers.surface_normals(), target, object.procedural_cut) })
                         })
                         .clone();
                     if local.positions.is_empty() || local.indices.is_empty() {
@@ -3437,6 +3440,7 @@ fn sculpt_display_mesh(vertices: &[[f64;3]], triangles: &[([u32;3],u32)]) -> Mes
 fn local_display_mesh(
     vertices: &[[f64; 3]],
     triangles: &[([u32; 3], u32)],
+    surface_normals: &[[f32; 3]],
     lod_target: Option<usize>,
     cut: Option<om9_core::gem::GemCut>,
 ) -> om9_render::MeshData {
@@ -3467,7 +3471,7 @@ fn local_display_mesh(
     if let Some(groups) = cut.and_then(|cut| om9_core::gem::dome_shading_groups(vertices, triangles, cut)) {
         return om9_render::normals::smooth_faces(positions, &groups);
     }
-    om9_render::normals::smooth_faces(positions, triangles)
+    om9_render::normals::shade_faces(positions, triangles, surface_normals)
 }
 
 /// World units per screen pixel for the document camera.
@@ -3538,7 +3542,19 @@ fn object_line_color(selected: bool) -> [f32; 4] {
     [r, g, b, 1.]
 }
 
+fn hides_isocurves(payload: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(payload).is_ok_and(|value| value["isocurves"] == false)
+}
+
 impl PresentationObject {
+    /// The lines to draw of this object's edge list: all of them, or its real edges only.
+    fn drawn_edges<'a>(&self, edges: &'a [[u32; 2]]) -> &'a [[u32; 2]] {
+        match self.buffers.first_isocurve() {
+            Some(first) if self.hide_isocurves => &edges[..first.min(edges.len())],
+            _ => edges,
+        }
+    }
+
     fn wire_color(&self, selected: bool) -> [f32;4] {
         if !selected && let Some(rgba) = self.gem_wire_color { return rgba.map(|c| f32::from(c)/255.); }
         object_line_color(selected)
@@ -3767,7 +3783,7 @@ fn build_shared_world_lines(
                 }
             }
             RenderBuffers::Mesh { vertices, triangles, edges } => {
-                let box_guides = if object.cage { None } else { box_face_guides(vertices, triangles) };
+                let box_guides = if object.cage || object.hide_isocurves { None } else { box_face_guides(vertices, triangles) };
                 let sphere_guides = if box_guides.is_none() && !object.cage { sphere_guides(vertices, triangles) } else { None };
                 if object.cage && cage_wire_smooth() {
                     for [a, b] in smooth_face_curves(triangles) {
@@ -3778,7 +3794,7 @@ fn build_shared_world_lines(
                         }
                     }
                 } else if sphere_guides.is_none() {
-                    for (index, [a, b]) in edges.iter().enumerate() {
+                    for (index, [a, b]) in object.drawn_edges(edges).iter().enumerate() {
                         if let (Some(a), Some(b)) = (vertices.get(*a as usize), vertices.get(*b as usize))
                             && let (Ok(a), Ok(b)) = (object.transform.point(*a), object.transform.point(*b)) {
                             object.draw_mesh_edge(out, index, a, b, color);
@@ -3853,7 +3869,7 @@ fn build_lines(
                 continue;
             }
             let box_guides = match object.buffers.as_ref() {
-                RenderBuffers::Mesh { vertices, triangles, .. } => box_face_guides(vertices, triangles),
+                RenderBuffers::Mesh { vertices, triangles, .. } if !object.hide_isocurves => box_face_guides(vertices, triangles),
                 _ => None,
             };
             let sphere_guides = match object.buffers.as_ref() {
@@ -3890,7 +3906,7 @@ fn build_lines(
                 RenderBuffers::Mesh {
                     vertices, edges, ..
                 } if sphere_guides.is_none() => {
-                    for (index, [a, b]) in edges.iter().enumerate() {
+                    for (index, [a, b]) in object.drawn_edges(edges).iter().enumerate() {
                         if let (Some(a), Some(b)) =
                             (vertices.get(*a as usize), vertices.get(*b as usize))
                             && let (Ok(a), Ok(b)) =
@@ -3949,7 +3965,9 @@ fn world_mesh_at(
     if positions.is_empty() || triangles.is_empty() {
         return None;
     }
-    Some(om9_render::normals::smooth_faces(positions, triangles))
+    let model = preview_model(&transform);
+    let surface: Vec<_> = buffers.surface_normals().iter().map(|n| om9_render::normals::transform(*n, model)).collect();
+    Some(om9_render::normals::shade_faces(positions, triangles, &surface))
 }
 
 /// The grey copy left where the objects were when a drag started.
@@ -3974,7 +3992,7 @@ fn build_ghost(
         }
         if matches!(object.procedural_cut,Some(om9_core::gem::GemCut::Cabochon|om9_core::gem::GemCut::Pearl))
             && let om9_scene::scene::RenderBuffers::Mesh {vertices,triangles,..}=object.buffers.as_ref() {
-            let mesh=local_display_mesh(vertices,triangles,None,object.procedural_cut);
+            let mesh=local_display_mesh(vertices,triangles,object.buffers.surface_normals(),None,object.procedural_cut);
             ghost.add_mesh(&mesh,preview_model(&object.transform),[0.45,0.45,0.45,0.55]);
         } else if let Some(mesh) = world_mesh_at(&object.buffers, object.transform) {
             // Grey and translucent: readable as "the old position", never mistaken for geometry.
@@ -4280,7 +4298,7 @@ mod display_lod_tests {
             .collect();
         let full = triangles.len();
 
-        let mesh = local_display_mesh(&vertices, &triangles, Some(64), None);
+        let mesh = local_display_mesh(&vertices, &triangles, &[], Some(64), None);
         let (positions, indices) = (&mesh.positions, &mesh.indices);
         assert!(!positions.is_empty());
         assert!(
@@ -4294,7 +4312,7 @@ mod display_lod_tests {
             indices.len() / 3
         );
 
-        let untouched = local_display_mesh(&vertices, &triangles, None, None).indices;
+        let untouched = local_display_mesh(&vertices, &triangles, &[], None, None).indices;
         assert_eq!(
             untouched.len(),
             full * 3,

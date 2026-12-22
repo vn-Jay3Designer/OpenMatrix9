@@ -217,7 +217,7 @@ private:
     const auto* layer = ON_Layer::Cast(model_.LayerFromIndex(a.m_layer_index).ModelComponent());
     return J{{"id", id_string(a.m_uuid)}, {"name", native_text(a.m_name)}, {"layer", layer ? nullable_id(layer->Id()) : J(nullptr)},
       {"hidden", !a.IsVisible() || a.Mode() == ON::hidden_object}, {"locked", a.Mode() == ON::locked_object},
-      {"member", a.IsInstanceDefinitionObject()}, {"color", color}, {"groups", groups},
+      {"member", a.IsInstanceDefinitionObject()}, {"isocurves", a.m_wire_density >= 0}, {"color", color}, {"groups", groups},
       {"pattern", a.LinetypeSource() == ON::linetype_from_object ? pattern_id(a.m_linetype_index) : J(nullptr)}};
   }
   void objects() {

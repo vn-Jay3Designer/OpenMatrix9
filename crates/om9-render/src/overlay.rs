@@ -113,7 +113,7 @@ impl OverlayBatch {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("overlay lines"),
             source: wgpu::ShaderSource::Wgsl(
-                r#"
+                concat!(include_str!("lift.wgsl"), r#"
                 struct Uniforms { view_projection: mat4x4<f32>, model: mat4x4<f32>, depth_plane: vec4<f32>,
                     viewport: vec2<f32>, padding: vec2<f32>, strokes: vec4<f32> };
                 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
@@ -131,6 +131,9 @@ impl OverlayBatch {
                 fn vs_main(input: VertexIn) -> VertexOut {
                     var out: VertexOut;
                     out.clip = uniforms.view_projection * uniforms.model * vec4<f32>(input.position, 1.0);
+                    if input.colour.a > 1.0 || input.colour.a == -2.0 {
+                        out.clip = lifted(out.clip, uniforms.view_projection, uniforms.viewport.y);
+                    }
                     if input.colour.a == -1.0 { out.clip.z = -out.clip.w; }
                     let a = input.colour.a;
                     if (a == 2.0 && uniforms.strokes.x == 0.0) || ((a == 3.0 || a == -2.0) && uniforms.strokes.y == 0.0)
@@ -145,14 +148,14 @@ impl OverlayBatch {
                              @location(4) z: vec4<f32>, @location(5) tint: vec4<f32>) -> VertexOut {
                     let p = vec4<f32>(input.position, 1.0);
                     let world = vec4<f32>(dot(x, p), dot(y, p), dot(z, p), 1.0);
-                    return VertexOut(uniforms.view_projection * uniforms.model * world, tint);
+                    return VertexOut(lifted(uniforms.view_projection * uniforms.model * world, uniforms.view_projection, uniforms.viewport.y), tint);
                 }
 
                 @fragment
                 fn fs_main(input: VertexOut) -> @location(0) vec4<f32> {
                     return input.colour;
                 }
-                "#
+                "#)
                 .into(),
             ),
         });
@@ -406,7 +409,7 @@ impl OverlayBatch {
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("depth-cued model wires"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("wire.wgsl").into()),
+                source: wgpu::ShaderSource::Wgsl(concat!(include_str!("lift.wgsl"), include_str!("wire.wgsl")).into()),
             });
         let layout = self
             .device

@@ -112,8 +112,6 @@ mod convert {
     use std::sync::{Arc, Mutex, atomic::{AtomicUsize, Ordering}};
     use uuid::Uuid;
 
-    const ANGULAR_DEFLECTION: f64 = 0.3;
-
     pub(crate) struct ForeignDocument {
         pub bound: BoundBrepDocument,
         /// Archive packets of the converted solids, so that Save needs no
@@ -265,8 +263,9 @@ mod convert {
         let sum = |a: u64, b: u64| a.checked_add(b).ok_or(Error::Overflow("solid conversion memory"));
         let source_bytes = source.capacity() as u64;
         let refused = std::cell::RefCell::new(None);
+        let angular = om9_kernel::brep::display_angle(&source, om9_kernel::brep::DISPLAY_ANGLE);
         let snapshot = om9_kernel::brep::with_display_deflection(&source, om9_kernel::creation::DEFAULT_DEFLECTION_MM,
-            |deflection| om9_kernel::brep::capture_source_topology(&source, deflection, ANGULAR_DEFLECTION, limits, |live, pending| {
+            |deflection| om9_kernel::brep::capture_source_topology(&source, deflection, angular, limits, |live, pending| {
                 let result = check().and_then(|()| share.set(sum(source_bytes, sum(live, pending)?)?));
                 if let Err(error) = &result { *refused.borrow_mut() = Some(error.clone()); }
                 result
@@ -462,6 +461,10 @@ mod convert {
             if let Some(pattern) = object.pattern.and_then(|id| self.patterns.get(&id)) {
                 entity.attributes.line_pattern = Some(*pattern);
                 entity.attributes.line_pattern_source = 1;
+            }
+            if !object.isocurves && matches!(entity.geometry, Geometry::Brep(_)) {
+                entity.extensions.insert(om9_core::model::DISPLAY_WIRES_SLOT.into(),
+                    om9_core::model::Extension::new(1, r#"{"isocurves":false}"#)?);
             }
             Ok(Some(entity))
         }

@@ -18,6 +18,7 @@ use std::fmt;
 pub mod associative;
 pub mod brep;
 pub mod creation;
+pub mod display_normals;
 pub mod editing;
 pub mod extrusion;
 pub mod face_nurbs;
