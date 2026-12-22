@@ -510,6 +510,8 @@ pub struct MatrixApp {
     silhouettes: silhouettes::SilhouetteCache,
     /// Matrix 9 Clayoo hot keys (SubD > HUD > Hot Keys): A/S/D/F, W/E/R, Tab.
     clay_hotkeys: bool,
+    /// Undo (false) / Redo (true) presses waiting for the running history step.
+    history_queue: std::collections::VecDeque<bool>,
     clay_toolbar: clay_toolbar::ClayToolbar,
     clay_grab: Option<clay_handles::ClayGrab>,
     autocheck: Option<autocheck_window::AutoCheckView>,
@@ -1282,6 +1284,7 @@ impl MatrixApp {
             view_rects: BTreeMap::new(),
             silhouettes: Default::default(),
             clay_hotkeys: false,
+            history_queue: Default::default(),
             clay_toolbar: Default::default(),
             clay_grab: None,
             autocheck: None,
@@ -2321,6 +2324,40 @@ impl MatrixApp {
                 self.begin_stl_export_options();
             }
             other => self.feedback(other.map(|_| ())),
+        }
+    }
+
+    /// Ctrl+Z is Undo; Ctrl+Y and Ctrl+Shift+Z are Redo. Presses run in the order typed.
+    fn history_key_presses(&mut self, ctx: &egui::Context) {
+        const MAX_QUEUED: usize = 64;
+        let mut presses = Vec::new();
+        ctx.input_mut(|input| input.events.retain(|event| {
+            let egui::Event::Key { key, pressed: true, repeat, modifiers, .. } = event else { return true; };
+            if !modifiers.command || modifiers.alt { return true; }
+            let redo = match (key, modifiers.shift) {
+                (Key::Z, shift) => shift,
+                (Key::Y, false) => true,
+                _ => return true,
+            };
+            presses.push((redo, *repeat));
+            false
+        }));
+        for (redo, repeat) in presses {
+            // Holding the key repeats at the speed steps finish; it never runs on after release.
+            let waiting = self.controller.history_worker_pending() || !self.history_queue.is_empty();
+            if !(repeat && waiting) && self.history_queue.len() < MAX_QUEUED {
+                self.history_queue.push_back(redo);
+            }
+        }
+        self.run_queued_history(ctx);
+    }
+
+    /// Start the next queued Undo/Redo once the previous step is published.
+    fn run_queued_history(&mut self, ctx: &egui::Context) {
+        if self.controller.history_worker_pending() { return; }
+        if let Some(redo) = self.history_queue.pop_front()
+            && !self.request_history_ui(ctx, redo) {
+            self.history_queue.clear();
         }
     }
 
@@ -4456,6 +4493,7 @@ impl MatrixApp {
         }
         if self.controller.history_worker_pending() {
             if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+                self.history_queue.clear();
                 self.controller.cancel();
                 self.status.info("Cancelling history preparation…");
             }
@@ -4467,7 +4505,10 @@ impl MatrixApp {
                 if let Some(studio) = &mut self.sculpt {
                     studio.history_finished(&result);
                 }
+                if result.is_err() { self.history_queue.clear(); }
                 self.feedback(result);
+                let ctx = ui.ctx().clone();
+                self.run_queued_history(&ctx);
                 ui.ctx().request_repaint();
             }
             if self.controller.history_worker_pending() {
@@ -5289,12 +5330,15 @@ impl MatrixApp {
             // in a viewport. Its empty draft must not swallow document Undo.
             let editor = egui::Id::new("matrix-command-transcript");
             let focus = ctx.memory(|memory| memory.focused());
-            let document_shortcut = !self.controller.is_running()
+            // A step that is still being prepared accepts further presses, so
+            // quick Ctrl+Z / Ctrl+Y presses run one after another as in Rhino.
+            let history_running = self.sculpt.is_none() && self.controller.history_worker_pending();
+            let document_shortcut = (!self.controller.is_running() || history_running)
                 && self.transcript.draft().is_empty()
                 && (focus.is_none() || focus == Some(editor))
                 && !egui::Popup::is_any_open(&ctx);
-            if document_shortcut && ctx.input_mut(|input| input.consume_key(command, Key::Z)) {
-                self.request_history_ui(&ctx, false);
+            if document_shortcut {
+                self.history_key_presses(&ctx);
             }
             let shift = Modifiers {
                 shift: true,

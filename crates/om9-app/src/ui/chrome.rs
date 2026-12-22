@@ -334,7 +334,7 @@ impl MatrixApp {
                             .add_enabled(
                                 self.controller.coordinator().undo_len() > 0
                                     && !self.controller.is_running(),
-                                egui::Button::new("Undo"),
+                                egui::Button::new("Undo").shortcut_text("Ctrl+Z"),
                             )
                             .clicked()
                         {
@@ -345,7 +345,7 @@ impl MatrixApp {
                             .add_enabled(
                                 self.controller.coordinator().redo_len() > 0
                                     && !self.controller.is_running(),
-                                egui::Button::new("Redo"),
+                                egui::Button::new("Redo").shortcut_text("Ctrl+Y"),
                             )
                             .clicked()
                         {
@@ -2917,6 +2917,61 @@ mod chrome_tests {
         settle_history(&mut app, &context, size);
         assert!(app.controller.document().entities.is_empty());
         assert_eq!(app.controller.coordinator().redo_len(), 1);
+    }
+
+    #[test]
+    fn redo_shortcuts_step_forward_and_quick_presses_all_run() {
+        let mut app = MatrixApp::new(Document::with_template_tolerance("history keys")).unwrap();
+        for point in ["1,0,0", "2,0,0", "3,0,0"] {
+            app.controller.submit("Point").unwrap();
+            app.controller.submit(point).unwrap();
+        }
+        let context = egui::Context::default();
+        let size = Vec2::new(1280., 720.);
+        for _ in 0..3 { window_frame(&mut app, &context, size, vec![]); }
+        let count = |app: &MatrixApp| app.controller.document().entities.len();
+        let press = |app: &mut MatrixApp, key: Key, shift: bool, times: usize| {
+            let modifiers = Modifiers { ctrl: true, command: true, shift, ..Modifiers::NONE };
+            let mut events = vec![egui::Event::ModifiersChanged(modifiers)];
+            // egui marks a press without a release in between as a held key.
+            events.extend((0..times).flat_map(|_| [true, false]).map(|pressed| egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }));
+            window_frame(app, &context, size, events);
+        };
+        assert_eq!(count(&app), 3);
+        press(&mut app, Key::Z, false, 1);
+        assert!(app.controller.history_worker_pending());
+        // Two more presses while the first Undo is still being prepared.
+        press(&mut app, Key::Z, false, 2);
+        settle_history(&mut app, &context, size);
+        assert_eq!(count(&app), 0);
+        press(&mut app, Key::Y, false, 1);
+        settle_history(&mut app, &context, size);
+        assert_eq!(count(&app), 1);
+        press(&mut app, Key::Z, true, 1);
+        settle_history(&mut app, &context, size);
+        assert_eq!(count(&app), 2);
+        press(&mut app, Key::Y, false, 1);
+        settle_history(&mut app, &context, size);
+        assert_eq!(count(&app), 3);
+        // Nothing left to redo: the drawing stays as it is.
+        press(&mut app, Key::Y, false, 1);
+        settle_history(&mut app, &context, size);
+        assert_eq!(count(&app), 3);
+        // Typing in CMD keeps its own keys.
+        app.transcript.set_draft("Lin");
+        press(&mut app, Key::Z, false, 1);
+        settle_history(&mut app, &context, size);
+        assert_eq!(count(&app), 3);
+        // A new edit after Undo drops the undone steps, as in Rhino.
+        app.transcript.set_draft("");
+        press(&mut app, Key::Z, false, 1);
+        settle_history(&mut app, &context, size);
+        app.controller.submit("Point").unwrap();
+        app.controller.submit("9,0,0").unwrap();
+        press(&mut app, Key::Y, false, 1);
+        settle_history(&mut app, &context, size);
+        assert_eq!(count(&app), 3);
+        assert_eq!(app.controller.coordinator().redo_len(), 0);
     }
 
     #[test]
