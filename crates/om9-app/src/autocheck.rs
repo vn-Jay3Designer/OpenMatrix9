@@ -8,7 +8,7 @@
 //! for points, Enter when it waits for one, and the panel's own values when it opens a panel.
 use crate::addons::{FeatureName, SharedHost};
 use crate::session::Controller;
-use om9_core::{budget::Limits, model::Document};
+use om9_core::model::Document;
 use std::time::Instant;
 
 /// What one command did.
@@ -389,7 +389,7 @@ fn curve_for(code: &str) -> Option<Vec<[f64; 3]>> {
 }
 
 fn scratch(host: &SharedHost, names: &[FeatureName<'_>]) -> Result<Controller, String> {
-    let mut c = Controller::new(Document::with_template_tolerance("AutoCheckMenu"), Limits::default()).map_err(|e| e.to_string())?;
+    let mut c = Controller::new(Document::with_template_tolerance("AutoCheckMenu"), crate::document_limits()).map_err(|e| e.to_string())?;
     c.attach_addons(host.clone(), names);
     Ok(c)
 }
@@ -562,11 +562,12 @@ fn geometry_refusal_is_not_a_selection_prompt() {
 }
 
 /// Saves the drawing as Save does, opens the file again and compares every object.
+/// The memory limits are the window's own, so a refusal here is one the user would meet.
 pub fn save_and_reopen(c: &Controller) -> Result<(), String> {
     use om9_core::{geometry::Geometry, model::Entity};
     let path = std::env::temp_dir().join(format!("om9-check-{}.om9", uuid::Uuid::new_v4()));
     let opened = c.save_archive_for_batch(&path).map_err(|e| format!("lưu: {e}"))
-        .and_then(|()| Controller::open_archive_for_batch(&path, Limits::default()).map_err(|e| format!("mở lại: {e}")));
+        .and_then(|()| Controller::open_archive_for_batch(&path, crate::document_limits()).map_err(|e| format!("mở lại: {e}")));
     let _ = std::fs::remove_file(&path);
     let opened = opened?;
     let same = |a: &Entity, b: &Entity| a.placement == b.placement && a.label == b.label && a.attributes == b.attributes
