@@ -32,12 +32,13 @@ impl Server {
 
     pub(super) fn open_document(&mut self, args: &Value) -> Result<Value, String> {
         let path = path_arg(args, "path")?;
-        let mut controller = Controller::open_archive_for_batch(&path, self.limits).map_err(message)?;
+        let mut controller = Controller::open_any_for_batch(&path, self.limits).map_err(message)?;
         maybe_attach_addons(&mut controller, args)?;
         controller.enable_background_join_history();
         controller.record_changes();
+        // Save must never write over a Rhino, OBJ or STL file.
+        self.path = controller.active_file_path().map(Path::to_path_buf);
         self.controller = Some(controller);
-        self.path = Some(path);
         self.last_sequence = 0;
         Ok(self.snapshot(100))
     }

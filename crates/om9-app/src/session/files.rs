@@ -1997,7 +1997,13 @@ impl Controller {
     }
     /// Load a batch input through the reserved Open path, preserving its saved
     /// document name and accepting an archive regardless of filename extension.
-    pub fn open_archive_for_batch(path: &Path, limits: Limits) -> Result<Self> {
+    pub fn open_archive_for_batch(path: &Path, limits: Limits) -> Result<Self> { Self::open_for_batch(path, limits, false) }
+    /// File > Open without a window: also reads 3DM, OBJ and STL. The result
+    /// has no file of its own until it is saved as `.om9`.
+    pub fn open_any_for_batch(path: &Path, limits: Limits) -> Result<Self> {
+        Self::open_for_batch(path, limits, crate::foreign_files::ForeignKind::of(path).is_some())
+    }
+    fn open_for_batch(path: &Path, limits: Limits, foreign: bool) -> Result<Self> {
         let mut controller = Self::new(Document::with_template_tolerance("Batch input"), limits)?;
         if controller.begin_file_operation(FileKind::Open)? != FileOutcome::Pending {
             return Err(Error::Invalid("batch open state"));
@@ -2009,7 +2015,7 @@ impl Controller {
         }
         let path = std::path::absolute(path).map_err(|error| Error::Io(error.to_string()))?;
         if path.as_os_str().as_encoded_bytes().len() > PATH_BYTES { return Err(Error::Budget("absolute file path bytes")); }
-        controller.start_file_open_worker(token, path, false)?;
+        controller.start_file_open_worker(token, path, foreign)?;
         let result = controller.wait_for_file_open_worker()?;
         if result != FileOutcome::Replaced { return Err(Error::Invalid("batch open outcome")); }
         Ok(controller)
