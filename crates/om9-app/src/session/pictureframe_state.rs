@@ -68,6 +68,7 @@ impl super::Controller {
         });
         let mut request = TransactionRequest::new("Picture Frames", mutations);
         request.recording = false;
+        request.keep_history = true;
         self.commit_ui_metadata(request)
     }
 }

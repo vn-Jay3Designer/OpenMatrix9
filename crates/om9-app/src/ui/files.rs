@@ -592,7 +592,10 @@ impl MatrixApp {
                         | FileOutcome::SavedAndReplaced
                         | FileOutcome::SavedAndCloseReady
                 ) {
-                    self.transcript.append_history("Document saved.");
+                    match self.controller.take_file_history_notice() {
+                        Some(notice) => self.transcript.append_history(&notice),
+                        None => self.transcript.append_history("Document saved."),
+                    }
                 }
                 if matches!(
                     outcome,
@@ -613,6 +616,9 @@ impl MatrixApp {
                             "matrix-command-transcript",
                         ))
                     });
+                    if let Some(notice) = self.controller.take_file_history_notice() {
+                        self.transcript.append_history(&notice);
+                    }
                     for diagnostic in self.controller.file_diagnostics() {
                         self.transcript.append_history(diagnostic);
                     }

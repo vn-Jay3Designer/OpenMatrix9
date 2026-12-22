@@ -71,6 +71,7 @@ impl super::Controller {
         });
         let mut request = TransactionRequest::new("Display State", mutations);
         request.recording = false;
+        request.keep_history = true;
         self.commit_ui_metadata(request)
     }
 }

@@ -257,8 +257,9 @@ impl MatrixApp {
                             ("Save", "FileSave", "Ctrl+S", Some(FileKind::Save), 0),
                             ("Save As...", "FileSaveAs", "", Some(FileKind::SaveAs), 0),
                             ("", "", "", None, 0),
-                            ("Save Small", "FileSaveSmall", "", None, 0),
-                            ("Save Small As...", "FileSaveSmallAs", "", None, 0),
+                            ("Save Small", "FileSaveSmall", "", None, 6),
+                            ("Save Small As...", "FileSaveSmallAs", "", None, 7),
+                            (if self.controller.file_history_status().settings.is_some() { "✓ Save History in File" } else { "Save History in File" }, "", "", None, 8),
                             ("", "", "", None, 0),
                             ("Incremental Save", "", "", None, 0),
                             ("User Library", "FileUserLibrary", "", None, 0),
@@ -299,6 +300,8 @@ impl MatrixApp {
                                 1 => response.on_hover_text("Import Rhino 3DM"),
                                 2 => response.on_hover_text("Export selected objects as STL"),
                                 4 => response.on_hover_text("Export Rhino 3DM"),
+                                6 | 7 => response.on_hover_text("Save without the Undo/Redo steps, for a lighter file"),
+                                8 => response.on_hover_text("Keep Undo/Redo steps in this .om9 file. Off for new files; limits are in Options > General"),
                                 _ if !enabled => response.on_hover_text("Not yet supported"),
                                 _ => response,
                             };
@@ -310,6 +313,12 @@ impl MatrixApp {
                                     3 => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
                                     4 => self.three_dm_request = Some(true),
                                     5 => self.invoke("DocumentProperties", InvocationOrigin::Menu),
+                                    6 | 7 => {
+                                        self.controller.request_small_save();
+                                        let kind = if action == 6 { FileKind::Save } else { FileKind::SaveAs };
+                                        self.invoke(kind.feature_id(), InvocationOrigin::Menu);
+                                    }
+                                    8 => self.toggle_file_history(),
                                     _ => {}
                                 }}
                                 ui.close();
@@ -332,7 +341,7 @@ impl MatrixApp {
                         ui.separator();
                         if ui
                             .add_enabled(
-                                self.controller.coordinator().undo_len() > 0
+                                self.controller.can_step_history(false)
                                     && !self.controller.is_running(),
                                 egui::Button::new("Undo").shortcut_text("Ctrl+Z"),
                             )
@@ -343,7 +352,7 @@ impl MatrixApp {
                         }
                         if ui
                             .add_enabled(
-                                self.controller.coordinator().redo_len() > 0
+                                self.controller.can_step_history(true)
                                     && !self.controller.is_running(),
                                 egui::Button::new("Redo").shortcut_text("Ctrl+Y"),
                             )
@@ -1251,7 +1260,7 @@ impl MatrixApp {
                         .icon(
                             ui,
                             "Undo",
-                            self.controller.coordinator().undo_len() > 0
+                            self.controller.can_step_history(false)
                                 && !self.controller.is_running(),
                             "Undo",
                         );
@@ -1264,7 +1273,7 @@ impl MatrixApp {
                         .icon(
                             ui,
                             "Redo",
-                            self.controller.coordinator().redo_len() > 0
+                            self.controller.can_step_history(true)
                                 && !self.controller.is_running(),
                             "Redo",
                         );
@@ -2124,9 +2133,9 @@ impl MatrixApp {
                                 let undo = *name == "Undo";
                                 let available = !self.controller.is_running()
                                     && if undo {
-                                        self.controller.coordinator().undo_len() > 0
+                                        self.controller.can_step_history(false)
                                     } else {
-                                        self.controller.coordinator().redo_len() > 0
+                                        self.controller.can_step_history(true)
                                     };
                                 if self.icon(ui, name, available, name).clicked() {
                                     self.request_history_ui(ui.ctx(), !undo);

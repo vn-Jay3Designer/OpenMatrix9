@@ -79,6 +79,7 @@ pub(super) struct Draft {
     gumball: om9_scene::gumball_view::Mode,
     gumball_settings: crate::session::gumball::GumballSettings,
     dimension_style: om9_core::annotation::Style,
+    pub(super) keyboard: super::keyboard::Page,
 }
 
 impl Options {
@@ -143,6 +144,7 @@ impl MatrixApp {
             gumball: self.gumball_mode(),
             gumball_settings: self.controller.gumball_settings(),
             dimension_style: self.controller.annotation_style().clone(),
+            keyboard: super::keyboard::Page::of(&self.keyboard.map),
         }
     }
 
@@ -155,6 +157,7 @@ impl MatrixApp {
         }
         draft.gumball_settings.validate()?;
         draft.dimension_style.validate()?;
+        self.keyboard.apply(Self::checked_keymap(&draft.keyboard)?)?;
         self.options.save(draft.preferences)?;
         self.options.preferences = draft.preferences;
         self.controller.set_grid_snap(draft.grid_snap);
@@ -459,6 +462,7 @@ const fn branch(
 }
 
 const GENERAL: Page = leaf("General", &[]);
+const KEYBOARD: Page = leaf("Keyboard", &[]);
 const VIEW: Page = branch(
     "View",
     &[],
@@ -596,7 +600,7 @@ const APPLICATION: Page = branch(
         ),
         GENERAL,
         leaf("Idle Processor", &["Idle processing"]),
-        leaf("Keyboard", &["Key assignments", "Command macros"]),
+        KEYBOARD,
         leaf("Libraries", &["Library locations", "Library configuration"]),
         leaf("Licenses", &["Application license information"]),
         branch(
@@ -702,6 +706,10 @@ pub(super) struct Selection {
 impl Selection {
     pub(super) fn id(self) -> egui::Id {
         self.id
+    }
+
+    pub(super) fn is_keyboard(self) -> bool {
+        self.page.label == KEYBOARD.label && self.mode.is_none()
     }
 
     pub(super) fn is_general(self) -> bool {
@@ -876,6 +884,14 @@ pub(super) fn tree(ui: &mut egui::Ui, selected: &mut Option<Selection>) {
 pub(super) fn view() -> Selection {
     Selection {
         page: VIEW,
+        mode: None,
+        id: egui::Id::NULL,
+    }
+}
+
+pub(super) fn keyboard() -> Selection {
+    Selection {
+        page: KEYBOARD,
         mode: None,
         id: egui::Id::NULL,
     }

@@ -6,6 +6,7 @@ mod container;
 mod json_admission;
 mod restore;
 pub mod canonical_brep;
+pub mod history;
 pub mod snapshot;
 pub use atomic_file::read_bounded as read_bounded_file;
 pub use restore::{ReplayKey, RestoredDocument};
@@ -229,6 +230,14 @@ impl Archive {
         mut admit: impl FnMut(u64, u64) -> Result<()>,
     ) -> Result<()> {
         atomic_file::save_with_admission(path, document, limits, cancel, &mut admit)
+    }
+    /// Like `save_with_admission`, but stop at the verified staging file. The
+    /// caller publishes it after rechecking its live operation.
+    pub fn prepare_with_admission(
+        path: &Path, document: &Document, limits: &Limits, cancel: &Cancellation,
+        mut admit: impl FnMut(u64, u64) -> Result<()>,
+    ) -> Result<canonical_brep::PreparedArchive> {
+        atomic_file::prepare_with_admission(path, document, limits, cancel, &mut admit)
     }
     pub fn open(path: &Path, limits: &Limits) -> Result<Document> {
         let bytes = atomic_file::read_bounded(path, limits)?;

@@ -280,7 +280,7 @@ impl Controller {
                 self.history_notice = Some("History report".into());
                 Some(Ok(()))
             }
-            "clearhistory" | "gvclearhistory" => Some(self.clear_selected_history().map(|_| ())),
+            "clearhistory" | "gvclearhistory" | "historypurge" => Some(self.clear_selected_history().map(|_| ())),
             "edithistory" | "historyedit" | "editbuilder" | "editbyhistory" => {
                 Some(self.begin_builder_from_selected_history().map(|_| ()))
             }

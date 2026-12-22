@@ -8,6 +8,10 @@ pub(super) struct ProjectionRoot {
     // Last: registered metadata remains charged until all cache roots retire.
     header: Mutex<Option<ProjectionCharge>>,
 }
+impl ProjectionRoot {
+    /// Forget the memoized inventory; its charge is released with it.
+    pub(super) fn clear(&self) { drop(self.data.lock().unwrap_or_else(|e| e.into_inner()).take()); }
+}
 impl std::fmt::Debug for ProjectionRoot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str("ProjectionRoot") }
 }

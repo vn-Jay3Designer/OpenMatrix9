@@ -5031,6 +5031,9 @@ pub use addon_builder::{
 pub(crate) mod display_state;
 pub(crate) mod f6_state;
 mod files;
+mod file_history;
+pub use file_history::FileHistoryStatus;
+pub(crate) use file_history::FileHistory;
 #[cfg(feature = "occt-brep")]
 pub(crate) use files::shared_brep_archive_cache;
 #[cfg(feature = "occt-brep")]
@@ -5389,7 +5392,6 @@ pub struct Controller {
     viewport_detail_change: Option<topology_remesh::DetailChange>,
     coordinator: TransactionCoordinator,
     file_open_worker: Option<files::FileOpenWorker>,
-    #[cfg(feature = "occt-brep")]
     file_save_worker: Option<files::FileSaveWorker>,
     #[cfg(feature = "occt-brep")]
     brep_archive_cache: Option<Arc<files::BrepArchiveCache>>,
@@ -5742,6 +5744,7 @@ pub struct Controller {
     scene_buffer_owner: std::sync::Mutex<Option<SceneBufferOwner>>,
     // Keep the old-scene reservation until after the scene and its buffers drop.
     history_worker: Option<HistoryWorker>,
+    history_load: Option<file_history::HistoryLoad>,
     session: Option<CommandSession>,
     recent: VecDeque<String>,
     repeat: Option<String>,
@@ -6020,11 +6023,11 @@ impl Controller {
             scene_roots: Default::default(),
             coordinator,
             file_open_worker: None,
-            #[cfg(feature = "occt-brep")]
             file_save_worker: None,
             #[cfg(feature = "occt-brep")]
             brep_archive_cache: None,
             history_worker: None,
+            history_load: None,
             command_run: 0,
             input_revision: 0,
             sphere_recovery_run: 0,
@@ -6772,12 +6775,25 @@ impl Controller {
     }
 
     pub(crate) fn command_run_id(&self) -> u64 { self.command_run }
+    /// A worker is computing the running command; it takes no input until done.
+    pub(crate) fn background_step_pending(&self) -> bool {
+        #[cfg(feature = "occt-brep")]
+        if self.wireframe_worker.is_some() || self.isocurve_face_verification_pending() || self.isocurve_build_worker_pending()
+            || self.boolean_union_worker_pending() || self.dupedge_source_view_pending() { return true; }
+        self.sculpt_pending.is_some() || self.boolean_builder_worker.is_some() || self.history_worker_pending()
+            || self.join_history_worker.is_some() || self.file_save_worker_pending()
+    }
+    /// The running command first asks the user to select objects.
+    pub(crate) fn waits_for_objects(&self) -> bool {
+        self.isolated_selection.is_some() || matches!(self.top11_pending, Some(top11::Top11Pending::SelectObjects { .. }))
+    }
+
     pub fn is_running(&self) -> bool {
         if self.sculpt_pending.is_some(){return true;}
         if self.view_capture.is_some() || self.curve_direction.is_some() { return true; }
         if self.isolated_selection.is_some() { return true; }
         if self.boolean_builder_worker.is_some() { return true; }
-        if self.history_worker.is_some() { return true; }
+        if self.history_worker_pending() { return true; }
         if self.join_history_worker.is_some() { return true; }
         #[cfg(feature="occt-brep")]
         if self.wireframe_worker.is_some() {return true;}
@@ -7150,7 +7166,7 @@ impl Controller {
         if !self::metal::handles_command(feature) { self.metal_panel_open = false; }
         #[cfg(feature = "occt-brep")]
         if self.viewport_detail_pending() { return Err(Error::Busy); }
-        if self.history_worker.is_some() { return Err(Error::Busy); }
+        if self.history_worker_pending() { return Err(Error::Busy); }
         if !self.is_running() {
             self.cancel_if_stale();
             self.invoked_feature = None;
@@ -7587,6 +7603,7 @@ impl Controller {
             }
             return;
         }
+        if let Some(load) = &self.history_load { load.cancel(); return; }
         if let Some(worker) = &self.history_worker {
             worker.cancel.store(true, std::sync::atomic::Ordering::Release);
             return;
@@ -7968,7 +7985,7 @@ impl Controller {
             }
             return Err(Error::Busy);
         }
-        if self.history_worker.is_some() {
+        if self.history_worker_pending() {
             if text.trim().eq_ignore_ascii_case("cancel") || text.trim().eq_ignore_ascii_case("esc") {
                 self.cancel(); return Ok(DispatchOutcome::Command);
             }
@@ -9122,6 +9139,7 @@ impl Controller {
         }
         #[cfg(feature = "occt-brep")]
         self.cancel_topology_remesh();
+        if self.begin_history_load(redo)? { return Ok(()); }
         let scene = self.scene.as_ref().ok_or(Error::Missing("history scene"))?;
         let publication = scene.publication_id();
         let held = self.scene_cache_usage()?;
@@ -9204,10 +9222,11 @@ impl Controller {
         Ok(())
     }
 
-    pub fn history_worker_pending(&self) -> bool { self.history_worker.is_some() }
+    pub fn history_worker_pending(&self) -> bool { self.history_worker.is_some() || self.history_load.is_some() }
 
     pub fn poll_history_worker(&mut self) -> Option<Result<()>> {
         use std::sync::atomic::Ordering;
+        if self.history_load.is_some() { return self.poll_history_load(); }
         let mut worker = self.history_worker.take()?;
         let result = match worker.receiver.try_recv() {
             Ok(result) => result,

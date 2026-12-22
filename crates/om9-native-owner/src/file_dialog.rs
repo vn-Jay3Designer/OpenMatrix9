@@ -37,6 +37,7 @@ pub enum DialogFilter {
     MatrixStyle,
     Om9Style,
     GemReport,
+    Keyboard,
     /// OM9 add-on package (Tools › Install Add-on from Disk…).
     AddonZip,
     ProjectArchive,
@@ -185,6 +186,9 @@ pub fn choose_om9_style(parent: usize, current: Option<&Path>) -> Result<Option<
 pub fn choose_gem_report(parent: usize, current: Option<&Path>) -> Result<Option<PathBuf>, DialogError> {
     choose_impl(parent, Mode::Save, current, DialogFilter::GemReport, false)
 }
+pub fn choose_keyboard(parent: usize, mode: Mode) -> Result<Option<PathBuf>, DialogError> {
+    choose_impl(parent, mode, None, DialogFilter::Keyboard, false)
+}
 /// Open-only dialog with the OM9 add-on (.zip) filter.
 pub fn choose_addon_zip(parent: usize) -> Result<Option<PathBuf>, DialogError> {
     choose_impl(parent, Mode::Open, None, DialogFilter::AddonZip, false)
@@ -306,6 +310,10 @@ fn choose_custom(
             DialogFilter::MatrixStyle => (w!("Open style"), w!("OM9 and Matrix styles"), w!("*.om9s;*.mss;*.json"), w!("om9s"), "Style.om9s"),
             DialogFilter::Om9Style => (w!("Save OM9 style"), w!("OM9 style"), w!("*.om9s"), w!("om9s"), "Style.om9s"),
             DialogFilter::GemReport => (w!("Save Gem Report"), w!("Text report"), w!("*.txt"), w!("txt"), "Gem Report.txt"),
+            DialogFilter::Keyboard => (
+                if mode == Mode::Open { w!("Import keyboard shortcuts") } else { w!("Export keyboard shortcuts") },
+                w!("Keyboard shortcuts"), w!("*.txt"), w!("txt"), "OM9 Keyboard.txt",
+            ),
             DialogFilter::ViewImage => (w!("Save Viewport Image"),w!("PNG image"),w!("*.png"),w!("png"),"Viewport.png"),
             DialogFilter::AddonZip => (
                 w!("Install OM9 add-on"),
@@ -353,7 +361,7 @@ fn choose_custom(
                 DialogFilter::ViewImage => "png",
                 DialogFilter::MatrixStyle => "om9s",
                 DialogFilter::Om9Style => "om9s",
-                DialogFilter::GemReport => "txt",
+                DialogFilter::GemReport | DialogFilter::Keyboard => "txt",
                 DialogFilter::AddonZip => "zip",
                 DialogFilter::ProjectArchive => "om9project",
                 DialogFilter::ProjectFolder => "",

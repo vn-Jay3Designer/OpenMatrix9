@@ -510,6 +510,9 @@ pub struct TransactionRequest {
     pub label: String,
     pub mutations: Vec<Mutation>,
     pub recording: bool,
+    /// With `recording` off: keep the existing Undo/Redo steps. Only for
+    /// metadata that no recorded step reads or writes.
+    pub keep_history: bool,
     pub owner: Option<ScopeToken>,
     pub cancel: Cancellation,
 }
@@ -743,6 +746,7 @@ impl TransactionRequest {
             label: label.into(),
             mutations,
             recording: true,
+            keep_history: false,
             owner: None,
             cancel: Cancellation::default(),
         }
@@ -873,6 +877,7 @@ pub struct PreparedTransaction {
     staged: World,
     entry: UndoEntry,
     recording: bool,
+    keep_history: bool,
     cancel: Cancellation,
     held: Usage,
     reservation: Usage,
@@ -1260,6 +1265,9 @@ pub struct TransactionCoordinator {
     scope: Option<Scope>,
     barrier: bool,
     history_pending: Option<uuid::Uuid>,
+    /// Counts edits that end the Redo chain, so a caller holding later steps
+    /// elsewhere can tell that they no longer follow the current state.
+    history_branch: u64,
     benchmark_no_undo: bool,
     undo_policy: UndoPolicy,
     undo_ram_limit_mb: Option<u64>,
@@ -1929,6 +1937,8 @@ impl Drop for ExternalMemoryReservation {
 }
 mod undo_memory;
 mod sculpt_undo;
+mod history_timeline;
+pub use history_timeline::HistoryStep;
 pub use undo_memory::{UndoMemoryStats, UndoPolicy};
 /// Session identity authority is independent of Undo snapshots. Insert may not
 /// reallocate a UUID that an accepted public/caller state already used. Undo
@@ -2443,6 +2453,7 @@ impl TransactionCoordinator {
             scope: None,
             barrier: false,
             history_pending: None,
+            history_branch: 0,
             benchmark_no_undo: false,
             undo_policy: UndoPolicy::default(),
             undo_ram_limit_mb: None,
@@ -3893,7 +3904,7 @@ impl TransactionCoordinator {
         // for data still required by an active scope.
         self.scope = None;
         if published {
-            self.publish(staged, entry, recording, next, &external, &reservations, &mut deferred, held);
+            self.publish(staged, entry, recording, false, next, &external, &reservations, &mut deferred, held);
         }
         self.barrier = false;
         drop(reservations);
@@ -6668,6 +6679,7 @@ impl TransactionCoordinator {
             staged,
             entry,
             recording,
+            keep_history: request.keep_history,
             cancel: request.cancel,
             held,
             reservation: peak,
@@ -6692,12 +6704,17 @@ impl TransactionCoordinator {
         }
         Ok(())
     }
-    fn publish(&mut self, staged: World, entry: UndoEntry, recording: bool, epoch: u64,
+    fn publish(&mut self, staged: World, entry: UndoEntry, recording: bool, keep_history: bool, epoch: u64,
         external: &Vec<Weak<Document>>, reservations: &ExternalReservations, deferred: &mut DeferredUndoEvidence, held: Usage) {
         let profile=std::env::var_os("OM9_COMMIT_PROFILE").map(|_|std::time::Instant::now());
-        self.world = staged;
+        let old = std::mem::replace(&mut self.world, staged);
         self.epoch = epoch;
-        if recording {
+        if recording || !keep_history { self.history_branch = self.history_branch.wrapping_add(1); }
+        if !recording && keep_history {
+            self.amend_history_ends(&old, &entry);
+            drop(old);
+            let _ = self.refresh_undo_memory_inventory_with_reservations(external, reservations, held);
+        } else if recording {
             self.undo.push(entry);
             self.note_undo_memory_growth();
             while let Some(mut old) = self.redo.pop() {
@@ -6786,7 +6803,7 @@ impl TransactionCoordinator {
         let published = p.owner.is_none();
         self.identities = p.identities;
         if published {
-            self.publish(p.staged, p.entry, p.recording, next, &external, &reservations, &mut deferred, p.held);
+            self.publish(p.staged, p.entry, p.recording, p.keep_history, next, &external, &reservations, &mut deferred, p.held);
         } else {
             let s = self.scope.as_mut().expect("verified scope");
             s.staged = p.staged;

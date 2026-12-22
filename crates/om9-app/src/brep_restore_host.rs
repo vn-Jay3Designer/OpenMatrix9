@@ -98,6 +98,10 @@ impl ReservedBrepArchive {
     pub fn into_parts(self) -> (Vec<u8>, ExternalMemoryReservation) { (self.bytes, self.reservation) }
 }
 impl PreparedBrepSave {
+    /// Add bytes behind the verified archive before publication.
+    pub(crate) fn append(self, tail: &[u8], cancel: &Cancellation) -> Result<Self> {
+        Ok(Self { file: self.file.append(tail, cancel)?, context: self.context })
+    }
     pub fn publish(self, coordinator: &TransactionCoordinator, cancel: &Cancellation) -> Result<()> {
         if cancel.is_canceled() { return Err(Error::Canceled); }
         if coordinator.capture_context(None)?.0 != self.context { return Err(Error::Stale("BRep save context")); }
@@ -676,7 +680,7 @@ impl BrepRestoreHost {
     pub(crate) fn capture_and_prepare_document_candidate_with_archives<'a>(&self, coordinator: &TransactionCoordinator,
         path: &Path, document: &om9_core::model::Document, sources: &[om9_kernel::brep::RegisteredTopologySource],
         cached: impl IntoIterator<Item = &'a [u8]>, held: Usage, cancel: &Cancellation) -> Result<PreparedBrepSave> {
-        self.with_captured_packets(coordinator, document, sources, cached, held, cancel, |packets| {
+        self.with_captured_packets(coordinator, document, sources, true, cached, held, cancel, |packets| {
             if has_native_brep(document) {
                 let native = NativeBrepRestoreHost::admit_packaged(ProcessLimits::default())?;
                 self.prepare_mixed_document_candidate(&native, coordinator, path, document, packets, held, cancel)
@@ -695,7 +699,7 @@ impl BrepRestoreHost {
     pub(crate) fn capture_and_encode_document_with_archives<'a>(&self, coordinator: &TransactionCoordinator,
         document: &om9_core::model::Document, sources: &[om9_kernel::brep::RegisteredTopologySource],
         cached: impl IntoIterator<Item = &'a [u8]>, held: Usage, cancel: &Cancellation) -> Result<ReservedBrepArchive> {
-        self.with_captured_packets(coordinator, document, sources, cached, held, cancel, |packets| {
+        self.with_captured_packets(coordinator, document, sources, true, cached, held, cancel, |packets| {
             if has_native_brep(document) {
                 let native = NativeBrepRestoreHost::admit_packaged(ProcessLimits::default())?;
                 self.encode_verified_mixed_document_candidate(&native, coordinator, document, packets, held, cancel)
@@ -703,8 +707,32 @@ impl BrepRestoreHost {
         })
     }
 
-    fn with_captured_packets<'a, T>(&self, coordinator: &TransactionCoordinator,
+    /// Encode the solids of one stored Undo step. They are not part of the
+    /// current document, so the caller has bound each source to its retained
+    /// proof. Reading the step back runs the full worker verification.
+    pub(crate) fn encode_history_sources<'a>(&self, coordinator: &TransactionCoordinator,
         document: &om9_core::model::Document, sources: &[om9_kernel::brep::RegisteredTopologySource],
+        cached: impl IntoIterator<Item = &'a [u8]>, held: Usage, cancel: &Cancellation) -> Result<Vec<u8>> {
+        let mut owner = coordinator.reserve_external_memory_with_held(MemoryClass::CpuCache, 1,
+            om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes)), held)?;
+        self.with_captured_packets(coordinator, document, sources, false, cached, held, cancel, |packets| {
+            let account = coordinator.external_memory_account();
+            let admit = |live: u64, pending: u64| -> Result<()> {
+                if cancel.is_canceled() { return Err(Error::Canceled); }
+                let needed = live.checked_add(pending).ok_or(Error::Overflow("history solid archive"))?.max(1);
+                if needed > owner.bytes() { let extra = needed - owner.bytes(); grow_batched(coordinator, &mut owner, extra, held)?; }
+                Ok(())
+            };
+            if has_native_brep(document) {
+                om9_archive::canonical_brep::encode_mixed_document_candidate(document, packets, &account, coordinator.limits(), admit)
+            } else {
+                om9_archive::canonical_brep::encode_document_candidate(document, packets, &account, coordinator.limits(), admit)
+            }
+        })
+    }
+
+    fn with_captured_packets<'a, T>(&self, coordinator: &TransactionCoordinator,
+        document: &om9_core::model::Document, sources: &[om9_kernel::brep::RegisteredTopologySource], current: bool,
         cached: impl IntoIterator<Item = &'a [u8]>, held: Usage, cancel: &Cancellation,
         finish: impl FnOnce(&[om9_archive::canonical_brep::ReservedBrepPacket<'_>]) -> Result<T>) -> Result<T> {
         use om9_core::geometry::Geometry;
@@ -744,6 +772,8 @@ impl BrepRestoreHost {
             }
         }
         for input in cached {
+            // Every solid is found: do not decode the remaining old archives.
+            if wanted.is_empty() { break; }
             let mut cached_owner = coordinator.reserve_external_memory_with_held(MemoryClass::CpuCache, 1, physical(), held)?;
             let mut admit_cached = |peak: u64| {
                 if cancel.is_canceled() { return Err(Error::Canceled); }
@@ -796,7 +826,7 @@ impl BrepRestoreHost {
         }
         for source in sources {
             if cancel.is_canceled() { return Err(Error::Canceled); }
-            source.proof().verify_unchanged_source(coordinator)?;
+            if current { source.proof().verify_unchanged_source(coordinator)?; }
             let mut digest = Sha256::new();
             for chunk in source.source().as_bytes().chunks(1024 * 1024) {
                 if cancel.is_canceled() { return Err(Error::Canceled); }
@@ -811,7 +841,7 @@ impl BrepRestoreHost {
                     let needed = live.checked_add(pending).ok_or(Error::Overflow("BRep capture admission"))?.max(1);
                     if needed > capture_owner.bytes() {
                         let extra = needed - capture_owner.bytes();
-                        coordinator.grow_external_memory_with_held(&mut capture_owner, extra, physical(), held)?;
+                        grow_batched(coordinator, &mut capture_owner, extra, held)?;
                     }
                     capture_owner.set_allocated_bytes(live)?;
                     capture_owner.recheck_pending()
@@ -827,7 +857,7 @@ impl BrepRestoreHost {
                     let needed = live.checked_add(pending).ok_or(Error::Overflow("BRep envelope admission"))?.max(1);
                     if needed > envelope_owner.bytes() {
                         let extra = needed - envelope_owner.bytes();
-                        coordinator.grow_external_memory_with_held(&mut envelope_owner, extra, physical(), held)?;
+                        grow_batched(coordinator, &mut envelope_owner, extra, held)?;
                     }
                     envelope_owner.set_allocated_bytes(live)?;
                     envelope_owner.recheck_pending()
@@ -837,7 +867,7 @@ impl BrepRestoreHost {
             let retained = (bytes.capacity() as u64).max(1);
             envelope_owner.set_allocated_bytes(retained)?;
             envelope_owner.shrink_to(retained)?;
-            source.proof().verify_unchanged_source(coordinator)?;
+            if current { source.proof().verify_unchanged_source(coordinator)?; }
             envelopes.push(Envelope { bytes, _owner: envelope_owner });
         }
         if !wanted.is_empty() { return Err(Error::Missing("BRep save source packet")); }
@@ -849,7 +879,7 @@ impl BrepRestoreHost {
                 |owner, extra| grow_batched(coordinator, owner, extra, held), || cancel.is_canceled())?);
         }
         if coordinator.capture_context(None)?.0 != context { return Err(Error::Stale("BRep capture context")); }
-        for source in sources { source.proof().verify_unchanged_source(coordinator)?; }
+        if current { for source in sources { source.proof().verify_unchanged_source(coordinator)?; } }
         finish(&packets)
     }
 
@@ -972,7 +1002,7 @@ impl BrepRestoreHost {
                 let needed = live.checked_add(pending).ok_or(Error::Overflow("mixed BRep archive admission"))?.max(1);
                 if needed > reservation.bytes() {
                     let extra = needed - reservation.bytes();
-                    coordinator.grow_external_memory_with_held(&mut reservation, extra, physical(), held)?;
+                    grow_batched(coordinator, &mut reservation, extra, held)?;
                 }
                 reservation.set_allocated_bytes(live)?;
                 reservation.recheck_pending()
@@ -1203,14 +1233,14 @@ impl BrepRestoreHost {
             let needed = live.checked_add(pending).ok_or(Error::Overflow("BRep document validation"))?.max(1);
             if needed > scratch.bytes() {
                 let extra = needed - scratch.bytes();
-                coordinator.grow_external_memory_with_held(&mut scratch, extra, physical(), held)?;
+                grow_batched(coordinator, &mut scratch, extra, held)?;
             }
             scratch.set_allocated_bytes(live)?;
             scratch.recheck_pending()
         })?;
         drop(scratch);
-        for ((id, _), packet) in document.packets().iter().zip(&packets) {
-            candidates.push((*id, self.restore_packet(coordinator, packet, deflection, angular, held, cancel)?));
+        for ((id, _), candidate) in document.packets().iter().zip(self.restore_packets(coordinator, &packets, deflection, angular, held, cancel)?) {
+            candidates.push((*id, candidate));
         }
         if cancel.is_canceled() { return Err(Error::Canceled); }
         if coordinator.capture_context(None)?.0 != context { return Err(Error::Stale("BRep document worker context")); }
@@ -1221,6 +1251,44 @@ impl BrepRestoreHost {
         vectors.set_allocated_bytes(retained)?;
         vectors.shrink_to(retained)?;
         Ok(ReservedBrepDocument { document, candidates, _document_reservation: document_owner, _vector_reservation: vectors })
+    }
+
+    /// Restore every packet, several worker processes at a time. Results keep
+    /// the packet order. When memory does not allow several at once, the
+    /// remaining packets run one after another.
+    fn restore_packets(&self, coordinator: &TransactionCoordinator, packets: &[om9_archive::canonical_brep::ReservedBrepPacket<'_>],
+        deflection: f64, angular: f64, held: Usage, cancel: &Cancellation) -> Result<Vec<ReservedBrepCandidate>> {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        // One core stays free for the viewport.
+        let workers = std::thread::available_parallelism().map_or(1, |cores| cores.get() - 1).clamp(1, 6).min(packets.len());
+        let mut done: Vec<Option<ReservedBrepCandidate>> = Vec::new();
+        done.try_reserve_exact(packets.len()).map_err(|_| Error::Budget("BRep document candidates"))?;
+        done.resize_with(packets.len(), || None);
+        if workers > 1 {
+            let (next, stop) = (AtomicUsize::new(0), AtomicBool::new(false));
+            let run = || {
+                let mut finished = Vec::new();
+                while !stop.load(Ordering::Acquire) {
+                    let index = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(packet) = packets.get(index) else { break; };
+                    match self.restore_packet(coordinator, packet, deflection, angular, held, cancel) {
+                        Ok(candidate) => finished.push((index, candidate)),
+                        Err(Error::Budget(_)) => break,
+                        Err(error) => { stop.store(true, Ordering::Release); return Err(error); }
+                    }
+                }
+                Ok(finished)
+            };
+            let results: Vec<_> = std::thread::scope(|scope| {
+                let threads: Vec<_> = (0..workers).filter_map(|_| std::thread::Builder::new().name("om9-brep-restore".into()).spawn_scoped(scope, run).ok()).collect();
+                threads.into_iter().map(|thread| thread.join().unwrap_or_else(|_| Err(Error::Io("BRep restore thread panicked".into())))).collect()
+            });
+            for result in results { for (index, candidate) in result? { done[index] = Some(candidate); } }
+        }
+        done.into_iter().zip(packets).map(|(candidate, packet)| match candidate {
+            Some(candidate) => Ok(candidate),
+            None => self.restore_packet(coordinator, packet, deflection, angular, held, cancel),
+        }).collect()
     }
 
     /// Prepare one detached candidate. Native parsing is contained, but this
@@ -1277,7 +1345,7 @@ impl BrepRestoreHost {
             let needed = live.checked_add(pending).ok_or(Error::Overflow("BRep worker validation"))?;
             if needed > decode.bytes() {
                 let extra = needed - decode.bytes();
-                coordinator.grow_external_memory_with_held(&mut decode, extra, physical(), held)?;
+                grow_batched(coordinator, &mut decode, extra, held)?;
             }
             decode.set_allocated_bytes(live)?;
             decode.recheck_pending()
@@ -1291,14 +1359,16 @@ impl BrepRestoreHost {
     }
 }
 
-fn grow_batched(
+pub(crate) fn grow_batched(
     coordinator: &TransactionCoordinator,
     owner: &mut ExternalMemoryReservation,
     extra: u64,
     held: Usage,
 ) -> Result<()> {
     let physical = om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes));
-    let batch = extra.max(64 * 1024);
+    // Each admission checks every retained Undo state, so an owner that grows
+    // in small steps doubles instead; the caller shrinks it when finished.
+    let batch = extra.max(64 * 1024).max(owner.bytes().min(16 * 1024 * 1024));
     match coordinator.grow_external_memory_with_held(owner, batch, physical, held) {
         Err(Error::Budget(_)) if batch > extra => coordinator.grow_external_memory_with_held(owner, extra, physical, held),
         other => other,

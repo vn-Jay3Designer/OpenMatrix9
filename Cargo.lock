@@ -2100,6 +2100,7 @@ dependencies = [
 name = "om9-archive"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "om9-core",
  "om9-native-owner",
  "serde",

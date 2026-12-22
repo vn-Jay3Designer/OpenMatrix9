@@ -76,6 +76,7 @@ mod file_success_audit;
 mod files;
 mod undo_settings;
 mod options;
+mod keyboard;
 mod layer_dialogs;
 mod startup_audit;
 pub use files::FileControl;
@@ -512,6 +513,7 @@ pub struct MatrixApp {
     clay_hotkeys: bool,
     /// Undo (false) / Redo (true) presses waiting for the running history step.
     history_queue: std::collections::VecDeque<bool>,
+    keyboard: keyboard::Keyboard,
     clay_toolbar: clay_toolbar::ClayToolbar,
     clay_grab: Option<clay_handles::ClayGrab>,
     autocheck: Option<autocheck_window::AutoCheckView>,
@@ -1113,6 +1115,7 @@ impl MatrixApp {
             if let Err(error) = app.options.load(&path.with_file_name("options.json")) {
                 app.transcript.append_history(&format!("Options: {error}"));
             }
+            app.load_keyboard(path.with_file_name("keyboard.txt"));
             if let Err(error) = app.load_user_metal_catalog(&path.with_file_name("metal-catalog.json")) {
                 app.transcript.append_history(&format!("Metal catalog: {error}"));
             }
@@ -1285,6 +1288,7 @@ impl MatrixApp {
             silhouettes: Default::default(),
             clay_hotkeys: false,
             history_queue: Default::default(),
+            keyboard: Default::default(),
             clay_toolbar: Default::default(),
             clay_grab: None,
             autocheck: None,
@@ -2906,6 +2910,13 @@ impl MatrixApp {
         Some(Ok(()))
     }
 
+    /// `Grid` is the F7 switch of the active viewport.
+    fn toggle_grid_command(&mut self, text: &str) -> bool {
+        if !text.trim().trim_start_matches('_').eq_ignore_ascii_case("Grid") { return false; }
+        if let Err(error) = self.controller.toggle_grid(false) { self.feedback(Err(error)); }
+        true
+    }
+
     fn submit_draft(&mut self) {
         use crate::command_options::CommandOptionInterface;
         let draft = self.transcript.draft().to_owned();
@@ -2930,9 +2941,16 @@ impl MatrixApp {
             self.feedback(result);
             return;
         }
-        if ["F6","gvObjectActionsView","OM9-F6-001"].iter().any(|s|draft.trim().trim_start_matches('_').eq_ignore_ascii_case(s))
+        if ["F6","gvObjectActionsView","gvObjectActions","OM9-F6-001"].iter().any(|s|draft.trim().trim_start_matches('_').eq_ignore_ascii_case(s))
             && let Some(ctx) = self.current_ui_context.clone() {
             self.open_context_actions(&ctx);
+            self.transcript.record_command(&draft);
+            self.transcript.set_draft("");
+            return;
+        }
+        // An option of the running command wins over a view of the same name.
+        if self.controller.resolve_command_option(&draft).is_none()
+            && (self.named_view_command(&draft) || self.toggle_grid_command(&draft)) {
             self.transcript.record_command(&draft);
             self.transcript.set_draft("");
             return;
@@ -3203,9 +3221,14 @@ impl MatrixApp {
             // A command the program does not know is reported with the words the
             // user typed: "unsupported unknown/unavailable command" alone leaves
             // the reader guessing which command was refused (OM9-L3-01-01-007).
-            Err(Error::Unsupported(_)) if !draft.trim().is_empty() => {
+            Err(Error::Unsupported(reason)) if !draft.trim().is_empty() => {
                 let name: String = draft.trim().chars().take(120).collect();
-                let message = format!("unknown command: {name}");
+                // A known command that cannot work on this selection says why.
+                let known = reason != "unknown/unavailable command"
+                    && (self.controller.resolve_typed_command(&name).is_some()
+                        || ["pointson", "editpton", "copy", "mirror", "move", "rotate", "join", "split", "trim", "explode"]
+                            .iter().any(|command| name.eq_ignore_ascii_case(command)));
+                let message = if known { format!("{name}: {reason}") } else { format!("unknown command: {name}") };
                 self.transcript.append_history(&message);
                 self.status.error(&message);
                 // Rhino empties the command line after an unknown name, so the next one
@@ -4849,6 +4872,7 @@ impl MatrixApp {
             self.nav_frame_started = std::time::Instant::now();
         }
         self.passes += 1;
+        self.keyboard_frame(ui.ctx());
         self.addons_frame(ui.ctx());
         self.builder_frame();
         self.sync_session_dialog();
@@ -10999,6 +11023,7 @@ impl eframe::App for MatrixApp {
         self.controller.studio_picker(frame);
         self.service_view_capture_picker(ui.ctx(), frame);
         self.service_addon_picker(ui.ctx(), frame);
+        self.service_keyboard_picker(frame);
         self.service_matrix_style_picker(ui.ctx(), frame);
         self.service_gem_report_picker(frame);
         let current = if self.object_browser_open { None } else {

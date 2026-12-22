@@ -66,6 +66,7 @@ impl super::Controller {
         });
         let mut request = TransactionRequest::new("F6 State", mutations);
         request.recording = false;
+        request.keep_history = true;
         self.commit_ui_metadata(request)
     }
 }

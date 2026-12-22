@@ -298,6 +298,7 @@ impl super::Controller {
         }
         let mut request = TransactionRequest::new("Project State", mutations);
         request.recording = false;
+        request.keep_history = true;
         self.commit_ui_metadata(request)
     }
     /// Read the project manager JSON embedded in the open document. A missing
@@ -362,6 +363,7 @@ impl super::Controller {
         });
         let mut request = TransactionRequest::new("Project State", mutations);
         request.recording = false;
+        request.keep_history = true;
         self.commit_ui_metadata(request)
     }
 

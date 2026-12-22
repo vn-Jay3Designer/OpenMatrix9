@@ -32,6 +32,52 @@ pub struct PreparedArchive {
     staging: Staging,
 }
 impl PreparedArchive {
+    /// Add bytes behind the verified archive before it is published. The
+    /// staging file is owned again and read back, so publication still covers
+    /// every byte. On error the destination is untouched.
+    pub fn append(self, tail: &[u8], token: &Cancellation) -> Result<Self> {
+        cancel(token)?;
+        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+        {
+            use om9_native_owner::VerifiedFile;
+            use sha2::{Digest, Sha256};
+            let Self { held, destination, staging } = self;
+            let (length, archive) = (held.len(), held.fingerprint());
+            drop(held);
+            append_synced(&staging.0, tail)?;
+            cancel(token)?;
+            let total = length.checked_add(tail.len() as u64).ok_or(Error::Overflow("archive tail"))?;
+            let held = VerifiedFile::open(&std::path::absolute(&staging.0).map_err(io)?, total, token).map_err(|error| match error.kind {
+                om9_native_owner::FailureKind::Canceled => Error::Canceled,
+                _ => Error::Io(format!("archive publication ownership: {error:?}")),
+            })?;
+            // One pass: the archive part must still have its verified digest,
+            // and the whole must be the file that is now held.
+            let mut file = File::open(&staging.0).map_err(io)?;
+            let (mut whole, mut first) = (Sha256::new(), None);
+            let (mut read, mut buffer) = (0u64, vec![0u8; 1024 * 1024]);
+            let mut offset = 0usize;
+            while read < total {
+                cancel(token)?;
+                let end = if read < length { length } else { total };
+                let want = usize::try_from((end - read).min(buffer.len() as u64)).map_err(|_| Error::Overflow("archive tail"))?;
+                file.read_exact(&mut buffer[..want]).map_err(io)?;
+                if read >= length {
+                    if tail.get(offset..offset + want) != Some(&buffer[..want]) { return Err(Error::Invalid("staged archive tail")); }
+                    offset += want;
+                }
+                whole.update(&buffer[..want]);
+                read += want as u64;
+                if read == length { first = Some(<[u8; 32]>::from(whole.clone().finalize())); }
+            }
+            if first != Some(archive) || held.len() != total || held.fingerprint() != <[u8; 32]>::from(whole.finalize()) {
+                return Err(Error::Invalid("staged archive tail"));
+            }
+            Ok(Self { held, destination, staging })
+        }
+        #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+        { append_synced(&self.staging.0, tail)?; Ok(self) }
+    }
     pub fn publish(self, token: &Cancellation) -> Result<()> {
         cancel(token)?;
         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -44,6 +90,11 @@ impl PreparedArchive {
         Ok(())
     }
 }
+fn append_synced(path: &Path, tail: &[u8]) -> Result<()> {
+    let mut file = OpenOptions::new().append(true).open(path).map_err(io)?;
+    file.write_all(tail).map_err(io)?;
+    file.sync_all().map_err(io)
+}
 pub fn read_bounded(path: &Path, limits: &Limits) -> Result<Vec<u8>> {
     read_bounded_reserved(path, limits, |_| Ok(())).map(|(bytes, ())| bytes)
 }
@@ -52,12 +103,18 @@ pub fn read_bounded(path: &Path, limits: &Limits) -> Result<Vec<u8>> {
 /// Reject growth beyond that reservation even if the caller's limit is higher.
 pub fn read_bounded_reserved<T>(path: &Path, limits: &Limits, reserve: impl FnOnce(u64) -> Result<T>) -> Result<(Vec<u8>, T)> {
     let mut file = File::open(path).map_err(io)?;
-    let size = file.metadata().map_err(io)?.len();
+    let whole = file.metadata().map_err(io)?.len();
+    // Stored Undo steps behind the archive are read only when they are used.
+    let size = crate::history::archive_length(&mut file, whole)?;
     if size > limits.max_bytes {
         return Err(Error::Budget("archive file bytes"));
     }
     let reservation = reserve(size)?;
-    let bytes = read_sized(&mut file, size)?;
+    let bytes = if size == whole { read_sized(&mut file, size)? } else {
+        let bytes = read_sized(&mut (&mut file).take(size), size)?;
+        if file.metadata().map_err(io)?.len() != whole { return Err(Error::Stale("archive file size changed during read")); }
+        bytes
+    };
     Ok((bytes, reservation))
 }
 
@@ -105,6 +162,10 @@ pub fn save(path: &Path, document: &Document, limits: &Limits, token: &Cancellat
 }
 pub(crate) fn save_with_admission(path: &Path, document: &Document, limits: &Limits,
     token: &Cancellation, admit: &mut dyn FnMut(u64, u64) -> Result<()>) -> Result<()> {
+    prepare_with_admission(path, document, limits, token, admit)?.publish(token)
+}
+pub(crate) fn prepare_with_admission(path: &Path, document: &Document, limits: &Limits,
+    token: &Cancellation, admit: &mut dyn FnMut(u64, u64) -> Result<()>) -> Result<PreparedArchive> {
     cancel(token)?;
     let bytes = crate::container::encode_with_admission(document, limits, admit)?;
     let encoded = bytes.capacity() as u64;
@@ -137,7 +198,7 @@ pub(crate) fn save_with_admission(path: &Path, document: &Document, limits: &Lim
     }
     drop(decoded);
     admit(encoded, 0)?;
-    publish_encoded(path, &bytes, &validation, token, admit, &mut |reread, admit| {
+    prepare_encoded(path, &bytes, &validation, token, admit, &mut |reread, admit| {
         let live = encoded.checked_add(reread.capacity() as u64).ok_or(Error::Overflow("archive readback capacity"))?;
         let decoded = crate::container::decode_with_admission(reread, &validation, &mut |estimated| {
             admit(live, estimated.checked_sub(reread.len() as u64)
@@ -148,15 +209,9 @@ pub(crate) fn save_with_admission(path: &Path, document: &Document, limits: &Lim
     })
 }
 
-/// Publish already validated bytes only after an independently read staging
-/// copy is identical and passes the caller's format-specific verification.
-/// The caller retains and accounts for `bytes` until this function returns.
-pub(crate) fn publish_encoded(path: &Path, bytes: &Vec<u8>, validation: &Limits,
-    token: &Cancellation, admit: &mut dyn FnMut(u64, u64) -> Result<()>,
-    verify: &mut dyn FnMut(&Vec<u8>, &mut dyn FnMut(u64, u64) -> Result<()>) -> Result<()>) -> Result<()> {
-    prepare_encoded(path, bytes, validation, token, admit, verify)?.publish(token)
-}
-
+/// Stage already validated bytes, and accept them only after an independently
+/// read staging copy is identical and passes the caller's format-specific
+/// verification. The caller retains and accounts for `bytes` until this returns.
 pub(crate) fn prepare_encoded(path: &Path, bytes: &Vec<u8>, validation: &Limits,
     token: &Cancellation, admit: &mut dyn FnMut(u64, u64) -> Result<()>,
     verify: &mut dyn FnMut(&Vec<u8>, &mut dyn FnMut(u64, u64) -> Result<()>) -> Result<()>) -> Result<PreparedArchive> {

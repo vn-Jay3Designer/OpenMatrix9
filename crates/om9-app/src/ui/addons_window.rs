@@ -34,6 +34,8 @@ enum Action {
     /// Start one of the add-on's commands (same path as its menu icon).
     Run(String),
     InstallFromDisk,
+    /// Options > Keyboard, where a key file is loaded.
+    Keyboard,
     /// An add-on-wide setting changed (its language …).
     Set {
         id: String,
@@ -217,6 +219,10 @@ impl MatrixApp {
         for path in dropped {
             self.install_addon_path(&path);
         }
+        // A key file dropped on the window loads next to the add-ons.
+        let keys: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf())
+            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"))).collect());
+        for path in keys { self.drop_keyboard_file(&path); }
         let vi = self.controller.tr().lang() == Lang::Vi;
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
             egui::Area::new(egui::Id::new("addon-drop-hint"))
@@ -356,6 +362,9 @@ impl MatrixApp {
                 .clicked()
             {
                 actions.push(Action::InstallFromDisk);
+            }
+            if ui.button(if vi { "Phím tắt…" } else { "Keyboard shortcuts…" }).clicked() {
+                actions.push(Action::Keyboard);
             }
         });
         if let Some((ok, text)) = &self.addons_ui.notice {
@@ -571,6 +580,10 @@ impl MatrixApp {
                 Action::InstallFromDisk => {
                     drop(h);
                     self.addons_ui.install_request = true;
+                }
+                Action::Keyboard => {
+                    drop(h);
+                    self.open_keyboard_options();
                 }
                 Action::Enable { id, grant } => match h.enable(&id, grant) {
                     Ok(warnings) => {

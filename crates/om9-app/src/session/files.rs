@@ -177,6 +177,7 @@ struct PreparedFileOpen {
     initial: super::PreparedInitialScene,
     reservation: om9_core::transaction::ExternalMemoryReservation,
     path: PathBuf,
+    history: super::FileHistory,
     diagnostics: Vec<String>,
     _owners: FileOpenOwners,
     #[cfg(feature = "occt-brep")]
@@ -225,6 +226,10 @@ impl BrepCacheBytes {
 
 #[cfg(feature = "occt-brep")]
 impl BrepArchiveCache {
+    pub(super) fn archive_bytes(&self) -> &[u8] { self.bytes.as_slice() }
+    pub(super) fn holds_any(&self, bindings: &std::collections::BTreeSet<[u8; 32]>) -> bool {
+        bindings.iter().any(|binding| self.bindings.binary_search(binding).is_ok())
+    }
     pub(super) fn same_shared_archive(&self, other: &Self) -> bool { self.bytes.same_shared(&other.bytes) }
 
     pub(super) fn contains_archive(&self, bytes: &[u8]) -> bool {
@@ -371,7 +376,8 @@ fn read_locked_brep_file(peer: &om9_core::transaction::TransactionCoordinator, p
         .map_err(|error| Error::Io(error.to_string()))?;
     let metadata = file.metadata().map_err(|error| Error::Io(error.to_string()))?;
     if !metadata.is_file() { return Err(Error::Invalid("BRep archive file")); }
-    let size = metadata.len();
+    let whole = metadata.len();
+    let size = om9_archive::history::archive_length(&mut file, whole)?;
     if size > limits.max_bytes { return Err(Error::Budget("BRep archive file")); }
     let physical = || om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes));
     let mut owner = peer.reserve_external_memory_with_held(MemoryClass::CpuCache, size.max(1), physical(), held)?;
@@ -386,12 +392,14 @@ fn read_locked_brep_file(peer: &om9_core::transaction::TransactionCoordinator, p
     let mut buffer = [0u8; 64 * 1024];
     loop {
         if cancel.is_canceled() { return Err(Error::Canceled); }
-        let n = file.read(&mut buffer).map_err(|error| Error::Io(error.to_string()))?;
+        // Stored Undo steps behind the archive are read only when used.
+        let n = if whole == size { file.read(&mut buffer) } else { (&mut file).take(size - bytes.len() as u64).read(&mut buffer) }
+            .map_err(|error| Error::Io(error.to_string()))?;
         if n == 0 { break; }
         if bytes.len().checked_add(n).is_none_or(|next| next as u64 > size) { return Err(Error::Stale("BRep archive file changed")); }
         bytes.extend_from_slice(&buffer[..n]);
     }
-    if bytes.len() as u64 != size || file.metadata().map_err(|error| Error::Io(error.to_string()))?.len() != size {
+    if bytes.len() as u64 != size || file.metadata().map_err(|error| Error::Io(error.to_string()))?.len() != whole {
         return Err(Error::Stale("BRep archive file changed"));
     }
     let source = FileOpenSource {
@@ -429,15 +437,13 @@ struct ReservedFilePath {
     reservation: om9_core::transaction::ExternalMemoryReservation,
 }
 
-#[cfg(feature = "occt-brep")]
 pub(super) struct FileSaveWorker {
     token: FileToken,
     destination: Option<ReservedFilePath>,
     hash: [u8; 32],
     cancel: om9_core::transaction::Cancellation,
-    receiver: std::sync::mpsc::Receiver<Result<crate::brep_restore_host::PreparedBrepSave>>,
+    receiver: std::sync::mpsc::Receiver<Result<super::file_history::PreparedSave>>,
 }
-#[cfg(feature = "occt-brep")]
 impl Drop for FileSaveWorker {
     fn drop(&mut self) { self.cancel.cancel(); }
 }
@@ -1063,21 +1069,26 @@ impl Controller {
         };
         let hash = self.current_file_hash()?;
         let path = self.reserve_file_path(path)?;
+        let history = self.history_save_job();
         #[cfg(feature = "occt-brep")]
-        if Self::document_has_brep_sources(self.document()) {
+        let solids = Self::document_has_brep_sources(self.document());
+        #[cfg(not(feature = "occt-brep"))]
+        let solids = false;
+        if solids || history.is_some() {
             guard()?;
-            return self.start_brep_file_save(token, path, hash);
+            return self.start_file_save_worker(token, path, hash, history);
         }
         self.save_archive_for_batch_guard(&path.path, 0, guard)?;
-        self.finish_file_save(token, path, hash, intent, next)
+        self.finish_file_save(token, path, hash, intent, next, None)
     }
 
     fn finish_file_save(&mut self, token: FileToken, path: ReservedFilePath, hash: [u8; 32],
-        intent: FileIntent, next: Option<FileToken>) -> Result<FileOutcome> {
+        intent: FileIntent, next: Option<FileToken>, history: Option<super::file_history::BuiltHistory>) -> Result<FileOutcome> {
         let path = self.accept_file_path_owner(path);
         self.file.path = Some(path);
         self.release_file_storage();
         self.file.saved = Some(hash);
+        self.finish_history_save(history);
         self.file.accepted_save = Some(FileSaveReceipt {
             token,
             fingerprint: hash,
@@ -1106,43 +1117,71 @@ impl Controller {
         }
     }
 
-    #[cfg(feature = "occt-brep")]
-    fn start_brep_file_save(&mut self, token: FileToken, destination: ReservedFilePath, hash: [u8; 32]) -> Result<FileOutcome> {
+    /// Stage an archive with exact solids, or any archive with history, off
+    /// the interface thread.
+    fn start_file_save_worker(&mut self, token: FileToken, destination: ReservedFilePath, hash: [u8; 32],
+        history: Option<super::file_history::HistorySave>) -> Result<FileOutcome> {
         if self.file_save_worker.is_some() || self.file_open_worker.is_some() || self.is_running() { return Err(Error::Busy); }
         let next = self.next_file_token(token)?;
         next.serial.checked_add(1).ok_or(Error::Overflow("file response serial"))?;
         let path_bytes = destination.path.capacity() as u64;
-        let capture = self.capture_brep_save_sources(Usage { bytes: path_bytes, ..Usage::default() })?;
-        let host = crate::brep_restore_host::BrepRestoreHost::admit_packaged(om9_native_owner::ProcessLimits::default())?;
+        let extra = Usage { bytes: path_bytes, ..Usage::default() };
+        #[cfg(feature = "occt-brep")]
+        let capture = if Self::document_has_brep_sources(self.document()) { Some(self.capture_brep_save_sources(extra)?) } else { None };
+        // Old steps can hold solids even when the current document has none.
+        #[cfg(feature = "occt-brep")]
+        let host = match crate::brep_restore_host::BrepRestoreHost::admit_packaged(om9_native_owner::ProcessLimits::default()) {
+            Ok(host) => Some(host),
+            Err(error) if capture.is_some() => return Err(error),
+            Err(_) => None,
+        };
+        let mut held = self.scene_cache_usage()?;
+        held.add(extra, self.coordinator.limits())?;
+        let peer = self.coordinator.capture_transaction_preparation_peer(held)?;
+        let document = self.document;
         let worker_path = self.reserve_file_path(self.copy_file_path(&destination.path)?)?;
         let cancel = om9_core::transaction::Cancellation::default();
         let worker_cancel = cancel.clone();
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        std::thread::Builder::new().name("om9-brep-save".into()).spawn(move || {
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
-                capture.prepare(&host, &worker_path.path, &worker_cancel)))
-                .unwrap_or_else(|_| Err(Error::Io("BRep save worker panicked".into())));
+        std::thread::Builder::new().name("om9-file-save".into()).spawn(move || {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                use super::file_history::PreparedSave;
+                let path = worker_path.path.as_path();
+                let plain = || -> Result<PreparedSave> {
+                    let coordinator = peer.coordinator();
+                    let context = coordinator.capture_context(None)?.0;
+                    let current = coordinator.world().documents.get(&document).ok_or(Error::Stale("save document"))?;
+                    Ok(PreparedSave::plain(Self::stage_plain_archive(coordinator, current, path, held, &worker_cancel, || Ok(()))?, context))
+                };
+                #[cfg(feature = "occt-brep")]
+                let prepared = match (capture, &host) {
+                    (Some(capture), Some(host)) => PreparedSave::brep(capture.prepare(host, path, &worker_cancel)?),
+                    _ => plain()?,
+                };
+                #[cfg(not(feature = "occt-brep"))]
+                let prepared = plain()?;
+                let Some(history) = history else { return Ok(prepared); };
+                let built = history.build(peer.coordinator(), document, path,
+                    #[cfg(feature = "occt-brep")] host.as_ref(), held, &worker_cancel)?;
+                prepared.with_history(built, &worker_cancel)
+            })).unwrap_or_else(|_| Err(Error::Io("save worker panicked".into())));
             let _ = sender.send(result);
-        }).map_err(|error| Error::Io(format!("BRep save worker start: {error}")))?;
+        }).map_err(|error| Error::Io(format!("save worker start: {error}")))?;
         self.publish_file_phase(next, FilePhase::SavePreparing, None);
         self.file_save_worker = Some(FileSaveWorker { token: next, destination: Some(destination), hash, cancel, receiver });
         Ok(FileOutcome::Pending)
     }
 
     pub fn file_save_worker_pending(&self) -> bool {
-        #[cfg(feature = "occt-brep")]
-        { self.file_save_worker.is_some() }
-        #[cfg(not(feature = "occt-brep"))]
-        { false }
+        self.file_save_worker.is_some()
     }
 
-    #[cfg(feature = "occt-brep")]
     pub fn poll_file_save_worker(&mut self) -> Option<Result<FileOutcome>> {
         let mut worker = self.file_save_worker.take()?;
         let result = match worker.receiver.try_recv() {
             Ok(result) => result,
             Err(std::sync::mpsc::TryRecvError::Empty) => { self.file_save_worker = Some(worker); return None; }
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(Error::Io("BRep save worker exited".into())),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(Error::Io("save worker exited".into())),
         };
         let outcome = (|| {
             if worker.cancel.is_canceled() { return Err(Error::Canceled); }
@@ -1152,8 +1191,8 @@ impl Controller {
                 Some(self.next_file_token(worker.token)?)
             } else { None };
             let prepared = result?;
-            prepared.publish(&self.coordinator, &worker.cancel)?;
-            self.finish_file_save(worker.token, worker.destination.take().expect("save destination"), worker.hash, intent, next)
+            let history = prepared.publish(&self.coordinator, &worker.cancel)?;
+            self.finish_file_save(worker.token, worker.destination.take().expect("save destination"), worker.hash, intent, next, history)
         })();
         if outcome.is_err() && self.file.operation.as_ref().is_some_and(|operation| operation.token == worker.token) {
             if let Ok(next) = self.next_file_token(worker.token) {
@@ -1165,9 +1204,6 @@ impl Controller {
         }
         Some(outcome)
     }
-
-    #[cfg(not(feature = "occt-brep"))]
-    pub fn poll_file_save_worker(&mut self) -> Option<Result<FileOutcome>> { None }
 
     #[cfg(feature = "occt-brep")]
     pub(super) fn document_has_brep_sources(document: &Document) -> bool {
@@ -1281,19 +1317,25 @@ impl Controller {
             },
             &limits,
         )?;
+        let cancel = om9_core::transaction::Cancellation::default();
+        Self::stage_plain_archive(&self.coordinator, self.document(), path, auxiliary, &cancel, guard)?.publish(&cancel)
+    }
+    fn stage_plain_archive(coordinator: &TransactionCoordinator, document: &Document, path: &Path, auxiliary: Usage,
+        cancel: &om9_core::transaction::Cancellation, guard: impl FnOnce() -> Result<()>) -> Result<om9_archive::canonical_brep::PreparedArchive> {
+        let limits = *coordinator.limits();
         let physical = om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes));
         // Admit only the next phase, retaining actual buffers and old/new
         // overlap. Other shared-account work may use the remaining headroom.
-        let mut reservation = Some(self.coordinator.reserve_external_memory_with_held(
+        let mut reservation = Some(coordinator.reserve_external_memory_with_held(
             om9_core::budget::memory::MemoryClass::CpuCache,
-            self.document().validation_scratch_usage(&limits)?.bytes.max(1), physical, auxiliary,
+            document.validation_scratch_usage(&limits)?.bytes.max(1), physical, auxiliary,
         )?);
         guard()?;
-        Archive::save_with_admission(
-            &path,
-            self.document(),
+        let prepared = Archive::prepare_with_admission(
+            path,
+            document,
             &limits,
-            &om9_core::transaction::Cancellation::default(),
+            cancel,
             |allocated, pending| {
                 let requested = allocated.checked_add(pending).ok_or(Error::Overflow("save memory budget"))?;
                 if requested == 0 { reservation = None; return Ok(()); }
@@ -1310,9 +1352,9 @@ impl Controller {
                         // A bounded admission quantum, not a model/native peak
                         // multiplier. Near the ceiling retry the exact request.
                         let batch = additional.max(64 * 1024);
-                        match self.coordinator.grow_external_memory_with_held(lease, batch, physical, auxiliary) {
+                        match coordinator.grow_external_memory_with_held(lease, batch, physical, auxiliary) {
                             Err(Error::Budget(_)) if batch > additional =>
-                                self.coordinator.grow_external_memory_with_held(lease, additional, physical, auxiliary)?,
+                                coordinator.grow_external_memory_with_held(lease, additional, physical, auxiliary)?,
                             other => other?,
                         }
                     } else {
@@ -1322,14 +1364,14 @@ impl Controller {
                     if pending != 0 { lease.recheck_pending()?; }
                 } else {
                     let physical = om9_native_owner::physical_memory().map(|s| (s.total_bytes, s.available_bytes));
-                    reservation = Some(self.coordinator.reserve_external_memory_with_allocated(
+                    reservation = Some(coordinator.reserve_external_memory_with_allocated(
                         om9_core::budget::memory::MemoryClass::CpuCache, requested, allocated, physical, auxiliary)?);
                 }
                 Ok(())
             },
         )?;
         drop(reservation);
-        Ok(())
+        Ok(prepared)
     }
     pub(super) fn replacement_hold(&self, extra: Usage) -> Result<Usage> {
         let mut auxiliary = self.scene_cache_usage()?;
@@ -1753,7 +1795,8 @@ impl Controller {
         #[cfg(feature = "occt-brep")]
         super::topology_remesh::prepare_open_scene_wires(&mut initial, &mut reservation, auxiliary, cancel)?;
         check()?;
-        Ok(PreparedFileOpen { initial, reservation, path, diagnostics: restored.diagnostics, _owners: owners,
+        Ok(PreparedFileOpen { history: super::FileHistory::opened(super::file_history::HistorySource::of_opened(&path, &initial.scene.document)),
+            initial, reservation, path, diagnostics: restored.diagnostics, _owners: owners,
             #[cfg(feature = "occt-brep")]
             _brep_owners: None,
             #[cfg(feature = "occt-brep")]
@@ -1839,7 +1882,8 @@ impl Controller {
         })?;
         super::topology_remesh::prepare_open_scene_wires(&mut initial, &mut reservation, auxiliary, cancel)?;
         check()?;
-        Ok(PreparedFileOpen { initial, reservation, path, diagnostics: restored.diagnostics, _owners: owners,
+        Ok(PreparedFileOpen { history: super::FileHistory::opened(super::file_history::HistorySource::of_opened(&path, &initial.scene.document)),
+            initial, reservation, path, diagnostics: restored.diagnostics, _owners: owners,
             _brep_owners: Some(brep_owners), brep_archive_cache: Some(cache) })
         })();
         if result.is_err() { peer.prune_orphaned_brep_representations(); peer.prune_orphaned_native_representations(); }
@@ -1863,7 +1907,7 @@ impl Controller {
                 || self.selection_state().revision != worker.selection_revision || self.sub_revision() != worker.sub_revision {
                 return Err(Error::Stale("Open scene context"));
             }
-            let PreparedFileOpen { initial, reservation, path, diagnostics, _owners,
+            let PreparedFileOpen { initial, reservation, path, history, diagnostics, _owners,
                 #[cfg(feature = "occt-brep")]
                 _brep_owners,
                 #[cfg(feature = "occt-brep")]
@@ -1876,6 +1920,7 @@ impl Controller {
             #[cfg(feature = "occt-brep")]
             { candidate.brep_archive_cache = brep_archive_cache; }
             candidate.file.path = Some(path);
+            candidate.file.history = history;
             if !diagnostics.is_empty() { candidate.file.saved = None; }
             candidate.file.diagnostics = diagnostics;
             self.publish_reserved_file_replacement(reservation, candidate)?;
@@ -2069,8 +2114,8 @@ impl Controller {
             #[cfg(feature = "occt-brep")]
             self.coordinator.prune_orphaned_brep_representations();
         }
-        #[cfg(feature = "occt-brep")]
         drop(self.file_save_worker.take());
+        self.file.history.small = false;
         self.file.operation = None;
         self.release_file_storage();
         Ok(())

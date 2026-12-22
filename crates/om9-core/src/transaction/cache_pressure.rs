@@ -54,10 +54,10 @@ impl TransactionCoordinator {
         peer.undo_evidence_upper = self.undo_evidence_upper;
         peer.undo_evidence_count = self.undo_evidence_count;
         peer.overflow_evidence = DeferredUndoEvidence { entries: self.overflow_evidence.entries.clone(), _reservation: None };
-        // The admission-only peer's projection was built for another owner.
-        // An independently captured journal must not reuse that mutable cache.
-        peer.retained_projection = None;
-        peer.projection_reclaimer = None;
+        // The peer owns its projection root, but what it measured before the
+        // journal above was installed belongs to an empty owner. Without the
+        // root every admission on a worker walks all Undo documents again.
+        if let Some(root) = &peer.retained_projection { root.clear(); }
         Ok(TransactionPreparationPeer { coordinator: peer, _metadata: owner })
     }
     /// Mark an actual interactive cache read. The existing weak index doubles
@@ -125,7 +125,7 @@ impl TransactionCoordinator {
             world: World { documents: BTreeMap::new() }, limits: self.limits,
             physical_memory_sampler: self.physical_memory_sampler, authority: self.authority, epoch: 1,
             scope_generation: 0, undo: Vec::new(), redo: Vec::new(), scope: None, barrier: false, history_pending: None,
-            benchmark_no_undo: false, undo_policy: UndoPolicy::default(), undo_ram_limit_mb: None,
+            history_branch: 0, benchmark_no_undo: false, undo_policy: UndoPolicy::default(), undo_ram_limit_mb: None,
             undo_memory_stats: UndoMemoryStats::default(), undo_capture_generation: 0,
             undo_evidence_upper: 0, undo_evidence_count: 0,
             overflow_evidence: DeferredUndoEvidence { entries: Vec::new(), _reservation: None },

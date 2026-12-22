@@ -134,6 +134,7 @@ pub(crate) struct FileState {
     pub operation: Option<FileOperation>,
     pub serial: u64,
     pub accepted_save: Option<FileSaveReceipt>,
+    pub history: crate::session::FileHistory,
     // Heap fields above must be dropped before their shared-account lease.
     pub memory: Option<om9_core::transaction::ExternalMemoryReservation>,
 }
@@ -147,6 +148,7 @@ impl Default for FileState {
             operation: None,
             serial: 0,
             accepted_save: None,
+            history: Default::default(),
             memory: None,
         }
     }

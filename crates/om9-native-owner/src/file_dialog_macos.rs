@@ -20,6 +20,7 @@ pub enum Kind {
     MatrixStyle,
     Om9Style,
     GemReport,
+    Keyboard,
 }
 
 pub fn choose(
@@ -42,6 +43,8 @@ pub fn choose(
         (Kind::MatrixStyle, _) => ("Open style", &["om9s", "mss", "json"], "Style"),
         (Kind::Om9Style, _) => ("Save OM9 style", &["om9s"], "Style"),
         (Kind::GemReport, _) => ("Save Gem Report", &["txt"], "Gem Report"),
+        (Kind::Keyboard, false) => ("Import keyboard shortcuts", &["txt"], "OM9 Keyboard"),
+        (Kind::Keyboard, true) => ("Export keyboard shortcuts", &["txt"], "OM9 Keyboard"),
         (Kind::ViewImage, _) => (
             "Save Viewport Image",
             &["png", "jpg", "jpeg", "bmp", "pcx", "tif", "tiff", "tga"],

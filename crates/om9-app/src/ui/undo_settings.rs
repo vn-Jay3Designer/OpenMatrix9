@@ -727,6 +727,8 @@ impl MatrixApp {
                             .auto_shrink([false, false]).show(ui, |ui| {
                                 if selected.is_general() {
                                     self.general_options(ui, &mut draft);
+                                } else if selected.is_keyboard() {
+                                    self.keyboard_page(ui, &mut options_draft.keyboard);
                                 } else {
                                     self.options_page(ui, selected, &mut options_draft);
                                 }
@@ -813,6 +815,69 @@ impl MatrixApp {
         ui.label(
             "Full memory inventory every 100 MB of growth, or earlier near the budget.",
         );
+        ui.separator();
+        self.file_history_options(ui);
+    }
+
+    /// Switch for the open file. It applies at once, like the File menu item;
+    /// the file changes at its next Save.
+    fn file_history_options(&mut self, ui: &mut egui::Ui) {
+        let vi = self.controller.tr().lang() == om9_addons::i18n::Lang::Vi;
+        let status = self.controller.file_history_status();
+        let mut result = Ok(());
+        ui.heading(if vi { "History trong file này" } else { "History in this file" });
+        ui.add_enabled_ui(!self.controller.is_running(), |ui| {
+            let mut on = status.settings.is_some();
+            let mut limits = status.settings.unwrap_or_default();
+            let switch = ui.checkbox(&mut on, if vi { "Lưu Undo/Redo trong file .om9" } else { "Save Undo/Redo in the .om9 file" });
+            ui.ctx().data_mut(|data| data.insert_temp(egui::Id::new("file-history-switch"), switch.rect));
+            let mut changed = switch.changed();
+            ui.add_enabled_ui(on, |ui| {
+                egui::Grid::new("file-history-fields").show(ui, |ui| {
+                    ui.label(if vi { "Số bước tối đa:" } else { "Max steps:" });
+                    changed |= ui.add(egui::DragValue::new(&mut limits.max_steps).range(1..=10_000)).changed();
+                    ui.end_row();
+                    ui.label(if vi { "Dung lượng tối đa (MB):" } else { "Max size (MB):" });
+                    changed |= ui.add(egui::DragValue::new(&mut limits.max_megabytes).range(1..=4096)).changed();
+                    ui.end_row();
+                });
+            });
+            if changed { result = self.controller.set_file_history(on.then_some(limits)); }
+            ui.label(if vi {
+                format!("Trong file: {} bước Undo, {} bước Redo, {:.1} MB.", status.stored_undo, status.stored_redo, status.stored_bytes as f64 / 1_048_576.)
+            } else {
+                format!("In the file: {} Undo, {} Redo, {:.1} MB.", status.stored_undo, status.stored_redo, status.stored_bytes as f64 / 1_048_576.)
+            });
+            ui.label(if vi { "File có history chỉ mở được bằng OM9 từ bản này trở lên. Save Small lưu bản nhẹ, không kèm history." }
+                else { "A file with history needs this OM9 version or later. Save Small writes a lighter file without it." });
+            // Deleting cannot be undone, so it takes a second click.
+            let armed = egui::Id::new("file-history-delete-armed");
+            let ready = ui.data(|data| data.get_temp::<bool>(armed)).unwrap_or(false);
+            let text = match (vi, ready) {
+                (true, false) => "Xoá history của file này",
+                (true, true) => "Bấm lần nữa để xoá hết Undo/Redo",
+                (false, false) => "Delete this file's history",
+                (false, true) => "Click again to delete all Undo/Redo",
+            };
+            let any = status.stored_undo + status.stored_redo + self.controller.coordinator().undo_len() + self.controller.coordinator().redo_len() > 0;
+            let button = ui.add_enabled(any, egui::Button::new(text));
+            if button.clicked() {
+                ui.data_mut(|data| data.insert_temp(armed, !ready));
+                if ready { result = self.controller.delete_file_history(); }
+            } else if ready && ui.input(|input| input.pointer.any_pressed()) && !button.hovered() {
+                ui.data_mut(|data| data.insert_temp(armed, false));
+            }
+        });
+        if result.is_err() { self.feedback(result); }
+    }
+
+    pub(super) fn toggle_file_history(&mut self) {
+        let next = if self.controller.file_history_status().settings.is_some() { None } else { Some(Default::default()) };
+        let on = next.is_some();
+        match self.controller.set_file_history(next) {
+            Ok(()) => { self.status.info(if on { "History will be saved in this file" } else { "History will be left out at the next Save" }); }
+            Err(error) => { self.feedback(Err(error)); }
+        }
     }
 }
 
