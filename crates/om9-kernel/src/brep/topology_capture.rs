@@ -1812,7 +1812,7 @@ mod tests {
         let limits = Limits::default();
         let original = crate::brep::box_brep([4., 3., 2.], 0.1, &limits).unwrap();
         let hinted = capture_hinted_source_for_display(&original, 0.2, 0.3, &limits, |_, _| Ok(()), || false).unwrap();
-        assert_eq!(hinted.canonical_record().topology(), original.topology());
+        assert_eq!(hinted.source.topology(), original.topology());
         let mut other = original.display().clone();
         check_display_order(original.display(), &other).unwrap();
         for triangle in &mut other.triangles { triangle[3] = match triangle[3] { 0 => 1, 1 => 0, face => face }; }

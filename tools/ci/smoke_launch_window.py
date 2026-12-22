@@ -31,29 +31,34 @@ def main():
             "OM9_STARTUP_DIALOG": "0",
             "RUST_BACKTRACE": "1",
         })
-        log = Path(home) / "stderr.txt"
-        with open(log, "wb") as stderr:
-            process = subprocess.Popen([str(app)], cwd=app.parent, env=environment,
-                                       stdout=subprocess.DEVNULL, stderr=stderr)
-            deadline = time.monotonic() + options.seconds
-            while time.monotonic() < deadline and process.poll() is None:
-                time.sleep(0.5)
-            code = process.poll()
-            if code is None:
-                process.kill()
-                process.wait(timeout=30)
-        text = log.read_text(encoding="utf-8", errors="replace")
-        receipt = Path(home) / "OpenMatrix9" / "startup-failure.json"
-        receipt_text = receipt.read_text(encoding="utf-8", errors="replace") if receipt.exists() else ""
-        if code is not None:
-            print(f"om9.exe closed after start with exit {code}", file=sys.stderr)
-            print(text[-6000:], file=sys.stderr)
-            print(receipt_text, file=sys.stderr)
-            return 1
-        if "panicked" in text:
-            print("om9.exe panicked while starting", file=sys.stderr)
-            print(text[-6000:], file=sys.stderr)
-            return 1
+        drawing = Path(home) / "drawing.om9"
+        subprocess.run([str(app), "--create-fixture", str(drawing)], cwd=app.parent, env=environment,
+                       check=True, timeout=60, stdout=subprocess.DEVNULL)
+        # A plain start, then the start a double click on a .om9 file makes.
+        for arguments in ([], [str(drawing)]):
+            log = Path(home) / "stderr.txt"
+            with open(log, "wb") as stderr:
+                process = subprocess.Popen([str(app), *arguments], cwd=app.parent, env=environment,
+                                           stdout=subprocess.DEVNULL, stderr=stderr)
+                deadline = time.monotonic() + options.seconds
+                while time.monotonic() < deadline and process.poll() is None:
+                    time.sleep(0.5)
+                code = process.poll()
+                if code is None:
+                    process.kill()
+                    process.wait(timeout=30)
+            text = log.read_text(encoding="utf-8", errors="replace")
+            receipt = Path(home) / "OpenMatrix9" / "startup-failure.json"
+            receipt_text = receipt.read_text(encoding="utf-8", errors="replace") if receipt.exists() else ""
+            if code is not None:
+                print(f"om9.exe closed after start with exit {code}", file=sys.stderr)
+                print(text[-6000:], file=sys.stderr)
+                print(receipt_text, file=sys.stderr)
+                return 1
+            if "panicked" in text:
+                print("om9.exe panicked while starting", file=sys.stderr)
+                print(text[-6000:], file=sys.stderr)
+                return 1
         print(json.dumps({"launch": "ok", "seconds": options.seconds}))
     return 0
 
