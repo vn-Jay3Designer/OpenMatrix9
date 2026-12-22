@@ -239,7 +239,20 @@ inline int om9_emit_brep_snapshot(const TopoDS_Shape& input_shape,
    mesh.emplace(shape, parameters);
   } else {
    Om9Prof p("snapshot mesh");
-   mesh.emplace(shape, deflection, false, angular_deflection, false);
+   IMeshTools_Parameters parameters;
+   parameters.Deflection = deflection;
+   parameters.Angle = angular_deflection;
+   parameters.Relative = false;
+   if (optimize_export_sphere) {
+    // An export meshes one body at a time and the user waits for it: use every core. The faces are
+    // independent, so the mesh is the same.
+    parameters.InParallel = true;
+    // OCCT splits down to a tenth of the deflection. On a face that twists or ripples that runs into
+    // facets lying across the surface (1 mm off a 2 mm wire) or never ends; three times the deflection
+    // is still too small to see and keeps the mesh on the surface.
+    parameters.MinSize = 3.0 * deflection;
+   }
+   mesh.emplace(shape, parameters);
   }
   if (!mesh->IsDone()) throw std::runtime_error("BRep tessellation failed");
   std::vector<std::array<double, 3>> points;

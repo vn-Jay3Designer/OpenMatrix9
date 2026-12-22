@@ -123,7 +123,7 @@ pub(super) fn schema() -> Value {
             "description": "Export the selected meshes and editable B-Rep solids to one binary STL in millimetres (File > Export Selected). The destination must end in .stl.",
             "inputSchema": {
                 "type": "object",
-                "properties": {"path": {"type": "string"}, "linear_tolerance_mm": {"type": "number", "exclusiveMinimum": 0, "description": "Optional requested linear tolerance in millimetres; defaults to document tolerance."}, "angular_tolerance_rad": {"type": "number", "exclusiveMinimum": 0, "maximum": std::f64::consts::PI, "description": "Optional OCCT angular deflection in radians; defaults to 0.3."}},
+                "properties": {"path": {"type": "string"}, "linear_tolerance_mm": {"type": "number", "exclusiveMinimum": 0, "description": "Optional requested linear tolerance in millimetres; defaults to 0.01, or the document tolerance when that is larger."}, "angular_tolerance_rad": {"type": "number", "exclusiveMinimum": 0, "maximum": std::f64::consts::PI, "description": "Optional angular deflection in radians; defaults to 0.25."}},
                 "required": ["path"]
             }
         },

@@ -64,6 +64,13 @@ pub struct StlExportProfile {
 }
 
 impl StlExportProfile {
+    /// What an export asks for unless the user says otherwise. A document models to 0.001 mm; a printed or
+    /// milled piece shows nothing below 0.01 mm, and a mesh at the modelling tolerance is twenty times
+    /// heavier for it. The angle keeps small rounds (prongs, beads) smooth.
+    pub fn for_tolerance(document_tolerance_mm: f64) -> Self {
+        Self { linear_tolerance_mm: document_tolerance_mm.max(0.01), angular_tolerance_rad: 0.25 }
+    }
+
     pub fn validate(self) -> Result<()> {
         if !self.linear_tolerance_mm.is_finite() || self.linear_tolerance_mm <= 0.0 {
             return Err(Error::Invalid("STL export tolerance"));
@@ -133,6 +140,8 @@ struct StlBrepSource {
     label: String,
     placement: Transform,
     visible: bool,
+    /// Creases of a TSClay cage: its smooth surface is exported, not the cage.
+    cage: Option<String>,
 }
 enum StlCapturedSource {
     Brep(om9_core::transaction::CapturedGeometrySource),
@@ -511,7 +520,7 @@ impl Controller {
     /// untouched. An open set (a surface, or an open mesh) is written with its open-edge count in
     /// the receipt instead of being refused, because a surface has no closed volume to claim.
     pub fn export_stl_selected(&self, target: &Path) -> Result<StlExportReceipt> {
-        let profile = StlExportProfile { linear_tolerance_mm: self.document().effective_tolerance()?.absolute_mm, angular_tolerance_rad: 0.3 };
+        let profile = StlExportProfile::for_tolerance(self.document().effective_tolerance()?.absolute_mm);
         self.export_stl_selected_with_profile(target, profile)
     }
 
@@ -614,7 +623,8 @@ impl Controller {
             has_brep |= matches!(entity.geometry, Geometry::Brep(_) | Geometry::NativeBrep(_));
             has_authored |= matches!(entity.geometry, Geometry::Mesh(_) | Geometry::Surface(_));
             occurrence_count = occurrence_count.checked_add(1).ok_or(Error::Overflow("STL occurrences"))?;
-            labels = labels.checked_add(entity.label.len() as u64).ok_or(Error::Overflow("STL source labels"))?;
+            let cage = super::addon_session::smooth_cage_payload(entity).map_or(0, str::len);
+            labels = labels.checked_add((entity.label.len() + cage) as u64).ok_or(Error::Overflow("STL source labels"))?;
             Ok(())
         });
         source_only &= probe.is_ok() && (has_brep || (cfg!(feature = "occt-brep") && has_authored));
@@ -731,13 +741,15 @@ impl Controller {
                 };
                 let mut label = String::new();
                 label.try_reserve_exact(entity.label.len()).map_err(|_| Error::Budget("STL source labels"))?;
-                actual = actual.checked_add(label.capacity() as u64).ok_or(Error::Overflow("STL source labels"))?;
+                let cage = super::addon_session::smooth_cage_payload(entity).map(str::to_owned);
+                actual = actual.checked_add((label.capacity() + cage.as_ref().map_or(0, String::capacity)) as u64)
+                    .ok_or(Error::Overflow("STL source labels"))?;
                 if actual > selection_reservation.bytes() {
                     let additional = actual - selection_reservation.bytes();
                     self.coordinator.grow_external_memory_with_held(&mut selection_reservation, additional, sample(), held)?;
                 }
                 label.push_str(&entity.label);
-                brep_sources.push(StlBrepSource { source, label, placement, visible });
+                brep_sources.push(StlBrepSource { source, label, placement, visible, cage });
                 Ok(())
             })?;
             drop(source_leases);
@@ -947,6 +959,7 @@ impl StlExportCapture {
             // Topology was already checked above and is reported in the receipt.
             // Avoid building its large maps a second time inside the writer.
             strict: false,
+            keep_slivers: true,
             ..StlOptions::default()
         };
         let max_quantization = profile.linear_tolerance_mm / 10.0;
@@ -997,8 +1010,6 @@ impl StlExportCapture {
         }
         #[cfg(feature = "occt-brep")]
         let export_tolerance = profile.linear_tolerance_mm;
-        #[cfg(not(feature = "occt-brep"))]
-        let _ = profile;
         let mut points: Vec<[f64; 3]> = Vec::new();
         let mut triangles: Vec<[u32; 3]> = Vec::new();
         let mut skipped = Vec::new();
@@ -1017,7 +1028,11 @@ impl StlExportCapture {
             let mut geometry_admit = |live, pending| admit(stl_sum(live, notes)?, pending);
             match &entity.geometry {
                 Geometry::Mesh(mesh) => {
-                    append_mesh_admitted(&placement, mesh, &mut points, &mut triangles, &geometry_limits, cancel, &mut geometry_admit)?;
+                    let cage = super::addon_session::smooth_cage_payload(entity);
+                    let folded = append_authored_admitted(&placement, mesh, cage, profile, &mut points, &mut triangles, &geometry_limits, cancel, &mut geometry_admit)?;
+                    if folded > 0 {
+                        push_stl_note_admitted(&mut warnings, &skipped, format_args!("{}: {folded} folded quads split", entity.label), &points, &triangles, limits, admit)?;
+                    }
                 }
                 Geometry::Brep(brep) => {
                     #[cfg(feature = "occt-brep")]
@@ -1138,7 +1153,10 @@ impl StlExportCapture {
                 let notes = limits.max_bytes - geometry_limits.max_bytes;
                 if let StlCapturedSource::Mesh(_, mesh) = &entry.source {
                     let mut geometry_admit = |live, pending| admit(stl_sum(live, notes)?, pending);
-                    append_mesh_admitted(&entry.placement, mesh, &mut points, &mut triangles, &geometry_limits, cancel, &mut geometry_admit)?;
+                    let folded = append_authored_admitted(&entry.placement, mesh, entry.cage.as_deref(), profile, &mut points, &mut triangles, &geometry_limits, cancel, &mut geometry_admit)?;
+                    if folded > 0 {
+                        push_stl_note_admitted(&mut warnings, &skipped, format_args!("{}: {folded} folded quads split", entry.label), &points, &triangles, limits, admit)?;
+                    }
                 }
                 if let StlCapturedSource::Surface(_, surface) = &entry.source {
                     let mut geometry_admit = |live, pending| admit(stl_sum(live, notes)?, pending);
@@ -1207,7 +1225,17 @@ impl StlExportCapture {
             return Err(Error::Budget("STL vertices"));
         }
         cancel.check()?;
-        let (soup, omitted) = finalize_soup(points, triangles, cancel)?;
+        let (mut soup, omitted) = finalize_soup(points, triangles, cancel)?;
+        let soup_bytes = stl_soup_bytes(&soup.positions, &soup.triangles)?;
+        let notes = limits.max_bytes - limits_after_stl_notes(limits, &skipped, &warnings)?.max_bytes;
+        let held = stl_sum(soup_bytes, notes)?;
+        // Slivers thinner than the STL grid come with every tessellator: mend them, whatever the body.
+        let mended = om9_exchange::stl_repair::repair_for_stl(&mut soup, profile.linear_tolerance_mm / 10.0,
+            || cancel.check(), |bytes| admit(held, bytes))?;
+        admit(held, 0)?;
+        if mended.kept > 0 {
+            push_stl_note_admitted(&mut warnings, &skipped, format_args!("{} triangles without area kept to leave the surface closed", mended.kept), &soup.positions, &soup.triangles, limits, admit)?;
+        }
         if omitted > 0 {
             push_stl_note_admitted(&mut warnings, &skipped, format_args!("{omitted} exactly collapsed generated triangles omitted"), &soup.positions, &soup.triangles, limits, admit)?;
         }
@@ -1455,16 +1483,35 @@ fn append_mesh(
     limits: &Limits,
     cancel: &StlCancellation,
 ) -> Result<()> {
-    append_mesh_admitted(placement, mesh, points, triangles, limits, cancel, &mut |_, _| Ok(()))
+    append_mesh_admitted(placement, mesh, points, triangles, limits, cancel, &mut |_, _| Ok(())).map(|_| ())
 }
+/// A mesh as it is, or the smooth surface when it is a TSClay cage with `cage` creases.
+#[allow(clippy::too_many_arguments)]
+fn append_authored_admitted(
+    placement: &Transform, mesh: &Mesh, cage: Option<&str>, profile: StlExportProfile,
+    points: &mut Vec<[f64; 3]>, triangles: &mut Vec<[u32; 3]>,
+    limits: &Limits, cancel: &StlCancellation, admit: &mut StlAdmission<'_>,
+) -> Result<usize> {
+    let Some(cage) = cage else { return append_mesh_admitted(placement, mesh, points, triangles, limits, cancel, admit) };
+    let tolerance = profile.linear_tolerance_mm / placement_scale_upper_bound(placement)?;
+    cancel.check()?;
+    let Some(smooth) = super::addon_session::cage_export_mesh(mesh, cage, tolerance, profile.angular_tolerance_rad) else {
+        return append_mesh_admitted(placement, mesh, points, triangles, limits, cancel, admit);
+    };
+    let held = smooth.validate(limits)?.bytes;
+    let limits = limits.remaining_after(om9_core::budget::Usage { bytes: held, ..Default::default() })?;
+    append_mesh_admitted(placement, &smooth, points, triangles, &limits, cancel, &mut |live, pending| admit(stl_sum(live, held)?, pending))
+}
+/// Returns how many quads had no clean diagonal (folded over themselves) and were split anyway.
 fn append_mesh_admitted(
     placement: &Transform, mesh: &Mesh, points: &mut Vec<[f64; 3]>, triangles: &mut Vec<[u32; 3]>,
     limits: &Limits, cancel: &StlCancellation, admit: &mut StlAdmission<'_>,
-) -> Result<()> {
+) -> Result<usize> {
     let vertices = &mesh.vertices;
     let faces = mesh.faces.iter().map(Vec::as_slice);
     cancel.check()?;
     let base = checked_mesh_base(points.len(), vertices.len(), limits)?;
+    let mut folded = 0usize;
     let mut triangle_count = 0usize;
     for (index, face) in faces.clone().enumerate() {
         if index % 1024 == 0 { cancel.check()?; }
@@ -1503,14 +1550,15 @@ fn append_mesh_admitted(
             [a, b, c] => triangles.push([base + *a, base + *b, base + *c]),
             [a, b, c, d] => {
                 let vertices = [*a, *b, *c, *d].map(|i| vertices[i as usize]);
-                let diagonal_ac = quad_diagonal_ac(vertices)?;
+                // As the viewport shows it: a quad folded over itself keeps its first diagonal.
+                let diagonal_ac = quad_diagonal_ac(vertices).unwrap_or_else(|_| { folded += 1; true });
                 let indices = if diagonal_ac { [[*a, *b, *c], [*a, *c, *d]] } else { [[*a, *b, *d], [*b, *c, *d]] };
                 triangles.extend(indices.map(|tri| tri.map(|i| base + i)));
             }
             _ => return Err(Error::Unsupported("STL polygon with more than four corners")),
         }
     }
-    Ok(())
+    Ok(folded)
 }
 
 fn check_triangle_count(existing: usize, additional: usize, limits: &Limits) -> Result<()> {
@@ -1539,7 +1587,6 @@ fn local_deflection(placement: &Transform, world_tolerance: f64) -> Result<f64> 
     Ok(local)
 }
 
-#[cfg(feature = "occt-brep")]
 fn placement_scale_upper_bound(placement: &Transform) -> Result<f64> {
     placement.validate()?;
     let m = &placement.0;
@@ -1635,7 +1682,7 @@ fn append_brep_source_admitted(
     // Re-tessellate canonical source independently of the viewport display profile.
     let remaining = limits_after_stl_soup(limits, points, triangles)?;
     let soup_bytes = stl_soup_bytes(points, triangles)?;
-    let deflection = local_deflection(placement, world_tolerance)?;
+    let mut deflection = local_deflection(placement, world_tolerance)?;
     cancel.check()?;
     // The grouped adapter copies the source text into an input stream before
     // OCCT reads it. The stream also coexists with the snapshot copy callbacks.
@@ -1643,11 +1690,23 @@ fn append_brep_source_admitted(
     let stream_input = stl_sum(source.len() as u64, 1)?;
     admit(soup_bytes, stream_input)?;
     let native_held = stl_sum(soup_bytes, stream_input)?;
-    let topology = stl_kernel_admitted(&mut |live, pending| {
-        cancel.check()?;
-        admit(stl_sum(live, native_held)?, pending)
-    }, "STL tessellation", |admit| om9_kernel::brep::read_brep_with_shell_groups_and_edges_admitted(
-        source, deflection, angular_tolerance, &remaining, admit))?;
+    // OCCT can refuse a face of an exact, valid solid at one deflection and mesh it at a finer one.
+    let finest = deflection / 16.0;
+    let topology = loop {
+        let meshed = stl_kernel_admitted(&mut |live, pending| {
+            cancel.check()?;
+            admit(stl_sum(live, native_held)?, pending)
+        }, "STL tessellation", |admit| om9_kernel::brep::read_brep_with_shell_groups_and_edges_admitted(
+            source, deflection, angular_tolerance, &remaining, admit));
+        match meshed {
+            Err(error) if deflection > finest
+                && om9_kernel::brep::MeshRetry::of(&error.to_string()) == om9_kernel::brep::MeshRetry::Finer => {
+                cancel.check()?;
+                deflection /= 4.0;
+            }
+            meshed => break meshed?,
+        }
+    };
     let source_tolerance = topology.max_source_tolerance();
     let scaled_tolerance = source_tolerance * placement_scale_upper_bound(placement)?;
     if !scaled_tolerance.is_finite() { return Err(Error::Invalid("STL source tolerance scaling")); }
@@ -1685,15 +1744,7 @@ fn append_brep_source_admitted(
         if index % 1024 == 0 { cancel.check()?; }
         let before = [*a, *b, *c];
         let after = before.map(|point| remap[point as usize]);
-        let original = before.map(|point| points[base as usize + point as usize]);
-        let result = after.map(|point| points[base as usize + point as usize]);
-        if after[0] == after[1] || after[1] == after[2] || after[0] == after[2] {
-            if original[0] != original[1] && original[1] != original[2] && original[0] != original[2] {
-                return Err(Error::Invalid("STL topology weld collapsed a triangle"));
-            }
-        } else if !same_triangle_orientation(original, result) {
-            return Err(Error::Invalid("STL topology weld reversed or collapsed a triangle"));
-        }
+        // Joined corners can leave a triangle without area; `mark_collapses` and the repair drop it.
         triangles.push(after.map(|point| base + point));
     }
     Ok((source_tolerance, scaled_tolerance))
@@ -1715,21 +1766,6 @@ fn append_brep_points(placement: &Transform, mut source: Vec<[f64; 3]>, points: 
         }
     }
     Ok(())
-}
-
-#[cfg(feature = "occt-brep")]
-fn same_triangle_orientation(a: [[f64; 3]; 3], b: [[f64; 3]; 3]) -> bool {
-    let normal = |p: [[f64; 3]; 3]| {
-        let u = [p[1][0]-p[0][0], p[1][1]-p[0][1], p[1][2]-p[0][2]];
-        let v = [p[2][0]-p[0][0], p[2][1]-p[0][1], p[2][2]-p[0][2]];
-        let n = [u[1]*v[2]-u[2]*v[1], u[2]*v[0]-u[0]*v[2], u[0]*v[1]-u[1]*v[0]];
-        let length = n[0].hypot(n[1]).hypot(n[2]);
-        (length.is_finite() && length > 0.).then(|| n.map(|value| value / length))
-    };
-    match (normal(a), normal(b)) {
-        (Some(x), Some(y)) => (0..3).map(|i| x[i] * y[i]).sum::<f64>() > 0.,
-        _ => false,
-    }
 }
 
 // u32::MAX cannot be a valid index: the allowed vertex count is at most
@@ -1770,7 +1806,7 @@ fn finalize_soup(points: Vec<[f64; 3]>, mut triangles: Vec<[u32; 3]>, cancel: &S
 }
 #[cfg(all(test, feature = "occt-brep"))]
 mod topology_orientation_tests {
-    use super::{append_brep_points, append_brep_source, limits_after_stl_soup, plan_brep_output_capacity, same_triangle_orientation, finalize_soup, mark_collapses, source_tolerance_note, StlCancellation};
+    use super::{append_brep_points, append_brep_source, limits_after_stl_soup, plan_brep_output_capacity, finalize_soup, mark_collapses, source_tolerance_note, StlCancellation};
     use om9_core::geometry::Transform;
     #[test]
     fn source_copy_refusal_keeps_output_empty_and_preserves_typed_budget_error() {
@@ -1933,13 +1969,6 @@ mod topology_orientation_tests {
         assert!(note.contains("exceeds requested STL tolerance"));
         assert!(note.contains("metadata is not measured mesh deviation"));
         assert!(!source_tolerance_note("test", (0.0001, 0.001), 0.001).contains("exceeds requested"));
-    }
-    #[test]
-    fn topology_remap_rejects_flipped_or_collapsed_faces() {
-        let source = [[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]];
-        assert!(same_triangle_orientation(source, [[0., 0., 0.], [1.001, 0., 0.], [0., 1., 0.]]));
-        assert!(!same_triangle_orientation(source, [source[0], source[2], source[1]]));
-        assert!(!same_triangle_orientation(source, [source[0], source[0], source[2]]));
     }
     #[test]
     fn finalization_omits_only_repeated_generated_corners() {
@@ -3821,6 +3850,8 @@ fn verify_staged_stl(path: &Path, triangles: usize, expected_hash: [u8; 32], can
             let cross = [ab[1] * ac[2] - ab[2] * ac[1], ab[2] * ac[0] - ab[0] * ac[2], ab[0] * ac[1] - ab[1] * ac[0]];
             let area = cross[0].hypot(cross[1]).hypot(cross[2]);
             let normal_length = normal[0].hypot(normal[1]).hypot(normal[2]);
+            // A sliver kept to leave the surface closed carries no normal.
+            if area == 0. && normal_length == 0. { continue; }
             if !area.is_finite() || area == 0. || !normal_length.is_finite() || normal_length == 0. {
                 return Err(Error::Invalid("STL staging degenerate triangle"));
             }

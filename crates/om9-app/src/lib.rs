@@ -98,8 +98,8 @@ pub mod viewport_menu;
 mod window_identity_guard;
 pub mod workbench_regions;
 
-/// Admission limits for an interactive document. Structural limits remain
-/// independent of the hardware-derived managed byte ceiling.
+/// Admission limits for an interactive document. The byte ceiling comes from the installed RAM, and the
+/// point and node ceilings follow it upwards.
 pub fn document_limits() -> om9_core::budget::Limits {
     document_limits_with_memory_status().0
 }
@@ -128,6 +128,12 @@ fn document_limits_for_memory(total: Option<u64>, requested_bytes: Option<u64>) 
     let mut limits = om9_core::budget::Limits::default();
     if let Some(total) = total.filter(|&bytes| bytes > 0) {
         limits.max_bytes = (u128::from(total) * 3 / 5) as u64;
+        // A ring from Rhino with its pave and prongs passes the two million points of the fixed limit.
+        // A point costs its 24 bytes, its triangles and the viewport's copy, under 512 bytes in all, so a
+        // drawing the byte ceiling admits is not refused for its points.
+        let floor = om9_core::budget::Limits::default();
+        limits.max_points = (limits.max_bytes / 512).clamp(floor.max_points, 100_000_000);
+        limits.max_nodes = (limits.max_bytes / 256).clamp(floor.max_nodes, 200_000_000);
     }
     if let Some(value) = requested_bytes {
         limits.max_bytes = limits.max_bytes.min(value.clamp(1 << 20, 64 << 30));
@@ -144,7 +150,14 @@ mod interactive_limit_tests {
     fn managed_limit_uses_physical_ram_with_conservative_fallback_and_lower_override() {
         let limits = document_limits_for_memory(Some(8 * 1024 * MIB), None);
         assert_eq!(limits.max_bytes, 8 * 1024 * MIB * 3 / 5);
-        assert_eq!(limits.max_points, om9_core::budget::Limits::default().max_points);
+        assert_eq!(limits.max_points, limits.max_bytes / 512);
+        assert_eq!(limits.max_nodes, limits.max_bytes / 256);
+        assert!(limits.max_points > 10_000_000);
+        let small = document_limits_for_memory(Some(512 * MIB), None);
+        let fallback = document_limits_for_memory(None, None);
+        for l in [small, fallback] {
+            assert_eq!((l.max_points, l.max_nodes), (om9_core::budget::Limits::default().max_points, om9_core::budget::Limits::default().max_nodes));
+        }
         assert_eq!(document_limits_for_memory(None, None).max_bytes, 256 * MIB);
         assert_eq!(document_limits_for_memory(Some(512 * MIB), None).max_bytes, 512 * MIB * 3 / 5);
         assert_eq!(document_limits_for_memory(Some(8 * 1024 * MIB), Some(512 * MIB)).max_bytes, 512 * MIB);

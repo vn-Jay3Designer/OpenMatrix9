@@ -120,8 +120,8 @@ impl From<StlError> for Error {
             | StlError::NonFinite { .. }
             | StlError::BadScale
             | StlError::Degenerate { .. }
-            | StlError::Quantization { .. }
             | StlError::QuantizedTriangle { .. } => Error::Invalid("stl geometry or quantization"),
+            StlError::Quantization { .. } => Error::Invalid("STL: too far from the origin for this tolerance; move the object closer to the origin"),
             StlError::QuantizationCollision { .. } => Error::Invalid("STL quantization merges distinct vertices"),
             StlError::Allocation => Error::Budget("STL validation"),
             StlError::Empty => Error::Invalid("empty mesh"),
@@ -141,6 +141,9 @@ pub struct StlOptions {
     pub flip_winding: bool,
     /// Refuse a surface with open edges instead of writing a file a slicer will misread.
     pub strict: bool,
+    /// Write a triangle without area with a zero normal (readers then take it from the corners) instead
+    /// of refusing the mesh. For what `stl_repair` could not remove; expects its rounded coordinates.
+    pub keep_slivers: bool,
 }
 
 impl Default for StlOptions {
@@ -149,6 +152,7 @@ impl Default for StlOptions {
             scale: 1.0,
             flip_winding: false,
             strict: true,
+            keep_slivers: false,
         }
     }
 }
@@ -590,10 +594,12 @@ pub fn write_binary_stl_to_with_report_and_admission(
                 return Err(StlError::Quantization { vertex: triangle[slot] as usize }.into());
             }
         }
-        let source_normal = normal_of(vertices[0], vertices[1], vertices[2]).ok_or(StlError::Degenerate { triangle: index })?;
-        let encoded_normal = normal_of(quantized[0], quantized[1], quantized[2]).ok_or(StlError::QuantizedTriangle { triangle: index })?;
-        if (0..3).map(|i| f64::from(source_normal[i]) * f64::from(encoded_normal[i])).sum::<f64>() <= 0.0 {
-            return Err(StlError::QuantizedTriangle { triangle: index }.into());
+        if !options.keep_slivers {
+            let source_normal = normal_of(vertices[0], vertices[1], vertices[2]).ok_or(StlError::Degenerate { triangle: index })?;
+            let encoded_normal = normal_of(quantized[0], quantized[1], quantized[2]).ok_or(StlError::QuantizedTriangle { triangle: index })?;
+            if (0..3).map(|i| f64::from(source_normal[i]) * f64::from(encoded_normal[i])).sum::<f64>() <= 0.0 {
+                return Err(StlError::QuantizedTriangle { triangle: index }.into());
+            }
         }
         let entry_size = std::mem::size_of::<([u32; 3], ([f64; 3], usize))>();
         let target = encoded_positions.len().checked_add(3).ok_or(StlError::Allocation)?;
@@ -627,7 +633,11 @@ pub fn write_binary_stl_to_with_report_and_admission(
         } else {
             (quantized[0], quantized[1], quantized[2])
         };
-        let normal = normal_of(a, b, c).ok_or(StlError::Degenerate { triangle: index })?;
+        let normal = match normal_of(a, b, c) {
+            Some(normal) => normal,
+            None if options.keep_slivers => [0.0; 3],
+            None => return Err(StlError::Degenerate { triangle: index }.into()),
+        };
         for value in normal {
             writer.write_all(&value.to_le_bytes())?;
         }

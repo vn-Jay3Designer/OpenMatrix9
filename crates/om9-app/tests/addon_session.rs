@@ -6662,3 +6662,85 @@ fn a_users_alias_file_runs_from_the_command_line() {
     }
     fs::remove_dir_all(&tmp).ok();
 }
+
+/// File > Export STL of what OM9 itself draws: a sphere turned into a mesh, a TSClay sphere (its smooth
+/// surface, not the cage) and a pierced Knot, whose Boolean leaves facets a 32-bit file cannot tell
+/// from a line. Each comes out closed, and the reducer takes the sphere mesh too.
+#[test]
+fn om9_shapes_export_closed_stl_with_the_smooth_surface() {
+    let tmp = std::env::temp_dir().join(format!("om9-stl-shapes-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<FeatureName> = feats.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let host = host_lang(&tmp, "en");
+    let new = || {
+        let mut c = Controller::new(Document::with_template_tolerance("stl shapes"), Limits::default()).unwrap();
+        c.attach_addons(host.clone(), &names);
+        c
+    };
+    let export = |c: &mut Controller, id| {
+        c.clear_selection();
+        c.select_objects(&[id]).unwrap();
+        let target = tmp.join("shape.stl");
+        let report = c.export_stl_selected(&target).unwrap();
+        assert_eq!((report.open_edges, report.non_manifold_edges, report.inconsistent_edges), (0, 0, 0), "{:?}", report.warnings);
+        let bytes = fs::read(&target).unwrap();
+        let volume: f64 = bytes[84..].chunks_exact(50).map(|t| {
+            let at = |i: usize| f64::from(f32::from_le_bytes(t[12 + 4 * i..16 + 4 * i].try_into().unwrap()));
+            let [a, b, c] = [0, 3, 6].map(|k| [at(k), at(k + 1), at(k + 2)]);
+            (a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6.0
+        }).sum();
+        (report.triangles, volume)
+    };
+    let added = |c: &Controller, before: &Document| {
+        let mut ids = c.document().entities.keys().copied().filter(|id| !before.entities.contains_key(id));
+        let id = ids.next().unwrap_or_else(|| panic!("nothing was made: {}", c.prompt_text()));
+        assert!(ids.next().is_none());
+        id
+    };
+    let round = 4.0 / 3.0 * std::f64::consts::PI * 125.0;
+
+    let mut c = new();
+    c.submit("Sphere 5").unwrap();
+    let before = c.document().clone();
+    let solid = *before.entities.keys().next().unwrap();
+    let (triangles, volume) = export(&mut c, solid);
+    assert!((volume / round - 1.0).abs() < 0.005 && triangles < 20_000, "solid sphere: {triangles} triangles, {volume} mm3");
+    c.select_objects(&[solid]).unwrap();
+    c.submit("Mesh").unwrap();
+    let _ = c.submit("");
+    let mesh = added(&c, &before);
+    let (triangles, volume) = export(&mut c, mesh);
+    assert!((volume / round - 1.0).abs() < 0.02, "sphere mesh: {triangles} triangles, {volume} mm3");
+    c.clear_selection();
+    c.select_objects(&[mesh]).unwrap();
+    c.run_addon_command("BuilderMeshReducer").unwrap();
+    let _ = c.submit("");
+    assert!(c.document().entities.values().any(|e| matches!(&e.geometry, Geometry::Mesh(m) if m.faces.len() < triangles)),
+        "the reducer refused the sphere mesh: {}", c.prompt_text());
+
+    let mut c = new();
+    let before = c.document().clone();
+    c.run_addon_command("TSClaySphere").unwrap();
+    for p in [[0.; 3], [5., 0., 0.]] {
+        if c.addon_session().is_some() { let _ = c.session_point(p); }
+    }
+    for _ in 0..3 { if c.addon_session().is_some() { let _ = c.submit(""); } }
+    let clay = added(&c, &before);
+    let cage = c.document().clone();
+    let (triangles, volume) = export(&mut c, clay);
+    let Geometry::Mesh(m) = &cage.entities[&clay].geometry else { panic!() };
+    // The corners of the cage lie on the 5 mm sphere it was asked for; the surface it draws runs inside them.
+    assert!((volume / 305.9 - 1.0).abs() < 0.005, "TSClay sphere: {volume} mm3");
+    assert!(triangles > 10 * m.faces.len());
+    assert_eq!(*c.document(), cage, "the cage itself stays as it was");
+
+    let mut c = new();
+    let before = c.document().clone();
+    c.run_addon_command("BuilderKnot").unwrap();
+    for _ in 0..3 { if c.addon_session().is_some() { let _ = c.submit(""); } }
+    let knot = added(&c, &before);
+    let (_, volume) = export(&mut c, knot);
+    assert!(volume > 0.0);
+    fs::remove_dir_all(&tmp).ok();
+}

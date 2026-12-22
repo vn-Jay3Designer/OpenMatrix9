@@ -75,6 +75,7 @@ pub(super) fn boolean_source_mesh(mesh: &Mesh, placement: &Transform, k: f64, to
     let mut triangles = Vec::new();
     triangles.try_reserve_exact(count).map_err(|_| Error::Budget("Boolean mesh triangles"))?;
     let mut triangulation_work = 0;
+    let mut flat = false;
     for face in &mesh.faces {
         check_cancel()?;
         if face.len() > 3 {
@@ -90,8 +91,15 @@ pub(super) fn boolean_source_mesh(mesh: &Mesh, placement: &Transform, k: f64, to
         let a = point(face[0])?;
         let normal = s::cross(s::sub(point(face[1])?, a), s::sub(point(face[2])?, a));
         let normal_len = s::norm(normal);
-        if !normal_len.is_finite() || normal_len == 0.0 { return Err(Error::Invalid("Boolean mesh degenerate face")); }
+        if !normal_len.is_finite() { return Err(Error::Invalid("Boolean mesh degenerate face")); }
+        flat |= normal_len == 0.0;
         for i in 1..face.len() - 1 { triangles.push([face[0], face[i], face[i + 1]]); }
+    }
+    // Poles and seams of a tessellated body leave triangles without area. The source stays usable.
+    if flat {
+        check_cancel()?;
+        om9_core::mesh_mend::mend(&mut vertices, &mut triangles, 4.0 * f64::EPSILON, check_cancel, |_| Ok(()))?;
+        if triangles.is_empty() { return Err(Error::Invalid("Boolean mesh degenerate face")); }
     }
     Ok(s::SelectedMesh { vertices, triangles })
 }
@@ -3642,6 +3650,31 @@ pub(crate) fn cage_smooth_view(
         }
     }
     Some((fine.verts, tris))
+}
+
+/// Quads a cage may be refined to for a file.
+const CAGE_EXPORT_QUADS: usize = 400_000;
+
+/// The payload of a cage OM9 shows as a smooth surface ([`cage_smooth_view`]).
+pub(crate) fn smooth_cage_payload(entity: &om9_core::model::Entity) -> Option<&str> {
+    if !om9_core::model::is_tspline_box_cage(entity) { return None; }
+    let payload = &entity.extension(om9_core::model::TSPLINE_BOX_CAGE_SLOT)?.payload;
+    let v: serde_json::Value = serde_json::from_str(payload).ok()?;
+    (v.get("smooth").and_then(|s| s.as_bool()) == Some(true)).then_some(payload.as_str())
+}
+
+/// The smooth surface of such a cage for a file: triangles with every corner on the limit surface,
+/// none farther than `tolerance` from it. A closed cage faces out.
+pub(crate) fn cage_export_mesh(mesh: &om9_core::geometry::Mesh, payload: &str, tolerance: f64, angle: f64) -> Option<om9_core::geometry::Mesh> {
+    use om9_addon_geom::subd::{Poly, limit, sharp};
+    let v: serde_json::Value = serde_json::from_str(payload).ok()?;
+    let n = mesh.vertices.len() as u32;
+    if mesh.faces.is_empty() || mesh.faces.iter().any(|f| f.len() < 3 || f.iter().any(|i| *i >= n)) { return None; }
+    let p = Poly { verts: mesh.vertices.clone(), faces: mesh.faces.clone() };
+    let s = v.get("sharpness").map(|j| sharp::sharp_from_json(j, &p)).unwrap_or_default();
+    let fine = limit::limit_mesh_within(&p, &s, tolerance, angle, CAGE_EXPORT_QUADS);
+    Some(om9_core::geometry::Mesh { vertices: fine.vertices, faces: fine.triangles.iter().map(|t| t.to_vec()).collect(),
+        normals: Vec::new(), colors: Vec::new(), corner_uvs: Vec::new() })
 }
 
 /// The jewellery role slots a created add-on object carries: every part of one Head Builder

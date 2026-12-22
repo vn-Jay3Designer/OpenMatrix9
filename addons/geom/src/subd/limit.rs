@@ -45,9 +45,147 @@ pub fn levels_for(faces: usize) -> usize {
 
 /// The limit surface of `p` (with sharpness `s`) after `levels` refinement steps (at least 1).
 pub fn limit_mesh(p: &Poly, s: &Sharpness, levels: usize) -> LimitMesh {
-    let oriented = p.oriented();
-    let (fine, fs) = sharp::refine(&oriented, levels.max(1), s);
+    let (fine, fs) = sharp::refine(&p.oriented(), levels.max(1), s);
     let verts = limit_points(&fine, &fs);
+    limit_of(&fine, &fs, verts)
+}
+
+/// The limit surface of `p` for a file to make the piece from: every corner on the surface, no
+/// facet farther than `tolerance` from it, and at most `angle` radians between facets along an
+/// edge. Flat parts get few triangles and tight curves many: each quad of the cage is split only
+/// where it has to be, and a quad beside a finer one takes in its neighbour's points, so a closed
+/// cage gives a closed mesh (facing out). The cage is refined to at most `max_quads` quads.
+pub fn limit_mesh_within(p: &Poly, s: &Sharpness, tolerance: f64, angle: f64, max_quads: usize) -> SelectedMesh {
+    // Quads of every step. Point `v` of a step is point `v` of all later ones, and the four
+    // children of quad `f` are `4 f + k` in the next step, laid out
+    // `[corner k, middle of edge k, middle of the quad, middle of edge k - 1]`.
+    let (mut fine, mut sharpness) = sharp::refine(&p.oriented(), 1, s);
+    let mut steps: Vec<Vec<Vec<u32>>> = Vec::new();
+    let (verts, coarse_enough) = loop {
+        let (next, left) = sharp::refine(&fine, 1, &sharpness);
+        steps.push(std::mem::replace(&mut fine, next).faces);
+        sharpness = left;
+        let verts = limit_points(&fine, &sharpness);
+        // The bulge over a quad of the last step but one: a quarter of it is left on the last.
+        let quads = &steps[steps.len() - 1];
+        let bends = |f: usize, scale: f64| bends(&verts, &quads[f], &fine.faces[4 * f..4 * f + 4], tolerance * scale, angle * scale.sqrt());
+        let done = (0..quads.len()).all(|f| !bends(f, 4.0));
+        if done || fine.faces.len().saturating_mul(4) > max_quads {
+            let fits: Vec<bool> = (0..quads.len()).map(|f| !bends(f, 1.0)).collect();
+            break (verts, fits);
+        }
+    };
+    let closed = fine.is_closed();
+    steps.push(std::mem::take(&mut fine.faces));
+    // From the finest step up: a quad stays whole when it fits and none of its children is split.
+    let mut whole = vec![Vec::new(); steps.len()];
+    let last = steps.len() - 1;
+    whole[last] = vec![true; steps[last].len()];
+    whole[last - 1] = coarse_enough;
+    for k in (0..last - 1).rev() {
+        whole[k] = (0..steps[k].len())
+            .map(|f| (4 * f..4 * f + 4).all(|c| whole[k + 1][c])
+                && !bends(&verts, &steps[k][f], &steps[k + 1][4 * f..4 * f + 4], tolerance, angle))
+            .collect();
+    }
+    // The quads to draw, the points at their corners, and where an edge was halved.
+    let mut leaves: Vec<(usize, usize)> = Vec::new();
+    let mut used = vec![false; verts.len()];
+    let mut halves = std::collections::HashMap::<Edge, u32>::new();
+    let mut open: Vec<(usize, usize)> = (0..steps[0].len()).map(|f| (0, f)).collect();
+    while let Some((k, f)) = open.pop() {
+        if whole[k][f] {
+            for &v in &steps[k][f] {
+                used[v as usize] = true;
+            }
+            leaves.push((k, f));
+            continue;
+        }
+        for c in 0..4 {
+            let corner = steps[k][f][c];
+            let child = &steps[k + 1][4 * f + c];
+            halves.insert(super::edge(corner, steps[k][f][(c + 1) % 4]), child[1]);
+            open.push((k + 1, 4 * f + c));
+        }
+    }
+    let mut mesh = SelectedMesh::default();
+    let mut index = vec![u32::MAX; verts.len()];
+    let mut out = |v: u32, mesh: &mut SelectedMesh| {
+        let slot = &mut index[v as usize];
+        if *slot == u32::MAX {
+            *slot = mesh.vertices.len() as u32;
+            mesh.vertices.push(verts[v as usize]);
+        }
+        *slot
+    };
+    let mut outline = Vec::new();
+    for (k, f) in leaves {
+        let quad = &steps[k][f];
+        outline.clear();
+        for c in 0..4 {
+            outline.push(quad[c]);
+            edge_points(quad[c], quad[(c + 1) % 4], &halves, &used, &mut outline);
+        }
+        let ids: Vec<u32> = outline.iter().map(|&v| out(v, &mut mesh)).collect();
+        if let [a, b, c, d] = ids[..] {
+            let at = |i: usize| verts[quad[i] as usize];
+            if norm(sub(at(0), at(2))) <= norm(sub(at(1), at(3))) {
+                mesh.triangles.extend([[a, b, c], [a, c, d]]);
+            } else {
+                mesh.triangles.extend([[a, b, d], [b, c, d]]);
+            }
+        } else {
+            // A neighbour is finer: a fan from the middle of the quad reaches every point.
+            let middle = out(steps[k + 1][4 * f][2], &mut mesh);
+            for i in 0..ids.len() {
+                mesh.triangles.push([ids[i], ids[(i + 1) % ids.len()], middle]);
+            }
+        }
+    }
+    if closed && mesh.volume() < 0.0 {
+        for t in &mut mesh.triangles {
+            t.swap(1, 2);
+        }
+    }
+    mesh
+}
+
+/// A quad drawn flat would miss the surface by more than `tolerance`, or leave more than `angle`
+/// between its edges and the next ones; its four children tell where the surface runs.
+fn bends(verts: &[Vec3], quad: &[u32], children: &[Vec<u32>], tolerance: f64, angle: f64) -> bool {
+    let at = |v: u32| verts[v as usize];
+    let off = |m: Vec3, a: Vec3, b: Vec3| {
+        let (d, chord) = (sub(m, scale(add(a, b), 0.5)), sub(b, a));
+        let l = norm(chord);
+        // Sliding along the chord is no error.
+        let d = if l > 0.0 { sub(d, scale(chord, dot(d, chord) / (l * l))) } else { d };
+        (norm(d), l)
+    };
+    for c in 0..4 {
+        let (d, l) = off(at(children[c][1]), at(quad[c]), at(quad[(c + 1) % 4]));
+        // An arc of sagitta d over a chord l turns by 8 d / l. A turn too small to see is none.
+        if d > tolerance || (l > 4.0 * tolerance && 8.0 * d > angle * l) {
+            return true;
+        }
+    }
+    let (p, middle) = (|i: usize| at(quad[i]), at(children[0][2]));
+    let (a, b) = if norm(sub(p(0), p(2))) <= norm(sub(p(1), p(3))) { (p(0), p(2)) } else { (p(1), p(3)) };
+    off(middle, a, b).0 > tolerance
+}
+
+/// The points finer neighbours put on the edge from `a` to `b`, in order.
+fn edge_points(a: u32, b: u32, halves: &std::collections::HashMap<Edge, u32>, used: &[bool], out: &mut Vec<u32>) {
+    let Some(&m) = halves.get(&super::edge(a, b)) else { return };
+    if !used[m as usize] {
+        return;
+    }
+    edge_points(a, m, halves, used, out);
+    out.push(m);
+    edge_points(m, b, halves, used, out);
+}
+
+/// Triangles and normals of a refined cage whose points already moved to `verts` on the limit.
+fn limit_of(fine: &Poly, fs: &Sharpness, verts: Vec<Vec3>) -> LimitMesh {
     let mut triangles = Vec::with_capacity(fine.faces.len() * 2);
     for f in &fine.faces {
         match f.len() {
@@ -87,7 +225,7 @@ pub fn limit_mesh(p: &Poly, s: &Sharpness, levels: usize) -> LimitMesh {
         }
     }
     for (v, n) in normals.iter_mut().enumerate() {
-        if let Some(exact) = smooth_limit_normal(&fine, &fs, &vf[v], v as u32) {
+        if let Some(exact) = smooth_limit_normal(fine, fs, &vf[v], v as u32) {
             *n = if dot(exact, *n) < 0.0 { scale(exact, -1.0) } else { exact };
         }
     }
@@ -421,6 +559,40 @@ mod tests {
             .map(|(q, n)| dot(sub(*q, scale(unit([q[0], q[1], 0.0]), 10.0)), *n) > 0.0)
             .collect::<Vec<_>>();
         assert!(outward.iter().all(|s| *s == outward[0]), "normals flip between faces");
+    }
+
+    #[test]
+    fn limit_mesh_within_keeps_the_tolerance_with_few_triangles_and_stays_closed() {
+        // A pointed block: tight corners, flat sides, and a torus, bent all over.
+        let mut block = box_cage([-5.0, -5.0, -5.0], [5.0, 5.0, 5.0], [3, 3, 3]);
+        for v in &mut block.verts {
+            v[2] *= 1.0 + 0.05 * v[0];
+        }
+        for (name, p) in [("torus", torus(16, 8, 10.0, 1.5)), ("block", block)] {
+            let s = Sharpness::default();
+            let deep = limit_mesh(&p, &s, 5).mesh;
+            let volume = |m: &SelectedMesh| m.volume();
+            for tol in [0.05, 0.01] {
+                let m = limit_mesh_within(&p, &s, tol, 3.0, 1 << 18);
+                let poly = Poly { verts: m.vertices.clone(), faces: m.triangles.iter().map(|t| t.to_vec()).collect() };
+                assert!(poly.is_closed(), "{name} {tol}: a gap between a coarse and a fine quad");
+                assert!(volume(&m) > 0.0 && (volume(&m) / volume(&deep) - 1.0).abs() < 0.02, "{name} {tol}");
+                assert!(m.triangles.len() < deep.triangles.len() / 4, "{name} {tol}: {} triangles", m.triangles.len());
+                let worst = m.triangles.iter().step_by(m.triangles.len() / 60 + 1).map(|t| {
+                    let [a, b, c] = t.map(|i| m.vertices[i as usize]);
+                    let q = scale(add(add(a, b), c), 1.0 / 3.0);
+                    deep.triangles.iter().map(|d| {
+                        let [a, b, c] = d.map(|i| deep.vertices[i as usize]);
+                        norm(sub(q, crate::sdf::closest_on_triangle(q, a, b, c)))
+                    }).fold(f64::INFINITY, f64::min)
+                }).fold(0.0, f64::max);
+                assert!(worst <= tol * 1.05, "{name} {tol}: facet {worst} off the surface");
+            }
+            // The angle alone refines too, and the cap ends it.
+            let count = |angle| limit_mesh_within(&p, &s, 0.3, angle, 1 << 18).triangles.len();
+            assert!(count(0.1) > count(0.4), "{name}");
+        }
+        assert!(limit_mesh_within(&torus(16, 8, 10.0, 1.5), &Sharpness::default(), 1e-9, 0.001, 10_000).triangles.len() <= 20_000);
     }
 
     #[test]

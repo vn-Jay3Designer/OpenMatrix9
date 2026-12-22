@@ -116,6 +116,8 @@ fn validate_extensions(entity: &Entity, limits: &Limits) -> Result<()> {
                     return Err(Error::Invalid("clipboard four rail profile geometry"));
                 }
             }
+            // How its wires are drawn; nothing else depends on it.
+            om9_core::model::DISPLAY_WIRES_SLOT if extension.version == 1 => {}
             _ => {
                 return Err(Error::Unsupported(
                     "clipboard object has dependent metadata",

@@ -13961,7 +13961,7 @@ mod tests {
         app.controller.select_objects(&[id]).unwrap();
         let before = app.controller.coordinator().snapshot();
         app.invoke("OM9-FILE-001", crate::session::InvocationOrigin::Menu);
-        assert_eq!(app.stl_profile_draft, Some(0.001));
+        assert_eq!(app.stl_profile_draft, Some(0.01));
         app.stl_profile_draft = Some(0.0);
         for _ in 0..3 { frame(&mut app, &ctx, vec![]); }
         let rect = ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("stl-profile-accept-rect"))).unwrap();

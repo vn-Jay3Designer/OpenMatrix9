@@ -1088,8 +1088,9 @@ impl MatrixApp {
         match result {
             Ok((tolerance, capture)) => {
                 self.stl_capture = Some(capture);
-                self.stl_profile_draft = Some(tolerance.absolute_mm);
-                self.stl_angle_draft = 0.3;
+                let profile = crate::session::StlExportProfile::for_tolerance(tolerance.absolute_mm);
+                self.stl_profile_draft = Some(profile.linear_tolerance_mm);
+                self.stl_angle_draft = profile.angular_tolerance_rad;
                 self.stl_selected_profile = None;
                 self.stl_request = false;
                 self.focus_cmd = false;

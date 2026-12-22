@@ -76,6 +76,24 @@ fn exact_solid_clipboard_uses_the_brep_archive_and_keeps_the_pasted_source() {
     assert!(target.document().entities.contains_key(&ids[0]));
 }
 
+/// An object opened from a Rhino file that hides its isocurves carries that as an extension; Paste and
+/// File > Import go through the same check.
+#[test]
+fn an_object_with_hidden_isocurves_is_copied_with_them_hidden() {
+    use om9_core::model::DISPLAY_WIRES_SLOT;
+    let mut document = Document::new("hidden isocurves");
+    let mut line = Entity::new("line", Geometry::Curve(Curve::Line { start: [0.; 3], end: [2., 3., 0.], domain: [0., 1.] }), None);
+    let hidden = Extension::new(1, r#"{"isocurves":false}"#).unwrap();
+    line.extensions.insert(DISPLAY_WIRES_SLOT.into(), hidden.clone());
+    let id = line.id;
+    document.entities.insert(id, line);
+    let mut controller = Controller::new(document, Default::default()).unwrap();
+    controller.select_objects(&[id]).unwrap();
+    let payload = controller.copy_selected_om9().unwrap();
+    let pasted = controller.paste_om9(&payload).unwrap();
+    assert_eq!(controller.document().entities[&pasted[0]].extensions.get(DISPLAY_WIRES_SLOT), Some(&hidden));
+}
+
 #[test]
 fn dependent_extension_is_refused_without_changing_document() {
     let mut document = Document::new("clipboard");

@@ -47,6 +47,7 @@ pub mod annotation;
 pub mod point_alignment;
 pub mod mesh_csg;
 pub mod mesh_triangulation;
+pub mod mesh_mend;
 pub mod mesh_repair;
 pub mod model;
 pub mod modeling_capability;

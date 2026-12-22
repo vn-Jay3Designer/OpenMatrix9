@@ -19,6 +19,7 @@ mod inspection;
 pub mod scene_import;
 mod staged;
 pub mod stl;
+pub mod stl_repair;
 pub mod matrix_style;
 pub mod om9_style;
 pub mod matrix_gem_metadata;

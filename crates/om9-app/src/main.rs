@@ -75,11 +75,19 @@ fn create_fixture(path: &Path) -> Result<()> {
 /// Import a Rhino 3DM through the admitted native reader and save the resulting OM9 project.
 fn import_3dm(source: &Path, target: &Path) -> Result<()> {
     let limits = om9_app::document_limits();
-    let mut controller = om9_app::session::Controller::new(
-        Document::with_template_tolerance("3DM import"),
-        limits,
-    )?;
-    let diagnostics = controller.import_3dm_for_batch(source)?;
+    let empty = || om9_app::session::Controller::new(Document::with_template_tolerance("3DM import"), limits);
+    let mut controller = empty()?;
+    let diagnostics = match controller.import_3dm_for_batch(source) {
+        Ok(diagnostics) => diagnostics,
+        // The strict reader takes only files it can keep whole; the reader behind File > Open takes any
+        // Rhino file and says what it left out.
+        Err(strict) => {
+            controller = empty()?;
+            let report = controller.import_foreign_file(source)?;
+            eprintln!("{strict}; {}", report.summary(false));
+            Vec::new()
+        }
+    };
     controller.save_archive_for_batch(target)?;
     report_with_limits(controller.document(), &diagnostics, &limits)
 }

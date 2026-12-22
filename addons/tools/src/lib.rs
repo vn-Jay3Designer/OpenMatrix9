@@ -1372,20 +1372,20 @@ fn to_mesh_command(e: &Event) -> Reply {
             {
                 return Err("all sources must provide mesh data".into());
             }
-            let out: Vec<Geo> = objs
+            // The picture of a body has its points once per face, and faces without area at a
+            // sphere's poles: joined, a solid gives a closed mesh the other mesh tools take.
+            let parts: Vec<(&str, Mesh)> = objs
                 .iter()
-                .map(|s| Geo::Mesh {
-                    name: format!("{} mesh", s.name),
-                    vertices: s.mesh.as_ref().unwrap().vertices.clone(),
-                    triangles: s.mesh.as_ref().unwrap().triangles.clone(),
-                    meta: None,
-                    layer: None,
-                })
+                .map(|s| (s.name.as_str(), shapes::weld(&to_mesh(s.mesh.as_ref().unwrap()), 1e-6)))
                 .collect();
-            let n: usize = objs
-                .iter()
-                .map(|s| s.mesh.as_ref().unwrap().triangles.len())
-                .sum();
+            if parts.iter().any(|(_, m)| m.triangles.is_empty()) {
+                return Err("all sources must provide mesh data".into());
+            }
+            let n: usize = parts.iter().map(|(_, m)| m.triangles.len()).sum();
+            let out: Vec<Geo> = parts
+                .into_iter()
+                .map(|(name, m)| m.geo(&format!("{name} mesh"), None, None))
+                .collect();
             Ok((out, format!("{n} triangles")))
         },
     );

@@ -67,13 +67,14 @@ impl Server {
     pub(super) fn export_stl(&mut self, args: &Value) -> Result<Value, String> {
         let path = path_arg(args, "path")?;
         let controller = self.controller.as_ref().ok_or(NO_DOCUMENT)?;
+        let default = crate::session::StlExportProfile::for_tolerance(controller.document().effective_tolerance().map_err(message)?.absolute_mm);
         let linear = match args.get("linear_tolerance_mm") {
             Some(value) => value.as_f64().ok_or("linear_tolerance_mm must be a number")?,
-            None => controller.document().effective_tolerance().map_err(message)?.absolute_mm,
+            None => default.linear_tolerance_mm,
         };
         let angular = match args.get("angular_tolerance_rad") {
             Some(value) => value.as_f64().ok_or("angular_tolerance_rad must be a number")?,
-            None => 0.3,
+            None => default.angular_tolerance_rad,
         };
         let receipt = controller.export_stl_selected_with_profile(&path, crate::session::StlExportProfile { linear_tolerance_mm: linear, angular_tolerance_rad: angular }).map_err(message)?;
         Ok(json!({
