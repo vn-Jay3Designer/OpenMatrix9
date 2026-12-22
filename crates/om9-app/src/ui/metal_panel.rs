@@ -6,7 +6,7 @@ use super::{MatrixApp, theme};
 use crate::session::{
     measure::Measurement,
     metal::MetalReportKind,
-    metal_price::{OrderItem, PriceOrigin},
+    metal_price::{ImageInput, OrderItem, PriceOrigin},
 };
 use eframe::egui::{self, Color32, RichText};
 use om9_core::metal_price::PriceSource;
@@ -249,7 +249,7 @@ impl MatrixApp {
                         let result = self.controller.metal_pricing_mut().set_source(source);
                         self.feedback(result);
                     }
-                    if source != PriceSource::Manual
+                    if !matches!(source, PriceSource::Manual | PriceSource::Image)
                         && ui.add_enabled(!self.controller.metal_pricing().fetching(), egui::Button::new("⟳").small())
                             .on_hover_text(if vi { "Tải lại giá" } else { "Reload prices" }).clicked()
                     {
@@ -258,6 +258,7 @@ impl MatrixApp {
                         pricing.refresh();
                     }
                 });
+                self.metal_price_input_ui(ui, vi);
                 ui.horizontal_wrapped(|ui| {
                     let mut weld = self.controller.metal_weld();
                     if ui.checkbox(&mut weld, if vi { "Tự hàn khối" } else { "Weld bodies" })
@@ -446,7 +447,7 @@ impl MatrixApp {
             section(ui, if vi { "KHỐI ĐÃ HÀN" } else { "WELDED BODY" });
             ui.horizontal_wrapped(|ui| {
                 let ok = weld.status == WeldStatus::Verified;
-                ui.label(RichText::new(if ok { "✔" } else { "⚠" }).color(if ok { theme::ACCENT } else { STALE }));
+                ui.label(RichText::new(if ok { "✔" } else { "!" }).color(if ok { theme::ACCENT } else { STALE }));
                 ui.label(if vi { format!("{} khối → 1 khối kín", weld.parts.len()) } else { format!("{} bodies → 1 closed body", weld.parts.len()) });
                 ui.label(RichText::new("·").color(theme::MUTED));
                 ui.label(if vi { "Thể tích" } else { "Volume" });
@@ -748,12 +749,21 @@ impl MatrixApp {
         let mut select = None;
         let mut begin_edit = None;
         let mut commit_edit = None;
-        egui::ScrollArea::vertical().id_salt("metal-catalog-results").max_height(320.).show(ui, |ui| {
-            egui::Grid::new("metal-catalog-table").striped(true).num_columns(6).spacing([10., 3.]).show(ui, |ui| {
-                for header in [if vi { "Kim loại" } else { "Metal" }, "Gram", if vi { "Chỉ" } else { "Chỉ (3.75g)" }, "DWT",
-                    if vi { "Giá/chỉ (đ)" } else { "Price/chỉ (VND)" }, if vi { "Thành tiền (đ)" } else { "Amount (VND)" }] {
-                    ui.label(RichText::new(header).strong().color(theme::TITLE));
-                }
+        // Narrow panel: drop the DWT column (shown on hover) and shorten long names, so columns
+        // never overlap; the table also scrolls sideways when it still does not fit.
+        let compact = ui.available_width() < 600.;
+        let name_width = if compact { (ui.available_width() * 0.36).clamp(110., 200.) } else { 230. };
+        let mut cancel_edit = false;
+        egui::ScrollArea::both().id_salt("metal-catalog-results").max_height(300.).auto_shrink([false, true]).show(ui, |ui| {
+            let columns = if compact { 5 } else { 6 };
+            egui::Grid::new("metal-catalog-table").striped(true).num_columns(columns).spacing([8., 3.]).show(ui, |ui| {
+                let headers: Vec<&str> = if compact {
+                    vec![if vi { "Kim loại" } else { "Metal" }, "Gram", "Chỉ", if vi { "Giá/chỉ" } else { "Price/chỉ" }, if vi { "Thành tiền" } else { "Amount" }]
+                } else {
+                    vec![if vi { "Kim loại" } else { "Metal" }, "Gram", if vi { "Chỉ" } else { "Chỉ (3.75g)" }, "DWT",
+                        if vi { "Giá/chỉ (đ)" } else { "Price/chỉ (VND)" }, if vi { "Thành tiền (đ)" } else { "Amount (VND)" }]
+                };
+                for header in headers { ui.label(RichText::new(header).strong().color(theme::TITLE)); }
                 ui.end_row();
                 for (label, rows) in &groups {
                     ui.label(RichText::new(label).small().strong().color(BAR));
@@ -761,39 +771,49 @@ impl MatrixApp {
                     for (id, name, breakdown) in rows {
                         let pinned = pins.contains(id);
                         let selected = self.builder_ui.metal_row.as_deref() == Some(id.as_str());
+                        let full_name = row_name(id, name, vi);
                         ui.horizontal(|ui| {
+                            ui.set_max_width(name_width);
                             if ui.add(egui::Button::new(RichText::new(if pinned { "★" } else { "☆" }).color(if pinned { theme::TITLE } else { theme::MUTED })).frame(false))
                                 .on_hover_text(if vi { "Ghim lên đầu" } else { "Pin to top" }).clicked() { toggle_pin = Some(id.clone()); }
-                            let text = RichText::new(row_name(id, name, vi)).color(if pinned || selected { theme::INK } else { theme::MUTED });
-                            if ui.selectable_label(selected, text).on_hover_text(if vi { "Bấm để đưa xuống Tổng món" } else { "Use this metal for the item total" }).clicked() {
-                                select = Some(id.clone());
-                            }
+                            let text = RichText::new(full_name.clone()).color(if pinned || selected { theme::INK } else { theme::MUTED });
+                            let response = ui.add(egui::Button::selectable(selected, text).truncate())
+                                .on_hover_text(format!("{full_name}\n{}", if vi { "Bấm để đưa xuống Tổng món" } else { "Use this metal for the item total" }));
+                            if response.clicked() { select = Some(id.clone()); }
                         });
+                        let density = breakdown.entries.first().map(|e| e.density_g_cm3).unwrap_or(0.0);
                         ui.label(RichText::new(format!("{:.3} g", breakdown.total_grams)).strong().color(if pinned { theme::ACCENT } else { theme::INK }))
-                            .on_hover_text(format!("±{:.3} g · {:.3} g/cm³", breakdown.total_uncertainty_grams,
-                                breakdown.entries.first().map(|e| e.density_g_cm3).unwrap_or(0.0)));
+                            .on_hover_text(format!("±{:.3} g · {density:.3} g/cm³ · {:.2} DWT", breakdown.total_uncertainty_grams, breakdown.total_dwt));
                         ui.label(format_chi(breakdown.total_grams)).on_hover_text(format!("{:.2} phân (1 chỉ = 3.75 g)", chi(breakdown.total_grams) * 10.0));
-                        ui.label(format!("{:.2}", breakdown.total_dwt));
+                        if !compact { ui.label(format!("{:.2}", breakdown.total_dwt)); }
                         let editing = self.builder_ui.metal_price_edit.as_ref().filter(|(e, _)| e == id).map(|(_, t)| t.clone());
                         let price = self.controller.metal_pricing().price(id);
                         if let Some(mut text) = editing {
-                            let response = ui.add(egui::TextEdit::singleline(&mut text).desired_width(96.).hint_text(if vi { "đ/chỉ" } else { "VND/chỉ" }));
-                            response.request_focus();
-                            if response.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                            let response = ui.add(egui::TextEdit::singleline(&mut text).desired_width(if compact { 80. } else { 96. })
+                                .hint_text(if vi { "đ/chỉ" } else { "VND/chỉ" }));
+                            // Focus once when the box opens; afterwards Esc cancels and Enter or a
+                            // click elsewhere saves, so the box never keeps blinking.
+                            if self.builder_ui.metal_price_focus { response.request_focus(); self.builder_ui.metal_price_focus = false; }
+                            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                cancel_edit = true;
+                            } else if response.lost_focus() {
                                 commit_edit = Some((id.clone(), text.clone()));
                             }
                             self.builder_ui.metal_price_edit = Some((id.clone(), text));
                         } else {
                             let (text, color, strong) = match price {
-                                Some(p) if p.origin == PriceOrigin::Typed => (format!("✎ {}", money(p.per_chi)), theme::INK, false),
+                                Some(p) if p.origin == PriceOrigin::Typed => (money(p.per_chi), theme::TITLE, false),
                                 Some(p) if p.stale => (format!("{} ({})", money(p.per_chi), if vi { "giá giờ cũ" } else { "old price" }), STALE, true),
                                 Some(p) => (money(p.per_chi), theme::INK, false),
-                                None => (if vi { "✎ nhập".to_owned() } else { "✎ type".to_owned() }, theme::MUTED, false),
+                                None => ("—".to_owned(), theme::MUTED, false),
                             };
                             let mut rich = RichText::new(text).color(color);
                             if strong { rich = rich.strong(); }
-                            if ui.add(egui::Button::new(rich).frame(false)).on_hover_text(if vi { "Bấm để nhập giá 1 chỉ của tiệm (để trống = dùng giá online)" }
-                                else { "Click to type the shop price per chỉ (empty = online price)" }).clicked() {
+                            let hover = match price {
+                                Some(p) if p.origin == PriceOrigin::Typed => if vi { "Giá tiệm tự nhập. Bấm để sửa, xoá trắng rồi Enter để dùng lại giá online" } else { "Shop price you typed. Click to edit; clear it and press Enter to use the online price" },
+                                _ => if vi { "Bấm để nhập giá 1 chỉ của tiệm (Enter lưu, Esc huỷ)" } else { "Click to type the shop price per chỉ (Enter saves, Esc cancels)" },
+                            };
+                            if ui.add(egui::Button::new(rich).frame(false)).on_hover_text(hover).clicked() {
                                 begin_edit = Some((id.clone(), price.filter(|p| p.origin == PriceOrigin::Typed).map(|p| money(p.per_chi)).unwrap_or_default()));
                             }
                         }
@@ -803,17 +823,17 @@ impl MatrixApp {
                 }
             });
         });
-        ui.horizontal_wrapped(|ui| {
-            if hidden > 0 || self.builder_ui.metal_show_all {
-                let text = if self.builder_ui.metal_show_all { if vi { "▾ Thu gọn".to_owned() } else { "▾ Fewer rows".to_owned() } }
-                    else if vi { format!("▸ Thêm {hidden} dòng (9K, 22K, PdW, xanh, palladium…)") } else { format!("▸ {hidden} more rows (9K, 22K, PdW, green, palladium…)") };
-                if ui.add(egui::Button::new(RichText::new(text).small()).frame(false)).clicked() { self.builder_ui.metal_show_all = !self.builder_ui.metal_show_all; }
-            }
-            ui.label(RichText::new(if vi { "· ★ = ghim lên đầu · Bạc/platin: giá tự gõ" } else { "· ★ = pin · Silver/platinum: typed price" }).small().color(theme::MUTED));
-        });
+        if hidden > 0 || self.builder_ui.metal_show_all {
+            let text = if self.builder_ui.metal_show_all { if vi { "− Thu gọn".to_owned() } else { "− Fewer rows".to_owned() } }
+                else if vi { format!("+ Thêm {hidden} dòng (9K, 22K, PdW, xanh, palladium…)") } else { format!("+ {hidden} more rows (9K, 22K, PdW, green, palladium…)") };
+            if ui.add(egui::Button::new(RichText::new(text).small()).frame(false).wrap()).clicked() { self.builder_ui.metal_show_all = !self.builder_ui.metal_show_all; }
+        }
+        ui.add(egui::Label::new(RichText::new(if vi { "★ = ghim lên đầu. Giá màu vàng nhạt = giá tiệm tự nhập. Bạc/platin: tự nhập giá." }
+            else { "★ = pin to top. Light-gold price = typed shop price. Silver/platinum: typed price." }).small().color(theme::MUTED)).wrap());
+        if cancel_edit { self.builder_ui.metal_price_edit = None; }
         if let Some(id) = toggle_pin && let Some(pins) = self.builder_ui.metal_pins.as_mut() && !pins.remove(&id) { pins.insert(id); }
         if let Some(id) = select { self.builder_ui.metal_row = Some(id); }
-        if let Some(edit) = begin_edit { self.builder_ui.metal_price_edit = Some(edit); }
+        if let Some(edit) = begin_edit { self.builder_ui.metal_price_edit = Some(edit); self.builder_ui.metal_price_focus = true; }
         if let Some((id, text)) = commit_edit {
             self.builder_ui.metal_price_edit = None;
             let value = if text.trim().is_empty() { None } else { parse_money(&text) };
@@ -870,7 +890,7 @@ impl MatrixApp {
             let blank = breakdown.total_grams * (1.0 + (casting + polish) / 100.0);
             ui.label(RichText::new(if vi { format!("Tham khảo: phôi cần ~{blank:.2} g (hao hụt đúc {casting}% + đánh bóng {polish}%)") }
                 else { format!("Reference: casting needs ~{blank:.2} g ({casting}% casting + {polish}% polishing loss)") }).small().color(theme::MUTED));
-            ui.menu_button(RichText::new("✎").small(), |ui| {
+            ui.menu_button(RichText::new(if vi { "sửa %" } else { "edit %" }).small(), |ui| {
                 let (mut c, mut p) = (casting, polish);
                 ui.add(egui::DragValue::new(&mut c).range(0.0..=30.0).speed(0.1).suffix(if vi { "% đúc" } else { "% casting" }));
                 ui.add(egui::DragValue::new(&mut p).range(0.0..=30.0).speed(0.1).suffix(if vi { "% bóng" } else { "% polish" }));
@@ -888,6 +908,73 @@ impl MatrixApp {
             if result.is_ok() { self.status.info(if vi { "Đã thêm vào đơn" } else { "Added to order" }); }
             self.feedback(result);
         }
+    }
+
+    /// "Gắn link" (URL box) and "Gắn hình" (choose / paste a picture), with the rows read from
+    /// them so the user can check the figures before using them.
+    fn metal_price_input_ui(&mut self, ui: &mut egui::Ui, vi: bool) {
+        let source = self.controller.metal_pricing().source;
+        let busy = self.controller.metal_pricing().fetching();
+        match source {
+            PriceSource::Link => {
+                let edit = self.builder_ui.metal_link_edit.get_or_insert_with(|| self.controller.metal_pricing().link.clone());
+                let mut read = false;
+                ui.horizontal(|ui| {
+                    ui.label("URL:");
+                    let width = (ui.available_width() - 60.).max(80.);
+                    let response = ui.add(egui::TextEdit::singleline(edit).desired_width(width)
+                        .hint_text(if vi { "dán link trang bảng giá vàng" } else { "paste a gold price page link" }));
+                    read = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    read |= ui.add_enabled(!busy, egui::Button::new(if vi { "Đọc" } else { "Read" }))
+                        .on_hover_text(if vi { "Tải trang, tìm các dòng 18K/14K/10K… và giá" } else { "Load the page and find 18K/14K/10K… rows and prices" })
+                        .clicked();
+                });
+                if read {
+                    let link = edit.clone();
+                    let result = self.controller.metal_pricing_mut().set_link(&link);
+                    self.feedback(result);
+                }
+            }
+            PriceSource::Image => {
+                let mut input = None;
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add_enabled(!busy, egui::Button::new(if vi { "Chọn ảnh…" } else { "Choose picture…" }))
+                        .on_hover_text(if vi { "Ảnh chụp bảng giá (PNG, JPG…); Windows đọc chữ bằng OCR" } else { "A picture of a price board; read with Windows OCR" })
+                        .clicked() { input = Some(ImageInput::Pick); }
+                    let paste = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::V)) && ui.ui_contains_pointer();
+                    if ui.add_enabled(!busy, egui::Button::new(if vi { "Dán ảnh (Ctrl+V)" } else { "Paste picture (Ctrl+V)" }))
+                        .on_hover_text(if vi { "Dán ảnh đang copy hoặc vừa chụp màn hình (Win+Shift+S)" } else { "Paste the copied picture or screenshot (Win+Shift+S)" })
+                        .clicked() || (paste && !busy) { input = Some(ImageInput::Paste); }
+                });
+                if let Some(input) = input { self.controller.metal_pricing_mut().read_image(input); }
+            }
+            _ => return,
+        }
+        let pricing = self.controller.metal_pricing();
+        let Some((from, table, _)) = pricing.table.as_ref().filter(|(s, _, _)| *s == source) else {
+            if let Some(error) = &pricing.error {
+                ui.label(RichText::new(if vi { format!("Không đọc được giá: {error}") } else { format!("No prices read: {error}") }).small().color(theme::ERROR));
+            }
+            return;
+        };
+        let _ = from;
+        egui::CollapsingHeader::new(RichText::new(if vi { format!("Giá đọc được ({} dòng) — kiểm lại", table.quotes.len()) }
+            else { format!("Prices read ({} rows) — check them", table.quotes.len()) }).small())
+            .id_salt("metal-price-read-rows").default_open(true).show(ui, |ui| {
+                egui::Grid::new("metal-price-read-grid").striped(true).num_columns(4).show(ui, |ui| {
+                    for head in if vi { ["Tuổi", "Mua/chỉ", "Bán/chỉ", "Dòng gốc"] } else { ["Fineness", "Buy/chỉ", "Sell/chỉ", "Source line"] } {
+                        ui.label(RichText::new(head).small().strong());
+                    }
+                    ui.end_row();
+                    for q in &table.quotes {
+                        ui.label(format!("{}", q.fineness_permille));
+                        ui.label(money(q.buy_per_chi));
+                        ui.label(RichText::new(money(q.sell_per_chi)).strong());
+                        ui.add(egui::Label::new(RichText::new(&q.label).small().color(theme::MUTED)).truncate());
+                        ui.end_row();
+                    }
+                });
+            });
     }
 
     /// Stones: grouped by material, shape and size; each stone weighed on its own, then summed.
@@ -977,7 +1064,7 @@ impl MatrixApp {
                 ui.label(format_chi(item.metal_grams));
                 ui.label(if item.stone_carat > 0.0 { format!("{:.2}", item.stone_carat) } else { String::new() });
                 ui.label(item.amount().map(money).unwrap_or_else(|| if vi { "chưa có giá".into() } else { "no price".into() }));
-                if ui.small_button("✕").clicked() { remove = Some(i); }
+                if ui.small_button(if vi { "Xoá" } else { "Remove" }).clicked() { remove = Some(i); }
                 ui.end_row();
             }
         });

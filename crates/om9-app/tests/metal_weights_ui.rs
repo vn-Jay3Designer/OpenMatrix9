@@ -301,7 +301,7 @@ fn panel_shows_the_welded_body_parts_price_and_order_total() {
     }]);
     let scrolled = frame(&mut app, &ctx, vec![]);
     for item in &scrolled.shapes { texts(&item.shape, &mut seen); }
-    for needle in ["WELDED BODY", "Overlap removed", "PER PART", "ITEM TOTAL", "30.820 g", "✎ 9.146.000"] {
+    for needle in ["WELDED BODY", "Overlap removed", "PER PART", "ITEM TOTAL", "30.820 g", "9.146.000"] {
         assert!(seen.iter().any(|t| t.contains(needle)), "missing {needle}: {seen:?}");
     }
     // 30.82 g = 8.21867 chỉ × 9.146.000 đ = 75.167.925 đ.

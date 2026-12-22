@@ -53,6 +53,10 @@ pub(crate) struct BuilderUi {
     pub metal_show_all: bool,
     /// The price cell being typed: (material id, text).
     pub metal_price_edit: Option<(String, String)>,
+    /// Focus the price box once, on the frame it opens.
+    pub metal_price_focus: bool,
+    /// The link being typed for "Gắn link".
+    pub metal_link_edit: Option<String>,
     /// Casting and polishing loss (%), reference only.
     pub metal_loss: Option<(f64, f64)>,
     pub metal_order_open: bool,
