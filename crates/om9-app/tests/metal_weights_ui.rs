@@ -79,10 +79,14 @@ fn builder_opens_without_selection_and_calculates_after_selecting_a_solid() {
     wait_metal(&mut app, &ctx);
     assert_eq!(app.controller.metal_catalog_report(), Some(&previous));
     click(&mut app, &ctx, reference);
+    // The panel grows to fit the new table: let its size settle before reading positions.
+    for _ in 0..3 { frame(&mut app, &ctx, vec![]); }
     let out = frame(&mut app, &ctx, vec![]);
     let dropdown = out.shapes.iter().find_map(|item| find_text(&item.shape, "All visible materials"))
         .unwrap_or_else(|| { let mut found = Vec::new(); for item in &out.shapes { texts(&item.shape, &mut found); } panic!("dropdown: {found:?}") });
     click(&mut app, &ctx, dropdown);
+    // Let the dropdown finish opening (it grows over a few frames).
+    for _ in 0..10 { frame(&mut app, &ctx, vec![]); std::thread::sleep(std::time::Duration::from_millis(20)); }
     let out = frame(&mut app, &ctx, vec![]);
     // The open dropdown paints last; the metal table also lists the row.
     let platinum = out.shapes.iter().filter_map(|item| find_text(&item.shape, "Platinum (PLAT)")).last().expect("material dropdown");
@@ -341,4 +345,44 @@ fn hovering_the_welded_body_shows_its_share_metal_and_thickness() {
     }
     let line = found.expect("hover tooltip over the measured box");
     assert!(line.contains("10.00 mm"), "{line}");
+}
+
+/// A text is on screen: drawn inside its clip rect, not scrolled or cut off to the side.
+fn visible(out: &egui::FullOutput, needle: &str) -> bool {
+    fn rects(shape: &Shape, needle: &str, found: &mut Vec<Rect>) {
+        match shape {
+            Shape::Text(text) if text.galley.job.text.contains(needle) => found.push(Rect::from_min_size(text.pos, text.galley.size())),
+            Shape::Vec(shapes) => for shape in shapes { rects(shape, needle, found); },
+            _ => {}
+        }
+    }
+    out.shapes.iter().any(|item| {
+        let mut found = Vec::new();
+        rects(&item.shape, needle, &mut found);
+        found.iter().any(|r| item.clip_rect.contains_rect(r.shrink(0.5)))
+    })
+}
+
+#[test]
+fn the_default_width_panel_shows_price_source_price_and_amount_without_scrolling() {
+    let mut app = MatrixApp::new(Document::with_template_tolerance("metal narrow ui")).unwrap();
+    app.controller.submit("Box 10 10 10").unwrap();
+    let ids: Vec<_> = app.controller.document().entities.keys().copied().collect();
+    app.controller.select_objects(&ids).unwrap();
+    app.controller.dispatch("OM9-TOOLS-006", InvocationOrigin::Menu).unwrap();
+    app.controller.metal_pricing_mut().set_typed("gold_18k_yellow", Some(9_146_000.0)).unwrap();
+    let ctx = egui::Context::default();
+    frame(&mut app, &ctx, vec![]);
+    let out = frame(&mut app, &ctx, vec![]);
+    let calc = out.shapes.iter().find_map(|item| find_text(&item.shape, "Calculate")).unwrap();
+    click(&mut app, &ctx, calc);
+    wait_metal(&mut app, &ctx);
+    frame(&mut app, &ctx, vec![]);
+    let out = frame(&mut app, &ctx, vec![]);
+    // 1000 mm³ of 18KY (15.41) = 15.41 g = 4.10933 chỉ × 9.146.000 đ = 37.583.963 đ.
+    for needle in ["Price:", "SJC", "15.410 g", "9.146.000", "37.583.963"] {
+        let mut seen = Vec::new();
+        for item in &out.shapes { texts(&item.shape, &mut seen); }
+        assert!(visible(&out, needle), "{needle} is hidden: {seen:?}");
+    }
 }

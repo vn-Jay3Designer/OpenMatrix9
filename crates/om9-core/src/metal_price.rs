@@ -413,13 +413,39 @@ pub fn ocr_words_to_text(words: &str) -> String {
     }).collect::<Vec<_>>().join("\n")
 }
 
+/// OCR often reads the digit 0 as the letter O (and 1 as l or I) inside a price:
+/// "8.6OO.OOO" → "8.600.000". A letter becomes a digit only next to a digit, or after a
+/// thousands separator that follows a digit, so words ("SJC", "Mua", "Ý") are left alone.
+pub fn ocr_digits(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out: Vec<char> = Vec::with_capacity(chars.len());
+    let digit_like = |c: char| matches!(c, 'O' | 'o' | 'l' | 'I');
+    let as_digit = |c: char| if matches!(c, 'O' | 'o') { '0' } else { '1' };
+    for (i, &c) in chars.iter().enumerate() {
+        if !digit_like(c) { out.push(c); continue; }
+        let prev = out.last().copied();
+        let after_digit = prev.is_some_and(|p| p.is_ascii_digit())
+            || (prev.is_some_and(|p| p == '.' || p == ',') && out.len() >= 2 && out[out.len() - 2].is_ascii_digit());
+        // Look ahead past further look-alikes ("O0", "OO.000") for a real digit.
+        let mut j = i + 1;
+        while j < chars.len() && (digit_like(chars[j]) || ((chars[j] == '.' || chars[j] == ',') && j + 1 < chars.len())) {
+            if !digit_like(chars[j]) && !(chars[j + 1].is_ascii_digit() || digit_like(chars[j + 1])) { break; }
+            j += 1;
+        }
+        let before_digit = chars.get(j).is_some_and(|n| n.is_ascii_digit()) && !prev.is_some_and(|p| p.is_alphabetic());
+        out.push(if after_digit || before_digit { as_digit(c) } else { c });
+    }
+    out.into_iter().collect()
+}
+
 /// Read karat rows from free text (a web page or an OCR'd picture). Each line that names a
 /// fineness and carries one or two prices becomes a quote: the higher figure is the sell price.
 pub fn parse_text(text: &str) -> Result<PriceTable> {
     let text = if text.contains('<') && text.contains('>') { html_to_text(text) } else { text.to_owned() };
     let mut quotes: Vec<PriceQuote> = Vec::new();
     for line in text.lines() {
-        let line = line.trim();
+        let line = ocr_digits(line.trim());
+        let line = line.as_str();
         if line.len() < 4 || line.len() > 400 { continue; }
         let Some(fine) = line_fineness(line) else { continue };
         let prices: Vec<f64> = line_numbers(line).into_iter()
@@ -573,5 +599,16 @@ mod tests {
         }
         assert!(vietcombank_usd_sell("<Exrate CurrencyCode=\"USD\" Sell=\"Đ\"/>").is_err());
         assert!(vietcombank_usd_sell("CurrencyCode=\"USD\" Sell=\"").is_err());
+    }
+
+    #[test]
+    fn ocr_letters_inside_prices_become_digits() {
+        assert_eq!(ocr_digits("Vàng 18K 8.6OO.OOO 9.l8l.OOO"), "Vàng 18K 8.600.000 9.181.000");
+        assert_eq!(ocr_digits("SJC Mua Bán Ý 10K Đồng"), "SJC Mua Bán Ý 10K Đồng");
+        assert_eq!(ocr_digits("O.5 l0K"), "0.5 10K");
+        assert_eq!(ocr_digits("Hồng 14K"), "Hồng 14K");
+        let table = parse_text("Vàng 18K 8.6OO.OOO 9.l8l.OOO\nNữ trang 1OK 4.OOO.OOO 4.3OO.OOO").unwrap();
+        assert_eq!(table.quote(750).unwrap().sell_per_chi, 9_181_000.0);
+        assert_eq!(table.quote(417).unwrap().buy_per_chi, 4_000_000.0);
     }
 }

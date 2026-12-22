@@ -236,12 +236,14 @@ impl MatrixApp {
                         let result = self.controller.set_metal_density_set(set);
                         self.feedback(result);
                     }
-                    ui.add_space(8.);
+                });
+                // The price source gets its own row so a narrow panel never pushes it off the edge.
+                ui.horizontal_wrapped(|ui| {
                     ui.label(if vi { "Giá:" } else { "Price:" });
                     let mut source = self.controller.metal_pricing().source;
                     egui::ComboBox::from_id_salt("metal-price-source")
                         .selected_text(source.label(vi))
-                        .width(90.)
+                        .width((ui.available_width() - 40.).clamp(90., 170.))
                         .show_ui(ui, |ui| {
                             for candidate in PriceSource::ALL { ui.selectable_value(&mut source, candidate, candidate.label(vi)); }
                         });
@@ -750,14 +752,21 @@ impl MatrixApp {
         let mut begin_edit = None;
         let mut commit_edit = None;
         // Narrow panel: drop the DWT column (shown on hover) and shorten long names, so columns
-        // never overlap; the table also scrolls sideways when it still does not fit.
-        let compact = ui.available_width() < 600.;
-        let name_width = if compact { (ui.available_width() * 0.36).clamp(110., 200.) } else { 230. };
+        // never overlap. Narrower still (the default dock width), chỉ goes under the gram and
+        // the amount under the price, so all three stay in view without scrolling sideways.
+        let width = ui.available_width();
+        let compact = width < 600.;
+        let narrow = width < 460.;
+        let name_width = if narrow { (width * 0.40).clamp(96., 200.) } else if compact { (width * 0.36).clamp(110., 200.) } else { 230. };
         let mut cancel_edit = false;
-        egui::ScrollArea::both().id_salt("metal-catalog-results").max_height(300.).auto_shrink([false, true]).show(ui, |ui| {
-            let columns = if compact { 5 } else { 6 };
+        egui::ScrollArea::both().id_salt("metal-catalog-results").max_height(300.)
+            // Never squeezed to a row or two by a short panel: the panel itself scrolls instead.
+            .min_scrolled_height(220.).auto_shrink([false, true]).show(ui, |ui| {
+            let columns = if narrow { 3 } else if compact { 5 } else { 6 };
             egui::Grid::new("metal-catalog-table").striped(true).num_columns(columns).spacing([8., 3.]).show(ui, |ui| {
-                let headers: Vec<&str> = if compact {
+                let headers: Vec<&str> = if narrow {
+                    vec![if vi { "Kim loại" } else { "Metal" }, if vi { "Gram · chỉ" } else { "Gram · chỉ" }, if vi { "Giá/chỉ · tiền" } else { "Price · amount" }]
+                } else if compact {
                     vec![if vi { "Kim loại" } else { "Metal" }, "Gram", "Chỉ", if vi { "Giá/chỉ" } else { "Price/chỉ" }, if vi { "Thành tiền" } else { "Amount" }]
                 } else {
                     vec![if vi { "Kim loại" } else { "Metal" }, "Gram", if vi { "Chỉ" } else { "Chỉ (3.75g)" }, "DWT",
@@ -782,14 +791,21 @@ impl MatrixApp {
                             if response.clicked() { select = Some(id.clone()); }
                         });
                         let density = breakdown.entries.first().map(|e| e.density_g_cm3).unwrap_or(0.0);
-                        ui.label(RichText::new(format!("{:.3} g", breakdown.total_grams)).strong().color(if pinned { theme::ACCENT } else { theme::INK }))
-                            .on_hover_text(format!("±{:.3} g · {density:.3} g/cm³ · {:.2} DWT", breakdown.total_uncertainty_grams, breakdown.total_dwt));
-                        ui.label(format_chi(breakdown.total_grams)).on_hover_text(format!("{:.2} phân (1 chỉ = 3.75 g)", chi(breakdown.total_grams) * 10.0));
+                        let weight = |ui: &mut egui::Ui| {
+                            ui.label(RichText::new(format!("{:.3} g", breakdown.total_grams)).strong().color(if pinned { theme::ACCENT } else { theme::INK }))
+                                .on_hover_text(format!("±{:.3} g · {density:.3} g/cm³ · {:.2} DWT", breakdown.total_uncertainty_grams, breakdown.total_dwt));
+                            let chi_text = if narrow { RichText::new(format!("{} chỉ", format_chi(breakdown.total_grams))).small().color(theme::MUTED) }
+                                else { RichText::new(format_chi(breakdown.total_grams)) };
+                            ui.label(chi_text).on_hover_text(format!("{:.2} phân (1 chỉ = 3.75 g)", chi(breakdown.total_grams) * 10.0));
+                        };
+                        if narrow { ui.vertical(weight); } else { weight(ui); }
                         if !compact { ui.label(format!("{:.2}", breakdown.total_dwt)); }
                         let editing = self.builder_ui.metal_price_edit.as_ref().filter(|(e, _)| e == id).map(|(_, t)| t.clone());
                         let price = self.controller.metal_pricing().price(id);
+                        let amount = price.map(|p| money(p.per_chi * chi(breakdown.total_grams))).unwrap_or_default();
+                        ui.vertical(|ui| {
                         if let Some(mut text) = editing {
-                            let response = ui.add(egui::TextEdit::singleline(&mut text).desired_width(if compact { 80. } else { 96. })
+                            let response = ui.add(egui::TextEdit::singleline(&mut text).desired_width(if narrow { 72. } else if compact { 80. } else { 96. })
                                 .hint_text(if vi { "đ/chỉ" } else { "VND/chỉ" }));
                             // Focus once when the box opens; afterwards Esc cancels and Enter or a
                             // click elsewhere saves, so the box never keeps blinking.
@@ -803,7 +819,7 @@ impl MatrixApp {
                         } else {
                             let (text, color, strong) = match price {
                                 Some(p) if p.origin == PriceOrigin::Typed => (money(p.per_chi), theme::TITLE, false),
-                                Some(p) if p.stale => (format!("{} ({})", money(p.per_chi), if vi { "giá giờ cũ" } else { "old price" }), STALE, true),
+                                Some(p) if p.stale => (format!("{}{}({})", money(p.per_chi), if narrow { "\n" } else { " " }, if vi { "giá giờ cũ" } else { "old price" }), STALE, true),
                                 Some(p) => (money(p.per_chi), theme::INK, false),
                                 None => ("—".to_owned(), theme::MUTED, false),
                             };
@@ -817,7 +833,9 @@ impl MatrixApp {
                                 begin_edit = Some((id.clone(), price.filter(|p| p.origin == PriceOrigin::Typed).map(|p| money(p.per_chi)).unwrap_or_default()));
                             }
                         }
-                        ui.label(price.map(|p| money(p.per_chi * chi(breakdown.total_grams))).unwrap_or_default());
+                        if narrow && !amount.is_empty() { ui.label(RichText::new(format!("= {amount} đ")).small().color(theme::MUTED)); }
+                        });
+                        if !narrow { ui.label(amount); }
                         ui.end_row();
                     }
                 }

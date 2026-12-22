@@ -462,18 +462,30 @@ impl MatrixApp {
                     ui.scope_builder(
                         egui::UiBuilder::new().id(egui::Id::new(("om9-tool-body", tool.key()))),
                         |ui| {
-                            let height = if side == DockSide::Floating {
+                            let mut height = if side == DockSide::Floating {
                                 ui.available_height() - 12.
                             } else {
                                 state.height
                             };
+                            // Metal Weights holds a long table: docked as the last panel of its
+                            // column, it uses the empty room below instead of scrolling inside a
+                            // short box. The stored height is left as the user set it.
+                            if tool == ToolPanel::Metal && side != DockSide::Floating {
+                                let column = if side == DockSide::Left { self.dock.left_sections() } else { self.dock.right_sections() };
+                                let last = column.into_iter().rev()
+                                    .find(|s| self.dock.section(*s).visible && self.tool_visible(*s));
+                                if last == Some(id) {
+                                    // Leave room for the frame margin and the resize grip below.
+                                    height = height.max(ui.available_height() - 22.);
+                                }
+                            }
                             let width = ui.available_width();
                             if tool == ToolPanel::F6 && self.f6_editor.is_none() {
                                 ui.set_max_size(Vec2::new(width, height.max(48.)));
                                 self.f6_body(ui);
                                 return;
                             }
-                            egui::ScrollArea::both()
+                            let body = egui::ScrollArea::both()
                                 .id_salt("fields")
                                 .max_height(height.max(48.))
                                 .min_scrolled_height(height.max(48.))
@@ -482,6 +494,9 @@ impl MatrixApp {
                                     ui.set_max_size(Vec2::new(width, height.max(48.)));
                                     self.tool_body(ui, tool);
                                 });
+                            if tool == ToolPanel::Metal {
+                                self.builder_ui.metal_content_height = body.content_size.y;
+                            }
                         },
                     );
                 });
@@ -545,6 +560,19 @@ impl MatrixApp {
                 let wanted = self.session_dialog.content_height + 64.;
                 let room = (bounds.max.y - rect.y - 8.).max(crate::panel_ops::FLOAT_MIN_HEIGHT);
                 if self.session_dialog.content_height > 0. && rect.height + 1. < wanted.min(room) {
+                    rect.height = wanted.min(room);
+                    self.readback_float(id, rect);
+                    ctx.request_repaint();
+                }
+            }
+            // Metal Weights grows to show its whole table and total, down to the screen bottom
+            // (the user asked for it to fit by itself instead of hiding the price columns).
+            if id == SectionId::Tool(ToolPanel::Metal) && !state.collapsed && !yielded {
+                let wanted = self.builder_ui.metal_content_height + 64.;
+                // Grow down to the bottom of the work area only, so the panel never moves up.
+                let bottom = self.work_area.map_or(bounds.max.y - 8., |w| w.y + w.height);
+                let room = (bottom - rect.y).max(crate::panel_ops::FLOAT_MIN_HEIGHT);
+                if self.builder_ui.metal_content_height > 0. && rect.height + 1. < wanted.min(room) {
                     rect.height = wanted.min(room);
                     self.readback_float(id, rect);
                     ctx.request_repaint();
