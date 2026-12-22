@@ -290,9 +290,17 @@ pub fn parse_mihong(json: &str) -> Result<PriceTable> {
 pub fn html_to_text(html: &str) -> String {
     let mut out = String::with_capacity(html.len() / 4);
     let mut rest = html;
-    let lower_starts = |s: &str, p: &str| s.len() >= p.len() && s[..p.len()].eq_ignore_ascii_case(p);
+    // Compare bytes: a tag name is ASCII, but the text after '<' may be Vietnamese ("< Đ…"),
+    // and slicing a str inside a multi-byte letter panics.
+    let lower_starts = |s: &str, p: &str| s.as_bytes().get(..p.len()).is_some_and(|b| b.eq_ignore_ascii_case(p.as_bytes()));
     while let Some(lt) = rest.find('<') {
         out.push_str(&rest[..lt]);
+        // "giá < 10 triệu" is text, not a tag: a tag starts with a letter, '/' or '!'.
+        if !rest.as_bytes().get(lt + 1).is_some_and(|b| b.is_ascii_alphabetic() || *b == b'/' || *b == b'!') {
+            out.push('<');
+            rest = &rest[lt + 1..];
+            continue;
+        }
         let tag_end = rest[lt..].find('>').map_or(rest.len(), |e| lt + e + 1);
         let tag = &rest[lt..tag_end];
         let body = tag.trim_start_matches(['<', '/']);
@@ -539,5 +547,31 @@ mod tests {
         assert_eq!(text, "Vàng 18K 8.600.000 8.900.000\nVàng 14K 6.700.000 7.000.000");
         let table = parse_text(&text).unwrap();
         assert_eq!(table.quote(585).unwrap().sell_per_chi, 7_000_000.0);
+    }
+
+    #[test]
+    fn vietnamese_text_never_breaks_the_page_reader() {
+        // The page that crashed 0.9.36: a '<' right before "Đ" (2 bytes in UTF-8).
+        for page in ["<Đ", "a <Đá quý> b", "<sĐ", "<scrĐ", "<", "<<<", "x<", "Giá < 10 triệu đồng", "<td>Đ</td><td", "<script>Đ",
+            "<tr><td>Vàng nữ trang 18K (75%)</td><td>9.181.000</td><td>9.481.000</td></tr><tr><td>Đồng hồ <Đ</td></tr>"] {
+            let _ = html_to_text(page);
+            let _ = parse_text(page);
+        }
+        let table = parse_text("<p>Giá < 10 triệu</p><table><tr><td>Vàng nữ trang 18K (75%)</td><td>9.181.000</td><td>9.481.000</td></tr>\
+            <tr><td>Nhẫn trơn Đ <b>14K</b></td><td>7.000.000</td><td>7.300.000</td></tr></table>").unwrap();
+        assert_eq!(table.quote(750).unwrap().sell_per_chi, 9_481_000.0);
+        assert_eq!(table.quote(583).unwrap().sell_per_chi, 7_300_000.0);
+        // Every byte cut of a Vietnamese page, and OCR rows with Vietnamese words, parse without panicking.
+        let page = "<table><tr><td>Vàng trắng Ý 18K – Đặc biệt</td><td>8.631.000</td><td>9.181.000</td></tr>\
+            <tr><td>Bạc 925 ĐỒNG/CHỈ</td><td>Liên hệ</td></tr></table>";
+        for cut in 0..page.len() {
+            if let Some(head) = page.get(..cut) { let _ = parse_text(head); }
+        }
+        let _ = ocr_words_to_text("10\t5\t9\tĐồng\nx\ty\tz\tĐ\n1\t1\t1\t\n2,5\t1\t1\tVàng 18K");
+        for json in ["{\"price\":\"Đ\"}", "[{\"spreadProfilePrices\":[{\"bid\":\"Đ\"}]}]", "Đ", ""] {
+            assert!(spot_gold_api(json).is_err() && spot_swissquote(json).is_err());
+        }
+        assert!(vietcombank_usd_sell("<Exrate CurrencyCode=\"USD\" Sell=\"Đ\"/>").is_err());
+        assert!(vietcombank_usd_sell("CurrencyCode=\"USD\" Sell=\"").is_err());
     }
 }

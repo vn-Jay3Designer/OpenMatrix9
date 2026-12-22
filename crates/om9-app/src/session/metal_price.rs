@@ -291,7 +291,11 @@ impl MetalPricing {
         {
             self.rates = Some((rates.clone(), SystemTime::now()));
         }
-        match result.and_then(|documents| source.parse_all(&documents).map_err(|e| e.to_string())) {
+        // A page the reader cannot handle must end in a message, never take the app down.
+        let parse = |documents: Vec<String>| std::panic::catch_unwind(|| source.parse_all(&documents))
+            .unwrap_or(Err(Error::Invalid("price page could not be read")))
+            .map_err(|e| e.to_string());
+        match result.and_then(parse) {
             Ok(table) => { self.table = Some((source, table, SystemTime::now())); self.error = None; }
             Err(error) => self.error = Some(error),
         }
