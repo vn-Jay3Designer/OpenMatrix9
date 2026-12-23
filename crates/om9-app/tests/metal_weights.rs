@@ -635,10 +635,16 @@ fn background_result_does_not_overwrite_a_newer_synchronous_report() {
 
 #[test]
 fn background_measurement_refuses_unavailable_reservation_before_starting() {
-    let point = Entity::new("point", Geometry::Point([0.; 3]), None);
-    let id = point.id;
+    // A metal body (a point would now be skipped as not metal before any reservation).
+    let mesh = om9_core::geometry::Mesh {
+        vertices: vec![[0., 0., 0.], [10., 0., 0.], [0., 10., 0.], [0., 0., 10.]],
+        faces: vec![vec![0, 2, 1], vec![0, 1, 3], vec![1, 2, 3], vec![2, 0, 3]],
+        normals: vec![], colors: vec![], corner_uvs: vec![],
+    };
+    let body = Entity::new("body", Geometry::Mesh(mesh), None);
+    let id = body.id;
     let mut document = Document::new("tight metal worker");
-    document.entities.insert(id, point);
+    document.entities.insert(id, body);
     let limits = Limits { max_bytes: 32 * 1024 * 1024, ..Limits::default() };
     let mut controller = Controller::new(document, limits).unwrap();
     controller.select_objects(&[id]).unwrap();
@@ -762,4 +768,24 @@ fn select_metal_candidates_skips_gems_and_curves() {
     let auto_selected = controller.select_metal_candidates().unwrap();
     assert_eq!(auto_selected, 1);
     assert_eq!(controller.selected_ordered(), vec![metal_id]);
+}
+
+#[test]
+fn a_stray_curve_in_the_selection_is_skipped_not_refused() {
+    let mut document = Document::new("metal with a curve");
+    let curve = Entity::new("stray circle", Geometry::Curve(om9_core::geometry::Curve::Circle {
+        center: [0.0, 0.0, 0.0], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], radius: 5.0,
+        domain: [0.0, std::f64::consts::TAU], angle_domain: None,
+    }), document.current_layer);
+    let curve_id = curve.id;
+    document.entities.insert(curve_id, curve);
+    let mut controller = Controller::new(document, Limits::default()).unwrap();
+    controller.submit("Box 10 10 10").unwrap();
+    let ids: Vec<_> = controller.document().entities.keys().copied().collect();
+    assert_eq!(ids.len(), 2);
+    controller.select_objects(&ids).unwrap();
+    controller.dispatch("OM9-TOOLS-006", InvocationOrigin::Menu).unwrap();
+    calculate_gold(&mut controller).unwrap();
+    assert_close(controller.metal_report().unwrap().volume_mm3, 1000.0);
+    assert_eq!(controller.metal_selection_summary().other, 1);
 }

@@ -29,6 +29,9 @@ pub struct SavedPrices {
     pub typed_at: Option<u64>,
     /// The page read by "Gắn link".
     pub link: String,
+    /// Pure-gold sell price per chỉ from the last live feed, and when (seconds since the epoch):
+    /// prices read from a link or a picture are checked against it.
+    pub pure_reference: Option<(f64, u64)>,
 }
 
 /// Where "Gắn hình" takes its picture from.
@@ -88,6 +91,22 @@ pub struct MetalPricing {
     path: Option<std::path::PathBuf>,
     /// The last Vietcombank rate list, reused for 5 minutes.
     rates: Option<(String, SystemTime)>,
+    /// Pure-gold sell price per chỉ from the last live feed (see [`SavedPrices::pure_reference`]).
+    pub pure_reference: Option<(f64, SystemTime)>,
+}
+
+/// A reference older than this is not used to check read prices.
+const REFERENCE_MAX_AGE_SECONDS: u64 = 7 * 24 * 3600;
+
+/// The built-in feed for a shop's own web page: those pages load their prices by script, so
+/// reading the page finds none, while the shop's feed has them all.
+pub fn builtin_source_for(link: &str) -> Option<PriceSource> {
+    let host = link.trim().split("://").nth(1)?.split(['/', '?', '#']).next()?.to_ascii_lowercase();
+    let is = |domain: &str| host == domain || host.ends_with(&format!(".{domain}"));
+    if is("pnj.com.vn") || is("pnj.io") { Some(PriceSource::Pnj) }
+    else if is("sjc.com.vn") { Some(PriceSource::Sjc) }
+    else if is("mihong.vn") || is("mihong.com") { Some(PriceSource::MiHong) }
+    else { None }
 }
 
 /// Whether a metal is priced only by the user's own number.
@@ -202,6 +221,8 @@ impl MetalPricing {
         self.typed_at = saved.typed_at.map(|s| SystemTime::UNIX_EPOCH + Duration::from_secs(s));
         self.source = PriceSource::ALL.into_iter().find(|s| s.label(false) == saved.source).unwrap_or_default();
         if valid_link(&saved.link) { self.link = saved.link; }
+        self.pure_reference = saved.pure_reference.filter(|(v, _)| v.is_finite() && *v > 0.0)
+            .map(|(v, at)| (v, SystemTime::UNIX_EPOCH + Duration::from_secs(at)));
     }
 
     fn save(&self) -> Result<()> {
@@ -211,6 +232,7 @@ impl MetalPricing {
             per_chi: self.typed.clone(),
             typed_at: self.typed_at.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_secs()),
             link: self.link.clone(),
+            pure_reference: self.pure_reference.and_then(|(v, at)| at.duration_since(SystemTime::UNIX_EPOCH).ok().map(|d| (v, d.as_secs()))),
         };
         let text = serde_json::to_string_pretty(&saved).map_err(|_| Error::Invalid("metal prices"))?;
         std::fs::write(path, text).map_err(|e| Error::Io(format!("metal prices: {e}")))
@@ -249,14 +271,23 @@ impl MetalPricing {
     }
 
     /// "Gắn link": remember the page and read it.
-    pub fn set_link(&mut self, link: &str) -> Result<()> {
+    /// A shop's own page (PNJ, SJC, Mi Hồng) switches to that shop's built-in feed, returned.
+    pub fn set_link(&mut self, link: &str) -> Result<Option<PriceSource>> {
         if !valid_link(link) { return Err(Error::Invalid("price page link (http/https)")); }
         self.link = link.trim().to_owned();
+        if let Some(builtin) = builtin_source_for(link) {
+            self.source = builtin;
+            self.error = None;
+            self.refresh();
+            self.save()?;
+            return Ok(Some(builtin));
+        }
         self.source = PriceSource::Link;
         self.error = None;
         self.table = None;
         self.refresh();
-        self.save()
+        self.save()?;
+        Ok(None)
     }
 
     fn spawn(&mut self, source: PriceSource, work: impl FnOnce() -> std::result::Result<Vec<String>, String> + Send + 'static) {
@@ -296,7 +327,23 @@ impl MetalPricing {
             .unwrap_or(Err(Error::Invalid("price page could not be read")))
             .map_err(|e| e.to_string());
         match result.and_then(parse) {
-            Ok(table) => { self.table = Some((source, table, SystemTime::now())); self.error = None; }
+            Ok(mut table) => {
+                if matches!(source, PriceSource::Link | PriceSource::Image) {
+                    // Check what was read against the last live price as well as the other rows.
+                    let reference = self.pure_reference.filter(|(_, at)| age(*at) < REFERENCE_MAX_AGE_SECONDS).map(|(v, _)| v);
+                    om9_core::metal_price::check_quotes(&mut table.quotes, reference);
+                } else if let Some(pure) = live_pure_gold(&table) {
+                    self.pure_reference = Some((pure, SystemTime::now()));
+                    let _ = self.save();
+                }
+                self.table = Some((source, table, SystemTime::now()));
+                self.error = None;
+            }
+            Err(error) if matches!(source, PriceSource::Link | PriceSource::Image) && error.contains("karat prices") => {
+                self.error = Some(if source == PriceSource::Link {
+                    "trang này không có bảng giá đọc được (giá có thể được tải bằng script); dùng nguồn có sẵn hoặc Gắn hình".into()
+                } else { "không thấy dòng giá theo tuổi vàng trong ảnh".into() });
+            }
             Err(error) => self.error = Some(error),
         }
         true
@@ -406,6 +453,15 @@ impl MetalPricing {
     }
 }
 
+/// Pure-gold sell price per chỉ a live table implies: its 99.9 % row, else the median of its
+/// rows' pure equivalents, else the world spot.
+fn live_pure_gold(table: &PriceTable) -> Option<f64> {
+    if let Some(q) = table.quotes.iter().find(|q| q.fineness_permille >= 990) { return Some(q.sell_per_chi / (q.fineness_permille as f64 / 1000.0)); }
+    let mut pure: Vec<f64> = table.quotes.iter().map(om9_core::metal_price::pure_equivalent).collect();
+    if !pure.is_empty() { pure.sort_by(f64::total_cmp); return Some(pure[pure.len() / 2]); }
+    table.world.map(|w| w.gold_per_chi)
+}
+
 /// Whole đồng with dot thousands, as written in Vietnam.
 fn money_plain(value: f64) -> String {
     let digits = format!("{:.0}", value.max(0.0));
@@ -480,5 +536,15 @@ mod tests {
         assert!(p.set_link("ftp://x").is_err());
         p.source = PriceSource::Image;
         assert!(!p.needs_refresh());
+    }
+
+    #[test]
+    fn shop_pages_switch_to_their_built_in_feed() {
+        assert_eq!(builtin_source_for("https://www.pnj.com.vn/blog/gia-vang/"), Some(PriceSource::Pnj));
+        assert_eq!(builtin_source_for("https://sjc.com.vn/gia-vang-online"), Some(PriceSource::Sjc));
+        assert_eq!(builtin_source_for("https://notpnj.com.vn.example.org/"), None);
+        assert_eq!(builtin_source_for("https://giavang.org/"), None);
+        let p = priced();
+        assert!(live_pure_gold(&p.table.as_ref().unwrap().1).is_some_and(|v| (v - 9_563_000.0 / 0.75).abs() < 1.0));
     }
 }

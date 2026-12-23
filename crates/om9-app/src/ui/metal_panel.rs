@@ -792,7 +792,7 @@ impl MatrixApp {
                         });
                         let density = breakdown.entries.first().map(|e| e.density_g_cm3).unwrap_or(0.0);
                         let weight = |ui: &mut egui::Ui| {
-                            ui.label(RichText::new(format!("{:.3} g", breakdown.total_grams)).strong().color(if pinned { theme::ACCENT } else { theme::INK }))
+                            ui.add(egui::Label::new(RichText::new(format!("{:.3} g", breakdown.total_grams)).strong().color(if pinned { theme::ACCENT } else { theme::INK })).extend())
                                 .on_hover_text(format!("±{:.3} g · {density:.3} g/cm³ · {:.2} DWT", breakdown.total_uncertainty_grams, breakdown.total_dwt));
                             let chi_text = if narrow { RichText::new(format!("{} chỉ", format_chi(breakdown.total_grams))).small().color(theme::MUTED) }
                                 else { RichText::new(format_chi(breakdown.total_grams)) };
@@ -829,13 +829,14 @@ impl MatrixApp {
                                 Some(p) if p.origin == PriceOrigin::Typed => if vi { "Giá tiệm tự nhập. Bấm để sửa, xoá trắng rồi Enter để dùng lại giá online" } else { "Shop price you typed. Click to edit; clear it and press Enter to use the online price" },
                                 _ => if vi { "Bấm để nhập giá 1 chỉ của tiệm (Enter lưu, Esc huỷ)" } else { "Click to type the shop price per chỉ (Enter saves, Esc cancels)" },
                             };
-                            if ui.add(egui::Button::new(rich).frame(false)).on_hover_text(hover).clicked() {
+                            // A price never breaks inside the number.
+                            if ui.add(egui::Button::new(rich).frame(false).wrap_mode(egui::TextWrapMode::Extend)).on_hover_text(hover).clicked() {
                                 begin_edit = Some((id.clone(), price.filter(|p| p.origin == PriceOrigin::Typed).map(|p| money(p.per_chi)).unwrap_or_default()));
                             }
                         }
-                        if narrow && !amount.is_empty() { ui.label(RichText::new(format!("= {amount} đ")).small().color(theme::MUTED)); }
+                        if narrow && !amount.is_empty() { ui.add(egui::Label::new(RichText::new(format!("= {amount} đ")).small().color(theme::MUTED)).extend()); }
                         });
-                        if !narrow { ui.label(amount); }
+                        if !narrow { ui.add(egui::Label::new(amount).extend()); }
                         ui.end_row();
                     }
                 }
@@ -949,8 +950,13 @@ impl MatrixApp {
                 });
                 if read {
                     let link = edit.clone();
-                    let result = self.controller.metal_pricing_mut().set_link(&link);
-                    self.feedback(result);
+                    match self.controller.metal_pricing_mut().set_link(&link) {
+                        Ok(Some(builtin)) => { self.status.info(&if vi {
+                            format!("Trang {0} tải giá bằng script nên không đọc trực tiếp được: đã chuyển sang nguồn {0} có sẵn", builtin.label(vi))
+                        } else { format!("{0} pages load prices by script: switched to the built-in {0} source", builtin.label(vi)) }); }
+                        Ok(None) => {}
+                        Err(error) => self.feedback(Err(error)),
+                    }
                 }
             }
             PriceSource::Image => {
@@ -986,8 +992,16 @@ impl MatrixApp {
                     ui.end_row();
                     for q in &table.quotes {
                         ui.label(format!("{}", q.fineness_permille));
-                        ui.label(money(q.buy_per_chi));
-                        ui.label(RichText::new(money(q.sell_per_chi)).strong());
+                        if q.doubtful {
+                            // Out of line with the other rows or the live price: shown, never used.
+                            let hover = if vi { "Số này lệch so với các tuổi khác hoặc giá online nên không dùng. Kiểm lại trang/ảnh hoặc nhập tay." }
+                                else { "Out of line with the other rows or the live price, so not used. Check the source or type it." };
+                            ui.label(RichText::new(money(q.buy_per_chi)).strikethrough().color(theme::MUTED)).on_hover_text(hover);
+                            ui.label(RichText::new(if vi { "chưa đọc chắc" } else { "not sure" }).color(theme::ERROR)).on_hover_text(hover);
+                        } else {
+                            ui.label(money(q.buy_per_chi));
+                            ui.label(RichText::new(money(q.sell_per_chi)).strong());
+                        }
                         ui.add(egui::Label::new(RichText::new(&q.label).small().color(theme::MUTED)).truncate());
                         ui.end_row();
                     }

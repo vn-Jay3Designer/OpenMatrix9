@@ -551,9 +551,13 @@ impl Controller {
     }
 
     /// Selected objects weighed as metal: everything but stones and stone-seat cutters.
+    /// Selected metal bodies. Stones and cutters are weighed apart, and curves, points, text
+    /// and other non-solid picks are skipped (counted as "Other" in the panel), never refused.
     pub(super) fn metal_selection(&self) -> Vec<om9_core::identity::ObjectId> {
         self.selected_ordered().into_iter()
-            .filter(|id| self.document().entities.get(id).is_some_and(|e| !self.is_gem_entity(e) && !Self::is_cutter_entity(e))).collect()
+            .filter(|id| self.document().entities.get(id).is_some_and(|e| !self.is_gem_entity(e) && !Self::is_cutter_entity(e)
+                && matches!(e.geometry, Geometry::Brep(_) | Geometry::NativeBrep(_) | Geometry::Mesh(_) | Geometry::Instance(_))))
+            .collect()
     }
 
     /// Selected stone-seat cutters, taken out of the metal when "subtract seats" is on.

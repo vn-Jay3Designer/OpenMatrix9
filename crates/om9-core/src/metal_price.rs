@@ -134,6 +134,9 @@ pub struct PriceQuote {
     pub label: String,
     pub buy_per_chi: f64,
     pub sell_per_chi: f64,
+    /// Read from free text but out of line with the other rows or the live price: shown as
+    /// "not read for sure" and never used for a total.
+    pub doubtful: bool,
 }
 
 /// A fetched table.
@@ -197,7 +200,7 @@ impl PriceTable {
     pub fn quote(&self, fineness_permille: u16) -> Option<&PriceQuote> {
         self.quotes
             .iter()
-            .filter(|q| q.fineness_permille.abs_diff(fineness_permille) <= FINENESS_MATCH_PERMILLE)
+            .filter(|q| !q.doubtful && q.fineness_permille.abs_diff(fineness_permille) <= FINENESS_MATCH_PERMILLE)
             .min_by_key(|q| q.fineness_permille.abs_diff(fineness_permille))
     }
 }
@@ -237,7 +240,7 @@ pub fn parse_sjc(json: &str) -> Result<PriceTable> {
         let (Some(fine), Some(buy), Some(sell)) = (fineness_in(name), row.get("BuyValue").and_then(number), row.get("SellValue").and_then(number)) else { continue };
         // Thousand đồng per lượng, or đồng per lượng if the feed ever sends full values.
         let scale = if sell < 1.0e6 { 1000.0 / 10.0 } else { 1.0 / 10.0 };
-        quotes.push(PriceQuote { fineness_permille: fine, label: name.to_owned(), buy_per_chi: buy * scale, sell_per_chi: sell * scale });
+        quotes.push(PriceQuote { fineness_permille: fine, label: name.to_owned(), buy_per_chi: buy * scale, sell_per_chi: sell * scale, doubtful: false });
     }
     if quotes.is_empty() { return Err(Error::Missing("SJC jewellery prices")); }
     let published = root.get("latestDate").and_then(|d| d.as_str()).unwrap_or("").to_owned();
@@ -259,7 +262,7 @@ pub fn parse_pnj(json: &str) -> Result<PriceTable> {
         let (Some(fine), Some(buy), Some(sell)) = (fineness_in(name), row.get("giamua").and_then(number), row.get("giaban").and_then(number)) else { continue };
         let scale = if sell < 1.0e5 { 1000.0 } else { 1.0 };
         if quotes.iter().any(|q: &PriceQuote| q.fineness_permille == fine) { continue; }
-        quotes.push(PriceQuote { fineness_permille: fine, label: name.to_owned(), buy_per_chi: buy * scale, sell_per_chi: sell * scale });
+        quotes.push(PriceQuote { fineness_permille: fine, label: name.to_owned(), buy_per_chi: buy * scale, sell_per_chi: sell * scale, doubtful: false });
     }
     if quotes.is_empty() { return Err(Error::Missing("PNJ jewellery prices")); }
     let published = root.get("updateDate").and_then(|d| d.as_str()).unwrap_or("").to_owned();
@@ -280,7 +283,7 @@ pub fn parse_mihong(json: &str) -> Result<PriceTable> {
         let (Some(buy), Some(sell)) = (row.get("buyingPrice").and_then(number), row.get("sellingPrice").and_then(number)) else { continue };
         let scale = if sell < 1.0e5 { 1000.0 } else { 1.0 };
         if published.is_empty() { published = row.get("dateTime").and_then(|d| d.as_str()).unwrap_or("").to_owned(); }
-        quotes.push(PriceQuote { fineness_permille: fine, label: format!("Mi Hồng {code}"), buy_per_chi: buy * scale, sell_per_chi: sell * scale });
+        quotes.push(PriceQuote { fineness_permille: fine, label: format!("Mi Hồng {code}"), buy_per_chi: buy * scale, sell_per_chi: sell * scale, doubtful: false });
     }
     if quotes.is_empty() { return Err(Error::Missing("Mi Hong jewellery prices")); }
     Ok(PriceTable { quotes, published, world: None })
@@ -292,7 +295,9 @@ pub fn html_to_text(html: &str) -> String {
     let mut rest = html;
     // Compare bytes: a tag name is ASCII, but the text after '<' may be Vietnamese ("< Đ…"),
     // and slicing a str inside a multi-byte letter panics.
-    let lower_starts = |s: &str, p: &str| s.as_bytes().get(..p.len()).is_some_and(|b| b.eq_ignore_ascii_case(p.as_bytes()));
+    // A tag name must end there: "head" is not "header", "p" is not "path".
+    let lower_starts = |s: &str, p: &str| s.as_bytes().get(..p.len()).is_some_and(|b| b.eq_ignore_ascii_case(p.as_bytes()))
+        && !s.as_bytes().get(p.len()).is_some_and(|b| b.is_ascii_alphanumeric());
     while let Some(lt) = rest.find('<') {
         out.push_str(&rest[..lt]);
         // "giá < 10 triệu" is text, not a tag: a tag starts with a letter, '/' or '!'.
@@ -304,8 +309,8 @@ pub fn html_to_text(html: &str) -> String {
         let tag_end = rest[lt..].find('>').map_or(rest.len(), |e| lt + e + 1);
         let tag = &rest[lt..tag_end];
         let body = tag.trim_start_matches(['<', '/']);
-        // Skip scripts and styles entirely.
-        let skip = ["script", "style", "noscript"].into_iter().find(|name| lower_starts(body, name) && !tag.starts_with("</"));
+        // Skip scripts, styles and the page head (its title and meta tags name "9999" with no price).
+        let skip = ["script", "style", "noscript", "head", "title", "svg"].into_iter().find(|name| lower_starts(body, name) && !tag.starts_with("</"));
         if let Some(name) = skip {
             let close = format!("</{name}");
             let lower = rest[tag_end..].to_ascii_lowercase();
@@ -352,6 +357,8 @@ fn line_numbers(line: &str) -> Vec<f64> {
     let mut out = Vec::new();
     let mut current = String::new();
     let flush = |current: &mut String, out: &mut Vec<f64>| {
+        // A purity mark ("9999", "999.9", "99.99") is never a price.
+        if is_purity_mark(current.trim_end_matches(['.', ','])) { current.clear(); return; }
         let digits: String = current.chars().filter(char::is_ascii_digit).collect();
         let grouped = current.contains(['.', ',']);
         // 4+ digits, or a grouped figure like 9.563 / 100,51.
@@ -371,6 +378,11 @@ fn line_numbers(line: &str) -> Vec<f64> {
     }
     flush(&mut current, &mut out);
     out
+}
+
+/// Gold purity as written on boards: 9999, 999.9, 99.99, 999, 99.9, 9.999 is not one (a price).
+fn is_purity_mark(token: &str) -> bool {
+    matches!(token, "9999" | "999.9" | "999,9" | "99.99" | "99,99" | "999" | "99.9" | "99,9" | "9999.9" | "99999")
 }
 
 /// Turn a figure into đồng per chỉ by trying the units boards use (đồng/chỉ, nghìn/chỉ,
@@ -438,28 +450,63 @@ pub fn ocr_digits(line: &str) -> String {
     out.into_iter().collect()
 }
 
-/// Read karat rows from free text (a web page or an OCR'd picture). Each line that names a
-/// fineness and carries one or two prices becomes a quote: the higher figure is the sell price.
+/// Read karat rows from free text (a web page or an OCR'd picture). A line that names a
+/// fineness carries its prices, or the next lines do (pages that put each cell in its own
+/// block). The higher figure is the sell price. Purity marks are never prices, and a row out of
+/// line with the others is kept as doubtful instead of being used.
 pub fn parse_text(text: &str) -> Result<PriceTable> {
     let text = if text.contains('<') && text.contains('>') { html_to_text(text) } else { text.to_owned() };
+    let lines: Vec<String> = text.lines().map(|l| ocr_digits(l.trim())).filter(|l| !l.is_empty()).collect();
     let mut quotes: Vec<PriceQuote> = Vec::new();
-    for line in text.lines() {
-        let line = ocr_digits(line.trim());
-        let line = line.as_str();
-        if line.len() < 4 || line.len() > 400 { continue; }
+    for (index, line) in lines.iter().enumerate() {
+        if line.len() < 3 || line.len() > 400 { continue; }
         let Some(fine) = line_fineness(line) else { continue };
-        let prices: Vec<f64> = line_numbers(line).into_iter()
-            .filter(|v| (*v as u16) != fine && !(*v >= 1900.0 && *v <= 2100.0))
-            .filter_map(|v| per_chi(v, fine)).collect();
+        let usable = |v: &f64| (*v as u16) != fine && !(*v >= 1900.0 && *v <= 2100.0);
+        let mut prices: Vec<f64> = line_numbers(line).into_iter().filter(usable).filter_map(|v| per_chi(v, fine)).collect();
+        if prices.is_empty() {
+            // Cells on the following lines, up to the next karat name.
+            for next in lines.iter().skip(index + 1).take(4) {
+                if line_fineness(next).is_some() { break; }
+                prices.extend(line_numbers(next).into_iter().filter(usable).filter_map(|v| per_chi(v, fine)));
+                if prices.len() >= 2 { break; }
+            }
+        }
         if prices.is_empty() { continue; }
         let sell = prices.iter().cloned().fold(0.0, f64::max);
         let buy = prices.iter().cloned().fold(f64::INFINITY, f64::min);
-        if quotes.iter().any(|q| q.fineness_permille == fine) { continue; }
         let label: String = line.chars().take(60).collect();
-        quotes.push(PriceQuote { fineness_permille: fine, label, buy_per_chi: buy, sell_per_chi: sell });
+        let quote = PriceQuote { fineness_permille: fine, label, buy_per_chi: buy, sell_per_chi: sell, doubtful: false };
+        match quotes.iter().position(|q| q.fineness_permille == fine) {
+            Some(_) => continue,
+            None => quotes.push(quote),
+        }
     }
     if quotes.is_empty() { return Err(Error::Missing("karat prices in the text")); }
+    check_quotes(&mut quotes, None);
     Ok(PriceTable { quotes, published: String::new(), world: None })
+}
+
+/// Pure-gold price per chỉ a quote implies (sell price ÷ fineness).
+pub fn pure_equivalent(quote: &PriceQuote) -> f64 {
+    quote.sell_per_chi / (quote.fineness_permille.max(1) as f64 / 1000.0)
+}
+
+/// Mark rows that cannot be right. A buy price under 65 % of the sell price, a row whose
+/// pure-gold equivalent is more than 30 % away from the other rows' median, or more than 35 %
+/// away from `reference` (the pure-gold sell price of a live feed, when known).
+pub fn check_quotes(quotes: &mut [PriceQuote], reference: Option<f64>) {
+    for q in quotes.iter_mut() {
+        if q.buy_per_chi < q.sell_per_chi * 0.65 { q.doubtful = true; }
+        if let Some(r) = reference.filter(|r| *r > 0.0)
+            && (pure_equivalent(q) / r - 1.0).abs() > 0.35 { q.doubtful = true; }
+    }
+    let mut pure: Vec<f64> = quotes.iter().filter(|q| !q.doubtful).map(pure_equivalent).collect();
+    if pure.len() < 2 { return; }
+    pure.sort_by(f64::total_cmp);
+    let median = if pure.len() % 2 == 1 { pure[pure.len() / 2] } else { (pure[pure.len() / 2 - 1] + pure[pure.len() / 2]) / 2.0 };
+    for q in quotes.iter_mut() {
+        if (pure_equivalent(q) / median - 1.0).abs() > 0.30 { q.doubtful = true; }
+    }
 }
 
 #[cfg(test)]
@@ -610,5 +657,44 @@ mod tests {
         let table = parse_text("Vàng 18K 8.6OO.OOO 9.l8l.OOO\nNữ trang 1OK 4.OOO.OOO 4.3OO.OOO").unwrap();
         assert_eq!(table.quote(750).unwrap().sell_per_chi, 9_181_000.0);
         assert_eq!(table.quote(417).unwrap().buy_per_chi, 4_000_000.0);
+    }
+
+    #[test]
+    fn purity_marks_are_never_prices_and_odd_rows_are_doubtful() {
+        // The picture row from the Windows test.
+        let table = parse_text("Vàng 9999 (24K) 12.380.000 12.760.000").unwrap();
+        let q = table.quote(999).unwrap();
+        assert_eq!((q.buy_per_chi, q.sell_per_chi), (12_380_000.0, 12_760_000.0));
+        for row in ["Vàng 999.9 12.380.000 12.760.000", "Nhẫn 99.99% 12.380.000 12.760.000", "Vàng 999 12380000 12760000"] {
+            let q = parse_text(row).unwrap().quotes[0].clone();
+            assert_eq!(q.buy_per_chi, 12_380_000.0, "{row}");
+        }
+        // A name with a purity mark and no price gives nothing, never 9.999.000.
+        assert!(parse_text("Giá vàng 9999 hôm nay").is_err());
+        assert!(parse_text("<html><head><title>Giá vàng 9999 PNJ</title><meta content=\"9999\"></head><body><header>9999</header></body></html>").is_err());
+        // Cells in separate blocks.
+        let table = parse_text("<div>Vàng 18K</div><div>8.631.000</div><div>9.181.000</div><div>Vàng 14K</div><div>6.839.000</div><div>7.459.000</div>").unwrap();
+        assert_eq!(table.quote(750).unwrap().sell_per_chi, 9_181_000.0);
+        assert_eq!(table.quote(585).unwrap().buy_per_chi, 6_839_000.0);
+        // A row out of line with the others is doubtful and never used.
+        let table = parse_text("Vàng 24K 12.380.000 12.760.000\nVàng 18K 8.631.000 9.181.000\nVàng 14K 6.839.000 7.459.000\nVàng 10K 9.900.000 9.990.000").unwrap();
+        assert!(table.quote(417).is_none());
+        assert!(table.quotes.iter().any(|q| q.fineness_permille == 417 && q.doubtful));
+        assert!(table.quote(750).is_some());
+        // Against a live price.
+        let mut quotes = parse_text("Vàng 18K 5.000.000 5.200.000").unwrap().quotes;
+        check_quotes(&mut quotes, Some(12_700_000.0));
+        assert!(quotes[0].doubtful);
+    }
+
+    #[test]
+    fn the_pnj_blog_page_has_no_readable_prices() {
+        // Saved from https://www.pnj.com.vn/blog/gia-vang/ (prices load by script).
+        if let Ok(html) = std::fs::read_to_string("/mnt/project-files/pnj-gia-vang.html") {
+            match parse_text(&html) {
+                Err(_) => {}
+                Ok(table) => assert!(table.quotes.iter().all(|q| q.sell_per_chi != 9_999_000.0 && q.buy_per_chi != 9_999_000.0), "{table:?}"),
+            }
+        }
     }
 }
