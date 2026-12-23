@@ -398,7 +398,7 @@ fn draw_curve(c: &mut Controller, pts: &[[f64; 3]]) -> Result<(), String> {
     let before: std::collections::BTreeSet<_> = c.document().entities.keys().copied().collect();
     c.submit("Polyline").map_err(|e| e.to_string())?;
     for p in pts {
-        if c.session_point(*p).is_err() {
+        if c.session_typed_point(*p).is_err() {
             break;
         }
     }
@@ -510,7 +510,7 @@ fn drive(c: &mut Controller, points: &[[f64; 3]]) -> (f64, f64, Option<String>) 
         let step = match want {
             Some(Want::Point) if used < points.len() => {
                 used += 1;
-                c.session_point(points[used - 1])
+                c.session_typed_point(points[used - 1])
             }
             // A number: Enter keeps the command's default (a click gives a distance, which is
             // no valid position or weight); a click (a radius from the center) only if the
@@ -518,7 +518,7 @@ fn drive(c: &mut Controller, points: &[[f64; 3]]) -> (f64, f64, Option<String>) 
             Some(Want::Number) => match c.submit("") {
                 Err(_) if used < points.len() => {
                     used += 1;
-                    c.session_point(points[used - 1])
+                    c.session_typed_point(points[used - 1])
                 }
                 other => other.map(|_| ()),
             },

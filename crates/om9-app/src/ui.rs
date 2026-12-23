@@ -2815,7 +2815,7 @@ impl MatrixApp {
         let result = if nested {
             self.accept_between_point(point)
         } else if self.controller.addon_session().is_some() {
-            self.controller.session_point(point)
+            self.controller.session_typed_point(point)
         } else {
             self.accept_viewport_command_point(point, &None)
         };

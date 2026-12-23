@@ -59,7 +59,7 @@ impl Controller {
             return Ok(());
         }
         if !self.is_running() && self.addon_session.is_some() {
-            self.session_point(point)?;
+            self.session_typed_point(point)?;
             self.last_point = Some(om9_core::coords::WorldPoint::try_new(point)?);
             return Ok(());
         }

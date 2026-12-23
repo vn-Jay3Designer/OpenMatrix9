@@ -2654,7 +2654,7 @@ impl Controller {
         self.session_point_from(point, true)
     }
 
-    /// A typed point (already checked to lie where the prompt wants it) while the session waits
+    /// An exact point (typed, Elevator, or given by a script) while the session waits
     /// for a point: it goes as typed, without the view's line of sight.
     pub fn session_typed_point(&mut self, point: Point3) -> Result<()> {
         self.session_point_from(point, false)

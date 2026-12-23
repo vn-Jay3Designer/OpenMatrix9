@@ -310,7 +310,15 @@ fn visible_spots(c: &Controller, cube: ObjectId) -> Vec<[f64; 3]> {
 /// The middle of the box around an object's display mesh (world mm).
 fn centre_of(c: &Controller, id: ObjectId) -> [f64; 3] {
     let e = &c.document().entities[&id];
-    let Geometry::Mesh(m) = &e.geometry else { panic!("expected a mesh") };
+    let m = match &e.geometry {
+        Geometry::Mesh(m) => m,
+        // With the solid kernel the prong or bead is an exact solid.
+        Geometry::Brep(b) => {
+            let [x0, y0, z0, x1, y1, z1] = om9_kernel::creation::measure(b, c.coordinator().limits()).unwrap().bounds_mm;
+            return e.placement.point([(x0 + x1) / 2.0, (y0 + y1) / 2.0, (z0 + z1) / 2.0]).unwrap();
+        }
+        _ => panic!("expected a solid"),
+    };
     let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
     for v in &m.vertices {
         let p = e.placement.point(*v).unwrap();
