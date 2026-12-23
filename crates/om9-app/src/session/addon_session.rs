@@ -2245,6 +2245,13 @@ impl Controller {
     }
 
     pub(super) fn session_step_with_drag(&mut self, input: Input, drag: Option<[f64; 3]>) -> Result<()> {
+        self.session_step_from(input, drag, false)
+    }
+
+    /// One session step. `seen`: the point of a Point/Hover input is the CPlane point under the
+    /// cursor in the active view (a viewport click or move, not typed coordinates), so the
+    /// step carries that view's line of sight through it.
+    fn session_step_from(&mut self, input: Input, drag: Option<[f64; 3]>, seen: bool) -> Result<()> {
         if self.boolean_builder_worker_pending() { return Err(Error::Busy); }
         #[cfg(feature = "occt-brep")]
         if self.boolean_builder_exact_step(&input)? { return Ok(()); }
@@ -2317,6 +2324,16 @@ impl Controller {
                 (key, json)
             })
             .collect();
+        // The line of sight through a clicked or hovered point (from the active view), so
+        // commands that place on a surface take the spot under the cursor in any view, not the
+        // CPlane point dropped along the CPlane normal.
+        if seen
+            && let Input::Point { point } | Input::Hover { point } = &input
+            && let Some((origin, direction)) = self.view_ray_through(doc(*point, k))
+        {
+            settings.insert(s::VIEW_RAY_ORIGIN.into(), serde_json::json!(mm(origin, k)));
+            settings.insert(s::VIEW_RAY_DIRECTION.into(), serde_json::json!(direction));
+        }
         if let Some(id) = self.addon_builder.as_ref().and_then(|b| b.award_source)
             && !self.document().entities.contains_key(&id)
         {
@@ -2611,12 +2628,41 @@ impl Controller {
         }
     }
 
+    /// The active view's line of sight through world point `p` (document units): from the eye
+    /// in a perspective view, along the view direction from well in front of the scene in a
+    /// parallel one. Unit direction.
+    pub(crate) fn view_ray_through(&self, p: Point3) -> Option<(Point3, Point3)> {
+        let camera = &self.workspace.views.get(&self.workspace.active)?.camera;
+        let unit = |v: Point3| {
+            let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+            (l > 1e-12 && l.is_finite()).then(|| [v[0] / l, v[1] / l, v[2] / l])
+        };
+        let forward = unit(s::sub(camera.target, camera.eye))?;
+        match camera.projection {
+            om9_scene::camera::Projection::Perspective { .. } => {
+                Some((camera.eye, unit(s::sub(p, camera.eye))?))
+            }
+            om9_scene::camera::Projection::Orthographic { .. } => {
+                let back = camera.far_mm.max(1e3) + s::dist(p, camera.target);
+                Some((s::sub(p, s::scale(forward, back)), forward))
+            }
+        }
+    }
+
     /// A viewport click while the session waits for a point.
     pub fn session_point(&mut self, point: Point3) -> Result<()> {
+        self.session_point_from(point, true)
+    }
+
+    /// A typed point (already checked to lie where the prompt wants it) while the session waits
+    /// for a point: it goes as typed, without the view's line of sight.
+    pub fn session_typed_point(&mut self, point: Point3) -> Result<()> {
+        self.session_point_from(point, false)
+    }
+
+    fn session_point_from(&mut self, point: Point3, seen: bool) -> Result<()> {
         let k = self.document().page_unit.factor();
-        let result = self.session_step(Input::Point {
-            point: mm(point, k),
-        });
+        let result = self.session_step_from(Input::Point { point: mm(point, k) }, None, seen);
         if result.is_ok()
             && let Some(s) = self.addon_session.as_mut()
         {
@@ -2633,9 +2679,7 @@ impl Controller {
         {
             s.hover_at = Some(point);
             let k = self.document().page_unit.factor();
-            let _ = self.session_step(Input::Hover {
-                point: mm(point, k),
-            });
+            let _ = self.session_step_from(Input::Hover { point: mm(point, k) }, None, true);
         }
     }
 

@@ -585,20 +585,30 @@ fn on_surface(e: &Event) -> Reply {
     let picked = om9_addon_geom::subd::limit::PickedSurface::of(srf);
     let target = picked.as_ref().and_then(|m| m.target(n));
     let surface_hit = |q: Vec3| target.as_ref().and_then(|t| t.drop(add(q, scale(n, 1e6))));
+    // A guide curve lies on the object anywhere, also on its sides: test its points by the
+    // closest spot of the object, not by a drop along the CPlane normal.
+    let on_object = |q: Vec3| picked.as_ref().and_then(|m| m.closest(q, None)).or_else(|| surface_hit(q));
     let guide = if bead && e.flag("bos_curve", false) {
         let path = e.selection.iter().filter(|s| s.kind == "curve")
             .find_map(|s| Path::new(&s.points, s.closed));
         let Some(path) = path.filter(|path| path.points.iter().all(|&q|
-            surface_hit(q).is_some_and(|(p,_)| dist(p,q) <= 0.01))) else {
+            on_object(q).is_some_and(|(p,_)| dist(p,q) <= 0.01))) else {
             return Reply::ask("Bead on Surface: select a curve on the target surface", save(&st)).want(Want::Objects);
         };
         Some(path)
     } else { None };
+    // The click lands where the line of sight under the cursor meets the object (any view);
+    // without one, the CPlane point drops onto it along the CPlane normal.
     let hit = |q| {
-        let (p, normal) = surface_hit(q)?;
+        let (p, normal) = if e.view_ray().is_some() {
+            picked.as_ref().and_then(|m| m.view_hit(e))?
+        } else {
+            surface_hit(q)?
+        };
         if let Some(path) = &guide {
             let q = path.at(path.closest(p));
-            surface_hit(q).filter(|(p,_)|dist(*p,q)<=0.01)
+            picked.as_ref().and_then(|m| m.closest(q, Some(normal))).or_else(|| surface_hit(q))
+                .filter(|(p,_)|dist(*p,q)<=0.01)
         } else { Some((p,normal)) }
     };
     let make = |h: &(Vec3, Vec3)| -> Mesh {

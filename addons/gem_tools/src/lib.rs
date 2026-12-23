@@ -786,12 +786,18 @@ fn on_surface(e: &Event) -> Reply {
         _ => None,
     };
     let place = |q: Vec3, st: &Placed| -> Result<(Frame, Gem), String> {
-        let near = on_object
-            .and_then(|toward| m.closest(q, toward))
-            .filter(|(c, _)| dist(*c, q) <= 1e-3);
-        let (hit, nn) = near
-            .or_else(|| target.as_ref().and_then(|t| t.drop(add(q, scale(n, 1e6)))))
-            .ok_or("click on the surface")?;
+        // The spot under the cursor in any view (the line of sight OM9 sends with the click);
+        // without it, as before: a point already on a TSClay object, else a drop along the
+        // CPlane normal.
+        let (hit, nn) = if e.view_ray().is_some() {
+            m.view_hit(e)
+        } else {
+            on_object
+                .and_then(|toward| m.closest(q, toward))
+                .filter(|(c, _)| dist(*c, q) <= 1e-3)
+                .or_else(|| target.as_ref().and_then(|t| t.drop(add(q, scale(n, 1e6)))))
+        }
+        .ok_or("click on the surface")?;
         let z = if flip { scale(nn, -1.0) } else { nn };
         let f = Frame::new(hit, z, e.plane.x)
             .rotated(angle)
@@ -1776,6 +1782,20 @@ struct Splop {
     normals: Vec<Vec3>,
 }
 
+/// Where a click lands on `m`: the spot under the cursor along the line of sight OM9 sends
+/// with the event (any view), else the CPlane point dropped onto it along the CPlane normal.
+fn surface_spot(
+    e: &Event,
+    m: &PickedSurface,
+    target: Option<&om9_addon_geom::path::Target>,
+    q: Vec3,
+) -> Option<(Vec3, Vec3)> {
+    if e.view_ray().is_some() {
+        return m.view_hit(e);
+    }
+    target.and_then(|t| t.drop(add(q, scale(e.plane.normal(), 1e6))))
+}
+
 fn gem_splop(e: &Event) -> Reply {
     let label = "Gem Splop";
     let mut st: Splop = load(e);
@@ -1843,9 +1863,7 @@ fn gem_splop(e: &Event) -> Reply {
     };
     match &e.input {
         Input::Point { point } => {
-            if let Some(h) = target
-                .as_ref()
-                .and_then(|t| t.drop(add(*point, scale(n, 1e6))))
+            if let Some(h) = surface_spot(e, &m, target.as_ref(), *point)
             {
                 st.targets.push(h);
             }
@@ -1873,9 +1891,7 @@ fn gem_splop(e: &Event) -> Reply {
     let mut preview = Vec::new();
     let mut hits = st.targets.clone();
     if let Input::Hover { point } = &e.input
-        && let Some(h) = target
-            .as_ref()
-            .and_then(|t| t.drop(add(*point, scale(n, 1e6))))
+        && let Some(h) = surface_spot(e, &m, target.as_ref(), *point)
     {
         hits.push(h);
     }

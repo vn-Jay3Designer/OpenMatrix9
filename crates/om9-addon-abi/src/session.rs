@@ -58,6 +58,27 @@ impl Plane {
     }
 }
 
+/// Settings key OM9 adds to a point or hover event: where the active view's line of sight
+/// through the point starts (world mm). With [`VIEW_RAY_DIRECTION`] (a unit vector) it lets a
+/// command that places on a surface take the spot under the cursor in any view.
+pub const VIEW_RAY_ORIGIN: &str = "_om9_view_origin";
+/// See [`VIEW_RAY_ORIGIN`].
+pub const VIEW_RAY_DIRECTION: &str = "_om9_view_direction";
+
+impl Event {
+    /// The line of sight through this event's point, when OM9 sent one: (origin, unit direction).
+    pub fn view_ray(&self) -> Option<(Vec3, Vec3)> {
+        let v = |key: &str| -> Option<Vec3> {
+            let a = self.settings.get(key)?.as_array()?;
+            let p = [a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?];
+            p.iter().all(|x| x.is_finite()).then_some(p)
+        };
+        let d = v(VIEW_RAY_DIRECTION)?;
+        (norm(d) > 1e-12).then(|| (v(VIEW_RAY_ORIGIN), unit(d)))
+            .and_then(|(o, d)| Some((o?, d)))
+    }
+}
+
 /// One object of the current selection, as the add-on sees it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Selected {

@@ -150,6 +150,8 @@ fn assert_on_limit(c: &Controller, id: ObjectId, at: [f64; 3]) {
 #[test]
 fn gem_on_surface_clicked_on_a_tsclay_object_places_on_its_smooth_surface() {
     let (mut c, cube, tmp) = with_tsclay_box("click");
+    // Clicked in the top view: the CPlane point drops straight onto the top.
+    c.activate_view("Looking Down").unwrap();
     c.dispatch("BuilderGemOnSurface", InvocationOrigin::Menu).unwrap();
     assert!(c.gem_placement_session().is_some(), "OM9's own Gem on Surface opens first");
     // The surface step takes the TSClay object (before: "Pick a surface or B-rep face").
@@ -260,3 +262,187 @@ fn prong_and_bead_on_surface_take_a_tsclay_object() {
     }
 }
 
+
+// ---- Clicks from Perspective and other oblique views --------------------------------------
+// A click lands where the line of sight under the cursor meets the object, as in Matrix. The
+// viewport hands a command the CPlane point under the cursor; before, the add-on dropped that
+// point straight down the CPlane normal, so from an oblique view the stone went far from the
+// spot under the cursor (Box top clicked at (1, -1, 4) put the bead at (-3.41, 3.38, 4)).
+
+use om9_addon_abi::session::{add, dist, scale, sub, unit};
+use om9_scene::workspace::ViewId;
+
+/// The oblique views the tests click from: the default Perspective view, a low perspective
+/// from the other side, and a tilted parallel view.
+fn oblique_cameras() -> Vec<(&'static str, om9_scene::camera::Camera)> {
+    use om9_scene::camera::Camera;
+    vec![
+        ("perspective", om9_scene::workspace::Workspace::default_camera(ViewId::Perspective)),
+        ("low perspective", Camera::perspective([28., -12., 9.], [0., 0., 3.], [0., 0., 1.], 0.6).unwrap()),
+        ("tilted parallel", Camera::orthographic([60., -20., 30.], [0., 0., 4.], [0., 0., 1.], 41.).unwrap()),
+    ]
+}
+
+/// Puts `camera` on the active view (Perspective view, Top CPlane) and returns the point of
+/// the CPlane (world z = 0) under the cursor when the cursor is over `at`.
+fn look(c: &mut Controller, camera: &om9_scene::camera::Camera, at: [f64; 3]) -> [f64; 3] {
+    c.activate_view("Perspective").unwrap();
+    c.workspace.views.get_mut(&ViewId::Perspective).unwrap().camera = camera.clone();
+    let direction = match camera.projection {
+        om9_scene::camera::Projection::Perspective { .. } => unit(sub(at, camera.eye)),
+        om9_scene::camera::Projection::Orthographic { .. } => unit(sub(camera.target, camera.eye)),
+    };
+    let q = add(at, scale(direction, -at[2] / direction[2]));
+    assert!(q[2].abs() < 1e-9);
+    q
+}
+
+/// Spots on the TSClay box's smooth surface that the oblique views see: on its top, on its
+/// right side and on its front.
+fn visible_spots(c: &Controller, cube: ObjectId) -> Vec<[f64; 3]> {
+    let limit = PickedSurface::Limit(limit_of(c, cube));
+    [[1.0, -1.0, 9.0], [5.0, 0.5, 4.0], [0.5, -5.0, 3.0]]
+        .iter()
+        .map(|&p| limit.closest(p, None).unwrap().0)
+        .collect()
+}
+
+/// The middle of the box around an object's display mesh (world mm).
+fn centre_of(c: &Controller, id: ObjectId) -> [f64; 3] {
+    let e = &c.document().entities[&id];
+    let Geometry::Mesh(m) = &e.geometry else { panic!("expected a mesh") };
+    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for v in &m.vertices {
+        let p = e.placement.point(*v).unwrap();
+        for k in 0..3 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    scale(add(lo, hi), 0.5)
+}
+
+fn new_objects(c: &Controller, before: &[ObjectId]) -> Vec<ObjectId> {
+    c.document().entities.keys().filter(|id| !before.contains(id)).copied().collect()
+}
+
+#[test]
+fn stones_land_under_the_cursor_on_a_tsclay_object_clicked_from_oblique_views() {
+    for (view, camera) in oblique_cameras() {
+        for code in ["BuilderGemOnSurface", "BuilderPaveBuilder"] {
+            let (mut c, cube, tmp) = with_tsclay_box(code);
+            let spots = visible_spots(&c, cube);
+            c.select_objects(&[cube]).unwrap();
+            c.dispatch(code, InvocationOrigin::Menu).unwrap();
+            if c.gem_pave_session().is_some() {
+                c.gem_pave_pick_surface(cube).unwrap();
+            }
+            assert_eq!(active(&c), code, "{}", c.prompt_text());
+            for at in &spots {
+                let q = look(&mut c, &camera, *at);
+                c.session_point(q).unwrap();
+            }
+            c.submit("").unwrap();
+            let g = gems(&c);
+            assert_eq!(g.len(), spots.len(), "{code} from {view}: {}", c.prompt_text());
+            for at in &spots {
+                let near = g.iter().map(|(_, p)| dist(*p, *at)).fold(f64::MAX, f64::min);
+                assert!(near < 1e-3, "{code} from {view}: no stone at {at:?} ({near} mm off): {g:?}");
+            }
+            for (_, p) in &g {
+                assert_on_limit(&c, cube, *p);
+            }
+            fs::remove_dir_all(&tmp).unwrap();
+        }
+    }
+}
+
+#[test]
+fn splop_puts_its_stone_under_the_cursor_from_an_oblique_view() {
+    for (view, camera) in oblique_cameras() {
+        let stone = om9_core::gem::GemRecord::new(om9_core::gem::GemSpec::round(1.5, 0.93).unwrap())
+            .entity(None)
+            .unwrap();
+        let stone_id = stone.id;
+        let (mut c, cube, tmp) = with_tsclay_box_and("splop-oblique", vec![stone]);
+        let at = visible_spots(&c, cube)[1];
+        c.select_objects(&[stone_id]).unwrap();
+        c.dispatch("BuilderGVDGemSplop", InvocationOrigin::Menu).unwrap();
+        c.gem_placement_pick_target(cube).unwrap();
+        assert_eq!(active(&c), "BuilderGVDGemSplop", "{}", c.prompt_text());
+        let before: Vec<ObjectId> = c.document().entities.keys().copied().collect();
+        let q = look(&mut c, &camera, at);
+        c.session_point(q).unwrap();
+        c.submit("").unwrap();
+        let placed: Vec<[f64; 3]> =
+            gems(&c).into_iter().filter(|(id, _)| !before.contains(id)).map(|(_, p)| p).collect();
+        assert!(!placed.is_empty(), "{view}: {}", c.prompt_text());
+        let near = placed.iter().map(|p| dist(*p, at)).fold(f64::MAX, f64::min);
+        assert!(near < 1e-3, "Splop from {view}: stone {near} mm from {at:?}: {placed:?}");
+        fs::remove_dir_all(&tmp).unwrap();
+    }
+}
+
+#[test]
+fn prongs_and_beads_land_under_the_cursor_on_a_tsclay_object_from_oblique_views() {
+    for (view, camera) in oblique_cameras() {
+        for code in ["BuilderProngOnSurface", "BuilderBeadOnSurface"] {
+            let (mut c, cube, tmp) = with_tsclay_box(code);
+            let at = visible_spots(&c, cube)[1];
+            c.select_objects(&[cube]).unwrap();
+            c.dispatch(code, InvocationOrigin::Menu).unwrap();
+            assert_eq!(active(&c), code, "{}", c.prompt_text());
+            let before: Vec<ObjectId> = c.document().entities.keys().copied().collect();
+            let q = look(&mut c, &camera, at);
+            c.session_point(q).unwrap();
+            c.submit("").unwrap();
+            let made = new_objects(&c, &before);
+            assert_eq!(made.len(), 1, "{code} from {view}: {}", c.prompt_text());
+            // The right side faces +x: the prong / bead stands on the spot, along that side's
+            // normal (it sits above it by part of its size, never on the far side of the box).
+            let m = centre_of(&c, made[0]);
+            let off = sub(m, at);
+            let along = off[0];
+            let across = (off[1] * off[1] + off[2] * off[2]).sqrt();
+            assert!(across < 0.05 && along > -0.05 && along < 1.5, "{code} from {view}: at {m:?}, spot {at:?}");
+            fs::remove_dir_all(&tmp).unwrap();
+        }
+    }
+}
+
+#[test]
+fn bead_on_a_plain_box_lands_under_the_cursor_from_perspective() {
+    // The case from the hands-on test: a plain 8 x 8 x 4 box, its top clicked at (1, -1, 4).
+    let corners = std::array::from_fn(|i| {
+        [if i & 1 == 0 { -4.0 } else { 4.0 }, if i & 2 == 0 { -4.0 } else { 4.0 }, if i & 4 == 0 { 0.0 } else { 4.0 }]
+    });
+    let quads = om9_core::cage::box_mesh(corners);
+    let mut tris = Vec::new();
+    for f in &quads.faces {
+        tris.push(vec![f[0], f[1], f[2]]);
+        tris.push(vec![f[0], f[2], f[3]]);
+    }
+    let solid = om9_core::model::Entity::new(
+        "box",
+        Geometry::Mesh(om9_core::geometry::Mesh { faces: tris, ..quads }),
+        None,
+    );
+    let box_id = solid.id;
+    for (view, camera) in oblique_cameras() {
+        let (mut c, _cube, tmp) = with_tsclay_box_and("bead-box", vec![solid.clone()]);
+        // Only the plain box is the target (the helper's TSClay box stays unselected).
+        c.select_objects(&[box_id]).unwrap();
+        c.dispatch("BuilderBeadOnSurface", InvocationOrigin::Menu).unwrap();
+        assert_eq!(active(&c), "BuilderBeadOnSurface", "{}", c.prompt_text());
+        let before: Vec<ObjectId> = c.document().entities.keys().copied().collect();
+        let at = [1.0, -1.0, 4.0];
+        let q = look(&mut c, &camera, at);
+        c.session_point(q).unwrap();
+        c.submit("").unwrap();
+        let made = new_objects(&c, &before);
+        assert_eq!(made.len(), 1, "{view}: {}", c.prompt_text());
+        let m = centre_of(&c, made[0]);
+        assert!(dist([m[0], m[1], 0.0], [1.0, -1.0, 0.0]) < 1e-3 && m[2] >= 4.0 - 1e-6, "{view}: bead at {m:?}");
+        fs::remove_dir_all(&tmp).unwrap();
+    }
+}

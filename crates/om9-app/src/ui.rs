@@ -2669,7 +2669,7 @@ impl MatrixApp {
             self.snap = None;
             let nested = self.between.is_some();
             if nested { self.accept_between_point(pending.point)?; }
-            else if self.controller.addon_session().is_some() { self.controller.session_point(pending.point)?; }
+            else if self.controller.addon_session().is_some() { self.controller.session_typed_point(pending.point)?; }
             else { self.accept_viewport_command_point(pending.point, &None)?; }
             if self.surface_constraint.as_ref().is_some_and(|constraint| !constraint.persistent) {
                 self.surface_constraint = None;
@@ -2733,7 +2733,7 @@ impl MatrixApp {
         };
         let middle = std::array::from_fn(|i| first[i] * 0.5 + point[i] * 0.5);
         let result = if addon.is_some() {
-            self.controller.session_point(middle)
+            self.controller.session_typed_point(middle)
         } else {
             self.accept_viewport_command_point(middle, &None)
         };

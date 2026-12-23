@@ -451,6 +451,37 @@ impl<'a> PickedSurface<'a> {
         }
     }
 
+    /// Where the line of sight `origin + t·direction` (t > 0) first meets the surface, and the
+    /// unit normal there facing back along the line (toward the viewer); on a smooth surface
+    /// the normal is blended from the vertex normals.
+    pub fn ray_hit(&self, origin: Vec3, direction: Vec3) -> Option<(Vec3, Vec3)> {
+        let m = self.mesh();
+        let mut best: Option<(f64, [u32; 3], f64, f64, Vec3)> = None;
+        for t in &m.triangles {
+            let [a, b, c] = t.map(|i| m.vertices[i as usize]);
+            if let Some((h, n, u, v)) = crate::path::ray_triangle_uv(origin, direction, a, b, c)
+                && h > 1e-9
+                && best.as_ref().is_none_or(|x| h < x.0)
+            {
+                best = Some((h, *t, u, v, n));
+            }
+        }
+        let (h, t, u, v, facet) = best?;
+        let facet = if dot(facet, direction) > 0.0 { scale(facet, -1.0) } else { facet };
+        let n = match self.normals() {
+            Some(ns) => blended_normal(ns, t, u, v, facet),
+            None => facet,
+        };
+        Some((add(origin, scale(direction, h)), n))
+    }
+
+    /// Where a point event lands on this surface in any view: where the line of sight OM9 sent
+    /// with the event first meets the surface. None without a line of sight, or when it misses.
+    pub fn view_hit(&self, e: &om9_addon_abi::session::Event) -> Option<(Vec3, Vec3)> {
+        let (o, d) = e.view_ray()?;
+        self.ray_hit(o, d)
+    }
+
     /// The nearest point to `p` and the unit normal there (turned toward `toward`, when
     /// given); on a smooth surface the normal is blended from the vertex normals.
     pub fn closest(&self, p: Vec3, toward: Option<Vec3>) -> Option<(Vec3, Vec3)> {
