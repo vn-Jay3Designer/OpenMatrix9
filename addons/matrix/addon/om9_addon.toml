@@ -2114,9 +2114,10 @@ label = "Move Face"
 handler = "om9_addon_session"
 interactive = true
 mesh_data = true
+brep_data = true
 aliases = ["MoveFace"]
 summary = "Như MoveFace Rhino 5: dời một mặt của khối (DirectionConstraint None/Normal/ToBoundary, DeleteBoundary)."
-steps = ["Chọn khối.", "Bấm lên mặt cần dời.", "Bấm điểm dời từ, điểm dời tới."]
+steps = ["Bấm lên mặt cần dời.", "Bấm điểm dời từ, điểm dời tới."]
 
 [[commands]]
 id = "SolidShell"

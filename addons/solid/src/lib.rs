@@ -18,6 +18,7 @@ use om9_addon_abi::session::{
 use om9_addon_geom::cmd::{Collected, Flow, Show, load, save};
 use om9_addon_geom::csg::{self, Op};
 use om9_addon_geom::mesh::{self, Frame, Mesh};
+use om9_addon_geom::moveface;
 use om9_addon_geom::path::Target;
 use om9_addon_geom::{sdf, shapes};
 use serde::{Deserialize, Serialize};
@@ -595,18 +596,56 @@ fn move_face(e: &Event) -> Reply {
         _ => load::<Collected>(e).options.get("DirectionConstraint").cloned().unwrap_or_else(|| "None".into()),
     };
     let to_boundary = constraint.eq_ignore_ascii_case("ToBoundary");
-    let mut flow = Flow::new("Move Face").point("Select face");
+    // The face is clicked on the object itself: nothing has to be selected first (Rhino).
+    let mut flow = Flow::new("Move Face").no_selection().point("Select face");
     if !to_boundary {
         flow = flow.point("Point to move from").point("Point to move to");
     }
     let flow = flow
         .choice("DirectionConstraint", &["None", "Normal", "ToBoundary"], "None")
         .toggle("DeleteBoundary", false);
-    flow.step(e, &|_, _| Show::default(), &|c| {
-        let objs = solids(e);
-        let s = objs.first().ok_or("Move Face: select the solid")?;
-        let m = s.mesh.as_ref().unwrap();
+    let mut reply = flow.step(e, &|c, hover| {
+        // The face's outline goes with the pointer.
+        let (Some(click), Some(from), Some(to)) = (c.p(0), c.p(1), hover) else { return Show::default() };
+        let geo = clicked_solid(e, click).and_then(|s| s.exact.as_ref()).and_then(|body| {
+            let face = moveface::face_at(body, click)?;
+            let by = sub(to, from);
+            let by = if c.opt(&flow, "DirectionConstraint") == "Normal" {
+                let n = moveface::normal(body, face, click)?;
+                scale(n, dot(by, n))
+            } else {
+                by
+            };
+            Some(moveface::outline(body, face, by))
+        });
+        Show { geo: geo.unwrap_or_default(), rubber: Some(from), ..Default::default() }
+    }, &|c| {
         let click = c.p(0).unwrap();
+        let s = clicked_solid(e, click).ok_or("Move Face: click on a face of a solid")?;
+        if s.kind == "brep" {
+            let body = s.exact.as_ref().ok_or("Move Face: this solid's faces cannot be read")?;
+            let face = moveface::face_at(body, click).ok_or("Move Face: click on a face")?;
+            let n = moveface::normal(body, face, click).ok_or("Move Face: click on a face")?;
+            let (by, boundary) = if to_boundary {
+                let bound = solids(e).into_iter().find(|o| o.id != s.id).ok_or("Move Face: select the boundary object too")?;
+                (boundary_step(body, face, n, bound.mesh.as_ref().unwrap())?, Some(bound.id.clone()))
+            } else {
+                let by = sub(c.p(2).unwrap(), c.p(1).unwrap());
+                (if c.opt(&flow, "DirectionConstraint") == "Normal" { scale(n, dot(by, n)) } else { by }, None)
+            };
+            let d = dot(by, by).sqrt();
+            if d < 1e-9 {
+                return Err("Move Face: the two points are the same".into());
+            }
+            let geo = moveface::move_face(body, face, by, 1e-3).map_err(|why| format!("Move Face: {why}"))?;
+            let mut r = Reply::finish(Vec::new()).say(format!("Move Face: moved {} mm", fmt(d)));
+            r.replace.push(Replacement { id: s.id.clone(), geo });
+            if c.yes(&flow, "DeleteBoundary") {
+                r.delete.extend(boundary);
+            }
+            return Ok(r);
+        }
+        let m = s.mesh.as_ref().unwrap();
         // The triangle nearest the click (the face clicked on).
         let seed = nearest_triangle(m, click)
             .or_else(|| triangle_under(m, click, e.plane.normal()))
@@ -618,11 +657,14 @@ fn move_face(e: &Event) -> Reply {
             m.vertices[tr[1] as usize],
             m.vertices[tr[2] as usize],
         );
-        let moving: std::collections::HashSet<u32> = face.iter().flat_map(|&t| m.triangles[t]).collect();
+        // A mesh may give each face its own vertices: the neighbours' at the same places go too.
+        let key = |v: Vec3| v.map(|x| (x * 1e6).round() as i64);
+        let places: std::collections::HashSet<[i64; 3]> = face.iter().flat_map(|&t| m.triangles[t]).map(|i| key(m.vertices[i as usize])).collect();
+        let moving: std::collections::HashSet<u32> = (0..m.vertices.len() as u32).filter(|&i| places.contains(&key(m.vertices[i as usize]))).collect();
         if to_boundary {
             // ToBoundary: each point of the face runs along the face normal (either way) to
             // the boundary object; the face takes the boundary's shape there.
-            let bound = objs.get(1).ok_or("Move Face: select the boundary object too")?;
+            let bound = solids(e).into_iter().find(|o| o.id != s.id).ok_or("Move Face: select the boundary object too")?;
             let bm = bound.mesh.as_ref().unwrap();
             let mut vertices = m.vertices.clone();
             for &i in &moving {
@@ -675,38 +717,71 @@ fn move_face(e: &Event) -> Reply {
             },
         });
         Ok(r)
-    })
+    });
+    if !reply.done && serde_json::from_value::<Collected>(reply.state.clone()).is_ok_and(|c| c.answers.is_empty()) {
+        reply.pick = vec!["face".into()];
+    }
+    reply
+}
+
+/// The selected solid a click is on (the nearest one).
+fn clicked_solid(e: &Event, click: Vec3) -> Option<&Selected> {
+    let away = |s: &Selected| {
+        let m = s.mesh.as_ref()?;
+        nearest_triangle(m, click).map(|t| {
+            let [a, b, c] = m.triangles[t].map(|i| m.vertices[i as usize]);
+            triangle_distance(click, a, b, c)
+        })
+    };
+    solids(e).into_iter().filter_map(|s| Some((away(s)?, s))).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, s)| s)
+}
+
+/// ToBoundary on an exact solid: how far the whole face goes along its normal to reach the
+/// boundary object. The face keeps its shape, so the boundary must be flat and parallel there.
+fn boundary_step(body: &Geo, face: usize, n: Vec3, boundary: &SelectedMesh) -> Result<Vec3, String> {
+    let points: Vec<Vec3> = moveface::outline(body, face, [0.0; 3]).iter().flat_map(|c| om9_addon_geom::nurbs::samples(c, 8)).collect();
+    [n, scale(n, -1.0)]
+        .into_iter()
+        .filter_map(|d| {
+            let t: Vec<f64> = points.iter().map(|p| rhino_tools::cast_mesh(boundary, *p, d)).collect::<Option<_>>()?;
+            let first = *t.first()?;
+            t.iter().all(|v| (v - first).abs() < 1e-3).then_some((first, scale(d, first)))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, by)| by)
+        .ok_or_else(|| "Move Face: the boundary must be flat, parallel to the face and cover it".into())
+}
+
+/// How far `p` is from a triangle: the plane foot if inside, else the nearest edge.
+fn triangle_distance(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> f64 {
+    let n = om9_addon_abi::session::cross(sub(b, a), sub(c, a));
+    let l = dot(n, n).sqrt();
+    if l < 1e-300 {
+        return f64::MAX;
+    }
+    let n = scale(n, 1.0 / l);
+    let foot = sub(p, scale(n, dot(sub(p, a), n)));
+    let inside = [(a, b), (b, c), (c, a)].iter().all(|(x, y)| dot(om9_addon_abi::session::cross(sub(*y, *x), sub(foot, *x)), n) >= -1e-12);
+    if inside {
+        return dot(sub(p, a), n).abs();
+    }
+    [(a, b), (b, c), (c, a)]
+        .iter()
+        .map(|(x, y)| {
+            let ab = sub(*y, *x);
+            let t = (dot(sub(p, *x), ab) / dot(ab, ab).max(1e-300)).clamp(0.0, 1.0);
+            dist(p, add(*x, scale(ab, t)))
+        })
+        .fold(f64::MAX, f64::min)
 }
 
 /// The triangle nearest a point (within a hair of the surface: the click lies on it).
 fn nearest_triangle(m: &SelectedMesh, p: Vec3) -> Option<usize> {
-    let closest = |a: Vec3, b: Vec3, c: Vec3| -> f64 {
-        // Distance to the triangle: the plane foot if inside, else the nearest edge.
-        let n = om9_addon_abi::session::cross(sub(b, a), sub(c, a));
-        let l = dot(n, n).sqrt();
-        if l < 1e-300 {
-            return f64::MAX;
-        }
-        let n = scale(n, 1.0 / l);
-        let foot = sub(p, scale(n, dot(sub(p, a), n)));
-        let inside = [(a, b), (b, c), (c, a)].iter().all(|(x, y)| dot(om9_addon_abi::session::cross(sub(*y, *x), sub(foot, *x)), n) >= -1e-12);
-        if inside {
-            return dot(sub(p, a), n).abs();
-        }
-        [(a, b), (b, c), (c, a)]
-            .iter()
-            .map(|(x, y)| {
-                let ab = sub(*y, *x);
-                let t = (dot(sub(p, *x), ab) / dot(ab, ab).max(1e-300)).clamp(0.0, 1.0);
-                dist(p, add(*x, scale(ab, t)))
-            })
-            .fold(f64::MAX, f64::min)
-    };
     let (i, d) = m
         .triangles
         .iter()
         .enumerate()
-        .map(|(i, t)| (i, closest(m.vertices[t[0] as usize], m.vertices[t[1] as usize], m.vertices[t[2] as usize])))
+        .map(|(i, t)| (i, triangle_distance(p, m.vertices[t[0] as usize], m.vertices[t[1] as usize], m.vertices[t[2] as usize])))
         .min_by(|a, b| a.1.total_cmp(&b.1))?;
     let size = m.vertices.iter().fold(0.0f64, |s, v| s.max(v[0].abs()).max(v[1].abs()).max(v[2].abs()));
     (d <= 1e-3 * size.max(1.0)).then_some(i)

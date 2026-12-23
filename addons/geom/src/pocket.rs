@@ -20,7 +20,7 @@ fn parts(face: &Geo) -> Option<(&Geo, Vec<Vec<Geo>>)> {
 
 /// The natural boundary of an untrimmed surface as one loop, end to end (degenerate edges,
 /// such as a pole, left out).
-fn boundary(s: &Srf) -> Vec<Geo> {
+pub(crate) fn boundary(s: &Srf) -> Vec<Geo> {
     let rev = |g: Geo| Nc::from_geo(&g).map_or(g.clone(), |c| c.reversed().to_geo());
     let edges = [
         s.isocurve(1, 0.0),

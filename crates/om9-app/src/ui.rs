@@ -7515,7 +7515,8 @@ impl MatrixApp {
                 self.status.info("Viewport is updating; try selecting again");
             } else if response.clicked() && cfg!(feature = "occt-brep") && {
                 #[cfg(feature = "occt-brep")]
-                { self.edge_snap_pending_view == Some(id) && self.surface_constraint.is_none() && self.has_surface_pick_prompt() }
+                { self.edge_snap_pending_view == Some(id) && self.surface_constraint.is_none() && self.has_surface_pick_prompt()
+                    && !self.controller.addon_picks_face() }
                 #[cfg(not(feature = "occt-brep"))]
                 { false }
             } {
@@ -7612,6 +7613,22 @@ impl MatrixApp {
                             self.feedback(result);
                         }
                     }
+                } else if !self.controller.is_running() && self.controller.addon_picks_face() {
+                    let hit = self.controller.scene().and_then(|scene| scene.pick_all(
+                        [pos.x as f64, pos.y as f64], &view.camera, viewport, pick_tolerance(ui), PickIntent::Select).ok())
+                        .and_then(|hits| hits.into_iter().filter(|hit| self.controller.document().entities.get(&hit.root)
+                            .is_some_and(|entity| matches!(entity.geometry, om9_core::geometry::Geometry::Brep(_)
+                                | om9_core::geometry::Geometry::NativeBrep(_) | om9_core::geometry::Geometry::Surface(_)
+                                | om9_core::geometry::Geometry::Mesh(_)))).min_by(|a, b| a.depth.total_cmp(&b.depth)));
+                    let result = hit.ok_or(Error::Missing("a face under the pointer")).and_then(|hit| {
+                        if !self.controller.selected().contains(&hit.root) {
+                            self.controller.select_root(Some(hit.root), true)?;
+                        }
+                        self.accept_snapped_command_point(hit.world_point, None)
+                    });
+                    let accepted = result.is_ok();
+                    self.feedback(result);
+                    if accepted { self.release_after_viewport_point(ui.ctx()); }
                 } else if !self.controller.is_running() && self.controller.session_wants_point() {
                     if let Some(point) = self.hover {
                         let result = self.elevator_click(point, ctrl_or_command(ui).1)

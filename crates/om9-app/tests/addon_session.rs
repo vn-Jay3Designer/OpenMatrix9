@@ -6809,3 +6809,309 @@ fn solids_projected_to_the_cplane_become_flat_surfaces() {
     }
     let _ = fs::remove_dir_all(&tmp);
 }
+
+/// The window with the add-ons on, driven by keys and the mouse as a hand does.
+#[cfg(feature = "occt-brep")]
+mod by_hand {
+    use super::*;
+    use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Rect, Vec2};
+    use om9_app::ui::MatrixApp;
+    use om9_core::identity::ObjectId;
+    use om9_scene::camera::Viewport;
+    use om9_scene::workspace::ViewId;
+
+    struct Hand {
+        app: MatrixApp,
+        ctx: egui::Context,
+        tmp: PathBuf,
+    }
+
+    impl Drop for Hand {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.tmp);
+        }
+    }
+
+    fn run(test: impl FnOnce(Hand) + Send + 'static) {
+        std::thread::Builder::new().stack_size(64 << 20).spawn(move || {
+            let tmp = std::env::temp_dir().join(format!("om9-hand-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&tmp).unwrap();
+            let mut app = MatrixApp::new(Document::with_template_tolerance("by hand")).unwrap();
+            let features = features();
+            let names: Vec<_> = features.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+            app.controller.attach_addons(host(&tmp), &names);
+            let mut hand = Hand { app, ctx: egui::Context::default(), tmp };
+            for _ in 0..3 { hand.frame(vec![]); }
+            test(hand);
+        }).unwrap().join().unwrap();
+    }
+
+    impl Hand {
+        fn frame(&mut self, events: Vec<Event>) {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280., 900.))),
+                events,
+                ..Default::default()
+            };
+            eframe::App::raw_input_hook(&mut self.app, &self.ctx, &mut raw);
+            let mut output = self.ctx.run_ui(raw, |ui| self.app.show(ui));
+            output.textures_delta.clear();
+        }
+        fn key(key: Key, pressed: bool) -> Event {
+            Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE }
+        }
+        fn keys(text: &str) -> Vec<Event> {
+            text.chars().flat_map(|c| {
+                let (name, typed) = match c {
+                    '\n' => (Some(Key::Enter), None),
+                    ' ' => (Some(Key::Space), Some(" ".to_owned())),
+                    c => (Key::from_name(&c.to_uppercase().to_string()), Some(c.to_string())),
+                };
+                name.map(|k| Self::key(k, true)).into_iter()
+                    .chain(typed.map(Event::Text))
+                    .chain(name.map(|k| Self::key(k, false)))
+                    .collect::<Vec<_>>()
+            }).collect()
+        }
+        /// One key a frame, as on a fast machine.
+        fn type_slowly(&mut self, text: &str) {
+            for c in text.chars() { self.frame(Self::keys(&c.to_string())); }
+            self.settle();
+        }
+        /// Every key in one frame, as when a heavy scene is drawn.
+        fn type_in_one_frame(&mut self, text: &str) {
+            self.frame(Self::keys(text));
+            self.settle();
+        }
+        fn settle(&mut self) {
+            for _ in 0..8 { self.frame(vec![]); }
+        }
+        fn at(&self, view: ViewId, world: [f64; 3]) -> Pos2 {
+            let rect = self.app.view_rects[&view];
+            let viewport = Viewport {
+                origin: [rect.min.x as f64, rect.min.y as f64],
+                size: [rect.width() as f64, rect.height() as f64],
+            };
+            let p = self.app.controller.workspace.views[&view].camera.project(world, viewport).unwrap().unwrap().screen;
+            Pos2::new(p[0] as f32, p[1] as f32)
+        }
+        fn button(pos: Pos2, pressed: bool) -> Event {
+            Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
+        }
+        fn click(&mut self, view: ViewId, world: [f64; 3]) {
+            let pos = self.at(view, world);
+            self.frame(vec![Event::PointerMoved(pos)]);
+            for pressed in [true, false] { self.frame(vec![Self::button(pos, pressed)]); }
+            self.frame(vec![]);
+        }
+        fn drag(&mut self, view: ViewId, from: [f64; 3], to: [f64; 3]) {
+            let (from, to) = (self.at(view, from), self.at(view, to));
+            self.frame(vec![Event::PointerMoved(from)]);
+            self.frame(vec![Self::button(from, true)]);
+            for step in 1..=6 {
+                self.frame(vec![Event::PointerMoved(from + (to - from) * (step as f32 / 6.))]);
+            }
+            self.frame(vec![Self::button(to, false)]);
+            self.frame(vec![]);
+        }
+        fn draw(&mut self, lines: &[&str]) -> ObjectId {
+            let before: std::collections::BTreeSet<_> = self.app.controller.document().entities.keys().copied().collect();
+            for line in lines { self.app.controller.submit(line).unwrap_or_else(|e| panic!("{line}: {e}")); }
+            for _ in 0..3 { self.frame(vec![]); }
+            *self.app.controller.document().entities.keys().find(|id| !before.contains(id)).expect("a new object")
+        }
+        fn option(&self, name: &str) -> String {
+            use om9_app::command_options::CommandOptionInterface;
+            self.app.controller.command_options().into_iter().find(|o| o.id.name() == name).expect(name).label
+        }
+        fn busy(&self) -> bool {
+            self.app.controller.is_running() || self.app.controller.addon_session().is_some()
+        }
+    }
+
+    /// Typed words are read on Enter or Space, never letter by letter.
+    #[test]
+    fn typed_option_words_and_cancel_wait_for_enter_or_space() {
+        run(|mut hand| {
+            use om9_app::command_options::CommandOptionInterface;
+            hand.app.controller.select_objects(&[]).unwrap();
+            hand.type_slowly("Pipe\n");
+            assert!(hand.busy());
+            let before: Vec<_> = hand.app.controller.command_options().into_iter().map(|o| o.label).collect();
+            hand.type_slowly("Cance");
+            let during: Vec<_> = hand.app.controller.command_options().into_iter().map(|o| o.label).collect();
+            assert_eq!(before, during, "letters alone change no option");
+            assert_eq!(hand.app.transcript.draft(), "Cance");
+            hand.type_slowly("l\n");
+            assert!(!hand.busy(), "typed Cancel ends Pipe: {}", hand.app.controller.prompt());
+            for end in ["\n", " "] {
+                hand.type_slowly("FilletEdge\n");
+                assert!(hand.busy());
+                hand.type_slowly(&format!("NextRadius=1.5{end}"));
+                assert!(hand.option("NextRadius").contains("1.5"), "{}", hand.option("NextRadius"));
+                assert_eq!(hand.app.transcript.draft(), "");
+                hand.type_slowly("Cancel ");
+                assert!(!hand.busy(), "Space reads Cancel too");
+            }
+        });
+    }
+
+    /// A slow frame collects several keys: they still act in the order they were typed.
+    #[test]
+    fn keys_collected_by_one_slow_frame_keep_their_order() {
+        run(|mut hand| {
+            hand.type_in_one_frame("Circle\n0,0,0\n5\n");
+            assert_eq!(hand.app.controller.document().entities.len(), 1, "{}", hand.app.controller.prompt());
+            hand.app.controller.select_objects(&[]).unwrap();
+            // `E` alone is the End snap; the start of a name keeps it.
+            hand.app.focus_command_editor();
+            hand.ctx.memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) });
+            hand.frame(vec![]);
+            hand.type_slowly("Ellipse");
+            assert!(hand.app.transcript.draft().eq_ignore_ascii_case("Ellipse"), "{:?}", hand.app.transcript.draft());
+        });
+    }
+
+    /// DupEdge with the add-ons on copies the edge clicked, not the whole wireframe.
+    #[test]
+    fn dup_edge_copies_only_the_clicked_edge() {
+        run(|mut hand| {
+            hand.draw(&["Box 4 6 8"]);
+            for preselect in [false, true] {
+                let solid = *hand.app.controller.document().entities.keys().next().unwrap();
+                hand.app.controller.select_objects(if preselect { std::slice::from_ref(&solid) } else { &[] }).unwrap();
+                let before = hand.app.controller.document().entities.len();
+                hand.type_slowly("DupEdge\n");
+                hand.click(ViewId::Perspective, [2., 0., 8.]);
+                hand.type_slowly("\n");
+                assert!(!hand.busy(), "{}", hand.app.controller.prompt());
+                assert_eq!(hand.app.controller.document().entities.len(), before + 1, "preselect={preselect}");
+                hand.app.controller.undo().unwrap();
+            }
+        });
+    }
+
+    /// One cutting curve is enough: Enter, then a click on each part to remove.
+    #[test]
+    fn trim_needs_one_cutting_object() {
+        run(|mut hand| {
+            let cutter = hand.draw(&["Line", "0,-10,0", "0,10,0"]);
+            let first = hand.draw(&["Line", "-10,3,0", "10,3,0"]);
+            let second = hand.draw(&["Line", "-10,-3,0", "10,-3,0"]);
+            for preselect in [false, true] {
+                let before = hand.app.controller.document().clone();
+                hand.app.controller.select_objects(if preselect { std::slice::from_ref(&cutter) } else { &[] }).unwrap();
+                hand.type_slowly("Trim\n");
+                if !preselect { hand.click(ViewId::LookingDown, [0., 6., 0.]); }
+                hand.type_slowly("\n");
+                hand.click(ViewId::LookingDown, [5., 3., 0.]);
+                hand.click(ViewId::LookingDown, [-5., -3., 0.]);
+                hand.type_slowly("\n");
+                assert!(!hand.busy(), "{}", hand.app.controller.prompt());
+                let ends = |id| {
+                    let Geometry::Curve(curve) = &hand.app.controller.document().entities[&id].geometry else { panic!("curve") };
+                    let ends = om9_core::curve_ops::curve_endpoints(curve, &Limits::default()).unwrap();
+                    [ends[0][0].min(ends[1][0]), ends[0][0].max(ends[1][0])]
+                };
+                assert!((ends(first)[0] + 10.).abs() < 1e-6 && ends(first)[1].abs() < 1e-6, "{:?}", ends(first));
+                assert!(ends(second)[0].abs() < 1e-6 && (ends(second)[1] - 10.).abs() < 1e-6, "{:?}", ends(second));
+                assert_eq!(hand.app.controller.document().entities[&cutter], before.entities[&cutter]);
+                hand.app.controller.undo().unwrap();
+                hand.app.controller.undo().unwrap();
+                assert_eq!(hand.app.controller.document().entities, before.entities);
+            }
+        });
+    }
+
+    /// Pressing on an object and dragging moves it in one step of the undo history; the same
+    /// drag from an empty place draws the selection window.
+    #[test]
+    fn press_and_drag_moves_the_object_under_the_pointer() {
+        run(|mut hand| {
+            let circle = hand.draw(&["Circle", "0,0,0", "5,0,0"]);
+            let bounds = |hand: &Hand| {
+                let entity = &hand.app.controller.document().entities[&circle];
+                let Geometry::Curve(curve) = &entity.geometry else { panic!("curve") };
+                let p = om9_core::curve_ops::point_at(curve, 0., &Limits::default()).unwrap();
+                entity.placement.point(p).unwrap()
+            };
+            hand.app.controller.select_objects(&[]).unwrap();
+            hand.frame(vec![]);
+            let (start, undo) = (bounds(&hand), hand.app.controller.coordinator().undo_len());
+            hand.drag(ViewId::LookingDown, [0., 5., 0.], [3., 7., 0.]);
+            let end = bounds(&hand);
+            assert!((end[0] - start[0] - 3.).abs() < 0.1 && (end[1] - start[1] - 2.).abs() < 0.1 && end[2].abs() < 1e-9, "{start:?} {end:?}");
+            assert_eq!(hand.app.controller.coordinator().undo_len(), undo + 1);
+            hand.app.controller.undo().unwrap();
+            hand.app.controller.select_objects(&[]).unwrap();
+            hand.frame(vec![]);
+            hand.drag(ViewId::LookingDown, [-8., -8., 0.], [8., 8., 0.]);
+            assert_eq!(bounds(&hand), start);
+            assert_eq!(hand.app.controller.selected().len(), 1, "the window still selects");
+        });
+    }
+
+    /// The gumball gives way while a command waits for a pick, and comes back after it.
+    #[test]
+    fn gumball_hides_while_a_command_waits_for_a_pick() {
+        run(|mut hand| {
+            let solid = hand.draw(&["Box 4 6 8"]);
+            let mut shown = 0;
+            for command in ["DupEdge", "FilletEdge", "Trim", "Move", "MoveFace", "BooleanDifference", "GemOnSurface"] {
+                hand.app.controller.select_objects(&[solid]).unwrap();
+                assert!(!hand.app.controller.pick_hides_gumball());
+                if hand.app.controller.submit(command).is_err() || !hand.busy() { continue; }
+                hand.frame(vec![]);
+                if !hand.busy() { continue; }
+                shown += 1;
+                assert!(hand.app.controller.pick_hides_gumball() || hand.app.controller.gumball_pivot().is_none(), "{command}");
+                hand.app.controller.cancel();
+            }
+            assert!(shown >= 4, "{shown}");
+        });
+    }
+
+    /// MoveFace: a click in the middle of a face takes that face; it goes from the first point
+    /// to the second, its neighbours follow and the solid stays one exact solid.
+    #[test]
+    fn move_face_follows_the_two_points() {
+        run(|mut hand| {
+            let solid = hand.draw(&["Box 4 6 8"]);
+            let volume = |hand: &Hand| {
+                let Geometry::Brep(brep) = &hand.app.controller.document().entities[&solid].geometry else { panic!("a solid") };
+                let m = om9_kernel::creation::measure(brep, &Limits::default()).unwrap();
+                assert!(m.closed && m.solids == 1 && m.faces == 6, "{m:?}");
+                m.volume_mm3
+            };
+            let undo = hand.app.controller.coordinator().undo_len();
+            for (preselect, to, expected) in [(false, "0,0,11", 264.), (true, "0,0,11", 264.), (true, "1,2,6", 144.)] {
+                hand.app.controller.select_objects(if preselect { std::slice::from_ref(&solid) } else { &[] }).unwrap();
+                hand.type_slowly("MoveFace\n");
+                hand.click(ViewId::Perspective, [1.7, 2.6, 8.]);
+                assert!(hand.app.controller.prompt_text().contains("move from"), "{}", hand.app.controller.prompt_text());
+                hand.type_slowly("0,0,8\n");
+                hand.type_slowly(&format!("{to}\n"));
+                assert!(!hand.busy(), "{} {:?}", hand.app.controller.prompt_text(), hand.app.status.message());
+                assert!((volume(&hand) - expected).abs() < 1e-6, "{to}: {}", volume(&hand));
+                assert_eq!(hand.app.controller.coordinator().undo_len(), undo + 1);
+                hand.app.controller.undo().unwrap();
+            }
+            // The flat end of a cylinder: its round wall follows, straight up or leaning.
+            hand.app.controller.delete_objects(&[solid]).unwrap();
+            let round = hand.draw(&["Cylinder", "0,0,0", "3", "6"]);
+            for to in ["0,0,10", "2,1,10"] {
+                hand.app.controller.select_objects(&[round]).unwrap();
+                hand.type_slowly("MoveFace\n");
+                hand.click(ViewId::Perspective, [0.4, 0.3, 6.]);
+                hand.type_slowly("0,0,6\n");
+                hand.type_slowly(&format!("{to}\n"));
+                assert!(!hand.busy(), "{} {:?}", hand.app.controller.prompt_text(), hand.app.status.message());
+                let Geometry::Brep(brep) = &hand.app.controller.document().entities[&round].geometry else { panic!("a solid") };
+                let m = om9_kernel::creation::measure(brep, &Limits::default()).unwrap();
+                assert!(m.closed && m.solids == 1, "{m:?}");
+                assert!((m.volume_mm3 - 90. * std::f64::consts::PI).abs() < 1e-3, "{to}: {}", m.volume_mm3);
+                hand.app.controller.undo().unwrap();
+            }
+        });
+    }
+}

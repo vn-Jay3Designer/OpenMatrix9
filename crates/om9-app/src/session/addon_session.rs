@@ -1245,6 +1245,9 @@ fn face_geo(f: &om9_kernel::face_nurbs::FaceNurbs, p: &dyn Fn(Point3) -> Option<
 
 #[cfg(feature = "occt-brep")]
 thread_local! {
+    /// The last 3dm solid read as OM9's own, by object and source.
+    static NATIVE: std::cell::RefCell<Option<((om9_core::identity::ObjectId, om9_core::geometry::NativeBrepSourceIdentity), Option<Entity>)>> =
+        const { std::cell::RefCell::new(None) };
     /// Edges read for picked edges, by source hash (most recent last).
     static EDGES: std::cell::RefCell<Vec<([u8; 32], std::sync::Arc<Vec<Option<om9_kernel::face_nurbs::NurbsCurveData>>>)>> =
         const { std::cell::RefCell::new(Vec::new()) };
@@ -1760,6 +1763,20 @@ impl Controller {
                     } else {
                         exact_in_world(&entity.geometry, &entity.placement, k)
                     };
+                    // A solid kept as its 3dm source: Move Face reads it as OM9's own solid.
+                    #[cfg(feature = "occt-brep")]
+                    if exact.is_none() && session.code == "SolidSolidEditToolsFacesMoveFace"
+                        && let Geometry::NativeBrep(native) = &entity.geometry
+                    {
+                        exact = NATIVE.with(|c| {
+                            let mut c = c.borrow_mut();
+                            if c.as_ref().is_none_or(|(key, _)| *key != (object.root, native.identity())) {
+                                let body = self.top11_exact_entity(entity).ok().map(std::borrow::Cow::into_owned);
+                                *c = Some(((object.root, native.identity()), body));
+                            }
+                            c.as_ref().and_then(|(_, body)| body.as_ref()).and_then(|body| trimmed_in_world(body, k))
+                        });
+                    }
                     #[cfg(feature = "occt-brep")]
                     if object_checker && exact.is_none() {
                         let limits = om9_core::budget::Limits::default();
@@ -2684,6 +2701,13 @@ impl Controller {
         self.addon_session
             .as_ref()
             .is_some_and(|s| matches!(s.reply.want, Want::Objects))
+    }
+
+    /// The running add-on command asks for a face: the click is the point of the object under
+    /// the pointer, not of the construction plane, and picks that object (`pick = ["face"]`
+    /// with a point prompt).
+    pub fn addon_picks_face(&self) -> bool {
+        self.addon_session.as_ref().is_some_and(|s| matches!(s.reply.want, Want::Point) && s.reply.pick.iter().any(|k| k == "face"))
     }
 
     /// Whether the running add-on command may pick `id` now (its reply's `pick` kinds; any
