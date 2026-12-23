@@ -589,11 +589,12 @@ options = ["AdjustCurveDirections=Yes: tự đảo đường thứ hai cho cùng
 id = "CurveCurveFromObjectsDuplicateEdge"
 label = "Duplicate Edge"
 handler = "om9_addon_session"
+builtin = true
 interactive = true
 mesh_data = true
 aliases = ["DupEdge"]
 summary = "Sao chép cạnh của mặt/khối/lưới thành đường cong (Rhino DupEdge)."
-steps = ["Select edges to duplicate, Enter."]
+steps = ["Bấm từng cạnh cần sao chép, rồi Enter (cạnh đã chọn sẵn thì được sao chép ngay)."]
 
 [[commands]]
 id = "CurveCurveFromObjectsDuplicateBorder"
