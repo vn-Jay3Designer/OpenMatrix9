@@ -7650,7 +7650,16 @@ impl MatrixApp {
                         let hits = self.controller.scene().ok_or(Error::Missing("DupEdge scene"))
                             .and_then(|scene| scene.pick_edge_candidates([pos.x as f64, pos.y as f64], &view.camera,
                                 viewport, pick_tolerance(ui), PickIntent::Select));
+                        // An open surface has no B-Rep edges: its boundary is picked by itself.
+                        let on_surface = if hits.as_ref().is_ok_and(|hits| hits.iter().all(|hit| self.controller.document().entities.get(&hit.root)
+                            .is_some_and(|entity| matches!(entity.geometry, om9_core::geometry::Geometry::Surface(_))))) {
+                            let roots: Vec<_> = self.controller.scene().and_then(|scene| scene.pick_all([pos.x as f64, pos.y as f64],
+                                &view.camera, viewport, pick_tolerance(ui), PickIntent::Select).ok()).unwrap_or_default()
+                                .iter().filter(|hit| hit.path.is_empty()).map(|hit| hit.root).collect();
+                            self.controller.dupedge_pick_surface(&roots, &view.camera, viewport, [pos.x as f64, pos.y as f64], pick_tolerance(ui))
+                        } else { Ok(false) };
                         let result = match hits {
+                            _ if !matches!(on_surface, Ok(false)) => on_surface.map(|_| ()),
                             #[cfg(feature = "occt-brep")]
                             Ok(hits) if !hits.is_empty() && hits.iter().all(|hit| hit.root==hits[0].root && hit.path.is_empty()
                                 && matches!(hit.subset,om9_scene::scene::Subelement::MeshEdge {..})
@@ -9022,6 +9031,14 @@ impl MatrixApp {
         rect: Rect,
     ) {
         use om9_scene::scene::{RenderBuffers, Subelement};
+        for line in self.controller.dupedge_surface_lines() {
+            for pair in line.windows(2) {
+                if let (Ok(Some(a)), Ok(Some(b))) = (view.camera.project(pair[0], viewport), view.camera.project(pair[1], viewport)) {
+                    ui.painter().with_clip_rect(rect).line_segment([egui::pos2(a.screen[0] as f32, a.screen[1] as f32),
+                        egui::pos2(b.screen[0] as f32, b.screen[1] as f32)], Stroke::new(2., Color32::from_rgb(90, 220, 130)));
+                }
+            }
+        }
         if self.controller.subselection().is_empty() && self.controller.dupedge_temporary_picks().next().is_none() {
             return;
         }

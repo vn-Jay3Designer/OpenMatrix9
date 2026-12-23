@@ -197,14 +197,14 @@ fn scene_for(code: &str) -> Scene {
         | "SurfaceVariableOffsetSurface" | "SurfaceSurfaceEditToolsSplitatIsocurve" | "SurfaceExtendSurface" | "SurfaceUnrollDevelopableSrf"
         | "SurfaceSmash" | "SurfaceSurfaceEditToolsSoftEdit" | "SurfaceSurfaceEditToolsAdjustClosedSurfaceSeam"
         | "SurfaceSurfaceEditToolsSetSurfaceTangent" | "SurfaceSurfaceEditToolsRefittoTolerance" | "CurveCurveFromObjectsExtractIsocurve"
-        | "CurveGVExtractIsocurve" | "CurveCurveFromObjectsCreateUVCurves" | "CurveCurveFromObjectsDuplicateEdge"
+        | "CurveGVExtractIsocurve" | "CurveCurveFromObjectsCreateUVCurves"
         | "CurveCurveFromObjectsDuplicateBorder" | "CurveCurveFromObjectsSilhouette" | "CurveCurveFromObjectsExtractWireframe"
         | "CurveCurveFromObjectsSection" | "CurveFreeFormInterpolateonSurface" | "CurveFreeFormSketchonSurface" | "BuilderPolylineOnSurface"
         | "SurfaceDrape" | "SolidCapPlanarHoles" | "SurfacePlaneCuttingPlane" => Surface,
         "SurfaceBlendSurface" | "SurfaceSurfaceEditToolsMatch" | "SurfaceTweenSurfaces" | "SolidCreateSolid" => TwoSurfaces,
         "CurveCurveFromObjectsPullback" | "CurveCurveFromObjectsProject" | "CurveOffsetOffsetCrvOnSrf" | "CurveCurveFromObjectsApplyUVCurves"
         | "SurfaceExtrudeCurveNormalToSurface" | "CurveOffsetOffsetCrvNormalToSurface" | "CurveCurveFromObjectsIntersection" => SurfaceCurve,
-        "SolidExtractSurface" | "SolidFilletEdgeFilletEdge" | "SolidShell" | "SolidSolidEditToolsHolesMakeHole"
+        "CurveCurveFromObjectsDuplicateEdge" | "SolidExtractSurface" | "SolidFilletEdgeFilletEdge" | "SolidShell" | "SolidSolidEditToolsHolesMakeHole"
         | "SolidSolidEditToolsHolesArrayHole" | "SolidSolidEditToolsHolesArrayHolePolar" | "SolidSolidEditToolsHolesMoveHole"
         | "SolidSolidEditToolsFacesMoveFace" | "SolidPtOn" | "SolidBoss" | "SolidRib" => Solid,
         "SolidUnion" | "SolidDifference" | "SolidIntersection" | "SolidBooleanTwoObjects" | "SolidBooleanSplit" => TwoSolids,
@@ -723,7 +723,18 @@ fn attempt(
 pub fn check_command(host: &SharedHost, names: &[FeatureName<'_>], group: &'static str, code: &str) -> CheckRow {
     if matches!(group, "Curve" | "Surface" | "Solid") {
         let scene = scene_for(code);
-        let mut row = attempt(host, names, group, code, &move |c| build_scene(c, scene));
+        let mut row = attempt(host, names, group, code, &move |c| {
+            build_scene(c, scene)?;
+            // Dup Edge works on clicked edges: give it the first one.
+            if code == "CurveCurveFromObjectsDuplicateEdge" {
+                let (id, edge) = c.document().entities.iter().find_map(|(id, entity)| match &entity.geometry {
+                    om9_core::geometry::Geometry::Brep(shape) => Some((*id, *shape.topology().edges.iter().next()?)),
+                    _ => None,
+                }).ok_or("no solid edge")?;
+                c.toggle_subobject(id, om9_scene::scene::Subelement::BrepEdge(edge)).map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        });
         if scene != Scene::Empty {
             row.detail = format!("{} [{scene:?}]", row.detail);
         }

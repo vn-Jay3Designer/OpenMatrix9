@@ -5452,6 +5452,7 @@ pub struct Controller {
     trim_cutters: Vec<om9_core::identity::ObjectId>,
     trim_apparent_view: Option<om9_scene::camera::Camera>,
     dupedge_pending: Option<CommandContext>,
+    dupedge_surface_picks: Vec<wireframe::DupEdgeSurfacePick>,
     #[cfg(feature = "occt-brep")]
     dupedge_session_id: uuid::Uuid,
     #[cfg(feature = "occt-brep")]
@@ -6068,6 +6069,7 @@ impl Controller {
             trim_cutters: Vec::new(),
             trim_apparent_view: None,
             dupedge_pending: None,
+            dupedge_surface_picks: Vec::new(),
             #[cfg(feature = "occt-brep")]
             dupedge_session_id: uuid::Uuid::nil(),
             #[cfg(feature = "occt-brep")]

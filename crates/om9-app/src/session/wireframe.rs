@@ -439,6 +439,16 @@ fn surface_wire_sides(surface: &om9_core::geometry::NurbsSurface, limits: &om9_c
         (SurfaceIso::V, u0, true), (SurfaceIso::V, u1, !closed_u)])
 }
 
+/// One edge of an open surface picked in DupEdge.
+pub(super) struct DupEdgeSurfacePick {
+    root: om9_core::identity::ObjectId,
+    index: usize,
+    curve: Curve,
+    placement: om9_core::geometry::Transform,
+    /// World points along it, for the highlight.
+    points: Vec<om9_core::geometry::Point3>,
+}
+
 #[derive(Clone)]
 pub(super) struct DupEdgeSourcePick {
     reference: super::SelectedSubobject,
@@ -483,6 +493,7 @@ impl Controller {
                 #[cfg(feature = "occt-brep")]
                 {
                     self.dupedge_session_id = uuid::Uuid::new_v4();
+                    self.dupedge_surface_picks.clear();
                     self.dupedge_pending = Some(self.context());
                     if self.selection.len()==1 {
                         let root=*self.selection.iter().next().expect("one selection");
@@ -568,10 +579,79 @@ impl Controller {
         if self.subselection.first().is_some_and(|old| old.root != reference.root) {
             return Err(Error::Unsupported("DupEdge requires edges of one root B-Rep"));
         }
+        if !self.dupedge_surface_picks.is_empty() { return Err(Error::Unsupported("DupEdge requires edges of one root B-Rep")); }
         self.toggle_subobject_ref(reference)?;
         self.dupedge_source_picks = Vec::new();
         self.dupedge_picks_reservation = None;
         Ok(())
+    }
+
+    /// The boundary curves DupEdge can copy from an open surface, in its own coordinates.
+    fn surface_boundary(&self, root: om9_core::identity::ObjectId)
+        -> Result<Vec<(&'static str, Geometry, om9_core::geometry::Transform)>, Error> {
+        let limits = *self.coordinator.limits();
+        let entity = self.document().entities.get(&root).ok_or(Error::Missing("DupEdge source"))?;
+        let Geometry::Surface(surface) = &entity.geometry else { return Err(Error::Invalid("DupEdge surface")); };
+        entity.placement.validate()?;
+        let mut items = Vec::new();
+        if entity.extensions.contains_key(om9_core::model::TRIM_SURFACE_EXTENSION_SLOT) {
+            let tolerance = self.document().tolerance().map_or(1e-6, |t| t.absolute_mm.min(1e-6));
+            append_trimmed_surface_edges_at(entity, entity.placement, &mut items, "DupBorder", &limits, tolerance,
+                &std::cell::Cell::new(0), &mut |_, _| Ok(()))?;
+        } else {
+            surface.validate(&limits)?;
+            for (iso, value, include) in surface_wire_sides(surface, &limits)? {
+                if include && !collapsed_clamped_surface_boundary(surface, iso, value) {
+                    let curve = Curve::Nurbs(om9_core::surface_kernel::isocurve(surface, iso, value, &limits)?);
+                    items.push(("DupEdge", Geometry::Curve(curve), entity.placement));
+                }
+            }
+        }
+        for item in &mut items { item.0 = "DupEdge"; }
+        Ok(items)
+    }
+
+    /// Picks the edge of an open surface under the pointer, or drops it when it is picked
+    /// already. `roots`: the objects under the pointer. False when no surface edge is there.
+    pub(crate) fn dupedge_pick_surface(&mut self, roots: &[om9_core::identity::ObjectId], camera: &om9_scene::camera::Camera,
+        viewport: om9_scene::camera::Viewport, screen: [f64; 2], pixels: f64) -> Result<bool, Error> {
+        if !self.dupedge_needs_pick() { return Ok(false); }
+        let limits = *self.coordinator.limits();
+        let mut best: Option<(f64, DupEdgeSurfacePick)> = None;
+        for &root in roots {
+            if !self.document().entities.get(&root).is_some_and(|entity| matches!(entity.geometry, Geometry::Surface(_))) { continue; }
+            for (index, (_, geometry, placement)) in self.surface_boundary(root)?.into_iter().enumerate() {
+                let Geometry::Curve(curve) = geometry else { continue };
+                let mut points = Vec::new();
+                for point in om9_core::curve_ops::sample_curve(&curve, 129, &limits)? { points.push(placement.point(point)?); }
+                let mut distance = f64::INFINITY;
+                for pair in points.windows(2) {
+                    if let (Some(a), Some(b)) = (camera.project(pair[0], viewport)?, camera.project(pair[1], viewport)?) {
+                        let (d, e) = ([b.screen[0] - a.screen[0], b.screen[1] - a.screen[1]], [screen[0] - a.screen[0], screen[1] - a.screen[1]]);
+                        let t = ((d[0] * e[0] + d[1] * e[1]) / (d[0] * d[0] + d[1] * d[1]).max(f64::MIN_POSITIVE)).clamp(0., 1.);
+                        distance = distance.min((e[0] - t * d[0]).hypot(e[1] - t * d[1]));
+                    }
+                }
+                if distance <= pixels && best.as_ref().is_none_or(|(old, _)| distance < *old) {
+                    best = Some((distance, DupEdgeSurfacePick { root, index, curve, placement, points }));
+                }
+            }
+        }
+        let Some((_, pick)) = best else { return Ok(false) };
+        if !self.subselection.is_empty() || !self.dupedge_source_picks.is_empty() {
+            return Err(Error::Unsupported("DupEdge requires edges of one root B-Rep"));
+        }
+        match self.dupedge_surface_picks.iter().position(|old| old.root == pick.root && old.index == pick.index) {
+            Some(old) => { self.dupedge_surface_picks.remove(old); }
+            None => self.dupedge_surface_picks.push(pick),
+        }
+        Ok(true)
+    }
+
+    /// World polylines of the surface edges DupEdge has picked, to highlight them.
+    pub(crate) fn dupedge_surface_lines(&self) -> impl Iterator<Item = &[om9_core::geometry::Point3]> {
+        let active = self.dupedge_needs_pick();
+        self.dupedge_surface_picks.iter().filter(move |_| active).map(|pick| pick.points.as_slice())
     }
 
     /// Retain the validated viewport hit for source-based selection after open.
@@ -590,6 +670,7 @@ impl Controller {
         if self.subselection.first().is_some_and(|old| old.root != reference.root) {
             return Err(Error::Unsupported("DupEdge requires edges of one root B-Rep"));
         }
+        if !self.dupedge_surface_picks.is_empty() { return Err(Error::Unsupported("DupEdge requires edges of one root B-Rep")); }
         let scene_publication = self.scene.as_ref().ok_or(Error::Missing("DupEdge scene"))?.publication_id();
         let scene = self.scene.as_ref().ok_or(Error::Missing("DupEdge scene"))?;
         let entity = scene.document.resolve(&reference.source)?;
@@ -659,6 +740,15 @@ impl Controller {
     }
 
     pub(super) fn finish_dupedge_selection(&mut self) -> Result<(), Error> {
+        if !self.dupedge_surface_picks.is_empty() {
+            let items: Vec<_> = self.dupedge_surface_picks.iter()
+                .map(|pick| ("DupEdge", Geometry::Curve(pick.curve.clone()), pick.placement)).collect();
+            self.commit_placed_geometries(DUP_EDGE, "DupEdge", items.into_iter())?;
+            self.dupedge_surface_picks.clear();
+            self.dupedge_pending = None;
+            self.clear_subselection();
+            return Ok(());
+        }
         #[cfg(feature = "occt-brep")]
         if self.dupedge_source_picks.first().is_some_and(|pick| pick.temporary)
             || (!self.subselection.is_empty() && self.topology_proof_for(Some(self.subselection[0].root)).is_none()) {

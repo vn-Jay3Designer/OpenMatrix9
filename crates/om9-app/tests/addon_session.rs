@@ -6972,6 +6972,28 @@ mod by_hand {
         });
     }
 
+    /// DupEdge also takes the edges of an open surface.
+    #[test]
+    fn dup_edge_copies_the_edge_of_a_surface() {
+        run(|mut hand| {
+            let plane = hand.draw(&["Plane", "0,0,0", "10,6,0"]);
+            for preselect in [false, true] {
+                hand.app.controller.select_objects(if preselect { std::slice::from_ref(&plane) } else { &[] }).unwrap();
+                hand.type_slowly("DupEdge\n");
+                hand.click(ViewId::Perspective, [4., 0., 0.]);
+                eprintln!("CLICK {}", hand.app.status.message());
+                hand.type_slowly("\n");
+                assert!(!hand.busy(), "{}", hand.app.status.message());
+                assert_eq!(hand.app.controller.document().entities.len(), 2, "preselect={preselect} {}", hand.app.status.message());
+                let copy = hand.app.controller.document().entities.iter().find(|(id, _)| **id != plane).unwrap().1;
+                let om9_core::geometry::Geometry::Curve(curve) = &copy.geometry else { panic!("a curve") };
+                let ends = [0., 1.].map(|t| om9_core::curve_ops::point_at(curve, t, &om9_core::budget::Limits::default()).unwrap());
+                assert!(ends.iter().all(|p| p[1].abs() < 1e-9) && (ends[0][0] - ends[1][0]).abs() > 9.999, "{ends:?}");
+                hand.app.controller.undo().unwrap();
+            }
+        });
+    }
+
     /// DupEdge with the add-ons on copies the edge clicked, not the whole wireframe.
     #[test]
     fn dup_edge_copies_only_the_clicked_edge() {

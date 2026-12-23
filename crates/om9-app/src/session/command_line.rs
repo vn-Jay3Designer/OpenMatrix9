@@ -28,7 +28,7 @@ impl Controller {
             if self.dupedge_source_view_pending() {
                 return "Preparing DupEdge source view".to_owned();
             }
-            return "Select B-Rep edges (Enter when done)".to_owned();
+            return "Select edges to duplicate (Enter when done)".to_owned();
         }
         if let Some(pending) = &self.head_pending {
             return pending.prompt().to_owned();
