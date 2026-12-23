@@ -20,6 +20,7 @@ pub enum Kind {
     Om9Style,
     GemReport,
     Keyboard,
+    Aliases,
 }
 
 pub fn choose(
@@ -66,6 +67,7 @@ pub fn choose(
         Kind::Om9Style => ("Save OM9 style", "OM9 styles | *.om9s *.OM9S", "om9s", "Style"),
         Kind::GemReport => ("Save Gem Report", "Text reports | *.txt *.TXT", "txt", "Gem Report"),
         Kind::Keyboard => (if save { "Export keyboard shortcuts" } else { "Import keyboard shortcuts" }, "Keyboard shortcuts | *.txt *.TXT", "txt", "OM9 Keyboard"),
+        Kind::Aliases => (if save { "Export command aliases" } else { "Import command aliases" }, "Command aliases | *.txt *.TXT", "txt", "OM9 Aliases"),
         Kind::ViewImage => (
             "Save Viewport Image",
             "Images | *.png *.jpg *.jpeg *.bmp *.pcx *.tif *.tiff *.tga",

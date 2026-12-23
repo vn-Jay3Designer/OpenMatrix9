@@ -129,6 +129,8 @@ pub(super) struct Page {
     focus: Option<u64>,
     only_problems: bool,
     pub(super) notice: Option<(bool, String)>,
+    /// What the last import says on the page.
+    pub(super) loaded: Option<String>,
 }
 impl Page {
     fn push(&mut self, alias: String, command: String, problem: Option<Problem>) -> u64 {
@@ -163,7 +165,22 @@ impl Page {
         self.notice = Some((false, reason));
         true
     }
+    /// Counted from the rows, so it follows every edit.
+    fn summary(&self, vi: bool) -> String {
+        let count = |missing: bool| self.rows.iter().filter(|row| row.problem.as_ref().is_some_and(|problem| matches!(problem, Problem::Missing(_)) == missing)).count();
+        let (missing, attention) = (count(true), count(false));
+        let blank = self.rows.iter().filter(|row| row.command.trim().is_empty()).count();
+        summary(self.rows.len() - blank, self.rows.len() - blank - missing - attention, attention, missing, vi)
+    }
     fn fixable(&self) -> usize { self.rows.iter().filter(|row| matches!(row.problem, Some(Problem::Filler { .. }))).count() }
+}
+
+fn summary(count: usize, works: usize, attention: usize, missing: usize, vi: bool) -> String {
+    let mut text = if vi { format!("{count} alias: {works} chạy được") } else { format!("{count} aliases: {works} work") };
+    if attention > 0 { text.push_str(&if vi { format!(", {attention} cần sửa câu lệnh") } else { format!(", {attention} need a small edit") }); }
+    if missing > 0 { text.push_str(&if vi { format!(", {missing} gọi lệnh OM9 chưa có") } else { format!(", {missing} name a command OM9 does not have") }); }
+    text.push('.');
+    text
 }
 
 impl MatrixApp {
@@ -292,14 +309,13 @@ impl MatrixApp {
             self.aliases.apply(merged).map_err(|error| error.to_string())?;
         }
         let vi = self.controller.tr().lang() == om9_addons::i18n::Lang::Vi;
-        let mut text = if vi { format!("Đã nạp {count} alias: {works} chạy được") } else { format!("Loaded {count} aliases: {works} work") };
-        if attention > 0 { text.push_str(&if vi { format!(", {attention} cần sửa câu lệnh") } else { format!(", {attention} need a small edit") }); }
-        if missing > 0 { text.push_str(&if vi { format!(", {missing} gọi lệnh OM9 chưa có") } else { format!(", {missing} name a command OM9 does not have") }); }
-        text.push('.');
-        if !refused.is_empty() {
-            text.push_str(if vi { " Bỏ qua: " } else { " Left out: " });
-            text.push_str(&refused.join("; "));
+        let left_out = if refused.is_empty() { String::new() } else {
+            format!(" {} {}", if vi { "Bỏ qua:" } else { "Left out:" }, refused.join("; "))
+        };
+        if let Some(draft) = self.options.draft.as_mut() {
+            draft.aliases.loaded = Some(if vi { format!("Đã nạp {count} alias.{left_out}") } else { format!("Loaded {count} aliases.{left_out}") });
         }
+        let text = format!("{} {}{left_out}", if vi { "Đã nạp" } else { "Loaded" }, summary(count, works, attention, missing, vi));
         Ok(text)
     }
 
@@ -339,6 +355,7 @@ impl MatrixApp {
                 }
             });
         }
+        if !page.rows.is_empty() { ui.label(page.summary(vi)); }
         let problems = page.rows.iter().filter(|row| row.problem.is_some()).count();
         if problems == 0 { page.only_problems = false; } else {
             ui.horizontal(|ui| {
@@ -513,6 +530,57 @@ mod tests {
         page.push("MI".into(), "Line".into(), None);
         assert!(page.show_refused());
         assert!(page.notice.unwrap().1.contains("already"));
+    }
+
+    #[test]
+    fn escape_leaves_the_cell_and_keeps_the_loaded_file() {
+        let (mut app, ctx) = app("");
+        app.open_keyboard_options();
+        app.import_aliases(FILE).unwrap();
+        for _ in 0..3 { frame(&mut app, &ctx, vec![]); }
+        let row = |app: &MatrixApp| app.options.draft.as_ref().unwrap().aliases.rows[0].clone();
+        let before = row(&app);
+        let cell = egui::Id::new(("alias-row", before.id)).with("macro");
+        for _ in 0..2 {
+            ctx.memory_mut(|memory| memory.request_focus(cell));
+            frame(&mut app, &ctx, vec![]);
+            frame(&mut app, &ctx, vec![egui::Event::Text("xyz".into())]);
+            assert!(row(&app).command.contains("xyz"), "{}", row(&app).command);
+            frame(&mut app, &ctx, vec![key(Key::Escape)]);
+            assert_eq!((row(&app).command, row(&app).problem), (before.command.clone(), before.problem.clone()));
+            assert_eq!(app.options.draft.as_ref().unwrap().aliases.rows.len(), 104);
+            frame(&mut app, &ctx, vec![]);
+        }
+        app.options.draft.as_mut().unwrap().keyboard.capture = true;
+        frame(&mut app, &ctx, vec![key(Key::Escape)]);
+        assert!(!app.options.draft.as_ref().unwrap().keyboard.capture);
+        frame(&mut app, &ctx, vec![key(Key::Escape)]);
+        assert!(app.options.draft.is_none() && app.undo_settings_draft.is_none());
+    }
+
+    #[test]
+    fn the_summary_follows_the_rows() {
+        let (mut app, _) = app("");
+        app.open_keyboard_options();
+        let text = app.import_aliases(FILE).unwrap();
+        let mut page = app.options.draft.clone().unwrap().aliases;
+        // Without the add-on packages two more names are unknown than in the window.
+        assert_eq!(page.summary(false), "104 aliases: 80 work, 6 need a small edit, 18 name a command OM9 does not have.");
+        assert!(text.contains("80 work"), "{text}");
+        app.use_suggestions(&mut page, true);
+        assert_eq!(page.summary(false), "104 aliases: 86 work, 18 name a command OM9 does not have.");
+    }
+
+    #[test]
+    fn typed_cancel_ends_a_pending_pick() {
+        let (mut app, ctx) = app("");
+        for command in ["Pipe", "Move", "Line"] {
+            app.controller.submit(command).unwrap();
+            assert!(app.command_busy(), "{command}");
+            typed(&mut app, &ctx, "Cancel", vec![key(Key::Enter)]);
+            assert!(!app.command_busy(), "{command}: {}", app.status_line());
+            assert_eq!(app.transcript.draft(), "");
+        }
     }
 
     #[test]

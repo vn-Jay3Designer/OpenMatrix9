@@ -956,7 +956,7 @@ impl Controller {
                     let params = SurfaceProngParams::default();
                     let preview = Some(build_surface_prong(&surface, uv, None, &params, &limits)?);
                     SettingsDraft::ProngSurface {
-                        missed_click:false,
+                        missed_click:true,
                         surface_id: Some(id),
                         surface: Some(surface),
                         uv,
@@ -970,7 +970,7 @@ impl Controller {
                     }
                 } else {
                     SettingsDraft::ProngSurface {
-                        missed_click:false,
+                        missed_click:true,
                         surface_id: None,
                         surface: None,
                         uv: [0.5, 0.5],
@@ -1035,7 +1035,7 @@ impl Controller {
                 let params = BeadOnSurfaceParams::default();
                 let (bead, _) = build_surface_bead(&surface, uv, &params, &limits)?;
                 SettingsDraft::SurfaceBead {
-                    guide:None, pick_guide:false, placed:Vec::new(), hover:None, missed_click:false,
+                    guide:None, pick_guide:false, placed:Vec::new(), hover:None, missed_click:true,
                     surface,
                     uv,
                     params,
@@ -2065,8 +2065,8 @@ impl Controller {
                 volumes.push((feature_id.clone(), volume));
             }
             SettingsDraft::SurfaceBead { bead, placed, pick_guide,guide,missed_click,.. } => {
-                if *missed_click && placed.is_empty(){return Err(Error::Missing("click on the selected surface"));}
                 if *pick_guide || (placed.is_empty() && guide.is_some()) {return Err(Error::Missing("pick a point on the guide"));}
+                if *missed_click && placed.is_empty(){return Err(Error::Missing("click on the selected surface"));}
                 let mut volume=0.;
                 for b in if placed.is_empty() {std::slice::from_ref(bead)} else {placed.as_slice()} {
                     let body = om9_core::settings::sphere(b.frame.origin, b.diameter_mm, 24)?;

@@ -65,6 +65,20 @@ fn gem_menu_tooltip(name: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+fn text_width(ui: &egui::Ui, text: &str, font: FontId) -> f32 {
+    ui.painter().layout_no_wrap(text.to_owned(), font, Color32::WHITE).size().x
+}
+
+/// Share `available` between buttons: equal widths while every name fits in one,
+/// else each gets its name's width and an equal part of what is left.
+fn label_widths(needs: &[f32], available: f32) -> Vec<f32> {
+    const PAD: f32 = 4.;
+    let equal = (available / needs.len() as f32).floor();
+    if needs.iter().all(|need| need + PAD <= equal) { return vec![equal; needs.len()]; }
+    let slack = (available - needs.iter().sum::<f32>()) / needs.len() as f32;
+    needs.iter().map(|need| (need + slack).floor().max(12.)).collect()
+}
+
 const CATEGORIES: [&str; 12] = [
     "Curve",
     "Surface",
@@ -1291,16 +1305,15 @@ impl MatrixApp {
                     .ctx()
                     .memory(|memory| memory.data.get_temp::<Option<usize>>(top_id).flatten());
                 let top_gap = 1.0;
-                let top_width = ((ui.available_width() - top_gap * (TOP_MENUS.len() - 1) as f32)
-                    / TOP_MENUS.len() as f32)
-                    .floor();
+                let names = TOP_MENUS.map(|label| self.controller.tr().menu(label));
+                let needs = names.each_ref().map(|name| text_width(ui, name, FontId::proportional(11.)));
+                let top_widths = label_widths(&needs, ui.available_width() - top_gap * (TOP_MENUS.len() - 1) as f32);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = top_gap;
-                    for (index, label) in TOP_MENUS.iter().enumerate() {
+                    for (index, shown) in names.into_iter().enumerate() {
                         let selected = top == Some(index);
                         let (rect, response) =
-                            ui.allocate_exact_size(Vec2::new(top_width, 18.), Sense::click());
-                        let shown = self.controller.tr().menu(label);
+                            ui.allocate_exact_size(Vec2::new(top_widths[index], 18.), Sense::click());
                         let response = response.on_hover_text(shown.clone());
                         let painter = ui.painter();
                         painter.rect_filled(rect, 4, Color32::from_rgb(19, 27, 36));
@@ -1336,30 +1349,34 @@ impl MatrixApp {
                 let gap = 1.0;
                 let card_width =
                     ((ui.available_width() - gap * (columns - 1) as f32) / columns as f32).floor();
+                let font = super::typography::semibold(ui.ctx(), if card_width < 48. { 9.5 } else { 10.5 });
+                let shown = CATEGORIES.map(|category| match self.controller.tr().menu(category) {
+                    // The SubD page is the TSClay menu (Clayoo + T-Splines tools).
+                    name if name == "SubD" => "TSClay".into(),
+                    name => name,
+                });
+                // A column is as wide as its longest name needs, so no name is cut off.
+                let mut needs = vec![0_f32; columns];
+                for (i, name) in shown.iter().enumerate() {
+                    needs[i % columns] = needs[i % columns].max(text_width(ui, name, font.clone()));
+                }
+                let card_widths = label_widths(&needs, ui.available_width() - gap * (columns - 1) as f32);
                 for (row, categories) in CATEGORIES.chunks(columns).enumerate() {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing = Vec2::new(gap, 2.);
-                        for (column, category) in categories.iter().enumerate() {
+                        for column in 0..categories.len() {
                             let i = row * columns + column;
                             let accent = CATEGORY_COLORS[i];
                             let selected = self.main_category == i;
-                            let font = super::typography::semibold(
-                                ui.ctx(),
-                                if card_width < 48. { 9.5 } else { 10.5 },
-                            );
                             let text_color = category_text(accent);
-                            let mut shown = self.controller.tr().menu(category);
-                            if shown == "SubD" {
-                                // The SubD page is the TSClay menu (Clayoo + T-Splines tools).
-                                shown = "TSClay".into();
-                            }
+                            let shown = shown[i].clone();
                             let galley = ui.painter().layout_no_wrap(
                                 shown.clone(),
                                 font.clone(),
                                 text_color,
                             );
                             let (rect, response) =
-                                ui.allocate_exact_size(Vec2::new(card_width, 18.), Sense::click());
+                                ui.allocate_exact_size(Vec2::new(card_widths[column], 18.), Sense::click());
                             let response = response.on_hover_text(shown);
                             let painter = ui.painter();
                             // Keep the raised card separate from the brighter label.

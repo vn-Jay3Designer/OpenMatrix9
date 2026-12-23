@@ -483,6 +483,9 @@ fn prong_on_surface_stages_from_a_surface_and_commits_one_prong() {
     controller
         .dispatch(PRONG_ON_SURFACE, InvocationOrigin::Menu)
         .expect("start");
+    // No point yet: nothing is placed and the command keeps waiting.
+    assert!(controller.submit("Enter").is_err());
+    assert!(controller.settings_pending().is_some() && labels(&controller, "Prong").is_empty());
     controller.submit("Diameter=1.2").expect("diameter option");
     controller.submit("UV=0.4,0.6").expect("uv option");
     controller.submit("Enter").expect("commit");
@@ -539,6 +542,7 @@ fn bead_on_surface_places_one_bead_on_the_picked_uv() {
         .dispatch(BEAD_ON_SURFACE, InvocationOrigin::Menu)
         .expect("start");
     controller.submit("Scale=2").expect("scale option");
+    controller.submit("UV=0.4,0.6").expect("uv option");
     controller.submit("Enter").expect("commit");
     assert_eq!(labels(&controller, "Bead").len(), 1);
 }
@@ -846,6 +850,7 @@ fn prong_on_surface_pick_shortcuts_multi_place_undo_and_f6_preset() {
     assert!((params.drop_mm - 0.25).abs() < 1e-9);
     assert!((params.height_mm - 0.55).abs() < 1e-9);
     assert!((params.fillet - 0.70).abs() < 1e-9);
+    controller.prong_surface_click(ray1).unwrap();
     controller.submit("Enter").unwrap();
     assert_eq!(labels(&controller, "Prong").len(), 3);
 }
@@ -1037,12 +1042,16 @@ fn phase1_surface_tools_accept_mesh_targets_and_aliases() {
     controller.select_objects(&[mesh_id]).unwrap();
     controller.submit("gvProngOnSurface").unwrap();
     controller.submit("Rotate=35").unwrap();
+    assert!(controller.submit("Enter").is_err(), "no point yet");
+    controller.submit("UV=0.5,0.5").unwrap();
     controller.submit("Enter").unwrap();
     assert_eq!(labels(&controller, "Prong").len(), 1);
 
     controller.select_objects(&[mesh_id]).unwrap();
     controller.submit("gvBeadOnSurface").unwrap();
     controller.submit("Flip=On").unwrap();
+    assert!(controller.submit("Enter").is_err(), "no point yet");
+    controller.submit("UV=0.5,0.5").unwrap();
     controller.submit("Enter").unwrap();
     assert_eq!(labels(&controller, "Bead").len(), 1);
 }

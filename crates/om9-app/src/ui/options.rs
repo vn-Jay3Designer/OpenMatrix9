@@ -128,6 +128,8 @@ pub(super) struct Options {
     pub(super) page: Option<Selection>,
     /// Asked for by a link inside a page, taken when the frame ends.
     pub(super) goto: Option<Selection>,
+    /// The field being typed in, with the values from before it: Esc goes back to them.
+    pub(super) typing: Option<(egui::Id, Box<(Draft, om9_core::transaction::UndoPolicy)>)>,
     /// The values OM9 ships with, taken before any saved setting is read.
     factory: Option<Draft>,
     path: Option<PathBuf>,

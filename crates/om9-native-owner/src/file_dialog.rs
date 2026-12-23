@@ -38,6 +38,7 @@ pub enum DialogFilter {
     Om9Style,
     GemReport,
     Keyboard,
+    Aliases,
     /// OM9 add-on package (Tools › Install Add-on from Disk…).
     AddonZip,
     ProjectArchive,
@@ -202,6 +203,9 @@ pub fn choose_gem_report(parent: usize, current: Option<&Path>) -> Result<Option
 pub fn choose_keyboard(parent: usize, mode: Mode) -> Result<Option<PathBuf>, DialogError> {
     choose_impl(parent, mode, None, DialogFilter::Keyboard, false)
 }
+pub fn choose_aliases(parent: usize, mode: Mode) -> Result<Option<PathBuf>, DialogError> {
+    choose_impl(parent, mode, None, DialogFilter::Aliases, false)
+}
 /// Open-only dialog with the OM9 add-on (.zip) filter.
 pub fn choose_addon_zip(parent: usize) -> Result<Option<PathBuf>, DialogError> {
     choose_impl(parent, Mode::Open, None, DialogFilter::AddonZip, false)
@@ -327,6 +331,10 @@ fn choose_custom(
                 if mode == Mode::Open { w!("Import keyboard shortcuts") } else { w!("Export keyboard shortcuts") },
                 w!("Keyboard shortcuts"), w!("*.txt"), w!("txt"), "OM9 Keyboard.txt",
             ),
+            DialogFilter::Aliases => (
+                if mode == Mode::Open { w!("Import command aliases") } else { w!("Export command aliases") },
+                w!("Command aliases"), w!("*.txt"), w!("txt"), "OM9 Aliases.txt",
+            ),
             DialogFilter::ViewImage => (w!("Save Viewport Image"),w!("PNG image"),w!("*.png"),w!("png"),"Viewport.png"),
             DialogFilter::AddonZip => (
                 w!("Install OM9 add-on"),
@@ -380,7 +388,7 @@ fn choose_custom(
                 DialogFilter::ViewImage => "png",
                 DialogFilter::MatrixStyle => "om9s",
                 DialogFilter::Om9Style => "om9s",
-                DialogFilter::GemReport | DialogFilter::Keyboard => "txt",
+                DialogFilter::GemReport | DialogFilter::Keyboard | DialogFilter::Aliases => "txt",
                 DialogFilter::AddonZip => "zip",
                 DialogFilter::ProjectArchive => "om9project",
                 DialogFilter::ProjectFolder => "",

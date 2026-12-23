@@ -82,7 +82,7 @@ pub(super) struct Page {
     map: Keymap,
     new_key: String,
     new_macro: String,
-    capture: bool,
+    pub(super) capture: bool,
     selected: Option<String>,
     notice: Option<(bool, String)>,
 }
@@ -402,6 +402,8 @@ impl MatrixApp {
     /// lists and alias lists look alike, so the content decides where it goes.
     fn import_shortcuts(&mut self, path: &std::path::Path) -> std::result::Result<String, String> {
         let text = read_text(path).map_err(|error| error.to_string())?;
+        // Esc in a cell must not take the loaded lines away again.
+        self.options.typing = None;
         if aliases::is_alias_file(&text) { return self.import_aliases(&text); }
         let (map, refused) = Keymap::read(&text);
         if map.0.is_empty() { return Err("no key or alias was found; each line is a key or an alias, a space, then its macro".into()); }
@@ -433,18 +435,21 @@ impl MatrixApp {
         if ok { self.status.info(&text); } else { self.status.error(&text); }
         let aliases = self.options.page.is_some_and(options::Selection::is_aliases);
         if let Some(draft) = self.options.draft.as_mut() {
-            let notice = Some((ok, text));
-            if aliases { draft.aliases.notice = notice; } else { draft.keyboard.notice = notice; }
+            if aliases {
+                // The page counts its rows itself, so the notice leaves the counts out.
+                draft.aliases.notice = Some((ok, draft.aliases.loaded.take().unwrap_or(text)));
+            } else { draft.keyboard.notice = Some((ok, text)); }
         }
     }
 
     /// The native file window needs the frame, so it opens after the page.
     pub(super) fn service_keyboard_picker(&mut self, frame: &eframe::Frame) {
         let Some(picker) = self.keyboard.picker.take() else { return; };
-        let result = match crate::native_picker::pick_keyboard(frame, picker == Picker::Export) {
+        let aliases = self.options.page.is_some_and(options::Selection::is_aliases);
+        let result = match crate::native_picker::pick_keyboard(frame, picker == Picker::Export, aliases) {
             Ok(None) => return,
             Ok(Some(path)) if picker == Picker::Import => self.import_shortcuts(&path),
-            Ok(Some(path)) if self.options.page.is_some_and(options::Selection::is_aliases) => self.export_aliases(&path),
+            Ok(Some(path)) if aliases => self.export_aliases(&path),
             Ok(Some(path)) => {
                 let map = self.options.draft.as_ref().map_or(&self.keyboard.map, |draft| &draft.keyboard.map);
                 write_text(&path, &map.write()).map(|()| format!("{} keys exported", map.0.len())).map_err(|error| error.to_string())

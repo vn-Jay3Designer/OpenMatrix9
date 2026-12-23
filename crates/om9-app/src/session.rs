@@ -7910,6 +7910,14 @@ impl Controller {
         } else if !self.is_running() {
             script.trim_start_matches('_')
         } else { text };
+        // `Cancel` ends whatever is waiting, a pick included, as Esc does.
+        if ["cancel", "esc"].iter().any(|word| text.trim().eq_ignore_ascii_case(word))
+            && (self.dupedge_pending.is_some() || self.addon_session.is_some() || self.addon_builder.is_some())
+            && self.file_operation().is_none() && self.layer_dialog().is_none()
+        {
+            self.cancel();
+            return Ok(DispatchOutcome::Command);
+        }
         if self.curve_direction.is_some() {return self.direction_input(text).map(|_| DispatchOutcome::Command);}
         if self.view_capture.is_some() {return self.capture_input(text).map(|_|DispatchOutcome::Command);}
         if !self.is_running() {

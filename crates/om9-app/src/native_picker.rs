@@ -178,23 +178,26 @@ pub fn pick_project_folder(_parent: &eframe::Frame) -> Result<Option<PathBuf>> {
     Err(Error::Unsupported("native project folder chooser on this platform"))
 }
 
-/// Key file for Options > Keyboard.
-pub fn pick_keyboard(parent: &eframe::Frame, save: bool) -> Result<Option<PathBuf>> {
+/// Key file for Options > Keyboard, or alias file for Options > Aliases.
+pub fn pick_keyboard(parent: &eframe::Frame, save: bool, aliases: bool) -> Result<Option<PathBuf>> {
     #[cfg(windows)]
     {
-        use om9_native_owner::file_dialog::{Mode, choose_keyboard};
+        use om9_native_owner::file_dialog::{Mode, choose_aliases, choose_keyboard};
         use raw_window_handle::{HasWindowHandle, RawWindowHandle};
         let RawWindowHandle::Win32(handle) = parent.window_handle().map_err(|e| Error::Io(e.to_string()))?.as_raw()
             else { return Err(Error::Unsupported("Win32 file picker parent")); };
         let mode = if save { Mode::Save } else { Mode::Open };
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| choose_keyboard(handle.hwnd.get() as usize, mode)))
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let choose = if aliases { choose_aliases } else { choose_keyboard };
+            choose(handle.hwnd.get() as usize, mode)
+        }))
             .map_err(|_| Error::Io("native keyboard file picker panicked".into()))?
             .map_err(|error| Error::Io(format!("Windows file dialog: {error}")))
     }
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    { let _ = parent; file_dialog::choose(Kind::Keyboard, save, None, None).map_err(Error::Io) }
+    { let _ = parent; file_dialog::choose(if aliases { Kind::Aliases } else { Kind::Keyboard }, save, None, None).map_err(Error::Io) }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    { let _ = (parent, save); Err(Error::Unsupported("native keyboard file picker")) }
+    { let _ = (parent, save, aliases); Err(Error::Unsupported("native keyboard file picker")) }
 }
 
 #[cfg(windows)]

@@ -695,7 +695,7 @@ impl MatrixApp {
     }
 
     pub(super) fn undo_settings_ui(&mut self, ctx: &egui::Context) {
-        let Some(mut draft) = self.undo_settings_draft else { return; };
+        let Some(mut draft) = self.undo_settings_draft else { self.options.typing = None; return; };
         let mut options_draft = self.options.draft.take().unwrap_or_else(|| self.options_draft());
         let mut page = self.options.page;
         let mut open = true;
@@ -796,6 +796,13 @@ impl MatrixApp {
         if !active {
             self.focus_cmd = true;
         }
+        // Each field keeps the values from before it was typed in.
+        let field = ctx.memory(|memory| memory.focused()).filter(|_| ctx.egui_wants_keyboard_input());
+        self.options.typing = match (field, self.options.typing.take()) {
+            (Some(field), Some(typing)) if active && typing.0 == field => Some(typing),
+            (Some(field), _) if active => self.options.draft.clone().map(|options| (field, Box::new((options, draft)))),
+            _ => None,
+        };
     }
 
     fn general_options(&mut self, ui: &mut egui::Ui, draft: &mut UndoPolicy) {

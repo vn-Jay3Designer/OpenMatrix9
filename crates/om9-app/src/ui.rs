@@ -2959,6 +2959,29 @@ impl MatrixApp {
         true
     }
 
+    /// `Cancel` typed in the command line ends what Esc would end: the nested
+    /// prompt first, then the running command with its pending pick.
+    fn cancel_typed(&mut self, draft: &str) -> bool {
+        let prompt = self.live_command_prompt();
+        let mut nested = self.elevator.take().is_some();
+        if !nested { nested = self.between.take().is_some(); }
+        if !nested { nested = self.surface_constraint.take().is_some(); }
+        if !nested { nested = self.direction_lock.take().is_some(); }
+        if !nested {
+            if !self.command_busy() { return false; }
+            self.controller.cancel();
+        }
+        self.hover = None;
+        self.hover_view = None;
+        self.snap = None;
+        self.controller.clear_session_hover();
+        self.transcript.append_history(&prompt_echo(&prompt, draft));
+        self.transcript.set_draft("");
+        self.transcript.set_prompt(&self.live_command_prompt());
+        self.focus_cmd = true;
+        true
+    }
+
     fn submit_draft(&mut self) {
         use crate::command_options::CommandOptionInterface;
         let draft = self.transcript.draft().to_owned();
@@ -2966,6 +2989,12 @@ impl MatrixApp {
         // (still in the history) leaves the status line, as in Rhino.
         if !draft.trim().is_empty() && !self.controller.is_running() && self.controller.addon_session().is_none() {
             self.status.acknowledge();
+        }
+        if ["cancel", "esc"].iter().any(|word| draft.trim().eq_ignore_ascii_case(word))
+            && self.controller.file_operation().is_none() && self.controller.layer_dialog().is_none()
+            && self.cancel_typed(&draft)
+        {
+            return;
         }
         if sculpt::is_command(&draft) {
             self.invoke(&draft, InvocationOrigin::Cmd);
@@ -4479,9 +4508,17 @@ impl MatrixApp {
             && !egui::Popup::is_any_open(ui.ctx())
             && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
         {
-            self.undo_settings_draft = None;
-            self.options.draft = None;
-            self.focus_cmd = true;
+            // Esc leaves the field or the key capture first; the next one closes Options.
+            let capture = self.options.draft.as_mut().is_some_and(|draft| std::mem::take(&mut draft.keyboard.capture));
+            if let Some((_, before)) = self.options.typing.take() {
+                let (options, undo) = *before;
+                self.options.draft = Some(options);
+                self.undo_settings_draft = Some(undo);
+            } else if !capture {
+                self.undo_settings_draft = None;
+                self.options.draft = None;
+                self.focus_cmd = true;
+            }
         }
         let unpaired_escape_release = self.unpaired_escape_release(ui);
         self.poll_typed_surface_point(ui.ctx());
