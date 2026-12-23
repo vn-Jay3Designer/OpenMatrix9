@@ -1820,7 +1820,7 @@ fn pipe_global_multiple_nurbs_stations_follow_curve_length() {
 }
 
 #[test]
-fn pipe_curve_station_rejects_closed_or_nonuniform_placement_atomically() {
+fn pipe_curve_station_builds_on_a_closed_curve_and_rejects_nonuniform_placement() {
     for nonuniform in [false,true] {
         let curve=if nonuniform {om9_core::curve_build::arc_by_center([0.,0.,0.],[1.,0.,0.],[0.,1.,0.],5.,0.,std::f64::consts::FRAC_PI_2).unwrap()}
             else {om9_core::curve_build::circle_on_frame([0.,0.,0.],[1.,0.,0.],[0.,1.,0.],5.).unwrap()};
@@ -1828,9 +1828,15 @@ fn pipe_curve_station_rejects_closed_or_nonuniform_placement_atomically() {
         if nonuniform {rail.placement=Transform::scale([2.,1.,1.]).unwrap();}
         let id=rail.id; let mut doc=Document::new("unsupported stations"); doc.entities.insert(id,rail);
         let mut c=Controller::new(doc,Limits::default()).unwrap(); let before=c.document().clone(); c.select_objects(&[id]).unwrap();
-        c.submit("Pipe").unwrap(); c.submit("ShapeBlending=Global").unwrap(); c.submit("1").unwrap(); c.submit("2").unwrap();
-        if nonuniform {assert!(c.accept_world_point([7.071,3.535,0.]).is_err());}
-        else {c.accept_world_point([0.,5.,0.]).unwrap(); c.submit("1.5").unwrap(); assert!(c.submit("").is_err());}
+        c.submit("Pipe").unwrap(); c.submit("ShapeBlending=Global").unwrap(); c.submit("1").unwrap();
+        if nonuniform {c.submit("2").unwrap(); assert!(c.accept_world_point([7.071,3.535,0.]).is_err());}
+        else {
+            c.accept_world_point([0.,5.,0.]).unwrap(); c.submit("1.5").unwrap(); c.submit("").unwrap();
+            let m=c.document().entities.values().find_map(|e|match &e.geometry {Geometry::Brep(b)=>Some(om9_kernel::creation::measure(b,c.coordinator().limits()).unwrap()),_=>None}).unwrap();
+            let thin=10.*std::f64::consts::PI.powi(2);
+            assert!(m.closed && m.solids==1 && m.volume_mm3>1.2*thin && m.volume_mm3<2.25*thin,"{m:?}");
+            c.undo().unwrap(); assert_eq!(c.document(),&before); continue;
+        }
         assert_eq!(c.document(),&before); assert_eq!(c.coordinator().undo_len(),0); c.submit("Cancel").unwrap();
     }
 }
@@ -1930,13 +1936,14 @@ fn pipe_thick_global_on_open_arc() {
 }
 
 #[test]
-fn pipe_global_varying_radius_rejects_closed_curve_without_commit() {
+fn pipe_on_a_closed_curve_has_one_radius_and_the_last_typed_wins() {
     let circle=om9_core::curve_build::circle_on_frame([0.,0.,0.],[1.,0.,0.],[0.,1.,0.],5.).unwrap();
     let rail=Entity::new("circle",Geometry::Curve(circle),None); let id=rail.id; let mut doc=Document::new("closed varying Pipe"); doc.entities.insert(id,rail);
     let mut c=Controller::new(doc,Limits::default()).unwrap(); let before=c.document().clone(); c.select_objects(&[id]).unwrap();
     c.submit("Pipe").unwrap(); c.submit("ShapeBlending=Global").unwrap(); c.submit("1").unwrap(); c.submit("2").unwrap();
-    assert!(c.submit("").is_err()); assert_eq!(c.document(),&before); assert_eq!(c.coordinator().undo_len(),0);
-    c.submit("Undo").unwrap(); c.submit("1").unwrap(); c.submit("").unwrap(); assert_eq!(c.coordinator().undo_len(),1);
+    c.submit("").unwrap(); assert_eq!(c.coordinator().undo_len(),1);
+    let m=c.document().entities.values().find_map(|e|match &e.geometry {Geometry::Brep(b)=>Some(om9_kernel::creation::measure(b,c.coordinator().limits()).unwrap()),_=>None}).unwrap();
+    assert!(m.closed && (m.volume_mm3-40.*std::f64::consts::PI.powi(2)).abs()<1e-5,"{m:?}");
     c.undo().unwrap(); assert_eq!(c.document(),&before);
 }
 
@@ -2254,8 +2261,10 @@ fn pipe_default_local_requires_both_radii_and_confirmation() {
         assert!(c.prompt().contains("Start radius"));
         c.submit("1").unwrap();
         assert!(c.prompt().contains("End radius"));
-        assert!(c.submit("").is_err());
+        // Enter keeps the start radius to the end, but builds nothing yet.
+        c.submit("").unwrap();
         assert_eq!(c.coordinator().undo_len(), 0);
+        c.submit("Undo").unwrap();
         c.submit("2").unwrap();
         assert_eq!(c.document(), &before);
         c.submit("").unwrap();
@@ -2863,3 +2872,56 @@ fn native_ui_saved_solid_workflows() {
 
 #[path = "common/paired.rs"]
 mod paired;
+
+/// Pipe along closed curves made of lines and arcs: one closed solid of section
+/// times length, corners mitred, smooth joints left smooth.
+#[test]
+fn pipe_runs_all_the_way_round_closed_polycurves() {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let line = |a: [f64; 2], b: [f64; 2]| Curve::Line { start: [a[0], a[1], 0.], end: [b[0], b[1], 0.], domain: [0., 1.] };
+    let arc = |c: [f64; 2], r: f64, from: f64, sweep: f64| {
+        let x = [from.cos(), from.sin(), 0.];
+        om9_core::curve_build::arc_by_center([c[0], c[1], 0.], x, [-x[1], x[0], 0.], r, 0., sweep).unwrap()
+    };
+    let rounded = vec![
+        line([2., 0.], [10., 0.]), arc([10., 2.], 2., -FRAC_PI_2, FRAC_PI_2), line([12., 2.], [12., 6.]), arc([10., 6.], 2., 0., FRAC_PI_2),
+        line([10., 8.], [2., 8.]), arc([2., 6.], 2., FRAC_PI_2, FRAC_PI_2), line([0., 6.], [0., 2.]), arc([2., 2.], 2., PI, FRAC_PI_2),
+    ];
+    let half = vec![arc([0., 0.], 5., 0., PI), line([-5., 0.], [5., 0.])];
+    let square = vec![line([0., 0.], [6., 0.]), line([6., 0.], [6., 6.]), line([6., 6.], [0., 6.]), line([0., 6.], [0., 0.])];
+    // A heart: two lobes that meet in an inward corner, two lines down to the point.
+    let (top, side) = ((2.5_f64 / 3.).acos(), 0.6_f64);
+    let (sweep, foot) = (PI - top + side, [2.5 + 3. * side.cos(), -3. * side.sin()]);
+    let heart = vec![arc([2.5, 0.], 3., -side, sweep), arc([-2.5, 0.], 3., top, sweep), line([-foot[0], foot[1]], [0., -8.]), line([0., -8.], foot)];
+    let round = 6. * sweep + 2. * foot[0].hypot(foot[1] + 8.);
+    // A marquise: two arcs, two sharp points. A pear: one point, two lines tangent to an arc.
+    let marquise = vec![arc([-2., 0.], 4., -PI / 3., PI / 1.5), arc([2., 0.], 4., PI / 1.5, PI / 1.5)];
+    let (cos, sin) = (PI / 6.).sin_cos();
+    let pear = vec![line([0., -6.], [3. * sin, -3. * cos]), arc([0., 0.], 3., -PI / 6., PI + PI / 3.), line([-3. * sin, -3. * cos], [0., -6.])];
+    let shapes: [(&str, Vec<Curve>, f64, f64); 6] = [
+        ("rounded rectangle", rounded, 24. + 4. * PI, 1e-3), ("half round", half, 10. + 5. * PI, 0.02),
+        ("square", square, 24., 1e-6), ("heart", heart, round, 0.03),
+        ("marquise", marquise, 8. * PI / 1.5, 0.03), ("pear", pear, 6. * 3_f64.sqrt() + 4. * PI, 0.01),
+    ];
+    for (name, segments, length, off) in shapes {
+        for (thick, area) in [(false, PI * 0.25), (true, PI * (0.25 - 0.09))] {
+            let rail = Entity::new(name, Geometry::Curve(Curve::Polycurve { segments: segments.clone(), reversed: false }), None);
+            let id = rail.id;
+            let mut doc = Document::new(name);
+            doc.entities.insert(id, rail);
+            let mut c = Controller::new(doc, Limits::default()).unwrap();
+            let before = c.document().clone();
+            c.select_objects(&[id]).unwrap();
+            c.submit("Pipe").unwrap();
+            if thick { c.submit("Thick=Yes").unwrap(); c.submit("0.3").unwrap(); }
+            c.submit("0.5").unwrap();
+            c.submit("").unwrap_or_else(|error| panic!("{name} thick={thick}: {error}"));
+            let body = c.document().entities.values().find_map(|e| match &e.geometry { Geometry::Brep(b) => Some(b), _ => None }).unwrap();
+            let m = creation::measure(body, c.coordinator().limits()).unwrap();
+            assert!(m.closed && m.solids == 1 && (m.area_mm2 / (std::f64::consts::TAU * if thick { 0.8 } else { 0.5 } * length) - 1.).abs() < off.max(0.01)
+                && (m.volume_mm3 / (area * length) - 1.).abs() < off, "{name} thick={thick}: {m:?}, expected {}", area * length);
+            c.undo().unwrap();
+            assert_eq!(c.document(), &before);
+        }
+    }
+}

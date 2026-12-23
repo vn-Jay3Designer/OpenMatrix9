@@ -33,6 +33,25 @@ impl Controller {
         Err(Error::Unsupported("Pipe requires OCCT"))
     }
 
+    /// One selected closed curve: the pipe ends where it starts, so it has no end radius to ask for.
+    pub(super) fn solid_pipe_closed_rail(&self, pending: &SolidPending) -> bool {
+        if pending.feature != "OM9-SOLID-011" || pending.pipe_multiple || pending.pipe_chain || self.selection.len() != 1 {
+            return false;
+        }
+        self.selection.iter().next().and_then(|id| self.document().entities.get(id)).is_some_and(|entity| {
+            matches!(&entity.geometry, Geometry::Curve(curve)
+                if om9_core::curve_ops::is_closed(curve, 1e-6, self.coordinator.limits()).unwrap_or(false))
+        })
+    }
+
+    /// Repeats the start radii at the end of a closed curve.
+    pub(super) fn solid_pipe_close_values(&self, pending: &mut SolidPending) {
+        let start = if pending.pipe_thick { 2 } else { 1 };
+        if pending.values.len() == start && self.solid_pipe_closed_rail(pending) {
+            pending.values.extend_from_within(..);
+        }
+    }
+
     pub fn solid_pipe_needs_curve(&self) -> bool {
         self.solid_pending.as_ref().is_some_and(|p| {
             if p.feature == "SolidRibDevelopment" {
@@ -317,6 +336,19 @@ impl Controller {
                     local,
                     self.coordinator.limits(),
                 )?;
+                // At the start of a closed curve the point gives its one radius again.
+                if pending.pipe_stations.is_empty()
+                    && (fraction <= 1e-7 || fraction >= 1. - 1e-7)
+                    && self.solid_pipe_closed_rail(pending)
+                {
+                    let start = entity.placement.point(om9_core::curve_ops::point_at(curve, 0., self.coordinator.limits())?)?;
+                    let radius = om9_core::measure::distance_mm(point, start)?;
+                    if !radius.is_finite() || radius <= 1e-9 {
+                        return Err(Error::Invalid("Pipe point must be away from the rail axis"));
+                    }
+                    self.solid_pending.as_mut().expect("Pipe session").values = vec![radius; 2];
+                    return Ok(());
+                }
                 if !fraction.is_finite()
                     || fraction <= 1e-7
                     || fraction >= 1. - 1e-7
@@ -377,11 +409,10 @@ impl Controller {
                 if !radius.is_finite() || radius <= 1e-9 {
                     return Err(Error::Invalid("Pipe point must be away from the rail axis"));
                 }
-                self.solid_pending
-                    .as_mut()
-                    .expect("Pipe session")
-                    .values
-                    .push(radius);
+                let mut pending = self.solid_pending.take().expect("Pipe session");
+                pending.values.push(radius);
+                self.solid_pipe_close_values(&mut pending);
+                self.solid_pending = Some(pending);
                 return Ok(());
             }
         }
@@ -537,10 +568,8 @@ impl super::pipe_history::PipeBuild<'_> {
         }
         let distance =
             |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
-        if distance(points[0], points[count - 1]) <= 1e-9 {
-            return Err(Error::Unsupported(
-                "varying Local Pipe on a closed curve is not supported",
-            ));
+        if distance(points[0], points[count - 1]) <= 1e-6 {
+            return self.closed_pipe(entity, radii, &[], true, capped, held);
         }
         let mut lengths = Vec::new();
         lengths
@@ -701,6 +730,149 @@ impl Controller {
 }
 #[cfg(feature = "occt-brep")]
 impl super::pipe_history::PipeBuild<'_> {
+    /// A pipe whose rail runs back to its start: no caps, one radius (or wall) where it closes, and
+    /// other radii at `stations` (rail parameter, radius) between.
+    pub(super) fn closed_pipe(&self, entity: &Entity, radii: &[f64], stations: &[(f64, f64)], smooth: bool,
+        capped: bool, mut held: om9_core::budget::Usage) -> Result<om9_core::brep::Brep> {
+        use om9_core::{curve_ops, geometry::{Curve, Point3}};
+        let Geometry::Curve(rail) = &entity.geometry else { return Err(Error::Invalid("pipe needs a curve")); };
+        let walls = match radii {
+            [r] => vec![*r],
+            [a, b] if (a - b).abs() <= 1e-9 => vec![*a],
+            [a, b, c, d] if (a.min(*b) - c.min(*d)).abs() <= 1e-9 && (a.max(*b) - c.max(*d)).abs() <= 1e-9 =>
+                vec![a.max(*b), a.min(*b)],
+            _ => return Err(Error::Invalid("a closed curve needs the same Pipe radius at its start and end")),
+        };
+        if walls.len() == 2 && walls[0] - walls[1] <= 1e-7 {
+            return Err(Error::Invalid("Thick Pipe radii must differ at each end"));
+        }
+        let distance = |a: Point3, b: Point3| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
+        // The rail in smooth pieces: cut where two members meet and at its own full knots.
+        let mut pieces: Vec<(Curve, f64, f64)> = Vec::new();
+        for member in curve_ops::explode_curve(rail, self.limits)? {
+            let mut cuts = vec![0.0, 1.0];
+            if let Curve::Nurbs(n) = &member && n.seam.is_none() {
+                let [start, end] = n.domain;
+                let mut i = 0;
+                while i < n.knots.len() {
+                    let knot = n.knots[i];
+                    let many = n.knots[i..].iter().take_while(|k| **k == knot).count();
+                    let at = (knot - start) / (end - start);
+                    if many >= n.degree && at > 1e-9 && at < 1.0 - 1e-9 {
+                        cuts.push(if n.reversed { 1.0 - at } else { at });
+                    }
+                    i += many;
+                }
+            }
+            cuts.sort_by(f64::total_cmp);
+            pieces.extend(cuts.windows(2).map(|w| (member.clone(), w[0], w[1])));
+        }
+        let each = (1024 / pieces.len()).clamp(16, 1024);
+        let count = pieces.len().checked_mul(each + 1).ok_or(Error::Overflow("Pipe samples"))?;
+        if count as u64 > self.limits.max_points { return Err(Error::Budget("Pipe samples")); }
+        held.add(om9_core::budget::Usage::array::<(f64, Point3)>(count)?, self.limits)?;
+        self.admit(held)?;
+        let place = |curve: &Curve, t: f64| entity.placement.point(curve_ops::point_at(curve, t, self.limits)?);
+        // Every piece as (length from the start of the rail, point).
+        let (mut samples, mut total): (Vec<Vec<(f64, Point3)>>, f64) = (Vec::new(), 0.0);
+        for (curve, from, to) in &pieces {
+            let mut line: Vec<(f64, Point3)> = Vec::with_capacity(each + 1);
+            for i in 0..=each {
+                let p = place(curve, from + (to - from) * i as f64 / each as f64)?;
+                if let Some((_, last)) = line.last() { total += distance(*last, p); }
+                line.push((total, p));
+            }
+            samples.push(line);
+        }
+        if !total.is_finite() || total <= 1e-6 { return Err(Error::Invalid("Pipe path length")); }
+        let direction = |a: Point3, b: Point3| { let d = distance(a, b).max(1e-300); std::array::from_fn::<f64, 3, _>(|i| (b[i] - a[i]) / d) };
+        let near = |piece: usize, end: bool| -> Result<[f64; 3]> {
+            let (curve, from, to) = &pieces[piece];
+            let step = (to - from) * 1e-5;
+            if end { Ok(direction(place(curve, to - step)?, place(curve, *to)?)) }
+            else { Ok(direction(place(curve, *from)?, place(curve, from + step)?)) }
+        };
+        let mut corners = false;
+        for i in 0..pieces.len() {
+            let (a, b) = (near(i, true)?, near((i + 1) % pieces.len(), false)?);
+            corners |= (0..3).map(|k| a[k] * b[k]).sum::<f64>() < 1f64.to_radians().cos();
+        }
+        let deflection = creation::DEFAULT_DEFLECTION_MM;
+        if corners && !stations.is_empty() {
+            return Err(Error::Unsupported("a closed curve with corners takes one Pipe radius"));
+        }
+        let along = |s: f64| -> (usize, f64) {
+            let piece = samples.partition_point(|line| line[each].0 < s).min(samples.len() - 1);
+            let line = &samples[piece];
+            let i = line.partition_point(|p| p.0 < s).clamp(1, each);
+            let span = line[i].0 - line[i - 1].0;
+            let part = if span > 0.0 { ((s - line[i - 1].0) / span).clamp(0.0, 1.0) } else { 0.0 };
+            (piece, (i as f64 - 1.0 + part) / each as f64)
+        };
+        let at = |s: f64| -> Result<(Point3, Point3)> {
+            let (piece, part) = along(s);
+            let (curve, from, to) = &pieces[piece];
+            let t = from + (to - from) * part;
+            let tangent = curve_ops::tangent_at(curve, t.clamp(from + (to - from) * 1e-9, to - (to - from) * 1e-9), self.limits)?;
+            let m = entity.placement.0;
+            Ok((place(curve, t)?, std::array::from_fn(|i| (0..3).map(|j| m[i][j] * tangent[j]).sum())))
+        };
+        // The stations by length along the rail; the rail's start closes the list.
+        let mut marks = vec![(0.0, walls[0])];
+        for (t, radius) in stations {
+            let p = place(rail, *t)?;
+            let s = samples.iter().flatten().min_by(|a, b| distance(a.1, p).total_cmp(&distance(b.1, p))).map_or(0.0, |s| s.0);
+            marks.push((s, *radius));
+        }
+        marks.push((total, walls[0]));
+        let radius_at = |s: f64| {
+            let i = marks.partition_point(|m| m.0 <= s).clamp(1, marks.len() - 1);
+            let ((a, ra), (b, rb)) = (marks[i - 1], marks[i]);
+            let u = if b > a { ((s - a) / (b - a)).clamp(0.0, 1.0) } else { 0.0 };
+            ra + (rb - ra) * if smooth { u * u * (3.0 - 2.0 * u) } else { u }
+        };
+        let body = |wall: usize, solid: bool| -> Result<om9_core::brep::Brep> {
+            if corners {
+                let mut lines = Vec::with_capacity(pieces.len());
+                for (index, line) in samples.iter().enumerate() {
+                    let (from, to) = (line[0], line[each]);
+                    // A straight piece stays a line; a curve goes through points spaced evenly by length.
+                    let straight = line.iter().all(|p| (p.0 - from.0 - distance(from.1, p.1)).abs() <= 1e-9);
+                    lines.push(if straight { vec![from.1, to.1] } else {
+                        let (curve, start, end) = &pieces[index];
+                        let mut points = Vec::with_capacity(65);
+                        for i in 0..=64 {
+                            let (_, part) = if i == 0 { (index, 0.0) } else if i == 64 { (index, 1.0) } else { along(from.0 + (to.0 - from.0) * i as f64 / 64.0) };
+                            points.push(place(curve, start + (end - start) * part)?);
+                        }
+                        points
+                    });
+                }
+                creation::pipe_miter_closed(&lines, walls[wall], solid, deflection, self.limits)
+            } else {
+                creation::pipe_closed(&mut |f| {
+                    let (point, tangent) = at(f * total)?;
+                    Ok((point, tangent, if wall == 0 { radius_at(f * total) } else { walls[1] }))
+                }, solid, deflection, self.limits)
+            }.map_err(|e| Error::Io(format!("closed Pipe: {e}")))
+        };
+        let outside = body(0, capped)?;
+        if walls.len() == 1 { return Ok(outside); }
+        held.add(outside.validate(self.limits)?, self.limits)?;
+        self.admit(held)?;
+        let inside = body(1, capped)?;
+        held.add(inside.validate(self.limits)?, self.limits)?;
+        self.admit(held)?;
+        if capped {
+            Ok(editing::boolean(&outside, &inside, BooleanOp::Difference, deflection, self.limits)
+                .map_err(|e| Error::Io(format!("closed Pipe hollow: {e}")))?
+                .body().ok_or(Error::Invalid("Thick Pipe produced an empty body"))?.clone())
+        } else {
+            editing::sew_reversing_second(&outside, &inside, 1e-7, deflection, self.limits)
+                .map_err(|e| Error::Io(format!("closed Pipe walls: {e}")))
+        }
+    }
+
     pub(super) fn solid_pipe_curve_station_shape(
         &self,
         entity: &Entity,
@@ -753,10 +925,9 @@ impl super::pipe_history::PipeBuild<'_> {
         }
         let distance =
             |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
-        if distance(points[0], points[points.len() - 1]) <= 1e-9 {
-            return Err(Error::Unsupported(
-                "Pipe stations on a closed curve are not supported",
-            ));
+        if distance(points[0], points[points.len() - 1]) <= 1e-6 {
+            let ends = [stations[0].1, stations[stations.len() - 1].1];
+            return self.closed_pipe(entity, &ends, &stations[1..stations.len() - 1], smooth, capped, held);
         }
         let mut lengths = Vec::new();
         lengths

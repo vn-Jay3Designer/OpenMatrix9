@@ -276,6 +276,12 @@ unsafe extern "C" {
     fn om9_occt_hemisphere(frame: *const f64, radius: f64, forward: c_int, deflection: f64,
         max_points: usize, max_nodes: usize, max_bytes: usize, sink: NativeSink,
         context: *mut c_void, message: *mut c_char, capacity: c_int) -> c_int;
+    fn om9_occt_tube_closed(poles: *const f64, count: usize, solid: c_int,
+        deflection: f64, max_points: usize, max_nodes: usize, max_bytes: usize,
+        sink: NativeSink, context: *mut c_void, message: *mut c_char, capacity: c_int) -> c_int;
+    fn om9_occt_pipe_miter_closed(path: *const f64, count: usize, pieces: *const usize, piece_count: usize,
+        radius: f64, solid: c_int, deflection: f64, max_points: usize, max_nodes: usize, max_bytes: usize,
+        sink: NativeSink, context: *mut c_void, message: *mut c_char, capacity: c_int) -> c_int;
     fn om9_occt_pipe_miter(path: *const f64, count: usize, radius: f64, solid: c_int,
         deflection: f64, max_points: usize, max_nodes: usize, max_bytes: usize,
         sink: NativeSink, context: *mut c_void, message: *mut c_char, capacity: c_int) -> c_int;
@@ -1891,6 +1897,131 @@ pub fn pipe_miter_polyline(path: &[Point3], radius_mm: f64, capped: bool,
         // SAFETY: the validated path and callback context live through the synchronous call.
         unsafe { om9_occt_pipe_miter(flat.as_ptr(), path.len(), radius_mm, i32::from(capped),
             deflection, budget.points, budget.nodes, budget.bytes, sink, context, message, capacity) }
+    }).map_err(CreationError::from)
+}
+
+/// The poles of the uniform periodic cubic through `through`: `(P[i-1] + 4 P[i] + P[i+1]) / 6 = through[i]`.
+fn periodic_cubic(through: &[Point3]) -> Vec<Point3> {
+    // The system is diagonally dominant by two, so each sweep at least halves the error.
+    let n = through.len();
+    let mut poles = through.to_vec();
+    for _ in 0..60 {
+        for i in 0..n {
+            let (a, b) = (poles[(i + n - 1) % n], poles[(i + 1) % n]);
+            poles[i] = std::array::from_fn(|k| (6.0 * through[i][k] - a[k] - b[k]) / 4.0);
+        }
+    }
+    poles
+}
+
+/// A round pipe along a closed rail without corners. It has no ends: one surface, smooth across the
+/// start of the rail. `station` gives the point, the tangent and the pipe radius at a fraction of the
+/// rail's length; stations are added until the surface is within 0.0005 mm between them.
+pub fn pipe_closed(
+    station: &mut dyn FnMut(f64) -> om9_core::Result<(Point3, Point3, f64)>, solid: bool,
+    deflection_mm: f64, limits: &Limits,
+) -> Result<Brep, CreationError> {
+    const WITHIN_MM: f64 = 5.0e-4;
+    const MOST: usize = 1024;
+    let mut count = 32usize;
+    let poles = loop {
+        let samples = 2 * count;
+        if samples as u64 * 8 > limits.max_points {
+            return Err(CreationError::Budget("closed pipe stations".into()));
+        }
+        // Every second station lies between two the surface goes through, to measure it there.
+        let mut at = Vec::with_capacity(samples);
+        for i in 0..samples {
+            let (origin, tangent, radius) = station(i as f64 / samples as f64)
+                .map_err(|error| CreationError::Invalid(format!("closed pipe rail: {error}")))?;
+            finite(origin, "closed pipe rail")?;
+            positive(radius, "closed pipe radius")?;
+            at.push((origin, unit(tangent, "closed pipe tangent")?, radius));
+        }
+        // Rotation-minimizing frames (double reflection), then the turn left over at the closure is
+        // spread along the rail.
+        let first = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]].into_iter()
+            .map(|axis| remove_along(axis, at[0].1)).max_by(|a, b| length(*a).total_cmp(&length(*b))).unwrap();
+        let mut x = unit(first, "closed pipe frame")?;
+        let mut frames = Vec::with_capacity(samples + 1);
+        frames.push(x);
+        for i in 0..samples {
+            let ((p, t, _), (q, u, _)) = (at[i], at[(i + 1) % samples]);
+            let reflect = |v: Point3, axis: Point3| {
+                let c = dot(axis, axis);
+                if c <= 0.0 { v } else { let k = 2.0 * dot(axis, v) / c; std::array::from_fn(|j| v[j] - k * axis[j]) }
+            };
+            let chord = sub(q, p);
+            let turned = reflect(t, chord);
+            x = unit(remove_along(reflect(reflect(x, chord), sub(u, turned)), u), "closed pipe frame")?;
+            frames.push(x);
+        }
+        let (x0, t0) = (frames[0], at[0].1);
+        let open = dot(cross(frames[samples], x0), t0).atan2(dot(frames[samples], x0));
+        let ring = |i: usize| -> [Point3; 8] {
+            let (origin, tangent, radius) = at[i];
+            let (x, y) = (frames[i], cross(tangent, frames[i]));
+            let turn = open * i as f64 / samples as f64;
+            std::array::from_fn(|j| {
+                let angle = turn + j as f64 * std::f64::consts::FRAC_PI_4;
+                let reach = if j % 2 == 0 { radius } else { radius * std::f64::consts::SQRT_2 };
+                std::array::from_fn(|k| origin[k] + reach * (angle.cos() * x[k] + angle.sin() * y[k]))
+            })
+        };
+        let rings: Vec<_> = (0..samples).map(ring).collect();
+        let columns: Vec<Vec<Point3>> = (0..8)
+            .map(|j| periodic_cubic(&(0..count).map(|i| rings[2 * i][j]).collect::<Vec<_>>())).collect();
+        let off = columns.iter().enumerate().flat_map(|(j, column)| {
+            let rings = &rings;
+            (0..count).map(move |i| {
+                let p = |k: usize| column[(i + count - 1 + k) % count];
+                let middle = std::array::from_fn(|k| (p(0)[k] + 23.0 * (p(1)[k] + p(2)[k]) + p(3)[k]) / 48.0);
+                distance(middle, rings[2 * i + 1][j])
+            })
+        }).fold(0.0, f64::max);
+        if off <= WITHIN_MM || count >= MOST {
+            // OCCT's first periodic pole is the one that starts at the first knot.
+            break (0..count).flat_map(|i| columns.iter().map(move |c| c[(i + count - 1) % count])).collect::<Vec<_>>();
+        }
+        count *= 2;
+    };
+    let flat = flatten(&poles);
+    let deflection = checked_deflection(deflection_mm)?;
+    let budget = snapshot_budget(limits);
+    snapshot_via(deflection, limits, |sink, context, message, capacity| {
+        // SAFETY: the poles and the callback context live through the synchronous call.
+        unsafe { om9_occt_tube_closed(flat.as_ptr(), count, i32::from(solid), deflection,
+            budget.points, budget.nodes, budget.bytes, sink, context, message, capacity) }
+    }).map_err(CreationError::from)
+}
+
+/// A round pipe along a closed rail with corners, mitered at them. Each piece starts where the one
+/// before it ends and holds its first and last point: two points are a line, more a smooth curve.
+pub fn pipe_miter_closed(pieces: &[Vec<Point3>], radius_mm: f64, solid: bool,
+    deflection_mm: f64, limits: &Limits) -> Result<Brep, CreationError> {
+    positive(radius_mm, "pipe radius")?;
+    // Begin halfway along the longest piece: a sweep must not begin at a corner.
+    let size = |p: &[Point3]| p.windows(2).map(|w| distance(w[0], w[1])).sum::<f64>();
+    let longest = (0..pieces.len()).max_by(|&a, &b| size(&pieces[a]).total_cmp(&size(&pieces[b])))
+        .ok_or_else(|| CreationError::Invalid("closed pipe path".into()))?;
+    let (head, tail) = match pieces[longest].as_slice() {
+        [a, b] => { let m = std::array::from_fn(|k| (a[k] + b[k]) / 2.0); (vec![*a, m], vec![m, *b]) }
+        curve if curve.len() >= 5 => { let m = curve.len() / 2; (curve[..=m].to_vec(), curve[m..].to_vec()) }
+        _ => return Err(CreationError::Invalid("closed pipe piece".into())),
+    };
+    let order: Vec<&[Point3]> = std::iter::once(tail.as_slice())
+        .chain((1..pieces.len()).map(|i| pieces[(longest + i) % pieces.len()].as_slice()))
+        .chain(std::iter::once(head.as_slice())).collect();
+    let mut path = Vec::new();
+    for piece in &order { path.extend(validate_rail(piece, "closed pipe path")?); }
+    let sizes: Vec<usize> = order.iter().map(|piece| piece.len()).collect();
+    let flat = flatten(&path);
+    let deflection = checked_deflection(deflection_mm)?;
+    let budget = snapshot_budget(limits);
+    snapshot_via(deflection, limits, |sink, context, message, capacity| {
+        // SAFETY: both arrays and the callback context live through the synchronous call.
+        unsafe { om9_occt_pipe_miter_closed(flat.as_ptr(), path.len(), sizes.as_ptr(), sizes.len(), radius_mm,
+            i32::from(solid), deflection, budget.points, budget.nodes, budget.bytes, sink, context, message, capacity) }
     }).map_err(CreationError::from)
 }
 

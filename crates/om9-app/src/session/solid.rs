@@ -6951,6 +6951,15 @@ impl super::pipe_history::PipeBuild<'_> {
                 }
             }
         }
+        if let Geometry::Curve(curve) = &entity.geometry
+            && !matches!(curve, om9_core::geometry::Curve::Line { .. })
+        {
+            let ends = [0.0, 1.0].map(|t| om9_core::curve_ops::point_at(curve, t, limits).and_then(|p| entity.placement.point(p)));
+            let [Ok(a), Ok(b)] = ends else { return Err(Error::Invalid("Pipe curve ends")); };
+            if (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt() <= 1e-6 {
+                return self.closed_pipe(entity, radii, &[], false, capped, held);
+            }
+        }
         if round
             && let Geometry::Curve(curve) = &entity.geometry
             && !matches!(curve, om9_core::geometry::Curve::Line { .. })
@@ -6966,14 +6975,6 @@ impl super::pipe_history::PipeBuild<'_> {
             let mut points = om9_core::surface_kernel::sample_curve(curve, 64, limits)?;
             for point in &mut points {
                 *point = entity.placement.point(*point)?;
-            }
-            let distance = |a: [f64; 3], b: [f64; 3]| {
-                (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt()
-            };
-            if distance(points[0], points[points.len() - 1]) <= 1e-9 {
-                return Err(Error::Unsupported(
-                    "Round Pipe on this closed curve is not supported",
-                ));
             }
             let (outer, inner) = match radii {
                 [r] => ([*r, *r], None),
@@ -7036,18 +7037,6 @@ impl super::pipe_history::PipeBuild<'_> {
             for point in &mut points {
                 *point = entity.placement.point(*point)?;
             }
-            let first = points.first().ok_or(Error::Invalid("Pipe curve samples"))?;
-            let last = points.last().ok_or(Error::Invalid("Pipe curve samples"))?;
-            if (0..3)
-                .map(|i| (first[i] - last[i]).powi(2))
-                .sum::<f64>()
-                .sqrt()
-                <= 1e-9
-            {
-                return Err(Error::Unsupported(
-                    "varying Pipe on a closed curve is not supported",
-                ));
-            }
             return creation::pipe_linear(&points, *start, *end, capped, deflection, limits)
                 .map_err(|e| Error::Io(format!("Pipe: {e}")));
         }
@@ -7066,18 +7055,6 @@ impl super::pipe_history::PipeBuild<'_> {
             let mut points = om9_core::surface_kernel::sample_curve(curve, 64, limits)?;
             for point in &mut points {
                 *point = entity.placement.point(*point)?;
-            }
-            let first = points.first().ok_or(Error::Invalid("Pipe curve samples"))?;
-            let last = points.last().ok_or(Error::Invalid("Pipe curve samples"))?;
-            if (0..3)
-                .map(|i| (first[i] - last[i]).powi(2))
-                .sum::<f64>()
-                .sqrt()
-                <= 1e-9
-            {
-                return Err(Error::Unsupported(
-                    "Thick Pipe on this closed curve is not supported",
-                ));
             }
             points
         };

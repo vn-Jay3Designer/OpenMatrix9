@@ -15,6 +15,13 @@
 #include <ShapeFix_Face.hxx>
 #include <ShapeFix_Wire.hxx>
 #include <GeomProjLib.hxx>
+#include <BRepAdaptor_CompCurve.hxx>
+#include <BRepAdaptor_Curve.hxx>
+#include <BRepAlgoAPI_Cut.hxx>
+#include <BRepClass3d.hxx>
+#include <TopTools_ListOfShape.hxx>
+#include <GeomAPI_Interpolate.hxx>
+#include <TColgp_HArray1OfPnt.hxx>
 #include <Geom2dAPI_PointsToBSpline.hxx>
 #include <Geom2d_BSplineCurve.hxx>
 #include <ShapeAnalysis_Surface.hxx>
@@ -1242,6 +1249,213 @@ extern "C" int om9_occt_pipe_miter(const double* path, size_t count, double radi
   return 1;
  } catch (...) {
   if (message && capacity > 0) std::snprintf(message, capacity, "Unknown pipe sweep failure");
+  return 2;
+ }
+}
+
+// A pipe that runs back into itself without a corner: one surface, periodic both ways. `poles` holds
+// 8 circle poles for each of the `count` uniform cubic spans; Rust has solved them.
+extern "C" int om9_occt_tube_closed(const double* poles, size_t count, int solid, double deflection,
+                                    size_t max_points, size_t max_nodes, size_t max_bytes,
+                                    Om9BrepSink sink, void* context, char* message, int capacity) {
+ try {
+  if (count < 4) throw std::invalid_argument("closed tube needs four stations");
+  require_finite(poles, count * 24, "closed tube poles");
+  TColgp_Array2OfPnt net(1, int(count), 1, 8);
+  TColStd_Array2OfReal weights(1, int(count), 1, 8);
+  for (size_t i = 0; i < count; ++i)
+   for (size_t j = 0; j < 8; ++j) {
+    const double* p = poles + 3 * (8 * i + j);
+    net.SetValue(int(i) + 1, int(j) + 1, gp_Pnt(p[0], p[1], p[2]));
+    weights.SetValue(int(i) + 1, int(j) + 1, j % 2 ? std::sqrt(0.5) : 1.0);
+   }
+  TColStd_Array1OfReal along(1, int(count) + 1), around(1, 5);
+  TColStd_Array1OfInteger along_m(1, int(count) + 1), around_m(1, 5);
+  for (int i = 1; i <= int(count) + 1; ++i) { along.SetValue(i, i - 1); along_m.SetValue(i, 1); }
+  for (int i = 1; i <= 5; ++i) { around.SetValue(i, i - 1); around_m.SetValue(i, 2); }
+  Handle(Geom_BSplineSurface) tube =
+      new Geom_BSplineSurface(net, weights, along, around, along_m, around_m, 3, 2, true, true);
+  BRepBuilderAPI_MakeFace face(tube, 1.0e-6);
+  if (!face.IsDone()) throw std::runtime_error("closed tube face");
+  TopoDS_Shape result = face.Face();
+  if (solid != 0) {
+   BRep_Builder builder;
+   TopoDS_Shell shell;
+   builder.MakeShell(shell);
+   builder.Add(shell, face.Face());
+   shell.Closed(true);
+   TopoDS_Solid body;
+   builder.MakeSolid(body);
+   builder.Add(body, shell);
+   BRepLib::OrientClosedSolid(body);
+   result = body;
+  }
+  return om9_emit_brep_snapshot(checked(result, "invalid closed tube"), deflection, max_points,
+                                max_nodes, max_bytes, sink, context, message, capacity);
+ } catch (const Standard_Failure& e) {
+  if (message && capacity > 0) std::snprintf(message, capacity, "%s", e.what());
+  return 2;
+ } catch (const std::exception& e) {
+  if (message && capacity > 0) std::snprintf(message, capacity, "%s", e.what());
+  return 1;
+ } catch (...) {
+  if (message && capacity > 0) std::snprintf(message, capacity, "Unknown closed tube failure");
+  return 2;
+ }
+}
+
+// The same pipe from one straight-ended tube per smooth run of the rail, each run on past its corners
+// and cut at the plane halfway between the two directions there. For curved runs that meet in a sharp
+// corner, where the one-pass sweep gives up.
+static TopoDS_Shape pipe_from_runs(const std::vector<TopoDS_Edge>& edges, double radius) {
+ const size_t count = edges.size();
+ auto end_of = [&](size_t i, bool last, gp_Pnt& p, gp_Vec& along) {
+  BRepAdaptor_Curve curve(edges[i]);
+  curve.D1(last ? curve.LastParameter() : curve.FirstParameter(), p, along);
+  along.Normalize();
+ };
+ // cut[i]: a run begins with edge i. A lone corner needs a second cut, at the smooth start.
+ std::vector<bool> corner(count, false), cut(count, false);
+ size_t corners = 0;
+ for (size_t i = 0; i < count; ++i) {
+  gp_Pnt p; gp_Vec in, out;
+  end_of((i + count - 1) % count, true, p, in);
+  end_of(i, false, p, out);
+  corner[i] = cut[i] = in.Angle(out) > 0.017;
+  corners += corner[i];
+ }
+ if (corners < 2) cut[0] = true;
+ std::vector<size_t> starts;
+ for (size_t i = 0; i < count; ++i) if (cut[i]) starts.push_back(i);
+ if (starts.size() < 2) throw std::runtime_error("closed pipe corners");
+ TopTools_ListOfShape first, rest;
+ for (size_t run = 0; run < starts.size(); ++run) {
+  const size_t from = starts[run], to = starts[(run + 1) % starts.size()];
+  BRepBuilderAPI_MakeWire wire;
+  std::vector<TopoDS_Shape> tools;
+  // Runs `past` its end by more than the miter needs, and the block that takes the rest off again.
+  auto beyond = [&](size_t at, bool last) {
+   gp_Pnt p; gp_Vec in, out;
+   end_of((at + count - 1) % count, true, p, in);
+   end_of(at, false, p, out);
+   const double angle = in.Angle(out);
+   if (angle > 2.8) throw std::runtime_error("closed pipe turns back on itself at a corner");
+   const double past = radius * (std::tan(angle / 2) + 0.5), size = past + 2 * radius;
+   const gp_Vec middle = in + out;
+   const gp_Ax2 axes(p, gp_Dir(last ? middle : middle.Reversed()));
+   const gp_Pnt low = p.Translated(gp_Vec(axes.XDirection()) * -size + gp_Vec(axes.YDirection()) * -size);
+   tools.push_back(BRepPrimAPI_MakeBox(gp_Ax2(low, axes.Direction(), axes.XDirection()), 2 * size, 2 * size, size).Shape());
+   return last ? BRepBuilderAPI_MakeEdge(p, p.Translated(in * past)).Edge()
+               : BRepBuilderAPI_MakeEdge(p.Translated(out * -past), p).Edge();
+  };
+  if (corner[from]) wire.Add(beyond(from, false));
+  for (size_t i = from;;) {
+   wire.Add(edges[i]);
+   i = (i + 1) % count;
+   if (i == to) break;
+  }
+  if (corner[to]) wire.Add(beyond(to, true));
+  if (!wire.IsDone()) throw std::runtime_error("closed pipe run");
+  BRepAdaptor_CompCurve rail(wire.Wire());
+  gp_Pnt start; gp_Vec along;
+  rail.D1(rail.FirstParameter(), start, along);
+  BRepBuilderAPI_MakeWire section(BRepBuilderAPI_MakeEdge(
+      Handle(Geom_Curve)(new Geom_Circle(gp_Ax2(start, gp_Dir(along)), radius))).Edge());
+  BRepOffsetAPI_MakePipeShell pipe(wire.Wire());
+  pipe.SetMode(false);
+  pipe.Add(section.Wire());
+  pipe.Build();
+  if (!pipe.IsDone() || !pipe.MakeSolid()) throw std::runtime_error("closed pipe run sweep");
+  TopoDS_Shape tube = pipe.Shape();
+  BRepLib::OrientClosedSolid(TopoDS::Solid(tube));
+  for (const TopoDS_Shape& tool : tools) {
+   BRepAlgoAPI_Cut trim(tube, tool);
+   if (!trim.IsDone()) throw std::runtime_error("closed pipe miter");
+   tube = trim.Shape();
+  }
+  (run == 0 ? first : rest).Append(tube);
+ }
+ BRepAlgoAPI_Fuse join;
+ join.SetArguments(first);
+ join.SetTools(rest);
+ join.Build();
+ if (!join.IsDone()) throw std::runtime_error("closed pipe join");
+ TopExp_Explorer solids(join.Shape(), TopAbs_SOLID);
+ if (!solids.More()) throw std::runtime_error("closed pipe join");
+ const TopoDS_Shape result = solids.Current();
+ solids.Next();
+ if (solids.More()) throw std::runtime_error("closed pipe join");
+ return result;
+}
+
+// A round pipe along a closed rail with corners, mitered there. A piece of two points is a line, a
+// longer one a smooth curve through its points. The rail starts inside a piece, never at a corner.
+extern "C" int om9_occt_pipe_miter_closed(const double* path, size_t count, const size_t* pieces,
+                                          size_t piece_count, double radius, int solid,
+                                          double deflection, size_t max_points, size_t max_nodes,
+                                          size_t max_bytes, Om9BrepSink sink, void* context,
+                                          char* message, int capacity) {
+ try {
+  require_finite(path, count * 3, "closed pipe path");
+  require_positive(radius, "closed pipe radius");
+  if (piece_count < 2) throw std::invalid_argument("closed pipe needs two pieces");
+  auto point = [&](size_t i) { return gp_Pnt(path[3 * i], path[3 * i + 1], path[3 * i + 2]); };
+  std::vector<TopoDS_Vertex> corners;
+  std::vector<size_t> first;
+  size_t at = 0;
+  for (size_t i = 0; i < piece_count; ++i) {
+   if (pieces[i] < 2 || pieces[i] > count - at) throw std::invalid_argument("closed pipe piece");
+   first.push_back(at);
+   corners.push_back(BRepBuilderAPI_MakeVertex(point(at)));
+   at += pieces[i];
+  }
+  std::vector<TopoDS_Edge> edges;
+  BRepBuilderAPI_MakeWire wire;
+  for (size_t i = 0; i < piece_count; ++i) {
+   const TopoDS_Vertex& a = corners[i];
+   const TopoDS_Vertex& b = corners[(i + 1) % piece_count];
+   TopoDS_Edge edge;
+   if (pieces[i] == 2) {
+    edge = BRepBuilderAPI_MakeEdge(a, b).Edge();
+   } else {
+    Handle(TColgp_HArray1OfPnt) through = new TColgp_HArray1OfPnt(1, int(pieces[i]));
+    for (size_t k = 0; k < pieces[i]; ++k) through->SetValue(int(k) + 1, point(first[i] + k));
+    GeomAPI_Interpolate fit(through, false, 1.0e-9);
+    fit.Perform();
+    if (!fit.IsDone()) throw std::runtime_error("closed pipe rail");
+    edge = BRepBuilderAPI_MakeEdge(fit.Curve(), a, b).Edge();
+   }
+   edges.push_back(edge);
+   wire.Add(edge);
+   if (!wire.IsDone()) throw std::runtime_error("closed pipe wire");
+  }
+  if (!wire.Wire().Closed()) throw std::runtime_error("closed pipe rail is open");
+  const gp_Ax2 axes(point(0), gp_Dir(gp_Vec(point(0), point(1))));
+  BRepBuilderAPI_MakeWire section(BRepBuilderAPI_MakeEdge(Handle(Geom_Curve)(new Geom_Circle(axes, radius))).Edge());
+  TopoDS_Shape result;
+  try {
+   BRepOffsetAPI_MakePipeShell pipe(wire.Wire());
+   pipe.SetMode(false);
+   pipe.SetTransitionMode(BRepBuilderAPI_RightCorner);
+   pipe.Add(section.Wire(), false, true);
+   pipe.Build();
+   if (!pipe.IsDone() || (solid != 0 && !pipe.MakeSolid())) throw std::runtime_error("closed pipe sweep failed");
+   result = checked(pipe.Shape(), "invalid closed pipe");
+  } catch (...) {
+   // Curved pieces that meet in a sharp corner can defeat the one-pass miter.
+   result = checked(pipe_from_runs(edges, radius), "invalid closed pipe");
+   if (solid == 0) result = BRepClass3d::OuterShell(TopoDS::Solid(result));
+  }
+  return om9_emit_brep_snapshot(result, deflection, max_points, max_nodes, max_bytes, sink, context,
+                                message, capacity);
+ } catch (const Standard_Failure& e) {
+  if (message && capacity > 0) std::snprintf(message, capacity, "%s", e.what());
+  return 2;
+ } catch (const std::exception& e) {
+  if (message && capacity > 0) std::snprintf(message, capacity, "%s", e.what());
+  return 1;
+ } catch (...) {
+  if (message && capacity > 0) std::snprintf(message, capacity, "Unknown closed pipe failure");
   return 2;
  }
 }

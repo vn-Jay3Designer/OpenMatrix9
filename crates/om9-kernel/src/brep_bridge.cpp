@@ -721,6 +721,15 @@ extern "C" int om9_occt_brep_measure(const char* source, size_t length, double* 
    if (adaptor.GetType() != GeomAbs_SurfaceOfExtrusion) continue;
    GProp_GProps before, after;
    BRepGProp::SurfaceProperties(face, before, 1.0e-12);
+   // OCCT cannot cut some short curved walls (a letter's, a mitred tube's) in parts. As a NURBS
+   // face the integration breaks at the knots by itself.
+   auto area_as_nurbs = [&]() {
+    BRepBuilderAPI_NurbsConvert nurbs(face, Standard_True);
+    if (!nurbs.IsDone() || nurbs.Shape().IsNull())
+     throw std::runtime_error("surface integration continuity split failed");
+    BRepGProp::SurfaceProperties(nurbs.Shape(), after, 1.0e-12);
+    *area += std::fabs(after.Mass()) - std::fabs(before.Mass());
+   };
    TopoDS_Shape integration_shape = face;
    if (adaptor.UContinuity() == GeomAbs_C0 || adaptor.UContinuity() == GeomAbs_C1) {
     ShapeUpgrade_ShapeDivideContinuity split(face);
@@ -728,13 +737,7 @@ extern "C" int om9_occt_brep_measure(const char* source, size_t length, double* 
     if (split.Perform() && !split.Result().IsNull() && BRepCheck_Analyzer(split.Result()).IsValid())
      integration_shape = split.Result();
     else {
-     // OCCT cannot cut some short curved walls (a letter's) at their knots. As a NURBS face
-     // the integration breaks at the knots by itself.
-     BRepBuilderAPI_NurbsConvert nurbs(face, Standard_True);
-     if (!nurbs.IsDone() || nurbs.Shape().IsNull())
-      throw std::runtime_error("surface integration continuity split failed");
-     BRepGProp::SurfaceProperties(nurbs.Shape(), after, 1.0e-12);
-     *area += std::fabs(after.Mass()) - std::fabs(before.Mass());
+     area_as_nurbs();
      continue;
     }
    }
@@ -748,8 +751,10 @@ extern "C" int om9_occt_brep_measure(const char* source, size_t length, double* 
     ShapeUpgrade_ShapeDivideArea retry(integration_shape);
     retry.SetSplittingByNumber(true);
     retry.SetNumbersUVSplits(2, 1);
-    if (!retry.Perform() || retry.Result().IsNull() || !BRepCheck_Analyzer(retry.Result()).IsValid())
-     throw std::runtime_error("surface integration subdivision failed");
+    if (!retry.Perform() || retry.Result().IsNull() || !BRepCheck_Analyzer(retry.Result()).IsValid()) {
+     area_as_nurbs();
+     continue;
+    }
     pieces = retry.Result();
    }
    BRepGProp::SurfaceProperties(pieces, after, 1.0e-12);

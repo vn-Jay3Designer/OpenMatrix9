@@ -604,6 +604,7 @@ impl Controller {
             return Some(Ok(()));
         }
         if input.eq_ignore_ascii_case("undo") {
+            let stations_before = pending.pipe_station_position.is_some() || !pending.pipe_stations.is_empty();
             if pending.pipe_multiple_selecting {
                 if pending.pipe_chain {
                     match pending.pipe_chain_order.pop() {
@@ -623,6 +624,12 @@ impl Controller {
                 && pending.values.pop().is_none()
             {
                 self.clear_selection();
+            } else if pending.pipe_stations.is_empty() && pending.values.len() % 2 == 1
+                && pending.values.len() + 1 == if pending.pipe_thick { 4 } else { 2 }
+                && !stations_before && self.solid_pipe_closed_rail(&pending)
+            {
+                // A closed curve got its end radii with the start radii; they go together.
+                pending.values.truncate(pending.values.len() / 2);
             }
             self.solid_pending = Some(pending);
             return Some(Ok(()));
@@ -903,17 +910,32 @@ impl Controller {
                 }
                 return Some(result);
             }
-            if pending.values.len() >= count && pending.pipe_station_position.is_none() {
-                self.solid_pending = Some(pending);
-                return Some(Err(Error::Unsupported(
-                    "Pipe intermediate radii are not yet available",
-                )));
-            }
             let value = input
                 .parse::<f64>()
                 .ok()
                 .map(|v| if pending.pipe_diameter { v / 2.0 } else { v })
                 .filter(|v| v.is_finite() && *v > 0.0);
+            if pending.values.len() >= count && pending.pipe_station_position.is_none() {
+                // The one radius of a closed curve can still be typed again.
+                if let Some(radius) = value.and_then(|v| self.document().page_unit.length_to_mm(v).ok())
+                    && self.solid_pipe_closed_rail(&pending)
+                    && (!pending.pipe_thick || pending.values.contains(&radius))
+                {
+                    if !pending.pipe_thick { pending.values = vec![radius; 2]; }
+                    self.solid_pending = Some(pending);
+                    return Some(Ok(()));
+                }
+                self.solid_pending = Some(pending);
+                return Some(Err(Error::Unsupported(
+                    "Pipe intermediate radii are not yet available",
+                )));
+            }
+            // Enter keeps the start radius to the end, as Rhino offers it.
+            if input.is_empty() && !pending.pipe_thick && pending.values.len() == 1 && pending.pipe_station_position.is_none() {
+                pending.values.push(pending.values[0]);
+                self.solid_pending = Some(pending);
+                return Some(Ok(()));
+            }
             if let Some(value) = value {
                 let value = match self.document().page_unit.length_to_mm(value) {
                     Ok(value) if value > 0. => value,
@@ -933,6 +955,7 @@ impl Controller {
                     pending.pipe_station_position = None;
                 } else {
                     pending.values.push(value);
+                    self.solid_pipe_close_values(&mut pending);
                 }
                 self.solid_pending = Some(pending);
                 return Some(Ok(()));
