@@ -529,7 +529,11 @@ fn drive(c: &mut Controller, points: &[[f64; 3]]) -> (f64, f64, Option<String>) 
                 let p = points[used - 1];
                 c.submit(&format!("{},{},{}", p[0], p[1], p[2])).or_else(|_| c.submit(""))
             }
-            _ => c.submit(""),
+            // Prong or Bead on Surface: Enter without a point is refused, so give the middle.
+            _ => c.submit("").or_else(|error| match error {
+                om9_core::Error::Missing("click on the selected surface") => c.submit("UV=0.5,0.5"),
+                error => Err(error),
+            }),
         };
         finish_ms += t.elapsed().as_secs_f64() * 1000.0;
         if let Err(e) = step {
