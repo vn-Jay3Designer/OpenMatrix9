@@ -280,6 +280,56 @@ pub fn geo(g: &Geo, f: &dyn Fn(Vec3) -> Vec3, tol: f64) -> Option<Geo> {
     }
 }
 
+/// The outline of a face as polylines, dense enough to compare two faces.
+fn outline(face: &Geo) -> Vec<Vec<Vec3>> {
+    const N: usize = 256;
+    match face {
+        Geo::Trimmed { loops, .. } if !loops.is_empty() => loops.iter().flatten()
+            .map(|c| (0..=N).filter_map(|i| crate::eval_geo(c, i as f64 / N as f64)).collect()).collect(),
+        Geo::Trimmed { surface, .. } => outline(surface),
+        _ => Srf::of(face).map_or_else(Vec::new, |s| {
+            let side = |f: &dyn Fn(f64) -> (f64, f64)| (0..=N).map(|i| { let (a, b) = f(i as f64 / N as f64); s.at_st(a, b) }).collect();
+            vec![side(&|t| (t, 0.0)), side(&|t| (1.0, t)), side(&|t| (t, 1.0)), side(&|t| (0.0, t))]
+        }),
+    }
+}
+
+/// What is left of an object pressed onto a plane: the walls that became lines are dropped, and of
+/// faces that now cover each other (the top and the bottom of a box) one stays. `None` when nothing
+/// has any area left.
+pub fn pressed_flat(g: Geo) -> Option<Geo> {
+    use om9_addon_abi::session::{cross, norm, sub};
+    const TOUCH: f64 = 1e-3;
+    let Geo::Brep { faces, .. } = g else { return Some(g) };
+    let flat = |face: &Geo| {
+        let s = Srf::of(if let Geo::Trimmed { surface, .. } = face { surface } else { face })?;
+        let k = 16;
+        let at = |i: usize, j: usize| s.at_st(i as f64 / k as f64, j as f64 / k as f64);
+        let (mut area, mut size) = (0.0, 0.0f64);
+        for i in 0..k {
+            for j in 0..k {
+                let (a, b, c, d) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+                area += (norm(cross(sub(b, a), sub(c, a))) + norm(cross(sub(c, a), sub(d, a)))) / 2.0;
+                size = size.max(dist(at(0, 0), c)).max(dist(at(0, 0), a));
+            }
+        }
+        Some(area <= 1e-7 * size * size)
+    };
+    let mut kept: Vec<(Geo, Vec<Vec<Vec3>>)> = Vec::new();
+    for face in faces {
+        if flat(&face).unwrap_or(false) {
+            continue;
+        }
+        let edge = outline(&face);
+        let on = |a: &[Vec<Vec3>], b: &[Vec<Vec3>]| a.iter().flatten().step_by(8)
+            .all(|&p| b.iter().any(|l| l.windows(2).any(|w| seg_dist(p, w[0], w[1]) <= TOUCH)));
+        if !kept.iter().any(|(_, other)| on(&edge, other) && on(other, &edge)) {
+            kept.push((face, edge));
+        }
+    }
+    (!kept.is_empty()).then(|| Geo::Brep { faces: kept.into_iter().map(|k| k.0).collect(), solid: false, display: None })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

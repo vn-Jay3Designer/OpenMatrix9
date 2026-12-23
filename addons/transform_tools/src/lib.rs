@@ -13,7 +13,7 @@
 //! Every command follows the Matrix / Rhino flow (select objects, pick points, type values,
 //! preview, Enter); results are one transaction.
 use om9_addon_abi::session::{
-    Event, Geo, Input, Interactive, ObjectMatrix, OptionToken, Reply, Selected, TransformOp, Vec3,
+    Event, Geo, Input, Interactive, ObjectMatrix, OptionToken, Replacement, Reply, Selected, TransformOp, Vec3,
     Want, add, apply, compose, cross, dist, dot, fmt, mirror, norm, rotation, scale, scale_about,
     sub, translation, unit,
 };
@@ -189,6 +189,20 @@ fn finish_deform(e: &Event, label: &str, f: &dyn Fn(Vec3) -> Vec3) -> Result<Rep
     ));
     r.replace = replace;
     Ok(r)
+}
+
+/// [`finish_deform`] onto a plane or a line: solids become the flat faces that are left of them.
+fn finish_flat(e: &Event, label: &str, f: &dyn Fn(Vec3) -> Vec3) -> Result<Reply, String> {
+    let mut r = finish_deform(e, label, f)?;
+    let n = r.replace.len();
+    r.replace = std::mem::take(&mut r.replace).into_iter()
+        .filter_map(|x| Some(Replacement { geo: om9_addon_geom::deform::pressed_flat(x.geo)?, id: x.id }))
+        .collect();
+    let gone = n - r.replace.len();
+    if r.replace.is_empty() {
+        return Err(format!("{label}: nothing would be left of the selected objects but lines"));
+    }
+    Ok(if gone > 0 { r.say(format!("{label}: {} objects flattened, {gone} would become lines and stay as they are", n - gone)) } else { r })
 }
 
 /// The deformed selection as preview wires (meshes and curves).
@@ -842,7 +856,7 @@ fn set_points(e: &Event) -> Reply {
         }
     };
     flow.step(e, &|c, h| show_deform(e, &f(c, h)), &|c| {
-        finish_deform(e, "Set Points", &f(c, None))
+        finish_flat(e, "Set Points", &f(c, None))
     })
 }
 
@@ -867,7 +881,7 @@ fn project_cplane(e: &Event) -> Reply {
             r
         };
     }
-    finish_deform(e, "Project to CPlane", &f).unwrap_or_else(|why| {
+    finish_flat(e, "Project to CPlane", &f).unwrap_or_else(|why| {
         Reply::ask("Project to CPlane: select objects", json!({}))
             .want(Want::Objects)
             .refuse(why)

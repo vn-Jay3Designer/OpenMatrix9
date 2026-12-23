@@ -6744,3 +6744,68 @@ fn om9_shapes_export_closed_stl_with_the_smooth_surface() {
     assert!(volume > 0.0);
     fs::remove_dir_all(&tmp).ok();
 }
+
+/// Typing `Cancel` ends every menu command, whatever it is waiting for.
+#[test]
+fn typed_cancel_ends_every_menu_command() {
+    std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+        let tmp = std::env::temp_dir().join(format!("om9-cancel-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let host = host(&tmp);
+        let features = features();
+        let names: Vec<_> = features.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+        let (mut waiting, mut stuck) = (0, Vec::new());
+        for selected in [false, true] {
+            for (_, code) in om9_app::autocheck::menu_codes(&host) {
+                let mut c = Controller::new(Document::with_template_tolerance("cancel"), Limits::default()).unwrap();
+                c.attach_addons(host.clone(), &names);
+                for line in ["Circle", "0,0,0", "5,0,0"] { c.submit(line).unwrap(); }
+                let circle = *c.document().entities.keys().next().unwrap();
+                c.select_objects(if selected { std::slice::from_ref(&circle) } else { &[] }).unwrap();
+                if c.dispatch(&code, om9_app::session::InvocationOrigin::Menu).is_err() { continue; }
+                let busy = |c: &Controller| c.is_running() || c.addon_session().is_some() || c.addon_builder().is_some();
+                if !busy(&c) { continue; }
+                waiting += 1;
+                let result = c.submit("Cancel");
+                if result.is_err() || busy(&c) { stuck.push(format!("{code} selected={selected}: {result:?} | {}", c.prompt_text())); }
+            }
+        }
+        let _ = fs::remove_dir_all(&tmp);
+        assert!(waiting > 200, "{waiting}");
+        assert!(stuck.is_empty(), "{} of {waiting}:\n{}", stuck.len(), stuck.join("\n"));
+    }).unwrap().join().unwrap();
+}
+
+/// Solids laid flat on the construction plane become one surface each.
+#[cfg(feature = "occt-brep")]
+#[test]
+fn solids_projected_to_the_cplane_become_flat_surfaces() {
+    use om9_core::geometry::Geometry;
+    let tmp = std::env::temp_dir().join(format!("om9-flat-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let host = host(&tmp);
+    let features = features();
+    let names: Vec<_> = features.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    for (make, area) in [
+        (&["Box", "0,0,0", "5,4,0", "3"][..], 20.), (&["Cylinder", "0,0,0", "3", "6"][..], std::f64::consts::PI * 9.),
+    ] {
+        for flatten in [&["ProjectToCPlane", ""][..], &["SetPt", "0,0,1"][..]] {
+            let mut c = Controller::new(Document::with_template_tolerance("flat"), Limits::default()).unwrap();
+            c.attach_addons(host.clone(), &names);
+            for line in make { c.submit(line).unwrap_or_else(|e| panic!("{line}: {e}")); }
+            let solid = *c.document().entities.keys().next().unwrap();
+            let before = c.document().clone();
+            c.select_objects(&[solid]).unwrap();
+            for line in flatten { c.submit(line).unwrap_or_else(|e| panic!("{make:?} {line}: {e}")); }
+            for _ in 0..3 { if c.is_running() || c.addon_session().is_some() || c.addon_builder().is_some() { c.submit("").unwrap(); } }
+            let flat: Vec<_> = c.document().entities.values().filter(|e| e.id != solid || e.geometry != before.entities[&solid].geometry).collect();
+            assert_eq!(flat.len(), 1, "{make:?} {flatten:?}");
+            let Geometry::Brep(body) = &flat[0].geometry else { panic!("{make:?} {flatten:?}: {:?}", flat[0].geometry) };
+            let m = om9_kernel::creation::measure(body, &Limits::default()).unwrap();
+            assert!(body.topology().faces.len() == 1 && m.solids == 0 && (m.area_mm2 - area).abs() < 1e-3, "{make:?} {flatten:?}: {m:?}");
+            c.undo().unwrap();
+            assert_eq!(c.document(), &before);
+        }
+    }
+    let _ = fs::remove_dir_all(&tmp);
+}
