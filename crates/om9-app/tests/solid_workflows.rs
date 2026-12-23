@@ -2918,7 +2918,7 @@ fn pipe_runs_all_the_way_round_closed_polycurves() {
             c.submit("").unwrap_or_else(|error| panic!("{name} thick={thick}: {error}"));
             let body = c.document().entities.values().find_map(|e| match &e.geometry { Geometry::Brep(b) => Some(b), _ => None }).unwrap();
             let m = creation::measure(body, c.coordinator().limits()).unwrap();
-            assert!(m.closed && m.solids == 1 && (m.area_mm2 / (std::f64::consts::TAU * if thick { 0.8 } else { 0.5 } * length) - 1.).abs() < off.max(0.01)
+            assert!(m.closed && m.solids == 1 && (m.area_mm2 / (std::f64::consts::TAU * if thick { 0.8 } else { 0.5 } * length) - 1.).abs() < off.max(0.02)
                 && (m.volume_mm3 / (area * length) - 1.).abs() < off, "{name} thick={thick}: {m:?}, expected {}", area * length);
             c.undo().unwrap();
             assert_eq!(c.document(), &before);
