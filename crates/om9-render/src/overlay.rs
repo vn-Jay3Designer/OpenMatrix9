@@ -27,6 +27,60 @@ struct Uniforms {
     viewport: [f32; 2],
     padding: [f32; 2],
     strokes: [f32; 4],
+    // Outlines only: how a point is seen in model space (see `sight`), then the width in pixels.
+    sight: [f32; 4],
+    outline: [f32; 4],
+}
+
+/// A mesh edge that is drawn while its two triangles face opposite ways from the eye.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct OutlineEdge {
+    a: [f32; 3],
+    b: [f32; 3],
+    /// Both triangle normals, octahedral.
+    normals: [i16; 4],
+    colour: [u8; 4],
+}
+
+impl OutlineEdge {
+    /// `normals` belong to the triangles on both sides (see [`octahedral`]).
+    pub fn new(a: [f64; 3], b: [f64; 3], normals: [[i16; 2]; 2], colour: [u8; 4]) -> Self {
+        let [[x0, y0], [x1, y1]] = normals;
+        Self { a: a.map(|v| v as f32), b: b.map(|v| v as f32), normals: [x0, y0, x1, y1], colour }
+    }
+}
+
+/// The direction in which a point `p` is seen, in model space: `p * w - xyz`. Its sign against a
+/// normal tells which way a triangle faces, also under a mirrored or stretched model.
+fn sight(camera: Camera, model: [[f32; 4]; 4]) -> Option<[f32; 4]> {
+    let m = model.map(|column| column.map(f64::from));
+    let cross = |a: [f64; 4], b: [f64; 4]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    let rows = [cross(m[1], m[2]), cross(m[2], m[0]), cross(m[0], m[1])];
+    let det: f64 = (0..3).map(|i| m[0][i] * rows[0][i]).sum();
+    if det == 0. || !det.is_finite() { return None; }
+    let back = |v: [f64; 3]| rows.map(|row| (row.iter().zip(v).map(|(r, v)| r * v).sum::<f64>() / det) as f32);
+    let eye = camera.eye.map(f64::from);
+    Some(match camera.projection {
+        crate::Projection::Perspective { .. } => {
+            let [x, y, z] = back(std::array::from_fn(|i| eye[i] - m[3][i]));
+            [x, y, z, 1.]
+        }
+        crate::Projection::Orthographic { .. } => {
+            let [x, y, z] = back(std::array::from_fn(|i| eye[i] - f64::from(camera.target[i])));
+            [x, y, z, 0.]
+        }
+    })
+}
+
+/// A normal of any length, packed.
+pub fn octahedral(n: [f64; 3]) -> [i16; 2] {
+    let sum = n[0].abs() + n[1].abs() + n[2].abs();
+    let [x, y] = [n[0] / sum, n[1] / sum];
+    let [x, y] = if n[2] >= 0. { [x, y] } else {
+        [(1. - y.abs()).copysign(x), (1. - x.abs()).copysign(y)]
+    };
+    [x, y].map(|v| (v * 32767.).round() as i16)
 }
 
 /// What a line belongs to, stored in its colour's alpha. Each view may draw
@@ -56,6 +110,12 @@ pub struct OverlayBatch {
     edge_indices: Vec<[u32; 2]>,
     index_count: u32,
     repeated: u32,
+    // Outline edges follow the other buffers and leave main memory once they are uploaded.
+    outlines: Vec<OutlineEdge>,
+    outline_cursor: usize,
+    outline_count: u32,
+    outline_pipeline: Option<wgpu::RenderPipeline>,
+    outline_px: f32,
 }
 
 impl OverlayBatch {
@@ -249,6 +309,11 @@ impl OverlayBatch {
             edge_indices: Vec::new(),
             index_count: 0,
             repeated,
+            outlines: Vec::new(),
+            outline_cursor: 0,
+            outline_count: 0,
+            outline_pipeline: None,
+            outline_px: 0.,
             samples,
             bind_layout: layout,
             upload_cursor: 0,
@@ -273,6 +338,9 @@ impl OverlayBatch {
     /// Drops every line, before rebuilding for the current frame.
     pub fn clear(&mut self) {
         self.batch.clear();
+        self.outlines.clear();
+        self.outline_cursor = 0;
+        self.outline_count = 0;
     }
 
     pub fn line(&mut self, a: [f64; 3], b: [f64; 3], colour: [f32; 4]) {
@@ -352,7 +420,7 @@ impl OverlayBatch {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.batch.is_empty() && self.counts.iter().all(|n| *n == 0)
+        self.batch.is_empty() && self.counts.iter().all(|n| *n == 0) && self.outlines.is_empty() && self.outline_count == 0
     }
 
     pub fn line_count(&self) -> usize {
@@ -376,17 +444,20 @@ impl OverlayBatch {
         let on_top = self.on_top;
         let repeated = self.repeated;
         let index_count = self.index_count;
+        let outline_count = self.outline_count;
         let wires = self.batch.wires.clone();
         let bounds = self.batch.wire_bounds;
         Box::new(move || {
             let mut fork = Self::make(device, queue, samples, on_top, repeated);
             fork.index_count = index_count;
+            fork.outline_count = outline_count;
             fork.buffers = buffers;
             fork.counts = counts;
             fork.model = model;
             fork.batch.wires = wires;
             fork.batch.wire_bounds = bounds;
             fork.prepare_wire_pipeline();
+            fork.prepare_outline_pipeline();
             fork
         })
     }
@@ -401,10 +472,41 @@ impl OverlayBatch {
         self.strokes = strokes;
     }
 
+    /// Mesh edges of curved surfaces, drawn over everything else and only in views that see them on
+    /// the outline.
+    pub fn outlines(&mut self, mut edges: Vec<OutlineEdge>) {
+        if self.outlines.is_empty() { self.outlines = edges; } else { self.outlines.append(&mut edges); }
+    }
+
+    /// Outline width in target pixels in the next pass; 0 hides.
+    pub fn set_outline(&mut self, pixels: f32) {
+        self.outline_px = pixels;
+    }
+
     fn prepare_wire_pipeline(&mut self) {
         if self.batch.wires.is_empty() || self.wire_pipeline.is_some() {
             return;
         }
+        self.wire_pipeline = Some(self.wide_line_pipeline("wire", &wgpu::VertexBufferLayout {
+            array_stride: (2 * std::mem::size_of::<LineVertex>()) as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x3],
+        }, true));
+    }
+
+    fn prepare_outline_pipeline(&mut self) {
+        if (self.outlines.is_empty() && self.outline_count == 0) || self.outline_pipeline.is_some() {
+            return;
+        }
+        self.outline_pipeline = Some(self.wide_line_pipeline("outline", &wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<OutlineEdge>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Snorm16x4, 3 => Unorm8x4],
+        }, false));
+    }
+
+    /// Lines with a width: every instance is one segment, drawn as a screen-space strip.
+    fn wide_line_pipeline(&self, entry: &str, instances: &wgpu::VertexBufferLayout<'_>, depth_tested: bool) -> wgpu::RenderPipeline {
         let shader = self
             .device
             .create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -418,21 +520,18 @@ impl OverlayBatch {
                 bind_group_layouts: &[Some(&self.bind_layout)],
                 immediate_size: 0,
             });
-        self.wire_pipeline = Some(self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("depth-cued model wires"),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
-                module: &shader, entry_point: Some("wire"), compilation_options: Default::default(),
-                buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: (2 * std::mem::size_of::<LineVertex>()) as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x3],
-                })],
+                module: &shader, entry_point: Some(entry), compilation_options: Default::default(),
+                buffers: &[Some(instances.clone())],
             },
             primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                depth_write_enabled: Some(depth_tested),
+                depth_compare: Some(if depth_tested { wgpu::CompareFunction::LessEqual } else { wgpu::CompareFunction::Always }),
                 stencil: Default::default(), bias: Default::default(),
             }),
             multisample: wgpu::MultisampleState { count: self.samples, ..Default::default() },
@@ -443,7 +542,7 @@ impl OverlayBatch {
                 })],
             }),
             multiview_mask: None, cache: None,
-        }));
+        })
     }
 
     /// Uploads the current lines in bounded chunks of complete segments.
@@ -456,9 +555,12 @@ impl OverlayBatch {
     }
     pub fn upload_deferred(&mut self) {
         self.prepare_wire_pipeline();
+        self.prepare_outline_pipeline();
         self.buffers.clear();
         self.counts.clear();
         self.upload_cursor = 0;
+        self.outline_cursor = 0;
+        self.outline_count = self.outlines.len() as u32;
         for chunk in self.batch.vertices.chunks(262_144) {
             self.buffers
                 .push(self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -483,8 +585,19 @@ impl OverlayBatch {
                 mapped_at_creation: false,
             }));
         }
+        if !self.outlines.is_empty() {
+            self.buffers.push(self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("overlay outlines"),
+                size: std::mem::size_of_val(self.outlines.as_slice()) as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+        }
     }
     pub fn pending_upload_bytes(&self) -> usize {
+        self.pending_line_bytes() + std::mem::size_of_val(self.outlines.as_slice()) - self.outline_cursor
+    }
+    fn pending_line_bytes(&self) -> usize {
         (std::mem::size_of_val(self.batch.vertices.as_slice())
             + std::mem::size_of_val(self.occurrences.as_slice())
             + std::mem::size_of_val(self.edge_indices.as_slice())).saturating_sub(self.upload_cursor)
@@ -530,7 +643,7 @@ impl OverlayBatch {
             self.upload_cursor += n;
         }
         let rows: &[u8] = bytemuck::cast_slice(&self.occurrences);
-        while self.upload_cursor >= bytes.len() && self.pending_upload_bytes() >= 4
+        while self.upload_cursor >= bytes.len() && self.pending_line_bytes() >= 4
             && self.upload_cursor - initial + 4 <= max_bytes && std::time::Instant::now() < deadline
         {
             let offset = self.upload_cursor - bytes.len();
@@ -543,7 +656,20 @@ impl OverlayBatch {
             self.queue.write_buffer(&self.buffers[slot], offset as u64, &data[offset..offset+n]);
             self.upload_cursor += n;
         }
-        self.upload_cursor - initial
+        let mut written = self.upload_cursor - initial;
+        let outlines: &[u8] = bytemuck::cast_slice(&self.outlines);
+        while self.outline_cursor < outlines.len() && written + 4 <= max_bytes && std::time::Instant::now() < deadline {
+            let n = (outlines.len() - self.outline_cursor).min(max_bytes - written).min(1 << 20) / 4 * 4;
+            let buffer = self.buffers.last().expect("outline buffer");
+            self.queue.write_buffer(buffer, self.outline_cursor as u64, &outlines[self.outline_cursor..self.outline_cursor + n]);
+            self.outline_cursor += n;
+            written += n;
+        }
+        if self.outline_cursor == outlines.len() {
+            self.outlines = Vec::new();
+            self.outline_cursor = 0;
+        }
+        written
     }
 
     /// Draws the lines into an existing pass that already holds the meshes' depth.
@@ -647,6 +773,7 @@ impl OverlayBatch {
         if self.buffers.is_empty() {
             return None;
         }
+        let outline = (self.outline_px > 0. && self.outline_count > 0).then(|| sight(camera, self.model)).flatten();
         let uniforms = Uniforms {
             view_projection: matrix_to_columns(
                 camera.view_projection(width as f32 / height.max(1) as f32),
@@ -656,6 +783,8 @@ impl OverlayBatch {
             viewport: [width as f32, height as f32],
             padding: [0.; 2],
             strokes: [self.strokes[0], self.strokes[1], self.strokes[2], f32::from(depth_plane.is_none())],
+            sight: outline.unwrap_or_default(),
+            outline: [self.outline_px, 0., 0., 0.],
         };
         use wgpu::util::DeviceExt;
         let buffer = self
@@ -733,6 +862,11 @@ impl OverlayBatch {
                     }
                 }
                 base = end;
+            }
+            if let (Some(_), Some(pipeline), Some(edges)) = (outline, &self.outline_pipeline, self.buffers.last()) {
+                pass.set_pipeline(pipeline);
+                pass.set_vertex_buffer(0, edges.slice(..));
+                pass.draw(0..4, 0..self.outline_count);
             }
         }
         Some(buffer)

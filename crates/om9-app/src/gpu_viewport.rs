@@ -57,6 +57,8 @@ struct PresentationObject {
     procedural_cut: Option<om9_core::gem::GemCut>,
     /// The object asks not to show the isocurves of its surfaces.
     hide_isocurves: bool,
+    /// A curved surface or solid: Wireframe draws the outline seen from the camera.
+    outlined: bool,
     visible: bool,
     buffers: om9_scene::scene::SceneBuffers,
 }
@@ -184,6 +186,7 @@ fn presentation_snapshot(
             color: object.color, gem_wire_color, round_topology_edges,
             procedural_cut: match profile { Some(crate::session::gem::GemWireStyle::Procedural(cut)) => Some(cut), _ => None },
             hide_isocurves: leaf.extension(om9_core::model::DISPLAY_WIRES_SLOT).is_some_and(|x| hides_isocurves(&x.payload)),
+            outlined: has_outline(&leaf.geometry),
             visible: object.visible, buffers: object.buffers.clone() });
     }
     if let Some((buffers, stamps, _)) = temporary {
@@ -191,7 +194,7 @@ fn presentation_snapshot(
         let color = controller.sculpt_buffers().and_then(|_| scene.objects.iter().find(|o|o.root==root)).map_or([40, 200, 150, 255],|o|o.color);
         objects.push(PresentationObject { stroke: om9_render::overlay::MESH_STROKE, sculpt_surface: controller.sculpt_buffers().is_some(), smooth_cage: false, cage: false, source: stamps[0], leaf_generation: 0, leaf_geometry_revision: 0,
             root, leaf: root, transform: om9_core::geometry::Transform::identity(),
-            color, gem_wire_color: None, round_topology_edges: None, procedural_cut: None, hide_isocurves: false, visible: true, buffers: buffers.clone() });
+            color, gem_wire_color: None, round_topology_edges: None, procedural_cut: None, hide_isocurves: false, outlined: false, visible: true, buffers: buffers.clone() });
     }
     let scene = PresentationScene { document: scene.document.id, epoch: scene.epoch,
         publication: scene.publication_id(), objects };
@@ -3043,6 +3046,15 @@ impl GpuViewport {
                 overlays.moving.set_strokes(strokes);
                 world.fixed.set_strokes(strokes);
                 world.moving.set_strokes(strokes);
+                // Wireframe outlines keep their width in screen points at every preview size.
+                let outlines = self.objects.surfaces;
+                let outline_px = if self.display_mode == DisplayMode::Wireframe && outlines.show {
+                    outlines.width as f32 * width as f32 / rect.width().max(1.)
+                } else { 0. };
+                world.fixed.set_outline(outline_px);
+                world.moving.set_outline(outline_px);
+                overlays.fixed.set_outline(outline_px);
+                overlays.moving.set_outline(outline_px);
                 let started = std::time::Instant::now();
                 let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
                 let encoder = pool.encoder.get_or_insert_with(|| {
@@ -3725,6 +3737,63 @@ fn empty_world_lines(state: &RenderState, samples: u32) -> WorldLines {
         selected_guides: om9_render::overlay::OverlayBatch::on_top(state.device.clone(), state.queue.clone(), samples) }
 }
 
+/// Mesh objects show their own wires instead (Rhino).
+fn has_outline(geometry: &om9_core::geometry::Geometry) -> bool {
+    use om9_core::geometry::Geometry;
+    matches!(geometry, Geometry::Brep(_) | Geometry::NativeBrep(_) | Geometry::Surface(_))
+}
+
+/// Triangles a scene may give outlines to; further objects go without.
+const MAX_OUTLINE_TRIANGLES: usize = 1_500_000;
+
+/// Rhino's Wireframe draws, beside the edges and isocurves, the contour where a curved surface turns
+/// away from the eye: the side lines of a cylinder, the circle of a sphere. The graphics card picks
+/// those edges for each camera; here they only get their place in the world.
+fn add_outlines(scene: &PresentationScene, selected: &std::collections::BTreeSet<om9_core::identity::ObjectId>,
+    fixed: &mut om9_render::overlay::OverlayBatch, moving: &mut om9_render::overlay::OverlayBatch) {
+    use om9_scene::scene::RenderBuffers;
+    let mut left = MAX_OUTLINE_TRIANGLES;
+    let objects: Vec<_> = scene.objects.iter().filter(|object| {
+        let RenderBuffers::Mesh { triangles, .. } = object.buffers.as_ref() else { return false };
+        if !object.outlined || !object.visible || triangles.len() > left { return false; }
+        left -= triangles.len();
+        true
+    }).collect();
+    let edges_of = |object: &PresentationObject| {
+        let RenderBuffers::Mesh { vertices, triangles, .. } = object.buffers.as_ref() else { return Vec::new() };
+        let Ok(world) = vertices.iter().map(|p| object.transform.point(*p)).collect::<om9_core::Result<Vec<_>>>() else { return Vec::new() };
+        let normals: Vec<_> = triangles.iter().map(|(corners, _)| {
+            let [a, b, c] = corners.map(|i| world[i as usize]);
+            let (u, v): ([f64; 3], [f64; 3]) = (std::array::from_fn(|i| b[i] - a[i]), std::array::from_fn(|i| c[i] - a[i]));
+            om9_render::overlay::octahedral([u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]])
+        }).collect();
+        let colour = if selected.contains(&object.root) { object_line_color(true).map(|c| (c * 255.).round() as u8) } else { object.color };
+        object.buffers.outline_edges().iter().map(|&[a, b, left, right]| om9_render::overlay::OutlineEdge::new(
+            world[a as usize], world[b as usize], [normals[left as usize], normals[right as usize]], colour)).collect()
+    };
+    // A click rebuilds these lines, so the work is spread over a few threads.
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        while let Some(object) = objects.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            done.push((selected.contains(&object.root), edges_of(object)));
+        }
+        done
+    };
+    let done: Vec<_> = std::thread::scope(|scope| {
+        let helpers = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(objects.len());
+        let helpers: Vec<_> = (1..helpers).filter_map(|_| std::thread::Builder::new().spawn_scoped(scope, work).ok()).collect();
+        let mut done = work();
+        for helper in helpers { done.extend(helper.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))); }
+        done
+    });
+    let (mut still, mut picked) = (Vec::new(), Vec::new());
+    still.reserve_exact(done.iter().filter(|(is_picked, _)| !is_picked).map(|(_, edges)| edges.len()).sum());
+    for (is_picked, edges) in done { if is_picked { picked.extend(edges) } else { still.extend(edges) } }
+    fixed.outlines(still);
+    moving.outlines(picked);
+}
+
 /// World-space mesh and curve lines do not depend on viewport camera or CPlane.
 // Shaded round meshes only need facet edges. The regular wireframe path
 // retains the authored isocurves, and selected objects keep their live preview.
@@ -3813,6 +3882,7 @@ fn build_shared_world_lines(
             RenderBuffers::Points { .. } => {}
         }
     }
+    add_outlines(scene, selected, &mut world.fixed, &mut world.moving);
     world.fixed.upload_deferred();
     world.moving.upload_deferred();
     world.ghost.upload_deferred();
@@ -3930,6 +4000,7 @@ fn build_lines(
                 draw(&mut ghost, [0.5, 0.5, 0.5, 1.]);
             }
         }
+        if !share_world { add_outlines(scene, selected, &mut fixed, &mut moving); }
     }
     fixed.upload_deferred();
     moving.upload_deferred();

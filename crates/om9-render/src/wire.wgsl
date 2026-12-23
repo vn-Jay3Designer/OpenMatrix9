@@ -7,6 +7,9 @@ struct Uniforms {
     padding: vec2<f32>,
     // Curve, surface and mesh width factors (0 hides), then 1 without depth cue.
     strokes: vec4<f32>,
+    // Outlines: the direction to a model point p is p * w - xyz; then the width in pixels.
+    sight: vec4<f32>,
+    outline: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 
@@ -14,6 +17,40 @@ struct Stroke {
     @builtin(position) position: vec4<f32>,
     @location(0) colour: vec4<f32>,
 };
+
+// Unit vector on screen, in pixels, across the segment from a to b.
+fn across(a: vec4<f32>, b: vec4<f32>) -> vec2<f32> {
+    let tangent = (b.xy / b.w - a.xy / a.w) * u.viewport;
+    return vec2<f32>(-tangent.y, tangent.x) / max(length(tangent), 1e-6);
+}
+
+fn unfolded(e: vec2<f32>) -> vec3<f32> {
+    let z = 1. - abs(e.x) - abs(e.y);
+    let t = max(-z, 0.);
+    return vec3<f32>(e.x - select(-t, t, e.x >= 0.), e.y - select(-t, t, e.y >= 0.), z);
+}
+
+// The outline of a curved surface: mesh edges between a triangle that faces the eye and one that
+// faces away. Every other edge collapses outside the view.
+@vertex
+fn outline(@location(0) a: vec3<f32>, @location(1) b: vec3<f32>, @location(2) normals: vec4<f32>,
+           @location(3) colour: vec4<f32>, @builtin(vertex_index) corner: u32) -> Stroke {
+    let hidden = Stroke(vec4<f32>(0., 0., -1., 1.), colour);
+    let seen = a * u.sight.w - u.sight.xyz;
+    // `seen` points away from the eye. A triangle seen edge-on counts as facing away, so the edge
+    // it shares with a front triangle still closes the outline.
+    let left = dot(unfolded(normals.xy), seen) < 0.;
+    let right = dot(unfolded(normals.zw), seen) < 0.;
+    if left == right { return hidden; }
+    var ca = u.view_projection * u.model * vec4<f32>(a, 1.);
+    var cb = u.view_projection * u.model * vec4<f32>(b, 1.);
+    if ca.z < 0. && cb.z < 0. { return hidden; }
+    if ca.z < 0. { ca = mix(ca, cb, ca.z / (ca.z - cb.z)); }
+    else if cb.z < 0. { cb = mix(cb, ca, cb.z / (cb.z - ca.z)); }
+    let offset = across(ca, cb) * select(-1., 1., (corner & 1u) != 0u) * u.outline.x / u.viewport;
+    let clip = select(ca, cb, corner >= 2u);
+    return Stroke(vec4<f32>(clip.xy + offset * clip.w, clip.zw), vec4<f32>(colour.rgb, 1.));
+}
 
 @vertex
 fn wire(@location(0) a: vec3<f32>, @location(1) colour: vec4<f32>,
@@ -42,8 +79,7 @@ fn wire(@location(0) a: vec3<f32>, @location(1) colour: vec4<f32>,
         cb = mix(cb, ca, t);
         db = mix(db, da, t);
     }
-    let tangent = (cb.xy / cb.w - ca.xy / ca.w) * u.viewport;
-    let normal = vec2<f32>(-tangent.y, tangent.x) / max(length(tangent), 1e-6);
+    let normal = across(ca, cb);
     let at_b = corner >= 2u;
     let depth = select(clamp(select(da, db, at_b), 0., 1.), 0., flat_wires);
     let width_px = factor * select(mix(2.0, 1.0, depth), 1.0, colour.a < 0. || flat_wires);

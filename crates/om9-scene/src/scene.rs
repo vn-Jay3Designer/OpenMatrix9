@@ -474,7 +474,7 @@ mod allocation_tests {
     #[test]
     fn shared_buffers_reject_a_different_brep_receipt() {
         use std::sync::Arc;
-        let buffers = Arc::new(super::BufferPayload { data: super::RenderBuffers::Points { points: vec![[0., 0., 0.]], native_indices: vec![0] }, bounds: std::sync::OnceLock::new(), lease: std::sync::OnceLock::new(), trim_fallback: false, interior_wires_prepared: false, surface: super::SurfaceDisplay::default() });
+        let buffers = Arc::new(super::BufferPayload { data: super::RenderBuffers::Points { points: vec![[0., 0., 0.]], native_indices: vec![0] }, bounds: std::sync::OnceLock::new(), lease: std::sync::OnceLock::new(), trim_fallback: false, interior_wires_prepared: false, surface: super::SurfaceDisplay::default(), outline: std::sync::OnceLock::new() });
         let first = Some(super::BrepDisplayReceipt::Occt([1; 32]));
         let entry = super::SharedBuffer { buffers: buffers.clone(), receipt: first.clone() };
         assert!(Arc::ptr_eq(&entry.get(&first).unwrap(), &buffers));
@@ -917,8 +917,17 @@ struct BufferPayload {
     trim_fallback: bool,
     interior_wires_prepared: bool,
     surface: SurfaceDisplay,
+    outline: OnceLock<Vec<[u32; 4]>>,
 }
 impl SceneBuffers {
+    /// Mesh edges that can lie on the outline of a curved surface: two vertices, then the triangles
+    /// on either side. Edges inside flat areas never do and are left out. Found once per mesh.
+    pub fn outline_edges(&self) -> &[[u32; 4]] {
+        self.inner.outline.get_or_init(|| match &self.inner.data {
+            RenderBuffers::Mesh { vertices, triangles, .. } => crate::outline_edges::find(vertices, triangles),
+            _ => Vec::new(),
+        })
+    }
     /// Exact surface normals of the leading vertices, see [`PreparedBrepBuffers::with_surface_normals`].
     pub fn surface_normals(&self) -> &[[f32; 3]] { &self.inner.surface.normals }
     /// Where the isocurves of a solid start in its edge list.
@@ -944,7 +953,7 @@ impl SceneBuffers {
         if let Some(lease) = lease { let _ = slot.set(lease); }
         let bounds = OnceLock::new();
         let _ = bounds.set(display_bounds(&data));
-        Self::new(Arc::new(BufferPayload { data, bounds, lease: slot, trim_fallback, interior_wires_prepared, surface }))
+        Self::new(Arc::new(BufferPayload { data, bounds, lease: slot, trim_fallback, interior_wires_prepared, surface, outline: OnceLock::new() }))
     }
     pub fn as_ref(&self) -> &RenderBuffers { &self.inner.data }
     /// Immutable display bounds shared with every scene/selection occurrence.
@@ -2223,7 +2232,7 @@ impl Capture<'_> {
                         .add(actual, self.limits)?;
                     let bounds = OnceLock::new();
                     let _ = bounds.set(display_bounds(&buffers));
-                    let buffers = Arc::new(BufferPayload { data: buffers, bounds, lease: OnceLock::new(), trim_fallback: fallback, interior_wires_prepared: false, surface: SurfaceDisplay::default() });
+                    let buffers = Arc::new(BufferPayload { data: buffers, bounds, lease: OnceLock::new(), trim_fallback: fallback, interior_wires_prepared: false, surface: SurfaceDisplay::default(), outline: OnceLock::new() });
                     self.shared.insert(key, SharedBuffer { buffers: buffers.clone(), receipt: receipt.clone() });
                     buffers
                 }

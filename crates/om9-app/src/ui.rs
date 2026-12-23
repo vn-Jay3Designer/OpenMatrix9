@@ -62,7 +62,6 @@ mod layer_dialog_audit;
 mod layers;
 mod panel_audit;
 mod sidebar_palettes;
-mod silhouettes;
 mod sculpt;
 #[cfg(feature = "test-fixtures")]
 mod sculpt_replay;
@@ -509,8 +508,6 @@ pub struct MatrixApp {
     cmd_horizontal_offset: f32,
     cmd_ime_composing: bool,
     pub view_rects: BTreeMap<ViewId, Rect>,
-    /// Camera-dependent outlines of curved surfaces in Wireframe views.
-    silhouettes: silhouettes::SilhouetteCache,
     /// Matrix 9 Clayoo hot keys (SubD > HUD > Hot Keys): A/S/D/F, W/E/R, Tab.
     clay_hotkeys: bool,
     /// Undo (false) / Redo (true) presses waiting for the running history step.
@@ -1309,7 +1306,6 @@ impl MatrixApp {
             cmd_horizontal_offset: 0.,
             cmd_ime_composing: false,
             view_rects: BTreeMap::new(),
-            silhouettes: Default::default(),
             clay_hotkeys: false,
             history_queue: Default::default(),
             keyboard: Default::default(),
@@ -6490,21 +6486,6 @@ impl MatrixApp {
         } else {
             false
         };
-        // Wireframe (Rhino): the outline of each curved surface as seen from this camera.
-        let outlines = self.options.preferences.objects(view.mode).surfaces;
-        if view.mode == om9_scene::workspace::DisplayMode::Wireframe && outlines.show
-            && let Some(scene) = self.controller.scene()
-        {
-            let preview = self.controller.preview_revision();
-            let selected = self.controller.selected().clone();
-            let [r, g, b] = self.options.preferences.look.selected;
-            let selected_color = Color32::from_rgb(r, g, b);
-            for ([a, b], color, chosen) in self.silhouettes.segments(scene, preview, &view.camera, viewport, &selected) {
-                let color = if chosen { selected_color } else { Color32::from_rgb(color[0], color[1], color[2]) };
-                painter.line_segment([egui::pos2(a[0] as f32, a[1] as f32), egui::pos2(b[0] as f32, b[1] as f32)],
-                    Stroke::new(outlines.width as f32, color));
-            }
-        }
         // A current document hit is unsafe while the viewport is still showing
         // another scene revision. A captured gesture has its own stale guards.
         let primary_gesture = ui.input(|input| input.pointer.primary_down()

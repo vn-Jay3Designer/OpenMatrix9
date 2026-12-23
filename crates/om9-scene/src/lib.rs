@@ -4,6 +4,7 @@
 pub mod affine;
 pub mod camera;
 pub mod mesh_outline;
+mod outline_edges;
 pub mod grid;
 pub mod gumball_view;
 pub mod osnap;
