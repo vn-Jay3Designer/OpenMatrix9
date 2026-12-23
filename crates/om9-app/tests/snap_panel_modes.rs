@@ -2843,8 +2843,10 @@ fn idle_viewport_shortcut_precedes_printable_command_input() {
     assert_eq!(app.transcript.draft(), "");
     assert!(context.memory(|memory| memory.focused().is_none()));
 
+    // Another letter right after it: a command name is being typed, so `E` was its first letter.
     frame(&mut app, &context, vec![Event::Text("x".into())]);
-    assert_eq!(app.transcript.draft(), "x");
+    assert_eq!(app.transcript.draft(), "ex");
+    assert_eq!(app.snap_override(), None);
     assert!(context.memory(|memory| memory.has_focus(egui::Id::new("matrix-command-transcript"))));
     assert!(!app.controller.is_running());
 }

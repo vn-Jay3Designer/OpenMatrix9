@@ -30,7 +30,7 @@ fn key(key: Key) -> Event {
 }
 
 #[test]
-fn underlined_polyline_shortcut_toggles_without_writing_to_draft() {
+fn underlined_polyline_shortcut_toggles_on_enter() {
     let mut app = MatrixApp::new(Document::new("shortcuts")).unwrap();
     let ctx = egui::Context::default();
     app.controller
@@ -38,6 +38,8 @@ fn underlined_polyline_shortcut_toggles_without_writing_to_draft() {
         .unwrap();
     frame(&mut app, &ctx, Vec::new());
     frame(&mut app, &ctx, vec![key(Key::P), Event::Text("P".into())]);
+    assert_eq!(app.transcript.draft(), "P");
+    frame(&mut app, &ctx, vec![key(Key::Enter)]);
     assert!(
         app.controller.prompt().contains("Close=Yes"),
         "prompt: {}",
@@ -45,6 +47,8 @@ fn underlined_polyline_shortcut_toggles_without_writing_to_draft() {
     );
     assert_eq!(app.transcript.draft(), "");
     frame(&mut app, &ctx, vec![key(Key::H), Event::Text("H".into())]);
+    assert_eq!(app.transcript.draft(), "H");
+    frame(&mut app, &ctx, vec![key(Key::Enter)]);
     assert!(
         app.controller
             .polyline_options()

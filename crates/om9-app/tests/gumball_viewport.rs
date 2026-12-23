@@ -164,8 +164,11 @@ fn snappy_mode_is_typed_and_smooth_is_the_default() {
 #[test]
 fn snappy_drag_follows_the_object_snap_marker() {
     let context = egui::Context::default();
-    let mut document = Document::new("gumball snappy");
-    let snap = Entity::new("snap point", Geometry::Point([10.0, 10.0, 0.0]), None);
+    let mut document = Document::with_template_tolerance("gumball snappy");
+    let snap = Entity::new("snap line", Geometry::Curve(om9_core::geometry::Curve::Line {
+        // End is one of the snaps that are on by default.
+        start: [10.0, 10.0, 0.0], end: [10.0, 30.0, 0.0], domain: [0.0, 1.0],
+    }), None);
     let snap_id = snap.id;
     document.entities.insert(snap_id, snap);
     let mut app = MatrixApp::new(document).expect("app");
@@ -220,6 +223,7 @@ fn snappy_drag_follows_the_object_snap_marker() {
         (0..3).all(|i| (after[i] - [10.0, 10.0, 0.0][i]).abs() < 1e-6),
         "Snappy must land the pivot at the 3D snap point: {after:?}"
     );
+    assert_eq!(app.controller.selected().iter().copied().collect::<Vec<_>>(), [line_id], "the line moved, no window ran");
     let drawn = screen_point(&app, ViewId::Perspective, after);
     assert!(
         (drawn.x - snap_screen.x).abs() < 0.01 && (drawn.y - snap_screen.y).abs() < 0.01,

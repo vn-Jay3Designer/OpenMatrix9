@@ -286,7 +286,10 @@ fn pipe_global_option_uses_shared_routes_without_losing_entered_radius() {
         activate(&mut app, &ctx, "ShapeBlending", route);
         app.controller.submit("1").unwrap();
         assert!(app.controller.prompt().contains("End radius"));
-        activate(&mut app, &ctx, "ShapeBlending", route);
+        for value in ["ShapeBlending=Local", "ShapeBlending=Global"] {
+            activate(&mut app, &ctx, "ShapeBlending", route);
+            assert_eq!(label(&app.controller, "ShapeBlending"), value);
+        }
         assert!(app.controller.prompt().contains("End radius"));
         app.controller.submit("2").unwrap();
         app.controller.submit("").unwrap();

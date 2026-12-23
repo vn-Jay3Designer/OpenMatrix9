@@ -44,6 +44,18 @@ fn app() -> (MatrixApp, egui::Context) {
     }
     (app, ctx)
 }
+/// The letter of an option waits in the command line until Enter, as in Rhino.
+fn enter(app: &mut MatrixApp, ctx: &egui::Context) {
+    for pressed in [true, false] {
+        frame(app, ctx, vec![Event::Key {
+            key: Key::Enter,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }]);
+    }
+}
 fn click(app: &mut MatrixApp, ctx: &egui::Context, name: &str) {
     let pos = app
         .command_option_token_rect(name)
@@ -75,6 +87,8 @@ fn m_toggles_twice_and_updates_live_prompt_without_a_draft() {
     app.controller.accept_world_point([10., 0., 0.]).unwrap();
     for (text, expected) in [("M", "Mode=Arc"), ("m", "Mode=Line")] {
         frame(&mut app, &ctx, key(Key::M, text));
+        assert!(!app.controller.prompt().contains(expected), "the letter alone changes nothing");
+        enter(&mut app, &ctx);
         assert!(
             app.controller.prompt().contains(expected),
             "expected {expected}, got {} (draft {:?})",
@@ -115,9 +129,11 @@ fn clicking_mode_and_flags_uses_the_same_toggle_as_the_keyboard() {
     click(&mut app, &ctx, "PersistentClose");
     assert!(app.controller.polyline_options().unwrap().0);
     frame(&mut app, &ctx, key(Key::P, "P"));
+    enter(&mut app, &ctx);
     assert!(!app.controller.polyline_options().unwrap().0);
     click(&mut app, &ctx, "Helpers");
     frame(&mut app, &ctx, key(Key::H, "h"));
+    enter(&mut app, &ctx);
     assert!(!app.controller.polyline_options().unwrap().1);
 }
 #[test]
@@ -228,9 +244,10 @@ fn invalid_arc_retains_points_and_cancel_keeps_the_document_empty() {
 }
 
 #[test]
-fn holding_m_toggles_once_and_keeps_the_draft_empty() {
+fn holding_m_toggles_once() {
     let (mut app, ctx) = app();
     frame(&mut app, &ctx, key(Key::M, "m"));
+    enter(&mut app, &ctx);
     assert!(app.controller.prompt().contains("Mode=Arc"));
     let mut repeated = key(Key::M, "m");
     if let Event::Key { repeat, .. } = &mut repeated[0] {
@@ -238,7 +255,7 @@ fn holding_m_toggles_once_and_keeps_the_draft_empty() {
     }
     frame(&mut app, &ctx, repeated);
     assert!(app.controller.prompt().contains("Mode=Arc"));
-    assert_eq!(app.transcript.draft(), "");
+    assert_eq!(app.transcript.draft(), "m");
 }
 
 #[test]
@@ -247,6 +264,7 @@ fn viewport_typing_m_uses_mode_instead_of_mid_snap() {
     ctx.memory_mut(|memory| memory.surrender_focus(egui::Id::new("matrix-command-transcript")));
     frame(&mut app, &ctx, vec![]);
     frame(&mut app, &ctx, key(Key::M, "m"));
+    enter(&mut app, &ctx);
     assert!(app.controller.prompt().contains("Mode=Arc"));
     assert_eq!(app.transcript.draft(), "");
 }
@@ -259,6 +277,7 @@ fn switching_back_after_an_arc_keeps_close_distinct_from_persistent_close() {
     }
     app.transcript.set_prompt(&app.controller.prompt());
     frame(&mut app, &ctx, key(Key::M, "m"));
+    enter(&mut app, &ctx);
     assert!(app.controller.prompt().contains("Mode=Line"));
     let close = app.command_option_token_rect("Close").unwrap();
     let persistent = app.command_option_token_rect("PersistentClose").unwrap();

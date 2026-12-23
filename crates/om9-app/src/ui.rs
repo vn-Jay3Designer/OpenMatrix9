@@ -8958,9 +8958,9 @@ impl MatrixApp {
                 .input(|input| input.pointer.press_origin())
                 .or_else(|| response.interact_pointer_pos());
             if let Some(origin) = origin {
-                // A drag works in the viewport it starts in, as a click does.
-                self.controller.workspace.active = view.id;
                 if self.begin_object_drag(ui, view, viewport, origin) {
+                    // The drag works in the viewport it starts in, as a click does.
+                    self.controller.workspace.active = view.id;
                     self.band_start = None;
                     self.band_view = None;
                     return;
