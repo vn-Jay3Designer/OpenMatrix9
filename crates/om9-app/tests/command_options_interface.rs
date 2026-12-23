@@ -71,6 +71,7 @@ fn activate(app: &mut MatrixApp, ctx: &egui::Context, name: &str, route: Route) 
                 ],
             );
             frame(app, ctx, vec![key(keycode, false)]);
+            enter(app, ctx);
         }
         Route::Pointer => {
             let at = app.command_option_token_rect(name).expect("token").center();
@@ -277,15 +278,15 @@ fn pipe_global_option_uses_shared_routes_without_losing_entered_radius() {
         let ctx = egui::Context::default();
         app.focus_command_editor();
         for _ in 0..4 { frame(&mut app, &ctx, vec![]); }
-        assert_eq!(label(&app.controller, "ShapeBlending=Global"), "ShapeBlending=Global (No)");
-        activate(&mut app, &ctx, "ShapeBlending=Global", route);
-        assert_eq!(label(&app.controller, "ShapeBlending=Global"), "ShapeBlending=Global (Yes)");
-        activate(&mut app, &ctx, "ShapeBlending=Local", route);
-        assert_eq!(label(&app.controller, "ShapeBlending=Global"), "ShapeBlending=Global (No)");
-        activate(&mut app, &ctx, "ShapeBlending=Global", route);
+        assert_eq!(label(&app.controller, "ShapeBlending"), "ShapeBlending=Local");
+        activate(&mut app, &ctx, "ShapeBlending", route);
+        assert_eq!(label(&app.controller, "ShapeBlending"), "ShapeBlending=Global");
+        activate(&mut app, &ctx, "ShapeBlending", route);
+        assert_eq!(label(&app.controller, "ShapeBlending"), "ShapeBlending=Local");
+        activate(&mut app, &ctx, "ShapeBlending", route);
         app.controller.submit("1").unwrap();
         assert!(app.controller.prompt().contains("End radius"));
-        activate(&mut app, &ctx, "ShapeBlending=Global", route);
+        activate(&mut app, &ctx, "ShapeBlending", route);
         assert!(app.controller.prompt().contains("End radius"));
         app.controller.submit("2").unwrap();
         app.controller.submit("").unwrap();
@@ -1112,11 +1113,11 @@ fn boolean_union_delete_input_uses_shared_option_routes() {
 fn boolean_intersection_delete_input_uses_shared_option_routes() {
     for route in [Route::Keyboard, Route::Pointer, Route::Typed] {
         let (mut app, ctx) = setup("BooleanIntersection");
-        assert_eq!(label(&app.controller, "DeleteInput"), "DeleteInput=No");
-        activate(&mut app, &ctx, "DeleteInput", route);
         assert_eq!(label(&app.controller, "DeleteInput"), "DeleteInput=Yes");
         activate(&mut app, &ctx, "DeleteInput", route);
         assert_eq!(label(&app.controller, "DeleteInput"), "DeleteInput=No");
+        activate(&mut app, &ctx, "DeleteInput", route);
+        assert_eq!(label(&app.controller, "DeleteInput"), "DeleteInput=Yes");
         assert!(app.controller.document().entities.is_empty());
         assert_eq!(app.controller.coordinator().undo_len(), 0);
     }
@@ -1154,11 +1155,11 @@ fn create_solid_delete_input_uses_shared_option_routes() {
 fn boolean_two_delete_input_uses_shared_option_routes() {
     for route in [Route::Keyboard, Route::Pointer, Route::Typed] {
         let (mut app, ctx) = setup("Boolean2Objects");
-        assert_eq!(label(&app.controller, "DeleteInput"), "DeleteInput=No");
-        activate(&mut app, &ctx, "DeleteInput", route);
         assert_eq!(label(&app.controller, "DeleteInput"), "DeleteInput=Yes");
         activate(&mut app, &ctx, "DeleteInput", route);
         assert_eq!(label(&app.controller, "DeleteInput"), "DeleteInput=No");
+        activate(&mut app, &ctx, "DeleteInput", route);
+        assert_eq!(label(&app.controller, "DeleteInput"), "DeleteInput=Yes");
         assert!(app.controller.document().entities.is_empty());
         assert_eq!(app.controller.coordinator().undo_len(), 0);
     }
@@ -1457,6 +1458,10 @@ fn accelerators_do_not_repeat_or_interrupt_ime_drafts_and_other_editors() {
         &ctx,
         vec![key(Key::B, true), Event::Text("b".into())],
     );
+    // The letter waits in the command line: it may be the start of a word.
+    assert_eq!(label(&app.controller, "BothSides"), "BothSides=No");
+    assert_eq!(app.transcript.draft(), "b");
+    enter(&mut app, &ctx);
     assert_eq!(label(&app.controller, "BothSides"), "BothSides=Yes");
     let mut repeat = key(Key::B, true);
     if let Event::Key { repeat, .. } = &mut repeat {
@@ -1464,7 +1469,7 @@ fn accelerators_do_not_repeat_or_interrupt_ime_drafts_and_other_editors() {
     }
     frame(&mut app, &ctx, vec![repeat, Event::Text("b".into())]);
     assert_eq!(label(&app.controller, "BothSides"), "BothSides=Yes");
-    assert_eq!(app.transcript.draft(), "");
+    assert_eq!(app.transcript.draft(), "b");
     frame(&mut app, &ctx, vec![key(Key::B, false)]);
     app.transcript.set_draft("BothSides=No");
     frame(
@@ -1473,7 +1478,7 @@ fn accelerators_do_not_repeat_or_interrupt_ime_drafts_and_other_editors() {
         vec![key(Key::B, true), Event::Text("b".into())],
     );
     assert_eq!(label(&app.controller, "BothSides"), "BothSides=Yes");
-    assert!(app.transcript.draft().contains("BothSides=No"));
+    assert_eq!(app.transcript.draft().len(), "BothSides=No".len() + 1, "the letter joins the draft");
     app.transcript.set_draft("");
     frame(
         &mut app,

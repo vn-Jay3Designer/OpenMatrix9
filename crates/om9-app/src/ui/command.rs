@@ -109,7 +109,93 @@ fn take_space(ctx: &egui::Context) -> bool {
         pressed
     })
 }
+/// Where a frame's typed events must stop so that Enter and Space act on the text typed before
+/// them and not on the text after them. A slow frame collects several keys at once, while the
+/// command line reads Enter before the text of its frame. `spaces` says whether Space can
+/// submit what is typed so far.
+pub(super) fn typed_cut(events: &[egui::Event], mut spaces: bool) -> Option<usize> {
+    if events.iter().any(|event| matches!(event, egui::Event::Ime(_))) {
+        return None;
+    }
+    let (mut text, mut submit) = (false, false);
+    for (index, event) in events.iter().enumerate() {
+        match event {
+            egui::Event::Key { key, pressed: true, .. } => {
+                let submits = *key == Key::Enter || *key == Key::Space && spaces;
+                if submit || submits && text {
+                    return Some(index);
+                }
+                submit |= submits;
+            }
+            egui::Event::Text(typed) if typed == " " => spaces = false,
+            egui::Event::Text(_) | egui::Event::Paste(_) => {
+                if submit {
+                    return Some(index);
+                }
+                text = true;
+            }
+            _ => {}
+        }
+    }
+    None
+}
 impl MatrixApp {
+    /// Keeps typed keys in order over slow frames, and keeps the ones typed while the frame
+    /// after a file dialog or a menu still ignores input: they arrive with the next frame.
+    pub(super) fn sequence_typed_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if !self.typed_ahead.is_empty() {
+            let mut events = std::mem::take(&mut self.typed_ahead);
+            events.append(&mut raw.events);
+            raw.events = events;
+        }
+        let id = egui::Id::new("matrix-command-transcript");
+        if raw.events.is_empty() || ctx.memory(|memory| memory.focused().is_some_and(|focus| focus != id)) {
+            return;
+        }
+        let modal = self.view_menu_capture.is_some() || self.undo_settings_draft.is_some()
+            || self.controller.layer_dialog().is_some() || self.controller.file_operation().is_some()
+            || egui::Popup::is_any_open(ctx);
+        if self.viewport_menu_pointer_guard && !modal
+            && let Some(first) = raw.events.iter().position(|event| matches!(event, egui::Event::Text(_)))
+        {
+            let tail = raw.events.split_off(first);
+            for event in tail {
+                if matches!(event, egui::Event::Text(_) | egui::Event::Key { .. }) {
+                    self.typed_ahead.push(event);
+                } else {
+                    raw.events.push(event);
+                }
+            }
+        } else if !modal
+            && let Some(cut) = typed_cut(&raw.events, !self.transcript.draft().contains(' '))
+        {
+            self.typed_ahead = raw.events.split_off(cut);
+        }
+        if !self.typed_ahead.is_empty() {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Whether what is typed at a running command's prompt is an option of it, `Cancel`, or a
+    /// complete `Name=value`: Space then runs it as Enter does. Anything else keeps its space.
+    fn option_word_complete(&self, query: &str) -> bool {
+        use crate::command_options::{CommandOptionInterface, CommandOptionKind};
+        if query.is_empty() {
+            return false;
+        }
+        if ["cancel", "esc"].iter().any(|word| query.eq_ignore_ascii_case(word))
+            || self.controller.resolve_command_option(query).is_some()
+        {
+            return true;
+        }
+        query.split_once('=').is_some_and(|(name, value)| {
+            !value.is_empty()
+                && self.controller.command_options().iter().any(|option| {
+                    option.id.name().eq_ignore_ascii_case(name) && option.kind != CommandOptionKind::Text
+                })
+        })
+    }
+
     /// Every command name this build can run from the command line.
     pub(super) fn command_names(&self) -> std::collections::BTreeSet<String> {
         self
@@ -304,28 +390,17 @@ impl MatrixApp {
             self.feedback(result);
         }
         let was_running = self.controller.is_running() || self.controller.addon_session().is_some();
-        // One accelerator path for every owner: the declared snapshot decides
-        // which letter is advertised; typed text never bypasses the resolver.
-        if !composing
-            && self.between.is_none() && !(self.surface_constraint.is_some() && self.has_nested_point_prompt()) && self.elevator.is_none()
-            && !popup_open
-            && (focused || ctx.memory(|m| m.focused().is_none()))
-            && self.transcript.draft().is_empty()
-        {
-            for option in self.controller.command_options() {
-                if let Some(shortcut) = option.shortcut
-                    && consume_command_shortcut(&ctx, shortcut)
-                {
-                    self.submit_command_option(option.id);
-                    break;
-                }
-            }
-        }
+        // A letter, or a whole word, is read on Enter or Space only, as in Rhino: running an
+        // option on its letter alone took the C of `Cancel` and the N of `NextRadius=1`.
+        let option_word = focused && !composing && !draft.ends_with(' ') && self.command_busy()
+            && self.option_word_complete(&query);
         // The user's alias wins over every name it could complete to. Space
         // runs it as well, as the user's hands know it from Rhino.
         let alias = focused && !composing && !query.is_empty() && self.alias_applies(&query);
         if alias && (!suggestions_open || self.cmd_suggestion_index == 0) && (enter || !draft.ends_with(' ') && take_space(&ctx)) {
             self.run_alias(&query);
+        } else if option_word && take_space(&ctx) {
+            self.submit_draft();
         } else if enter {
             // Enter takes the highlighted suggestion only for a name that is not a command as
             // typed: a command the add-ons provide (`BuilderRaised`, `TextOnCurve`) runs as

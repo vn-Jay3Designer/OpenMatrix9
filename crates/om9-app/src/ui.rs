@@ -728,6 +728,11 @@ pub struct MatrixApp {
     view_menu_capture: Option<(egui::Id, crate::viewport_menu::ViewMenuCapture)>,
     viewport_menu_owns_frame: bool,
     viewport_menu_pointer_guard: bool,
+    /// Typed events held for the next frame (see `sequence_typed_input`).
+    typed_ahead: Vec<egui::Event>,
+    /// When a letter typed with nothing running was taken as a one-shot snap: the next letter
+    /// shows it was the start of a command name.
+    idle_snap_key: Option<std::time::Instant>,
     viewport_title_arrows: BTreeMap<ViewId, Rect>,
     /// Matrix dock layout owned by L2-01-01 (panels, sizes, visibility, floats).
     pub dock: DockLayout,
@@ -1493,6 +1498,8 @@ impl MatrixApp {
             view_menu_capture: None,
             viewport_menu_owns_frame: false,
             viewport_menu_pointer_guard: false,
+            typed_ahead: Vec::new(),
+            idle_snap_key: None,
             viewport_title_arrows: BTreeMap::new(),
             dock,
             dock_path: None,
@@ -5095,13 +5102,17 @@ impl MatrixApp {
         if !self.focus_cmd && !egui::Popup::is_any_open(ui.ctx())
             && self.controller.file_operation().is_none() && self.controller.layer_dialog().is_none()
         {
+            // More letters in the same (slow) frame: a word is being typed, not a snap key.
+            let word = ui.input(|input| input.events.iter().filter(|event| {
+                matches!(event, egui::Event::Text(text) if text.chars().all(char::is_alphabetic))
+            }).count() > 1);
             for (key, kind) in [
                 (Key::E, om9_scene::osnap::SnapKind::End),
                 (Key::M, om9_scene::osnap::SnapKind::Mid),
             ] {
                 // Declared accelerators own their keys. Editors retain normal text.
                 use crate::command_options::CommandOptionInterface;
-                if !(point_input || idle && key == Key::E && !self.clay_hub_owns_keys())
+                if word || !(point_input || idle && key == Key::E && !self.clay_hub_owns_keys())
                     || ui.ctx().egui_wants_keyboard_input()
                     || self.controller.command_options().iter().any(|option| {
                         option.shortcut.is_some_and(|shortcut| {
@@ -5118,6 +5129,7 @@ impl MatrixApp {
                         !matches!(event, egui::Event::Text(text) if text.eq_ignore_ascii_case(key.name()))
                     }));
                     self.set_snap_override(Some(kind));
+                    self.idle_snap_key = idle.then(std::time::Instant::now);
                     self.status.info(&format!("{} one-shot", kind.label()));
                 }
             }
@@ -5412,6 +5424,26 @@ impl MatrixApp {
         }
         let ime_pending = ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Ime(_))));
         let command_active = self.controller.is_running() || self.controller.addon_session().is_some();
+        // `E` alone is the End snap; `E` and a letter right after it is a name being typed
+        // (`Ellipse`), so the letter goes back in front of it.
+        if let Some(at) = self.idle_snap_key {
+            let next = ctx.input(|input| input.events.iter().find_map(|event| match event {
+                egui::Event::Text(text) => Some(text.chars().all(char::is_alphabetic)),
+                egui::Event::PointerButton { pressed: true, .. } | egui::Event::Key { key: Key::Escape | Key::Enter | Key::Space, pressed: true, .. } => Some(false),
+                _ => None,
+            }));
+            let late = at.elapsed() > std::time::Duration::from_millis(1500);
+            if next.is_some() || late || command_active {
+                self.idle_snap_key = None;
+            }
+            if next == Some(true) && !late && !command_active && self.transcript.draft().is_empty()
+                && !self.viewport_menu_owns_frame && !ctx.egui_wants_keyboard_input()
+            {
+                self.set_snap_override(None);
+                self.transcript.set_draft("e");
+                self.focus_cmd = true;
+            }
+        }
         // Viewport shortcuts have already consumed their matching text. Forward the
         // remaining printable input to CMD only when no widget owns the keyboard.
         if !self.viewport_menu_owns_frame
@@ -11154,6 +11186,7 @@ impl eframe::App for MatrixApp {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         value_drag::filter_raw(ctx, raw);
+        self.sequence_typed_input(ctx, raw);
         if self.space_mouse.owns_wheel(std::time::Instant::now()) {
             raw.events.retain(|event| !matches!(event, egui::Event::MouseWheel { .. }));
         }

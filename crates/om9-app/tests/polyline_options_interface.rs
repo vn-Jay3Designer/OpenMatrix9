@@ -92,6 +92,7 @@ fn activate(app: &mut MatrixApp, ctx: &egui::Context, id: Id, route: Route) {
                 ],
             );
             frame(app, ctx, vec![key(pressed, false)]);
+            enter(app, ctx);
         }
         Route::Pointer => {
             let at = app
