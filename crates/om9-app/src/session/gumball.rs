@@ -171,6 +171,19 @@ impl Controller {
         self.selection.iter().copied().collect()
     }
 
+    /// Whether a command waits for a pick that the gumball's handles would cover. Commands
+    /// that edit the selection live (previews, cage editing, OM9's own manipulators) keep it.
+    pub fn pick_hides_gumball(&self) -> bool {
+        if self.cage_component_mode().is_some() {
+            return false;
+        }
+        if let Some(session) = &self.addon_session {
+            return session.owner != "om9"
+                && matches!(session.reply.want, om9_addon_abi::session::Want::Point | om9_addon_abi::session::Want::Objects);
+        }
+        self.is_running() && !self.isolating_objects() && !self.boolean_builder_worker_preview()
+    }
+
     /// The gumball sits at the centre of the selection, computed from the geometry the scene holds rather
     /// than from `placement`: a Point or a Line carries its coordinates in its buffers, so its placement is
     /// often identity and would put every pivot at the origin.

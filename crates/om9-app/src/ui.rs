@@ -887,6 +887,8 @@ struct GumballBasis {
     alt_held: bool,
     subselection: u64,
     gesture: GumballGesture,
+    /// The drag began on the object itself, not on a handle.
+    object: bool,
 }
 /// What a gumball drag does (Rhino 5 / T-Splines).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -8930,6 +8932,13 @@ impl MatrixApp {
                 .input(|input| input.pointer.press_origin())
                 .or_else(|| response.interact_pointer_pos());
             if let Some(origin) = origin {
+                // A drag works in the viewport it starts in, as a click does.
+                self.controller.workspace.active = view.id;
+                if self.begin_object_drag(ui, view, viewport, origin) {
+                    self.band_start = None;
+                    self.band_view = None;
+                    return;
+                }
                 self.band_start = Some(origin);
                 self.band_view = Some(self.controller.workspace.active);
             }
@@ -9334,6 +9343,89 @@ impl MatrixApp {
                 && !self.controller.prong_needs_pick())
     }
 
+    /// Press and drag on an object moves it, as in Rhino: the object under the press (the
+    /// whole selection when it is part of it) follows the pointer along the view's construction
+    /// plane. Shift and Ctrl keep the selection window, and so does a press between the lines
+    /// of an object drawn as wires.
+    fn begin_object_drag(
+        &mut self,
+        ui: &egui::Ui,
+        view: &om9_scene::workspace::ViewState,
+        viewport: Viewport,
+        press: egui::Pos2,
+    ) -> bool {
+        use om9_core::gumball::{Frame, Handle, Plane, Session};
+        use om9_core::geometry::Geometry;
+        let modifiers = ui.input(|input| input.modifiers);
+        if modifiers.shift || modifiers.ctrl || modifiers.command
+            || self.controller.is_running()
+            || self.controller.addon_session().is_some()
+            || self.controller.gem_placement_session().is_some()
+            || self.sculpt.is_some()
+            || self.builder_owns_viewport_handles()
+            || self.controller.cage_component_mode().is_some()
+            || self.controller.top11_grip_mode().is_some()
+        {
+            return false;
+        }
+        let at = [f64::from(press.x), f64::from(press.y)];
+        let hit = {
+            let Some(scene) = self.controller.scene() else { return false };
+            let tolerance = pick_tolerance(ui);
+            let mut hits = scene.pick_all(at, &view.camera, viewport, tolerance, PickIntent::Select).unwrap_or_default();
+            if view.mode == om9_scene::workspace::DisplayMode::Wireframe {
+                let on_line = scene.pick_edge_candidates(at, &view.camera, viewport, tolerance, PickIntent::Select).unwrap_or_default();
+                hits.retain(|hit| on_line.iter().any(|edge| edge.root == hit.root)
+                    || self.controller.document().entities.get(&hit.root).is_some_and(|entity|
+                        matches!(entity.geometry, Geometry::Curve(_) | Geometry::Point(_))));
+            }
+            let selected = self.controller.selected();
+            hits.iter().find(|hit| selected.contains(&hit.root))
+                .or_else(|| hits.iter().min_by(|a, b| a.depth.total_cmp(&b.depth))).cloned()
+        };
+        let Some(hit) = hit else { return false };
+        if hit.revalidate_in_scene(self.controller.coordinator(), self.controller.scene(), &view.camera, viewport).is_err() {
+            return false;
+        }
+        if !self.controller.selected().contains(&hit.root)
+            && let Err(error) = self.controller.select_objects(&[hit.root])
+        {
+            self.feedback(Err(error));
+            return true;
+        }
+        let (x, y) = (view.cplane.x, view.cplane.y);
+        let z = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
+        let frame = Frame { origin: hit.world_point, x, y, z };
+        // Seen along the plane, a point of the screen has no one place on it.
+        let facing = view.camera.ray(at, viewport).map_or(0., |ray| {
+            let length = ray.direction.iter().map(|v| v * v).sum::<f64>().sqrt();
+            (0..3).map(|i| ray.direction[i] * z[i]).sum::<f64>().abs() / length.max(f64::MIN_POSITIVE)
+        });
+        let handle = if facing > 0.1 { Handle::MovePlane(Plane::XY) } else { Handle::MoveFree };
+        match Session::begin(frame, self.controller.gumball_targets(), modifiers.alt) {
+            Ok(session) => {
+                self.gumball_session = Some(session);
+                self.gumball_handle = Some(handle);
+                self.gumball_last = Some(at);
+                self.gumball_basis = Some(GumballBasis {
+                    view: view.id,
+                    camera: view.camera.clone(),
+                    viewport,
+                    start: at,
+                    epoch: self.controller.coordinator().epoch(),
+                    selection: self.controller.selection_state().revision,
+                    alt_held: modifiers.alt,
+                    subselection: self.controller.sub_revision(),
+                    gesture: GumballGesture::Edit,
+                    object: true,
+                });
+            }
+            Err(error) => self.feedback(Err(error)),
+        }
+        ui.ctx().request_repaint();
+        true
+    }
+
     fn gumball_ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -9348,8 +9440,11 @@ impl MatrixApp {
         if self.grip_drag.is_some() {
             return;
         }
+        // A press on an object itself moves it with no handles on top (see `begin_object_drag`).
+        let object_drag = self.gumball_session.is_some()
+            && self.gumball_basis.as_ref().is_some_and(|basis| basis.object);
         // The Hub's gumball switch: off hides it (and its drags) while the Hub panel is open.
-        if self.clay_toolbar.open && self.clay_toolbar.gumball_off {
+        if self.clay_toolbar.open && self.clay_toolbar.gumball_off && !object_drag {
             if self.gumball_session.is_some() {
                 self.cancel_gumball();
             }
@@ -9357,7 +9452,11 @@ impl MatrixApp {
         }
         // Rhino and Matrix hide the gumball while Move / Rotate / Scale / Mirror … run as
         // commands: that command draws its own feedback, no arrows or scale boxes on top.
-        if self.gumball_session.is_none() && self.controller.top11_pending().is_some() {
+        // The same while any command waits for a pick: the handles would cover the edges and
+        // faces to click.
+        if self.gumball_session.is_none()
+            && (self.controller.top11_pending().is_some() || self.controller.pick_hides_gumball())
+        {
             return;
         }
         let modifiers = ui.input(|i| i.modifiers);
@@ -9373,7 +9472,8 @@ impl MatrixApp {
         // one-at-a-time gumball (W / E / R) as the cages.
         let cage_mode = self.controller.cage_gumball_display_mode().or(hub_mode);
         let primary = cage_mode.unwrap_or(self.gumball_mode);
-        let Some(frame) = self.controller.gumball_pivot() else {
+        let dragged_frame = self.gumball_session.as_ref().filter(|_| object_drag).map(|session| *session.frame());
+        let Some(frame) = dragged_frame.or_else(|| self.controller.gumball_pivot()) else {
             if self.gumball_session.is_some() {
                 self.cancel_gumball();
             }
@@ -9415,6 +9515,9 @@ impl MatrixApp {
             if let Some(view) = views.iter().find(|candidate| candidate.mode == mode) {
                 draw_order.push(*view);
             }
+        }
+        if object_drag {
+            draw_order.clear();
         }
         for active in &draw_order {
             // Only the handles this view can show: an axis pointing at the camera would draw its box on the
@@ -9502,7 +9605,7 @@ impl MatrixApp {
             }
         }
         // The centre of the gumball, as in the manual.
-        if let Ok(Some(centre)) = active_centre(&views, &view.camera, viewport) {
+        if !object_drag && let Ok(Some(centre)) = active_centre(&views, &view.camera, viewport) {
             // "5 = Free Move Origin": a hollow square on the pivot with a dot inside.
             let origin = Rect::from_center_size(centre, egui::vec2(7.0, 7.0));
             let fill = if cage_mode.is_some() { Color32::from_rgb(32, 174, 176) } else { Color32::from_rgb(30, 30, 30) };
@@ -9621,6 +9724,7 @@ impl MatrixApp {
                             alt_held: modifiers.alt,
                             subselection:self.controller.sub_revision(),
                             gesture,
+                            object: false,
                         });
                     }
                     Err(error) => self.feedback(Err(error)),
