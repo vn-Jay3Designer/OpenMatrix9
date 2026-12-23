@@ -805,7 +805,7 @@ fn split_and_trim_circle_arcs_only_use_intersections_in_both_intervals() {
         let mut doc=Document::with_template_tolerance("arc intersection");for e in [target,invalid,valid] {doc.entities.insert(e.id,e);}
         let mut c=Controller::new(doc,Limits::default()).unwrap();select(&mut c,&[id]);let before=c.document().clone();
         let action=if split {Top11Action::Split}else{Top11Action::Trim};if toolbar {c.top11_invoke(action).unwrap();}else{c.submit(action.label()).unwrap();}
-        if c.top11_accept_object(invalid_id).is_ok() {assert!(c.submit("").is_err());c.top11_remove_object(invalid_id).unwrap();}assert_eq!(c.document(),&before);
+        if c.top11_accept_object(invalid_id).is_ok() {if split {assert!(c.submit("").is_err());} else {c.submit("").unwrap();assert!(c.top11_trim_many_accept_pick(id,[-1.,0.,0.]).is_err());c.submit("").unwrap();select(&mut c,&[id]);if toolbar {c.top11_invoke(action).unwrap();}else{c.submit(action.label()).unwrap();}} if split {c.top11_remove_object(invalid_id).unwrap();}}assert_eq!(c.document(),&before);
         c.top11_accept_object(valid_id).unwrap();c.submit("").unwrap();
         if !split {c.accept_world_point([-1.,0.,0.]).unwrap();c.submit("").unwrap();}
         let after=c.document().clone();let pieces:Vec<_>=after.entities.iter().filter(|(id,_)|**id!=invalid_id&&**id!=valid_id).collect();assert_eq!(pieces.len(),if split{2}else{1});
@@ -1097,14 +1097,12 @@ fn trim_mutual_does_not_delete_a_closed_curve_at_a_single_seam_hit() {
 }
 
 #[test]
-fn trim_with_one_preselected_curve_waits_for_a_second() {
+fn trim_with_one_preselected_curve_takes_a_second_or_cuts_alone() {
     let mut c = controller();
     let first = draw_line(&mut c, [-10., 0., 0.], [10., 0., 0.]);
     let second = draw_line(&mut c, [0., -10., 0.], [0., 10., 0.]);
     c.select_objects(&[first]).unwrap();
     c.submit("Trim").unwrap();
-    assert!(c.top11_needs_object());
-    assert!(c.submit("").is_err());
     assert!(c.top11_needs_object());
     c.top11_accept_object(second).unwrap();
     c.submit("").unwrap();

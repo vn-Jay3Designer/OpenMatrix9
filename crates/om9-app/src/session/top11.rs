@@ -583,7 +583,7 @@ impl Controller {
     }
     /// A retained 3DM is converted in a private candidate. The document keeps
     /// its original source, placement and undo stamp until the edit commits.
-    fn top11_exact_entity<'a>(&self, entity: &'a Entity) -> Result<std::borrow::Cow<'a, Entity>> {
+    pub(super) fn top11_exact_entity<'a>(&self, entity: &'a Entity) -> Result<std::borrow::Cow<'a, Entity>> {
         if let Geometry::NativeBrep(native) = &entity.geometry {
             #[cfg(feature = "occt-brep")]
             {
@@ -1172,6 +1172,12 @@ impl Controller {
         ))
     }
 
+    /// Whether Trim can act on a clicked object: a target already cut, or an object that was
+    /// not among the cutting objects.
+    pub fn top11_trim_accepts(&self, id: ObjectId) -> bool {
+        self.top11_trim_many_has_target(id) || self.trim_can_add_target(id)
+    }
+
     /// Whether a viewport hit belongs to an as-yet untrimmed multi-target curve.
     pub fn top11_trim_many_has_target(&self, id: ObjectId) -> bool {
         match &self.top11_pending {
@@ -1229,6 +1235,13 @@ impl Controller {
         finite(world)?;
         finite(ray.origin)?;
         finite(ray.direction)?;
+        if !self.top11_trim_many_has_target(id) && self.trim_can_add_target(id) {
+            let before = self.top11_pending.clone();
+            self.trim_add_target(id)?;
+            let result = self.top11_trim_many_accept_viewport_pick(id, world, ray);
+            if result.is_err() { self.top11_pending = before; }
+            return result;
+        }
         #[cfg(feature = "occt-brep")]
         {
             let partition = match &self.top11_pending {
@@ -1282,6 +1295,13 @@ impl Controller {
         world: Point3,
     ) -> Result<Top11Result> {
         finite(world)?;
+        if !self.top11_trim_many_has_target(id) && self.trim_can_add_target(id) {
+            let before = self.top11_pending.clone();
+            self.trim_add_target(id)?;
+            let result = self.top11_trim_many_accept_pick(id, world);
+            if result.is_err() { self.top11_pending = before; }
+            return result;
+        }
         let pending = self
             .top11_pending
             .take()
@@ -1493,7 +1513,61 @@ impl Controller {
     }
 
     fn start_trim_mutual(&mut self) -> Result<Top11Result> {
-        self.start_trim_objects(&self.selection.iter().copied().collect::<Vec<_>>())
+        let cutters = self.selection.iter().copied().collect::<Vec<_>>();
+        let result = self.start_trim_objects(&cutters);
+        if result.is_ok() {
+            self.trim_cutters = cutters;
+        }
+        result
+    }
+
+    /// The Trim state right after its cutting objects are chosen: any other object they cross
+    /// may be clicked (Rhino's "Select object to trim").
+    fn await_trim_targets(&mut self, objects: Vec<ObjectId>) -> Top11Result {
+        self.top11_pending = Some(Top11Pending::TrimMutual { objects, fractions: Vec::new(), completed: 0 });
+        Top11Result::Awaiting {
+            label: Top11Action::Trim.label(),
+            prompt: "pick portions to remove (Enter to finish)",
+        }
+    }
+
+    /// Whether a click on this object while Trim picks portions makes it a target of the
+    /// cutting objects: it was not chosen with them.
+    fn trim_can_add_target(&self, id: ObjectId) -> bool {
+        let objects = match &self.top11_pending {
+            Some(Top11Pending::TrimMutual { objects, .. }
+                | Top11Pending::TrimFace { objects, .. }
+                | Top11Pending::TrimSurfaces { objects, .. }) => objects,
+            _ => return false,
+        };
+        !objects.contains(&id) && self.trim_cutters.iter().any(|cutter| self.document().entities.contains_key(cutter))
+            && self.document().entities.get(&id).is_some_and(|entity| matches!(entity.geometry,
+                Geometry::Curve(_) | Geometry::Surface(_) | Geometry::Brep(_) | Geometry::NativeBrep(_)))
+    }
+
+    /// Cut the clicked object by the cutting objects alone, as the state the click then trims.
+    fn trim_add_target(&mut self, id: ObjectId) -> Result<()> {
+        let before = self.top11_pending.clone();
+        let done = match &before {
+            Some(Top11Pending::TrimMutual { completed, .. }
+                | Top11Pending::TrimFace { completed, .. }
+                | Top11Pending::TrimSurfaces { completed, .. }) => *completed,
+            _ => 0,
+        };
+        let mut objects: Vec<_> = self.trim_cutters.iter().copied()
+            .filter(|cutter| *cutter != id && self.document().entities.contains_key(cutter)).collect();
+        objects.push(id);
+        let result = self.start_trim_objects(&objects).and_then(|_| {
+            if self.top11_trim_many_has_target(id) { Ok(()) }
+            else { Err(Error::Invalid("the cutting objects do not cross this object")) }
+        });
+        match (&result, &mut self.top11_pending) {
+            (Ok(()), Some(Top11Pending::TrimMutual { completed, .. }
+                | Top11Pending::TrimFace { completed, .. }
+                | Top11Pending::TrimSurfaces { completed, .. })) => *completed = done,
+            _ => self.top11_pending = before,
+        }
+        result
     }
 
     fn start_trim_objects(&mut self, ids: &[ObjectId]) -> Result<Top11Result> {
@@ -1540,7 +1614,8 @@ impl Controller {
                 let partitions = self.trim_surface_partitions(&objects)?;
                 let fractions = self.mutual_trim_fractions(&objects)?;
                 if partitions.is_empty() && fractions.is_empty() {
-                    return Err(Error::Invalid("selected objects do not intersect"));
+                    let ids = objects.iter().map(|e| e.id).collect();
+                    return Ok(self.await_trim_targets(ids));
                 }
                 self.top11_pending = Some(Top11Pending::TrimSurfaces {
                     objects: objects.iter().map(|entity| entity.id).collect(),
@@ -1621,17 +1696,22 @@ impl Controller {
                 }
             }
         }
-        if objects.len() < 2
+        if objects.len() == 1 && matches!(objects[0].geometry, Geometry::Curve(_) | Geometry::Surface(_) | Geometry::Brep(_)) {
+            let ids = objects.iter().map(|e| e.id).collect();
+            return Ok(self.await_trim_targets(ids));
+        }
+        if objects.is_empty()
             || (!curve_targets_only
                 && objects
                     .iter()
                     .any(|e| !matches!(e.geometry, Geometry::Curve(_))))
         {
-            return Err(Error::Invalid("select at least two curves for Trim"));
+            return Err(Error::Invalid("select curves, surfaces or solids as cutting objects"));
         }
         let fractions = self.mutual_trim_fractions(&objects)?;
         if fractions.is_empty() {
-            return Err(Error::Invalid("selected curves have no intersection"));
+            let ids = objects.iter().map(|e| e.id).collect();
+            return Ok(self.await_trim_targets(ids));
         }
         self.top11_pending = Some(Top11Pending::TrimMutual {
             objects: objects.iter().map(|e| e.id).collect(),
@@ -2813,11 +2893,14 @@ impl Controller {
                 if self.selection.is_empty() {
                     return Some(Err(Error::Missing("selected objects")));
                 }
-                if action == Top11Action::Trim && self.selection.len() < 2 {
-                    return Some(Err(Error::Invalid("select at least two curves for Trim")));
-                }
                 self.top11_pending = None;
-                let result = self.top11_invoke_route(action,explode_blocks).and_then(|result| {
+                let started = if action == Top11Action::Trim && self.selection.len() == 1 {
+                    // One cutting object is enough: the objects it cuts are clicked next.
+                    self.start_trim_mutual()
+                } else {
+                    self.top11_invoke_route(action,explode_blocks)
+                };
+                let result = started.and_then(|result| {
                     if alternate {
                         self.top11_apply_alternate(action)
                     } else if split_point {

@@ -8313,7 +8313,7 @@ impl MatrixApp {
                                 .ok()
                                 .and_then(|hits| {
                                     let mut hits = hits.into_iter().filter(|hit| {
-                                        self.controller.top11_trim_many_has_target(hit.root)
+                                        self.controller.top11_trim_accepts(hit.root)
                                     });
                                     let first = hits.next()?;
                                     let first_is_face = matches!(

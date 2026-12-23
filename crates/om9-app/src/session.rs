@@ -5448,6 +5448,8 @@ pub struct Controller {
     /// Pending Top 11 point command (OM9-L2-03-08).
     top11_pending: Option<self::top11::Top11Pending>,
     trim_extend_lines: bool,
+    /// The objects chosen as Trim's cutting objects.
+    trim_cutters: Vec<om9_core::identity::ObjectId>,
     trim_apparent_view: Option<om9_scene::camera::Camera>,
     dupedge_pending: Option<CommandContext>,
     #[cfg(feature = "occt-brep")]
@@ -6063,6 +6065,7 @@ impl Controller {
             gumball_drag_strength: 1.0,
             top11_pending: None,
             trim_extend_lines: false,
+            trim_cutters: Vec::new(),
             trim_apparent_view: None,
             dupedge_pending: None,
             #[cfg(feature = "occt-brep")]

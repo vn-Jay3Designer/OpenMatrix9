@@ -1162,7 +1162,10 @@ fn trim_face_missed_cutter_and_cancel_leave_document_untouched() {
             c.submit("Trim").unwrap();
             c.cancel();
         } else {
-            assert!(c.submit("Trim").is_err());
+            // The cutter misses the face: neither can be cut, other objects may be clicked.
+            c.submit("Trim").unwrap();
+            assert!(c.top11_trim_many_accept_pick(ids[0], [5., 10., 0.]).is_err());
+            c.submit("").unwrap();
         }
         assert_eq!(c.document(), &before);
         assert_eq!(c.coordinator().undo_len(), 0);
@@ -1688,7 +1691,9 @@ fn trim_disjoint_surfaces_fails_without_a_transaction() {
     let mut c = fixtures.controller(doc, limits).unwrap();
     c.select_objects(&ids).unwrap();
     let before = c.document().clone();
-    assert!(c.submit("Trim").is_err());
+    c.submit("Trim").unwrap();
+    assert!(c.top11_trim_many_accept_pick(ids[0], [0., 0., 0.]).is_err());
+    c.submit("").unwrap();
     assert_eq!(c.document(), &before);
     assert_eq!(c.coordinator().undo_len(), 0);
 }
