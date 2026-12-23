@@ -48,7 +48,7 @@ fn wire(@location(0) a: vec3<f32>, @location(1) colour: vec4<f32>,
     let depth = select(clamp(select(da, db, at_b), 0., 1.), 0., flat_wires);
     let width_px = factor * select(mix(2.0, 1.0, depth), 1.0, colour.a < 0. || flat_wires);
     var clip = select(ca, cb, at_b);
-    if flat_wires { clip = lifted(clip, u.view_projection, u.viewport.y); }
+    if flat_wires { clip = lifted(clip, u.view_projection, u.viewport.y, colour.a); }
     let offset = normal * select(-1., 1., (corner & 1u) != 0u) * width_px / u.viewport;
     clip = vec4<f32>(clip.xy + offset * clip.w, clip.zw);
     return Stroke(clip, vec4<f32>(colour.rgb * mix(1., 0.65, depth), min(abs(colour.a), 1.)));

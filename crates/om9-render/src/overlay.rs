@@ -132,7 +132,7 @@ impl OverlayBatch {
                     var out: VertexOut;
                     out.clip = uniforms.view_projection * uniforms.model * vec4<f32>(input.position, 1.0);
                     if input.colour.a > 1.0 || input.colour.a == -2.0 {
-                        out.clip = lifted(out.clip, uniforms.view_projection, uniforms.viewport.y);
+                        out.clip = lifted(out.clip, uniforms.view_projection, uniforms.viewport.y, input.colour.a);
                     }
                     if input.colour.a == -1.0 { out.clip.z = -out.clip.w; }
                     let a = input.colour.a;
@@ -148,7 +148,7 @@ impl OverlayBatch {
                              @location(4) z: vec4<f32>, @location(5) tint: vec4<f32>) -> VertexOut {
                     let p = vec4<f32>(input.position, 1.0);
                     let world = vec4<f32>(dot(x, p), dot(y, p), dot(z, p), 1.0);
-                    return VertexOut(lifted(uniforms.view_projection * uniforms.model * world, uniforms.view_projection, uniforms.viewport.y), tint);
+                    return VertexOut(lifted(uniforms.view_projection * uniforms.model * world, uniforms.view_projection, uniforms.viewport.y, 3.), tint);
                 }
 
                 @fragment
