@@ -6962,6 +6962,21 @@ mod by_hand {
         run(|mut hand| {
             hand.type_in_one_frame("Circle\n0,0,0\n5\n");
             assert_eq!(hand.app.controller.document().entities.len(), 1, "{}", hand.app.controller.prompt());
+            // Half of the word in one frame, the rest and Enter in the next.
+            for (view, mode) in [("Shad", om9_scene::workspace::DisplayMode::Shaded), ("Wirefra", om9_scene::workspace::DisplayMode::Wireframe)] {
+                let rest = if view == "Shad" { "ed\n" } else { "me\n" };
+                for focused in [true, false] {
+                    if focused { hand.app.focus_command_editor(); } else {
+                        hand.ctx.memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) });
+                    }
+                    hand.frame(vec![]);
+                    hand.frame(Hand::keys(view));
+                    hand.type_in_one_frame(rest);
+                    let active = hand.app.controller.workspace.active;
+                    assert_eq!(hand.app.controller.workspace.views[&active].mode, mode, "{view}{rest} focused={focused}");
+                    assert_eq!(hand.app.transcript.draft(), "");
+                }
+            }
             hand.app.controller.select_objects(&[]).unwrap();
             // `E` alone is the End snap; the start of a name keeps it.
             hand.app.focus_command_editor();
