@@ -84,6 +84,7 @@ fn square(c: Vec3, half: f64) -> Vec<Vec3> {
 
 fn created(r: &Reply) -> Mesh {
     match &r.create[0] {
+        Geo::Brep { faces, solid: true, .. } => om9_addon_geom::ribbon::mesh_of(faces).unwrap(),
         Geo::Mesh {
             vertices,
             triangles,
@@ -406,43 +407,53 @@ fn slab_make_hole_and_rib_follow_rhino5() {
     assert!((replaced(&r, 0).volume() - 190.0).abs() < 1e-6, "{}", replaced(&r, 0).volume());
 
     // Rib: a straight line 4 mm long at z = 0 under a roof at z = 3 (the boundary), 1 mm
-    // thick: 4 × 1 × 3 = 12 (InCurvePlane, run up to the roof).
+    // thick: 4 × 1 × 3 = 12 on the solid (InCurvePlane, run up to the roof).
+    let slab = 20.0 * 20.0 * 1.0;
+    let rib = |bound: &Selected, line: &Selected, options: &[(&str, &str)]| {
+        let mut e = event(RIB, Input::Start, vec![bound.clone(), line.clone()], json!({}));
+        let mut r = Solids::step(&e).unwrap();
+        let options = options.iter().map(|(n, v)| Input::Option { name: (*n).into(), value: Some((*v).into()) });
+        for i in std::iter::once(Input::Selection).chain(options).chain([Input::Enter]) {
+            e.state = r.state.clone();
+            e.input = i;
+            r = Solids::step(&e).unwrap();
+        }
+        assert!(r.done, "{:?} {}", r.error, r.prompt);
+        r
+    };
     let roof = solid("roof", mesh::cuboid([-10.0, -10.0, 3.0], [10.0, 10.0, 4.0]));
     let line = Selected { closed: false, ..closed_curve("r", vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0]]) };
-    let mut e = event(RIB, Input::Start, vec![roof.clone(), line.clone()], json!({}));
-    let mut r = Solids::step(&e).unwrap();
     // A line has no plane of its own: InCurvePlane takes the CPlane's (z up).
-    for i in [Input::Selection, Input::Enter] {
-        e.state = r.state.clone();
-        e.input = i;
-        r = Solids::step(&e).unwrap();
-    }
-    assert!(r.done, "{:?} {}", r.error, r.prompt);
-    assert!((created(&r).volume().abs() - 12.0).abs() < 1e-6, "{}", created(&r).volume());
+    let r = rib(&roof, &line, &[]);
+    assert!((replaced(&r, 0).volume() - slab - 12.0).abs() < 1e-6, "{}", replaced(&r, 0).volume());
+    // An exact solid: the host joins an exact body that goes into the roof.
+    let exact = Selected { kind: "brep".into(), ..roof.clone() };
+    let r = rib(&exact, &line, &[]);
+    assert!(r.replace.is_empty() && r.create.is_empty() && r.edits.len() == 1);
+    let Geo::Brep { faces, solid: true, .. } = &r.edits[0].raise[0].tool else { panic!() };
+    let m = om9_addon_geom::ribbon::mesh_of(faces).unwrap();
+    assert!((m.volume() - 4.0 * 3.5).abs() < 1e-6, "3 mm to the roof and half of it: {}", m.volume());
     // Tapered, DraftAngle 10°: the walls lean out by 3·tan 10° each → the section is a
     // trapezoid 1 → 1 + 2·0.529 wide: 4 × 3 × (1 + 3·tan 10°) = 18.35.
-    let mut e = event(RIB, Input::Start, vec![roof.clone(), line.clone()], json!({}));
-    let mut r = Solids::step(&e).unwrap();
-    for i in [Input::Selection, Input::Option { name: "Mode".into(), value: Some("Tapered".into()) }, Input::Option { name: "DraftAngle".into(), value: Some("10".into()) }, Input::Enter] {
-        e.state = r.state.clone();
-        e.input = i;
-        r = Solids::step(&e).unwrap();
-    }
+    let r = rib(&roof, &line, &[("Mode", "Tapered"), ("DraftAngle", "10")]);
     let want = 4.0 * 3.0 * (1.0 + 3.0 * 10f64.to_radians().tan());
-    assert!((created(&r).volume().abs() - want).abs() < 1e-6, "{} vs {want}", created(&r).volume());
+    assert!((replaced(&r, 0).volume() - slab - want).abs() < 1e-6, "{} vs {want}", replaced(&r, 0).volume());
     // NormalToCurvePlane: an arc-free profile in the xz plane (z = 1 from x 0..4) runs down
     // to a floor at z = 0, 1 mm thick across: 4 × 1 × 1 = 4.
     let floor = solid("floor", mesh::cuboid([-10.0, -10.0, -1.0], [10.0, 10.0, 0.0]));
     let profile = Selected { closed: false, ..closed_curve("q", vec![[0.0, 0.0, 1.0], [2.0, 0.0, 1.0], [4.0, 0.0, 1.0]]) };
-    let mut e = event(RIB, Input::Start, vec![floor, profile], json!({}));
-    let mut r = Solids::step(&e).unwrap();
-    for i in [Input::Selection, Input::Option { name: "Offset".into(), value: Some("NormalToCurvePlane".into()) }, Input::Enter] {
-        e.state = r.state.clone();
-        e.input = i;
-        r = Solids::step(&e).unwrap();
-    }
-    assert!(r.done, "{:?} {}", r.error, r.prompt);
-    assert!((created(&r).volume().abs() - 4.0).abs() < 1e-6, "{}", created(&r).volume());
+    let r = rib(&floor, &profile, &[("Offset", "NormalToCurvePlane")]);
+    assert!((replaced(&r, 0).volume() - slab - 4.0).abs() < 1e-6, "{}", replaced(&r, 0).volume());
+
+    // MakeHole on an exact solid: the host cuts an exact prism; a typed depth goes into the
+    // solid though the CPlane normal points away from it.
+    let exact = Selected { kind: "brep".into(), ..plate.clone() };
+    let r = run(MAKE_HOLE, vec![exact, top], vec![Input::Selection, num(0.5)]);
+    assert!(r.replace.is_empty() && r.edits.len() == 1 && r.edits[0].cut.len() == 1);
+    let Geo::Brep { faces, .. } = &r.edits[0].cut[0] else { panic!() };
+    let m = om9_addon_geom::ribbon::mesh_of(faces).unwrap();
+    let (lo, hi) = m.vertices.iter().fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v[2]), hi.max(v[2])));
+    assert!((lo - 1.5).abs() < 1e-9 && (hi - 2.0).abs() < 1e-9 && (m.volume() - 0.5).abs() < 1e-9, "{lo} {hi} {}", m.volume());
 }
 
 /// Rhino 5 hole tools by "Select a hole": a click on the edge of a hole already in the solid

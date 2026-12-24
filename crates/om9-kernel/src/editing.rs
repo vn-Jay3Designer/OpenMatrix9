@@ -2169,6 +2169,11 @@ fn planar_faces_plane(boundary: &dyn BrepSourceAccess, allow_multiple: bool, lim
     Ok(plane)
 }
 
+/// A point and the unit normal of a flat face.
+pub fn face_plane(face: &dyn BrepSourceAccess, limits: &Limits) -> Result<[f64; 6], EditingError> {
+    planar_faces_plane(face, false, limits)
+}
+
 pub fn boss_parallel_planar_sections(
     sections: &[BossSection],
     boundary: &dyn BrepSourceAccess,
@@ -2295,6 +2300,82 @@ pub fn boss_parallel_planar_sections(
         return Err(EditingError::Invalid(format!("Boss walls did not join the boundary: {m:?}")));
     }
     Ok(joined)
+}
+
+/// Whether a body has an edge or corner on one of the runs of points.
+fn touches(piece: &Brep, lines: &[Vec<Point3>], deflection_mm: f64) -> bool {
+    let near = 2.0 * deflection_mm;
+    piece.display().points.iter().any(|p| {
+        lines.iter().flat_map(|line| line.windows(2)).any(|w| {
+            let ab: Point3 = std::array::from_fn(|i| w[1][i] - w[0][i]);
+            let ap: Point3 = std::array::from_fn(|i| p[i] - w[0][i]);
+            let dot = |x: &Point3, y: &Point3| (0..3).map(|i| x[i] * y[i]).sum::<f64>();
+            let t = (dot(&ap, &ab) / dot(&ab, &ab).max(1e-300)).clamp(0.0, 1.0);
+            (0..3).map(|i| (ap[i] - ab[i] * t).powi(2)).sum::<f64>() < near * near
+        })
+    })
+}
+
+/// The part of a closed `tool` between its start and an open surface it passes through, as a
+/// closed solid of its own. `from` and `to` as in [`raise_to_solid`].
+pub fn raise_to_surface(
+    tool: &Brep, from: &[Vec<Point3>], to: &[Vec<Point3>], surface: &Brep, deflection_mm: f64, limits: &Limits,
+) -> Result<Brep, EditingError> {
+    let beside = || EditingError::Invalid("part of the curve is not over the boundary".into());
+    let split = create_solid_regions(&[tool.clone(), surface.clone()], deflection_mm, limits)?.ok_or_else(beside)?;
+    let mut part = None;
+    for index in 0..split.pieces {
+        let piece = if split.pieces == 1 { split.brep.clone() } else { split_solid_piece(&split, index, deflection_mm, limits)? };
+        if !touches(&piece, from, deflection_mm) { continue; }
+        if touches(&piece, to, deflection_mm) || part.is_some() { return Err(beside()); }
+        part = Some(piece);
+    }
+    part.ok_or_else(beside)
+}
+
+/// Carry a closed `tool` from its start to a solid and join it there: the part of the tool
+/// between its start and the solid is added, in one closed solid (Rhino's Boss and Rib).
+/// `from` runs along the edges of the tool's start and `to` along those of its far end, both
+/// dense enough to follow curved edges. Where the tool leaves the solid again it adds nothing, and a
+/// tool that passes beside the solid is refused.
+pub fn raise_to_solid(
+    tool: &Brep, from: &[Vec<Point3>], to: &[Vec<Point3>], target: &dyn BrepSourceAccess, deflection_mm: f64, limits: &Limits,
+) -> Result<Brep, EditingError> {
+    let before = checked_brep(target, limits)?;
+    if !before.closed || before.solids == 0 || before.volume_mm3 <= 0.0 {
+        return Err(EditingError::Invalid("the boundary is not a closed solid".into()));
+    }
+    if from.is_empty() || to.is_empty() {
+        return Err(EditingError::Invalid("the tool has no start".into()));
+    }
+    let outside = match boolean_checked(tool, target, BooleanOp::Difference, deflection_mm, limits)? {
+        BooleanOutcome::Body(body) => body,
+        BooleanOutcome::Empty => return Err(EditingError::Invalid("the curve lies inside the solid".into())),
+    };
+    let pieces = measure(&outside, limits)?.solids;
+    let split = SplitResult { brep: outside, pieces };
+    let mut joined: Option<Brep> = None;
+    let mut added = 0.0;
+    for index in 0..pieces {
+        let piece = if pieces == 1 { split.brep.clone() } else { split_solid_piece(&split, index, deflection_mm, limits)? };
+        if !touches(&piece, from, deflection_mm) { continue; }
+        if touches(&piece, to, deflection_mm) {
+            return Err(EditingError::Invalid("part of the curve is not over the solid".into()));
+        }
+        added += measure(&piece, limits)?.volume_mm3;
+        let next = match &joined {
+            Some(body) => boolean_checked(body, &piece, BooleanOp::Union, deflection_mm, limits)?,
+            None => boolean_checked_certified_union(target, &piece, deflection_mm, limits)?,
+        };
+        joined = next.body().cloned();
+    }
+    let body = joined.ok_or_else(|| EditingError::Invalid("the curve does not face the solid".into()))?;
+    let after = measure(&body, limits)?;
+    let expected = before.volume_mm3 + added;
+    if !after.closed || after.solids != before.solids || (after.volume_mm3 - expected).abs() > 1e-5 * expected {
+        return Err(EditingError::Invalid(format!("the part did not join the solid: {after:?}")));
+    }
+    Ok(body)
 }
 
 /* ------------------------- split ------------------------- */

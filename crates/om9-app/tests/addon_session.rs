@@ -7151,4 +7151,248 @@ mod by_hand {
             }
         });
     }
+
+    impl Hand {
+        /// The object is one exact closed solid of this volume, its STL is closed too, and the
+        /// drawing saves and opens again with it.
+        fn sound(&mut self, id: ObjectId, volume: f64, faces: usize, what: &str) {
+            assert!(!self.busy(), "{what}: {} {:?}", self.app.controller.prompt_text(), self.app.status.message());
+            let limits = Limits::default();
+            let Geometry::Brep(brep) = &self.app.controller.document().entities[&id].geometry else {
+                panic!("{what}: not an exact solid ({:?})", self.app.status.message())
+            };
+            let m = om9_kernel::creation::measure(brep, &limits).unwrap();
+            assert!(m.closed && m.solids == 1 && m.naked_edges == 0 && m.faces == faces, "{what}: {m:?}");
+            assert!((m.volume_mm3 - volume).abs() < 1e-4 * volume, "{what}: {} mm3, expected {volume}", m.volume_mm3);
+            self.app.controller.select_objects(&[id]).unwrap();
+            let r = self.app.controller.export_stl_selected(&self.tmp.join("part.stl")).unwrap();
+            assert_eq!((r.open_edges, r.non_manifold_edges, r.inconsistent_edges), (0, 0, 0), "{what}: {:?}", r.warnings);
+            let file = self.tmp.join(format!("{}.om9", uuid::Uuid::new_v4()));
+            self.app.controller.save_archive_for_batch(&file).unwrap_or_else(|e| panic!("{what}: {e}"));
+            let copy = Controller::open_archive_for_batch(&file, limits).unwrap();
+            assert_eq!(copy.document().entities, self.app.controller.document().entities, "{what}");
+        }
+        /// Clicks the object, and its row when several lie under the pointer.
+        fn pick(&mut self, view: ViewId, at: [f64; 3], id: ObjectId) {
+            self.click(view, at);
+            if let Some(row) = self.app.ambiguous_candidates().iter().position(|c| *c == id) {
+                self.app.choose_ambiguous(row).unwrap();
+            }
+            // A click that waits for the edge snaps of a new solid still counts.
+            for _ in 0..400 {
+                if self.app.status.message() != "Waiting for edge snaps" { break; }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                self.frame(vec![]);
+            }
+            self.settle();
+        }
+        fn esc(&mut self) {
+            for _ in 0..3 { self.frame(vec![Self::key(Key::Escape, true), Self::key(Key::Escape, false)]); }
+            assert!(!self.busy());
+            assert_eq!(self.app.transcript.draft(), "");
+        }
+        fn select(&mut self, ids: &[ObjectId]) { self.app.controller.select_objects(ids).unwrap(); }
+        fn undo(&mut self) { self.app.controller.undo().unwrap(); }
+    }
+    const PI: f64 = std::f64::consts::PI;
+
+    /// MakeHole leaves one exact closed solid: round and square, through and to a depth, with
+    /// the objects picked before the command and by clicks. A hole beside the solid is refused.
+    #[test]
+    fn make_hole_keeps_the_box_an_exact_closed_solid() {
+        run(|mut hand| {
+            let solid = hand.draw(&["Box 4 6 8"]);
+            let round = hand.draw(&["Circle", "2,3,8", "1"]);
+            let square = hand.draw(&["Rectangle", "1,1,8", "2,2,8"]);
+            let away = hand.draw(&["Circle", "50,3,8", "1"]);
+            for (hole, area, sides, at) in [(round, PI, 1, [3., 3., 8.]), (square, 1., 4, [1.5, 1., 8.])] {
+                for picked in [true, false] {
+                    for (typed, deep) in [("\n", 8.), ("2\n", 2.), ("2,3,5\n", 3.)] {
+                        let what = format!("area {area} picked={picked} {typed:?}");
+                        let first = if picked { vec![solid, hole] } else { Vec::new() };
+                        hand.select(&first);
+                        hand.type_slowly("MakeHole\n");
+                        if !picked {
+                            hand.pick(ViewId::LookingDown, at, hole);
+                            hand.click(ViewId::Perspective, [2.8, 0., 5.3]);
+                            assert_eq!(hand.app.controller.selected().len(), 2, "{what}: {:?}", hand.app.status.message());
+                            hand.type_slowly("\n");
+                        }
+                        assert!(hand.app.controller.prompt_text().contains("Depth"), "{what}: {}", hand.app.controller.prompt_text());
+                        hand.type_slowly(typed);
+                        hand.sound(solid, 192. - area * deep, 6 + sides + usize::from(deep < 8.), &what);
+                        hand.undo();
+                    }
+                }
+            }
+            let before = hand.app.controller.document().clone();
+            hand.select(&[solid, away]);
+            hand.type_slowly("MakeHole\n");
+            hand.type_slowly("2\n");
+            assert!(hand.app.status.message().contains("does not reach"), "{}", hand.app.status.message());
+            assert_eq!(*hand.app.controller.document(), before, "nothing is cut, nothing changes");
+            hand.esc();
+            // A box moved and turned after it was drawn.
+            hand.select(&[solid]);
+            for line in ["Rotate", "0,0,0", "90"] { hand.app.controller.submit(line).unwrap(); }
+            hand.select(&[solid]);
+            for line in ["Move", "0,0,0", "10,2,-1"] { hand.app.controller.submit(line).unwrap(); }
+            let top = hand.draw(&["Circle", "7,4,7", "0.75"]);
+            hand.select(&[solid, top]);
+            hand.type_slowly("MakeHole\n");
+            hand.type_slowly("3\n");
+            hand.sound(solid, 192. - 3. * PI * 0.5625, 8, "turned box");
+        });
+    }
+
+    /// ArrayHole, ArrayHolePolar and MoveHole take the hole clicked, through or blind, and the
+    /// body stays one exact closed solid.
+    #[test]
+    fn hole_tools_copy_and_move_exact_holes() {
+        run(|mut hand| {
+            let solid = hand.draw(&["Box", "0,0,0", "20,20,0", "5"]);
+            let round = hand.draw(&["Circle", "4,4,5", "1"]);
+            for deep in [5., 2.] {
+                let bottom = usize::from(deep < 5.);
+                hand.select(&[solid, round]);
+                hand.type_slowly("MakeHole\n");
+                hand.type_slowly(&format!("{deep}\n"));
+                hand.select(&[round]);
+                hand.app.controller.delete_objects(&[round]).unwrap();
+                let one = PI * deep;
+                hand.sound(solid, 2000. - one, 7 + bottom, "one hole");
+                for (command, answers, holes) in [
+                    ("ArrayHole", &["3", "2", "0,0,0", "5,0,0", "0,6,0"][..], 6),
+                    ("ArrayHolePolar", &["10,10,0", "4", "360"][..], 4),
+                    ("MoveHole", &["4,4,5", "12,9,5"][..], 1),
+                ] {
+                    for view in [ViewId::LookingDown, ViewId::Perspective] {
+                        let what = format!("{command} deep {deep} {view:?}");
+                        hand.select(&[solid]);
+                        hand.type_slowly(&format!("{command}\n"));
+                        assert!(hand.app.controller.prompt_text().contains("Select a hole"), "{}", hand.app.controller.prompt_text());
+                        hand.pick(view, [5., 4., 5.], solid);
+                        for answer in answers { hand.type_slowly(&format!("{answer}\n")); }
+                        hand.sound(solid, 2000. - holes as f64 * one, 6 + holes * (1 + bottom), &what);
+                        hand.undo();
+                    }
+                }
+                hand.undo();
+                hand.undo();
+            }
+        });
+    }
+
+    /// Boss: a curve over a solid grows down to it as part of it, one inside it cuts a hole, and
+    /// an open plane is trimmed and joined.
+    #[test]
+    fn boss_ends_on_a_solid_and_on_an_open_plane() {
+        run(|mut hand| {
+            let solid = hand.draw(&["Box 4 6 8"]);
+            let round = hand.draw(&["Circle", "2,3,12", "1"]);
+            for picked in [true, false] {
+                hand.select(if picked { std::slice::from_ref(&round) } else { &[] });
+                hand.type_slowly("Boss\n");
+                if !picked {
+                    assert!(hand.app.controller.prompt_text().contains("closed planar curves"), "{}", hand.app.controller.prompt_text());
+                    hand.pick(ViewId::LookingDown, [3., 3., 12.], round);
+                    hand.type_slowly("\n");
+                }
+                assert!(hand.app.controller.prompt_text().contains("boundary"), "{}", hand.app.controller.prompt_text());
+                hand.click(ViewId::Perspective, [2.8, 0., 5.3]);
+                hand.sound(solid, 192. + 4. * PI, 8, &format!("boss picked={picked}"));
+                hand.undo();
+            }
+            // From below, and a hole from inside.
+            for (center, volume, faces) in [("2,3,-3", 192. + 3. * PI, 8), ("2,3,6", 192. - 2. * PI, 8)] {
+                let curve = hand.draw(&["Circle", center, "1"]);
+                hand.select(&[curve]);
+                hand.type_slowly("Boss\n");
+                hand.click(ViewId::Perspective, [2.8, 0., 5.3]);
+                hand.sound(solid, volume, faces, center);
+                hand.undo();
+            }
+            // Half over the edge: refused, nothing changes.
+            let beside = hand.draw(&["Circle", "4,3,12", "1"]);
+            let before = hand.app.controller.document().entities.clone();
+            hand.select(&[beside]);
+            hand.type_slowly("Boss\n");
+            hand.click(ViewId::Perspective, [2.8, 0., 5.3]);
+            assert!(hand.app.status.message().contains("not over the solid"), "{}", hand.app.status.message());
+            assert_eq!(hand.app.controller.document().entities, before);
+            hand.app.controller.cancel();
+            // A round body.
+            let drum = hand.draw(&["Cylinder", "20,0,0", "5", "4"]);
+            let square = hand.draw(&["Rectangle", "19,-1,7", "21,1,7"]);
+            hand.select(&[square]);
+            hand.type_slowly("Boss\n");
+            hand.click(ViewId::LookingDown, [23., 1., 4.]);
+            hand.sound(drum, 100. * PI + 12., 8, "square boss on a cylinder");
+            let plane = hand.draw(&["Plane", "-12,0,0", "-2,8,0"]);
+            let over = hand.draw(&["Circle", "-7,4,5", "2"]);
+            hand.select(&[over]);
+            hand.type_slowly("Boss\n");
+            hand.pick(ViewId::LookingDown, [-12., 1., 0.], plane);
+            assert!(!hand.busy(), "{:?}", hand.app.status.message());
+            let Geometry::Brep(brep) = &hand.app.controller.document().entities[&plane].geometry else { panic!() };
+            let m = om9_kernel::creation::measure(brep, &Limits::default()).unwrap();
+            assert!((m.area_mm2 - (80. - 4. * PI + 20. * PI)).abs() < 1e-3 && m.shells == 1 && m.faces == 2, "{m:?}");
+        });
+    }
+
+    /// Rib: the thickened curve grows to the solid and becomes part of it.
+    #[test]
+    fn rib_joins_the_solid_with_its_own_volume() {
+        run(|mut hand| {
+            let solid = hand.draw(&["Box 4 6 8"]);
+            let line = hand.draw(&["Line", "0.5,3,13", "3.5,3,13"]);
+            let slope = hand.draw(&["Polyline", "0.5,3,10", "2,3,12", "3.5,3,10", ""]);
+            let bend = hand.draw(&["Arc", "2,3,11", "3,3,11", "1,3,11"]);
+            let tan = 10f64.to_radians().tan();
+            for (curve, options, added, faces) in [
+                // 3 long, 1 thick, 5 up to the box.
+                (line, &[][..], 15., 11),
+                (line, &["Distance=0.5"][..], 7.5, 11),
+                (line, &["Mode=Tapered", "DraftAngle=10"][..], 3. * 5. * (1. + 5. * tan), 11),
+                (line, &["Offset=NormalToCurvePlane"][..], 15., 11),
+                // A gable seen from the side: 3 × 2 below, 3 × 2 / 2 above.
+                (slope, &["Offset=NormalToCurvePlane"][..], 9., 12),
+                // A half ring 0.5 to 1.5 seen from above.
+                (bend, &[][..], 3. * PI, 11),
+            ] {
+                let what = format!("{options:?} +{added}");
+                hand.select(&[curve, solid]);
+                hand.type_slowly("Rib\n");
+                for option in options { hand.type_slowly(&format!("{option}\n")); }
+                hand.type_slowly("\n");
+                hand.sound(solid, 192. + added, faces, &what);
+                hand.undo();
+            }
+            // Sideways onto a round wall.
+            let drum = hand.draw(&["Cylinder", "20,0,0", "5", "8"]);
+            let upright = hand.draw(&["Line", "28,0,2", "28,0,6"]);
+            let _ = (drum, upright);
+        });
+    }
+
+    /// Slab is an exact closed solid, straight or round.
+    #[test]
+    fn slab_is_an_exact_solid() {
+        run(|mut hand| {
+            for (draw, side, volume, faces) in [
+                (&["Circle", "0,0,0", "5"][..], "9,0,0", 2. * PI * (36. - 25.), 4),
+                (&["Rectangle", "0,0,0", "6,4,0"][..], "9,2,0", 2. * (8. * 6. - 24.), 10),
+                (&["Polyline", "0,0,0", "6,0,0", "6,4,0", ""][..], "5,1,0", 18., 8),
+            ] {
+                let curve = hand.draw(draw);
+                hand.select(&[curve]);
+                hand.type_slowly("Slab\n");
+                hand.type_slowly(&format!("{side}\n"));
+                hand.type_slowly("2\n");
+                let slab = *hand.app.controller.document().entities.keys().find(|id| **id != curve).expect("a slab");
+                hand.sound(slab, volume, faces, draw[0]);
+                hand.app.controller.delete_objects(&[curve, slab]).unwrap();
+            }
+        });
+    }
 }

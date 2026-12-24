@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-//! Rhino 5 Slab, MakeHole and Rib (as closed meshes, like the rest of this menu's own
-//! commands; OM9's exact solids stand in for the ones it has).
+//! Rhino 5 Slab, MakeHole and Rib. A solid stays an exact closed solid: the add-on makes exact
+//! tool bodies and the host cuts or joins them ([`SolidEdit`]). Only an object that is a mesh
+//! already gets the mesh Boolean.
 //!
 //! - **Slab**: Select curve, Side to offset (Distance, ThroughPoint, BothSides), Height: the
 //!   curve offset in the CPlane (mitered corners), the band between the curve and its offset
@@ -11,7 +12,38 @@
 //!   Distance, Mode Straight / Tapered with DraftAngle: the curve thickened and run on to the
 //!   boundary.
 use super::*;
-use om9_addon_abi::session::{cross, norm, unit};
+use om9_addon_abi::session::{Raise, SolidEdit, cross, norm, unit};
+use om9_addon_geom::exact::Nc;
+use om9_addon_geom::ribbon::{self, Ring};
+
+/// The smooth pieces of a selected curve, exact when the host knows the curve exactly.
+pub(crate) fn pieces(s: &Selected) -> Result<Vec<Nc>, String> {
+    s.exact
+        .as_ref()
+        .and_then(Nc::from_geo)
+        .or_else(|| Nc::from_geo(&om9_addon_geom::deform::smooth_with_corners(&s.points, s.closed, 25.0)?))
+        .or_else(|| Nc::from_geo(&Geo::Polyline { points: s.points.clone(), closed: s.closed }))
+        .map(|c| c.smooth_pieces())
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| "a curve is too short".to_owned())
+}
+
+/// Whether the host keeps the object as an exact body.
+pub(crate) fn exact_body(s: &Selected) -> bool {
+    s.kind == "brep"
+}
+
+/// The prism of a closed planar curve from `a` to `b` along `dir`.
+pub(crate) fn exact_prism(s: &Selected, dir: Vec3, a: f64, b: f64) -> Result<Geo, String> {
+    let ring = pieces(s)?;
+    let (_, n) = ribbon::plane_of(&ring).ok_or("the curve is not planar")?;
+    if dot(n, dir).abs() < 1e-6 {
+        return Err("the direction lies in the plane of the curve".into());
+    }
+    let low = ribbon::shifted(&[ring], scale(dir, a));
+    let high = ribbon::shifted(&low, scale(dir, b - a));
+    ribbon::solid(&low, &high, n).ok_or_else(|| "the curve is not planar".to_owned())
+}
 
 /// The CPlane as a 2D frame: to (x, y, height) and back.
 struct Flat {
@@ -154,6 +186,25 @@ pub(crate) fn slab(e: &Event) -> Reply {
         }
         Ok(sign * dist)
     };
+    let exact = |c: &Collected, side: Vec3, height: f64| -> Result<Geo, String> {
+        let (s, _, base) = curve()?;
+        let d = offset(c, side)?;
+        if height.abs() < 1e-12 {
+            return Err("the height must not be 0".into());
+        }
+        // The curve laid flat at its own height above the CPlane.
+        let mut flat = pieces(s)?;
+        for q in flat.iter_mut().flat_map(|c| &mut c.points) {
+            let p = om9_addon_geom::exact::euclid(*q);
+            let down = scale(f.n, base - f.h(p));
+            for i in 0..3 {
+                q[i] += down[i] * q[3];
+            }
+        }
+        let rings = ribbon::band(&flat, s.closed, f.n, if c.yes(&flow, "BothSides") { -d } else { 0.0 }, d)?;
+        let top = ribbon::shifted(&rings, scale(f.n, height));
+        ribbon::solid(&rings, &top, f.n).ok_or_else(|| "the offset crosses itself".to_owned())
+    };
     let make = |c: &Collected, side: Vec3, height: f64| -> Result<Mesh, String> {
         let (s, p, base) = curve()?;
         let d = offset(c, side)?;
@@ -199,7 +250,11 @@ pub(crate) fn slab(e: &Event) -> Reply {
             let h = height_of(c, 1).ok_or("the height")?;
             let m = make(c, side, h)?;
             let v = m.volume().abs();
-            Ok(Reply::finish(vec![solid_geo(m, "Slab")]).say(format!("Slab: height {} mm, volume {} mm³", fmt(h.abs()), fmt(v))))
+            let mut body = exact(c, side, h)?;
+            if let Geo::Brep { display, .. } = &mut body {
+                *display = Some(Box::new(solid_geo(m, "Slab")));
+            }
+            Ok(Reply::finish(vec![body]).say(format!("Slab: height {} mm, volume {} mm³", fmt(h.abs()), fmt(v))))
         },
     )
 }
@@ -249,61 +304,100 @@ pub(crate) fn make_hole(e: &Event) -> Reply {
         .choice("Direction", &["CPlaneNormal", "NormalToCurve", "X", "Y", "Z"], "CPlaneNormal")
         .toggle("BothSides", false)
         .toggle("DeleteInput", false);
-    let make = |c: &Collected, depth_pt: Option<Vec3>, typed: Option<f64>| -> Result<(String, Mesh, Vec<String>, String), String> {
+    let make = |c: &Collected, depth_pt: Option<Vec3>, typed: Option<f64>| -> Result<Reply, String> {
         let objs = solids(e);
         let s = objs.first().ok_or("select the solid")?;
+        let sm = s.mesh.as_ref().unwrap();
         let holes: Vec<&Selected> = curves(e).into_iter().filter(|c| c.closed).collect();
         if holes.is_empty() {
             return Err("select closed curves".into());
         }
-        let size = dist(s.bbox[0], s.bbox[1]) + 1.0;
-        let mut result = to_mesh(s.mesh.as_ref().unwrap());
+        let both = c.yes(&flow, "BothSides");
+        let mut cuts = Vec::new();
         for h in &holes {
             let dir = match c.opt(&flow, "Direction") {
                 "X" => [1.0, 0.0, 0.0],
                 "Y" => [0.0, 1.0, 0.0],
                 "Z" => [0.0, 0.0, 1.0],
                 "NormalToCurve" => shapes::loop_plane(&h.points).map(|x| x.1).ok_or("the curve is not planar")?,
-                _ => e.plane.normal(),
+                _ => {
+                    // Seen from the side, the CPlane normal runs along the curve's plane and
+                    // cannot cut: the curve's own normal does.
+                    let n = e.plane.normal();
+                    match shapes::loop_plane(&h.points) {
+                        Some((_, own)) if dot(own, n).abs() < 1e-6 => own,
+                        _ => n,
+                    }
+                }
             };
             let o = h.points[0];
             // From the curve along the direction: to the depth point, by the typed depth, or
             // through (both ways, the whole solid).
-            let (a, b) = match (depth_pt, typed) {
-                (Some(q), _) => {
-                    let d = dot(sub(q, o), dir);
-                    if c.yes(&flow, "BothSides") { (-d.abs(), d.abs()) } else { (d.min(0.0), d.max(0.0)) }
+            let depth = match (depth_pt, typed) {
+                (Some(q), _) => Some(dot(sub(q, o), dir)),
+                // A typed depth goes into the solid, whichever way the direction points.
+                (None, Some(d)) if d != 0.0 => Some(if d > 0.0 && !faces_solid(sm, &h.points, dir) && faces_solid(sm, &h.points, scale(dir, -1.0)) { -d } else { d }),
+                _ => None,
+            };
+            let (a, b) = match depth {
+                Some(d) if both => (-d.abs(), d.abs()),
+                Some(d) => (d.min(0.0), d.max(0.0)),
+                None => {
+                    // Past the solid on both sides, wherever the curve is.
+                    let at = (0..8).map(|i| dot(sub([s.bbox[i & 1][0], s.bbox[i >> 1 & 1][1], s.bbox[i >> 2][2]], o), dir));
+                    let (lo, hi) = at.fold((0.0f64, 0.0f64), |(lo, hi), v| (lo.min(v), hi.max(v)));
+                    (lo - 1.0, hi + 1.0)
                 }
-                (None, Some(d)) if d != 0.0 => {
-                    if c.yes(&flow, "BothSides") { (-d.abs(), d.abs()) } else { (d.min(0.0), d.max(0.0)) }
-                }
-                _ => (-size, size),
             };
             if b - a < 1e-9 {
                 return Err("the depth must not be 0".into());
             }
-            let start: Vec<Vec3> = h.points.iter().map(|p| add(*p, scale(dir, a))).collect();
-            let start = if h.points.len() > 1 && dist(start[0], *start.last().unwrap()) < 1e-9 { start[..start.len() - 1].to_vec() } else { start };
-            let cutter = shapes::prism(&start, &[], scale(dir, b - a)).ok_or("the curve is not planar")?;
-            result = csg::boolean(&result, &cutter, Op::Difference);
+            cuts.push((*h, dir, a, b));
         }
-        let del = if c.yes(&flow, "DeleteInput") { holes.iter().map(|h| h.id.clone()).collect() } else { Vec::new() };
-        Ok((s.id.clone(), result, del, format!("Make Hole: {} holes", holes.len())))
+        let mut r = if exact_body(s) {
+            let cut = cuts.iter().map(|(h, dir, a, b)| exact_prism(h, *dir, *a, *b)).collect::<Result<_, _>>()?;
+            let mut r = Reply::finish(Vec::new());
+            r.edits.push(SolidEdit { id: s.id.clone(), cut, ..Default::default() });
+            r
+        } else {
+            let mut result = to_mesh(sm);
+            let before = result.volume();
+            for (h, dir, a, b) in &cuts {
+                let mut start: Vec<Vec3> = h.points.iter().map(|p| add(*p, scale(*dir, *a))).collect();
+                if start.len() > 1 && dist(start[0], *start.last().unwrap()) < 1e-9 {
+                    start.pop();
+                }
+                let cutter = shapes::prism(&start, &[], scale(*dir, b - a)).ok_or("the curve is not planar")?;
+                result = csg::boolean(&result, &cutter, Op::Difference);
+            }
+            if (before - result.volume()).abs() <= 1e-9 * before.abs().max(1.0) {
+                return Err("the hole does not reach the solid".into());
+            }
+            finish_replace(&s.id, result, Vec::new(), String::new())
+        };
+        r.messages = vec![format!("Make Hole: {} holes", holes.len())];
+        if c.yes(&flow, "DeleteInput") {
+            r.delete = holes.iter().map(|h| h.id.clone()).collect();
+        }
+        Ok(r)
     };
     flow.step(
         e,
         &|_, _| Show::default(),
-        &|c| {
-            let (q, typed) = match c.answers.first() {
-                Some(om9_addon_geom::cmd::Answer::Point(q)) => (Some(*q), None),
-                Some(om9_addon_geom::cmd::Answer::Number(v)) => (None, Some(*v)),
-                _ => (None, None),
-            };
-            let (id, m, del, msg) = make(c, q, typed)?;
-            let v = m.volume();
-            Ok(finish_replace(&id, m, del, format!("{msg}, volume {} mm³", fmt(v))))
+        &|c| match c.answers.first() {
+            Some(om9_addon_geom::cmd::Answer::Point(q)) => make(c, Some(*q), None),
+            Some(om9_addon_geom::cmd::Answer::Number(v)) => make(c, None, Some(*v)),
+            _ => make(c, None, None),
         },
     )
+}
+
+/// Whether the solid lies ahead of a closed curve along `dir`.
+fn faces_solid(m: &SelectedMesh, ring: &[Vec3], dir: Vec3) -> bool {
+    let mid = scale(ring.iter().fold([0.0; 3], |a, &p| add(a, p)), 1.0 / ring.len() as f64);
+    std::iter::once(mid)
+        .chain(ring.iter().step_by((ring.len() / 16).max(1)).map(|p| add(scale(*p, 0.99), scale(mid, 0.01))))
+        .any(|p| cast(m, p, dir).is_some_and(|t| t > 1e-6))
 }
 
 /// Rhino 5 Rib: planar curves and the boundary; Offset InCurvePlane (the curve is the rib
@@ -319,7 +413,7 @@ pub(crate) fn rib(e: &Event) -> Reply {
         .num("Distance", e.number("rb_distance", 1.0))
         .choice("Mode", &["Straight", "Tapered"], "Straight")
         .num("DraftAngle", e.number("rb_draft_angle", 0.0));
-    let make = |c: &Collected| -> Result<Vec<Mesh>, String> {
+    let make = |c: &Collected| -> Result<(String, Vec<Raise>), String> {
         let objs = solids(e);
         let bound = objs.first().ok_or("select the boundary surface or polysurface")?;
         let bm = bound.mesh.as_ref().unwrap();
@@ -327,137 +421,153 @@ pub(crate) fn rib(e: &Event) -> Reply {
         if t <= 0.0 {
             return Err("the distance must be more than 0".into());
         }
-        let tapered = c.opt(&flow, "Mode") == "Tapered";
-        let draft = if tapered { c.num(&flow, "DraftAngle").to_radians() } else { 0.0 };
+        let draft = if c.opt(&flow, "Mode") == "Tapered" { c.num(&flow, "DraftAngle").to_radians() } else { 0.0 };
+        if draft.abs() >= 89f64.to_radians() {
+            return Err("the draft angle must be under 89 degrees".into());
+        }
+        let in_plane = c.opt(&flow, "Offset") == "InCurvePlane";
         let mut out = Vec::new();
         for cv in curves(e) {
-            let centre_pn = shapes::loop_plane(&cv.points).or_else(|| {
-                // An open planar curve: the plane through its ends and its farthest point.
-                let a = cv.points[0];
-                let b = *cv.points.last().unwrap();
-                let far = cv.points.iter().copied().max_by(|p, q| norm(cross(sub(*p, a), sub(b, a))).total_cmp(&norm(cross(sub(*q, a), sub(b, a)))))?;
-                let n = cross(sub(b, a), sub(far, a));
-                (norm(n) > 1e-12).then(|| (a, unit(n)))
-            });
-            let in_plane = c.opt(&flow, "Offset") == "InCurvePlane";
+            let line = pieces(cv)?;
             // A straight curve has no plane of its own: seen from above it lies in the CPlane;
             // seen from the side, in the upright plane through it.
-            let (centre, pn) = centre_pn.unwrap_or_else(|| {
+            let pn = ribbon::plane_of(&line).map(|p| p.1).unwrap_or_else(|| {
                 let n = e.plane.normal();
-                let along = sub(*cv.points.last().unwrap(), cv.points[0]);
+                let along = unit(sub(*cv.points.last().unwrap(), cv.points[0]));
                 let side = cross(along, n);
-                (cv.points[0], if in_plane || norm(side) < 1e-12 { n } else { unit(side) })
+                let upright = if in_plane { cross(side, along) } else { side };
+                if norm(side) < 1e-9 { unit(e.plane.x) } else { unit(upright) }
             });
-            // A frame on the curve's plane.
-            let x = unit(sub(cv.points[cv.points.len() / 2], centre)).map_or_zero(pn);
-            let fr = Flat { o: centre, x, y: cross(pn, x), n: pn };
-            let p2 = clean(&cv.points.iter().map(|q| fr.to2(*q)).collect::<Vec<_>>(), cv.closed);
-            if p2.len() < 2 {
-                return Err("a curve is too short".into());
-            }
+            let (start, end): (Vec<Ring>, Vec<Ring>);
+            let axis;
             if in_plane {
-                // Thicken in the plane, then each point runs along ±normal to the boundary.
-                let (outline, holes) = slab_region(&p2, cv.closed, t / 2.0, true);
-                let dir = {
-                    let up = cast(bm, centre, pn).unwrap_or(f64::MAX);
-                    let down = cast(bm, centre, scale(pn, -1.0)).unwrap_or(f64::MAX);
-                    if up.min(down) == f64::MAX {
-                        return Err("the curve does not face the boundary".into());
-                    }
-                    if up <= down { pn } else { scale(pn, -1.0) }
-                };
-                let o3: Vec<Vec3> = outline.iter().map(|q| fr.to3(*q, 0.0)).collect();
-                let h3: Vec<Vec<Vec3>> = holes.iter().map(|h| h.iter().map(|q| fr.to3(*q, 0.0)).collect()).collect();
-                let unit_prism = shapes::prism(&o3, &h3, scale(dir, 1.0)).ok_or("the curve crosses itself")?;
-                // Lift every top point to the boundary (and out by the draft).
-                let mut m = unit_prism;
-                let all: Vec<[f64; 2]> = outline.iter().chain(holes.iter().flatten()).copied().collect();
-                let mid = all.iter().fold([0.0, 0.0], |s, q| [s[0] + q[0], s[1] + q[1]]);
-                let mid = [mid[0] / all.len() as f64, mid[1] / all.len() as f64];
-                for v in m.vertices.iter_mut() {
-                    if dot(sub(*v, centre), dir) > 0.5 {
-                        let bottom = sub(*v, dir);
-                        let reach = cast(bm, bottom, dir).ok_or("part of the rib does not reach the boundary")?;
-                        let mut top = add(bottom, scale(dir, reach));
-                        if draft != 0.0 {
-                            // Out, away from the rib's centre line, by height·tan(draft).
-                            let q = fr.to2(bottom);
-                            let (_, side) = nearest2(&p2, cv.closed, q);
-                            let away = offset2(&p2, cv.closed, side).iter().copied().min_by(|a, b| {
-                                (a[0] - q[0]).hypot(a[1] - q[1]).total_cmp(&(b[0] - q[0]).hypot(b[1] - q[1]))
-                            });
-                            let _ = mid;
-                            if let Some(a) = away {
-                                let base = p2.iter().copied().min_by(|a, b| (a[0] - q[0]).hypot(a[1] - q[1]).total_cmp(&(b[0] - q[0]).hypot(b[1] - q[1]))).unwrap();
-                                let w = [a[0] - base[0], a[1] - base[1]];
-                                let l = w[0].hypot(w[1]).max(1e-300);
-                                let grow = reach * draft.tan();
-                                top = add(top, add(scale(fr.x, w[0] / l * grow), scale(fr.y, w[1] / l * grow)));
-                            }
-                        }
-                        *v = top;
-                    }
+                // Thickened in its plane, then on along the normal to the boundary.
+                start = ribbon::band(&line, cv.closed, pn, t / 2.0, -t / 2.0)?;
+                let (dir, reach) = way_to(bm, &start.iter().flat_map(|r| ribbon::samples(r, 32)).collect::<Vec<_>>(), pn)?;
+                let grow = reach * draft.tan();
+                if t / 2.0 + grow <= 0.0 {
+                    return Err("the draft angle closes the rib before it reaches the boundary".into());
                 }
-                out.push(m);
+                let wide = ribbon::band(&line, cv.closed, pn, t / 2.0 + grow, -t / 2.0 - grow)?;
+                end = ribbon::shifted(&wide, scale(dir, reach));
+                axis = pn;
             } else {
-                // Side view: each point runs against the CPlane normal (or along it) to the
-                // boundary, within the curve's plane; then thickened across the plane.
-                let down = scale(e.plane.normal(), -1.0);
-                let hits: Vec<Option<(Vec3, Vec3)>> = cv
-                    .points
-                    .iter()
-                    .map(|p| {
-                        let a = cast(bm, *p, down).map(|d| (d, down));
-                        let b = cast(bm, *p, scale(down, -1.0)).map(|d| (d, scale(down, -1.0)));
-                        let (d, dir) = match (a, b) {
-                            (Some(x), Some(y)) => if x.0 <= y.0 { x } else { y },
-                            (Some(x), None) | (None, Some(x)) => x,
-                            _ => return None,
-                        };
-                        Some((*p, add(*p, scale(dir, d))))
-                    })
-                    .collect();
-                let hits: Option<Vec<(Vec3, Vec3)>> = hits.into_iter().collect();
-                let hits = hits.ok_or("part of the rib does not reach the boundary")?;
-                // The sheet's outline in the curve's plane: the curve, then back along the hits.
-                let mut outline: Vec<Vec3> = hits.iter().map(|h| h.0).collect();
-                outline.extend(hits.iter().rev().map(|h| h.1));
-                let outline: Vec<Vec3> = outline.iter().map(|p| sub(*p, scale(pn, t / 2.0))).collect();
-                out.push(shapes::prism(&outline, &[], scale(pn, t)).ok_or("the rib outline crosses itself")?);
+                // Run on in its own plane to the boundary, then thickened across it.
+                if cv.closed {
+                    return Err("a rib seen from the side needs an open curve".into());
+                }
+                let n = e.plane.normal();
+                let down = sub(n, scale(pn, dot(n, pn)));
+                if norm(down) < 1e-9 {
+                    return Err("the curve lies flat on the construction plane: use Offset=InCurvePlane".into());
+                }
+                let near: Vec<Vec3> = [-0.5, 0.5].iter().flat_map(|k| ribbon::samples(&line, 32).into_iter().map(move |p| add(p, scale(pn, k * t)))).collect();
+                let (dir, reach) = way_to(bm, &near, unit(down))?;
+                let sheet = ribbon::swept(&line, scale(dir, reach));
+                start = ribbon::shifted(&[sheet], scale(pn, -t / 2.0));
+                if draft != 0.0 {
+                    return Err("DraftAngle needs Offset=InCurvePlane".into());
+                }
+                end = ribbon::shifted(&start, scale(pn, t));
+                axis = pn;
+                let along = |by: Vec3| [-0.5, 0.5].iter().map(|k| ribbon::samples(&ribbon::shifted(std::slice::from_ref(&line), add(by, scale(pn, k * t)))[0], 64)).collect::<Vec<_>>();
+                out.push(Raise {
+                    tool: ribbon::solid(&start, &end, axis).ok_or("the rib outline crosses itself")?,
+                    from: along([0.0; 3]),
+                    to: along(scale(dir, reach)),
+                });
+                continue;
             }
+            out.push(Raise {
+                tool: ribbon::solid(&start, &end, axis).ok_or("the curve crosses itself")?,
+                from: start.iter().map(|r| ribbon::samples(r, 64)).collect(),
+                to: end.iter().map(|r| ribbon::samples(r, 64)).collect(),
+            });
         }
         if out.is_empty() {
             return Err("select planar curves".into());
         }
-        Ok(out)
+        Ok((bound.id.clone(), out))
     };
     flow.step(
         e,
-        &|c, _| Show { geo: make(c).map(|ms| ms.iter().flat_map(|m| m.wire()).collect()).unwrap_or_default(), ..Default::default() },
+        &|c, _| Show {
+            geo: make(c)
+                .map(|(_, ribs)| ribs.into_iter().flat_map(|r| r.from.into_iter().chain(r.to)).map(|points| Geo::Polyline { points, closed: false }).collect())
+                .unwrap_or_default(),
+            ..Default::default()
+        },
         &|c| {
-            let ms = make(c)?;
-            let v: f64 = ms.iter().map(|m| m.volume().abs()).sum();
-            let k = ms.len();
-            Ok(Reply::finish(ms.into_iter().map(|m| solid_geo(m, "Rib")).collect()).say(format!("Rib: {k} ribs, volume {} mm³", fmt(v))))
+            let (id, raise) = make(c)?;
+            let msg = format!("Rib: {} ribs", raise.len());
+            let bound = solids(e).into_iter().find(|s| s.id == id).ok_or("select the boundary surface or polysurface")?;
+            if bound.kind == "mesh" {
+                // A mesh boundary: the straight rib joined to it by the mesh Boolean.
+                let mut m = to_mesh(bound.mesh.as_ref().unwrap());
+                for r in &raise {
+                    let Geo::Brep { faces, .. } = &r.tool else { return Err("the rib outline crosses itself".into()) };
+                    m = csg::boolean(&m, &ribbon::mesh_of(faces).ok_or("the rib outline crosses itself")?, Op::Union);
+                }
+                return Ok(finish_replace(&id, m, Vec::new(), msg));
+            }
+            let mut r = Reply::finish(Vec::new()).say(msg);
+            r.edits.push(SolidEdit { id, raise, ..Default::default() });
+            Ok(r)
         },
     )
 }
 
-trait OrZero {
-    fn map_or_zero(self, n: Vec3) -> Vec3;
+/// The way (`dir` or against it) from points to the solid, and how far to go for all of them
+/// to be inside it.
+fn way_to(m: &SelectedMesh, points: &[Vec3], dir: Vec3) -> Result<(Vec3, f64), String> {
+    let middle = scale(points.iter().fold([0.0; 3], |a, &p| add(a, p)), 1.0 / points.len().max(1) as f64);
+    let reach = |dir: Vec3| -> Option<f64> {
+        let mut far = 0.0f64;
+        for p in points {
+            // On the edge of the boundary counts as over it, whichever way the last digit falls.
+            let inner = add(*p, scale(sub(middle, *p), 1e-6));
+            let (p, hit) = cast(m, *p, dir).map(|t| (*p, t)).or_else(|| cast(m, inner, dir).map(|t| (inner, t)))?;
+            // Into a solid, or well past an open surface.
+            let past = cast(m, add(p, scale(dir, hit)), dir).map_or(1.0, |thick| 0.5 * thick.min(1.0).max(1e-3));
+            far = far.max(hit + past);
+        }
+        Some(far)
+    };
+    let back = scale(dir, -1.0);
+    match (reach(dir), reach(back)) {
+        (Some(a), Some(b)) => Ok(if a <= b { (dir, a) } else { (back, b) }),
+        (Some(a), None) => Ok((dir, a)),
+        (None, Some(b)) => Ok((back, b)),
+        _ if points.iter().any(|p| cast(m, *p, dir).or_else(|| cast(m, *p, back)).is_some()) => Err("part of the rib does not reach the boundary".into()),
+        _ => Err("the curve does not face the boundary".into()),
+    }
 }
 
-impl OrZero for Vec3 {
-    /// A unit vector in the plane of normal `n` (this one made square to `n`, or any).
-    fn map_or_zero(self, n: Vec3) -> Vec3 {
-        let v = sub(self, scale(n, dot(self, n)));
-        if norm(v) > 1e-9 {
-            unit(v)
-        } else {
-            let a = if n[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
-            unit(cross(n, a))
-        }
-    }
+/// Whether the part that `h` takes out stands on its face instead of going into the body.
+pub(crate) fn is_boss(m: &SelectedMesh, h: &om9_addon_geom::holes::Hole) -> bool {
+    let Geo::Brep { faces, .. } = &h.plug else { return false };
+    // A point inside the plug, just off the face: along the mouth's normal, on the plug's side.
+    let mouth = scale(h.outline.iter().fold([0.0; 3], |a, &p| add(a, p)), 1.0 / h.outline.len() as f64);
+    let side: f64 = faces
+        .iter()
+        .flat_map(|f| match f {
+            Geo::Trimmed { loops, .. } => loops.iter().flatten().filter_map(|c| om9_addon_geom::eval_geo(c, 0.5)).collect(),
+            _ => Vec::new(),
+        })
+        .map(|p| dot(sub(p, mouth), h.normal))
+        .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+        .unwrap_or(0.0);
+    // From just beside the mouth's edge (inside the outline) look along the normal.
+    let edge = h.outline[0];
+    let p = add(add(scale(edge, 0.98), scale(mouth, 0.02)), scale(h.normal, side.signum() * 1e-3 * side.abs().max(1e-3)));
+    // Inside the body when a ray leaves it an odd number of times.
+    let dir = unit([0.3123, 0.7341, 0.6031]);
+    let hits = m
+        .triangles
+        .iter()
+        .filter(|t| ray_hit(p, dir, m.vertices[t[0] as usize], m.vertices[t[1] as usize], m.vertices[t[2] as usize]).is_some())
+        .count();
+    hits % 2 == 1
 }
 
 /// Rhino 5 hole tools, "Select a hole": the hole whose edge is nearest the click — a loop of

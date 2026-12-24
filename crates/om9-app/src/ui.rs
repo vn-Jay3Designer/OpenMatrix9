@@ -8205,7 +8205,11 @@ impl MatrixApp {
                                                 .is_ok()
                                             })
                                             .map(|hit| hit.root)
-                                            .collect::<Vec<_>>()
+                                            .filter(|id| self.controller.solid_boolean_offers(*id))
+                                            .fold(Vec::new(), |mut ids, id| {
+                                                if !ids.contains(&id) { ids.push(id); }
+                                                ids
+                                            })
                                     })
                             })
                             .unwrap_or_default();
@@ -8233,7 +8237,7 @@ impl MatrixApp {
                         let picked = candidates.first().copied();
                         let result = match picked {
                             Some(id) => self.controller.solid_boolean_pick(id, ctrl),
-                            None => Err(Error::Missing("B-Rep solid under the pointer")),
+                            None => Err(Error::Missing("surface or solid under the pointer")),
                         };
                         if result.is_ok() {
                             self.append_running_prompt();

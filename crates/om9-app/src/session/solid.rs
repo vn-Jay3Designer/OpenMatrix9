@@ -1697,7 +1697,13 @@ impl Controller {
             self.document().resolve(source)?;
             local_profiles.push(self.solid_boss_profile(source.object, inverse)?);
         }
-        let boundary_brep = self.solid_brep(boundary)?;
+        let boundary_brep = self.exact_body(&self.document().entities[&boundary])?;
+        let m = creation::measure(&boundary_brep, self.coordinator.limits()).map_err(|e| Error::Io(format!("Boss: {e}")))?;
+        if m.closed && m.solids > 0 {
+            let local = self.boss_on_solid(&local_profiles, boundary_brep, m.bounds_mm)?;
+            return self.commit_reserved_brep_replacement("OM9-SOLID-021", "Boss", source, local);
+        }
+        let boundary_brep = &boundary_brep;
         let local = match editing::boss_parallel_planar_sections(
             &local_profiles,
             boundary_brep,
@@ -1716,6 +1722,91 @@ impl Controller {
             })?,
         };
         self.commit_reserved_brep_replacement("OM9-SOLID-021", "Boss", source, local)
+    }
+
+    /// Boss on a closed solid: each curve is extruded square to its plane until it meets the
+    /// solid, and becomes part of it. A curve inside the solid cuts a hole from its plane to
+    /// the nearer side instead (Rhino 5).
+    #[cfg(feature = "occt-brep")]
+    fn boss_on_solid(&self, sections: &[editing::BossSection], mut body: om9_core::brep::Brep, bounds: [f64; 6]) -> Result<om9_core::brep::Brep> {
+        use om9_core::{evaluation::{Parameter, evaluate_curve}, geometry::{Curve, Point3, Transform}};
+        const DEFLECTION: f64 = creation::DEFAULT_DEFLECTION_MM;
+        let limits = self.coordinator.limits();
+        let failed = |e: String| Error::Io(format!("Boss: {}", e.trim_start_matches("invalid ")));
+        for section in sections {
+            let (normal, edge): (Point3, Vec<Point3>) = match section {
+                editing::BossSection::Polygon(profile) => {
+                    let mut edge = profile.points().to_vec();
+                    edge.push(edge[0]);
+                    (profile.normal(), edge)
+                }
+                editing::BossSection::Circle(curve) | editing::BossSection::Curve(curve) => {
+                    let normal = match curve {
+                        Curve::Circle { x, y, .. } => std::array::from_fn(|i| x[(i + 1) % 3] * y[(i + 2) % 3] - x[(i + 2) % 3] * y[(i + 1) % 3]),
+                        _ => {
+                            let face = om9_kernel::extrusion::planar_face(curve, DEFLECTION, limits).map_err(|e| failed(e.to_string()))?;
+                            let plane = editing::face_plane(&face, limits).map_err(|e| failed(e.to_string()))?;
+                            [plane[3], plane[4], plane[5]]
+                        }
+                    };
+                    // Joined curves are sampled part by part, so their corners are on the run.
+                    let mut parts = vec![curve];
+                    while let Some(at) = parts.iter().position(|c| matches!(c, Curve::Polycurve { .. })) {
+                        let Curve::Polycurve { segments, .. } = parts.remove(at) else { unreachable!() };
+                        parts.extend(segments);
+                    }
+                    let mut edge = Vec::new();
+                    for part in parts {
+                        for i in 0..=256 {
+                            edge.push(evaluate_curve(part, Parameter::Fraction(f64::from(i) / 256.), 0, Transform::identity(), limits)?[0]);
+                        }
+                    }
+                    (normal, edge)
+                }
+            };
+            // Past the whole solid, whichever side of it the curve is on.
+            let reach = 1.0 + (0..3).map(|i| {
+                let (lo, hi) = edge.iter().fold((bounds[i], bounds[i + 3]), |(lo, hi), p| (lo.min(p[i]), hi.max(p[i])));
+                (hi - lo).powi(2)
+            }).sum::<f64>().sqrt();
+            let mut sides = Vec::new();
+            for sign in [1.0, -1.0] {
+                let direction = normal.map(|v| v * sign * reach);
+                let tool = match section {
+                    editing::BossSection::Polygon(profile) => creation::extrude(profile, direction, true, DEFLECTION, limits),
+                    editing::BossSection::Circle(curve) | editing::BossSection::Curve(curve) => match Self::cornered_prism(curve, normal, direction)? {
+                        Some(tool) => Ok(tool),
+                        None => om9_kernel::extrusion::solid(curve, direction, DEFLECTION, limits),
+                    },
+                }.map_err(|e| failed(e.to_string()))?;
+                let common = editing::boolean_checked(&tool, &body, editing::BooleanOp::Intersection, DEFLECTION, limits)
+                    .map_err(|e| failed(e.to_string()))?;
+                let volume = match common.body() {
+                    Some(b) => creation::measure(b, limits).map_err(|e| failed(e.to_string()))?.volume_mm3,
+                    None => 0.0,
+                };
+                let far = edge.iter().map(|p| std::array::from_fn(|i| p[i] + direction[i])).collect();
+                sides.push((tool, vec![far], volume));
+            }
+            let from = [edge];
+            let whole = creation::measure(&sides[0].0, limits).map_err(|e| failed(e.to_string()))?.volume_mm3;
+            sides.retain(|side| side.2 > 1e-9 * whole);
+            sides.sort_by(|a, b| a.2.total_cmp(&b.2));
+            body = match sides.as_slice() {
+                [] => return Err(failed("the curve does not face the solid".into())),
+                [(tool, far, _)] => editing::raise_to_solid(tool, &from, far, &body, DEFLECTION, limits).map_err(|e| failed(e.to_string()))?,
+                // The solid lies on both sides: the curve is inside it.
+                [(tool, ..), ..] => {
+                    match editing::cut_tools(&body, std::slice::from_ref(tool), DEFLECTION, limits).map_err(|e| failed(e.to_string()))? {
+                        editing::BooleanOutcome::Body(cut) => cut,
+                        editing::BooleanOutcome::Empty => return Err(failed("nothing of the solid would be left".into())),
+                    }
+                }
+            };
+        }
+        let m = creation::measure(&body, limits).map_err(|e| failed(e.to_string()))?;
+        if !m.closed || m.naked_edges != 0 { return Err(failed("the result is not a closed solid".into())); }
+        Ok(body)
     }
 
     #[cfg(not(feature = "occt-brep"))]
@@ -1830,6 +1921,18 @@ impl Controller {
         Ok(())
     }
 
+    /// Curves selected before Boss are its curves (Rhino): it asks for the boundary next.
+    fn boss_take_selection(&mut self) {
+        let curves: Vec<_> = self.selected_ordered().into_iter()
+            .filter(|id| matches!(self.document().entities.get(id).map(|e| &e.geometry), Some(Geometry::Curve(_)))).collect();
+        if !curves.is_empty() && curves.iter().all(|id| self.solid_boss_validate_profile(*id).is_ok())
+            && let Ok(sources) = curves.iter().map(|id| self.document().stamp(*id)).collect::<Result<Vec<_>>>()
+        {
+            self.clear_selection();
+            if let Some(pending) = self.solid_pending.as_mut() { pending.difference_targets = Some(sources); }
+        }
+    }
+
     pub fn dispatch_solid(&mut self, feature: &str) -> Result<()> {
         let feature = static_feature(feature);
         if feature == "SolidGVDMultiPipe" {
@@ -1863,6 +1966,7 @@ impl Controller {
         ) && cfg!(feature = "occt-brep")
         {
             self.solid_pending = SolidPending::start(feature);
+            if feature == "OM9-SOLID-021" { self.boss_take_selection(); }
             return Ok(());
         }
         if let Some(binding) = crate::solid_menu::by_feature(feature) {
@@ -3432,6 +3536,7 @@ impl Controller {
                 self.clear_subselection();
             }
             self.solid_pending = Some(pending);
+            if feature == "OM9-SOLID-021" { self.boss_take_selection(); }
             return Some(Ok(()));
         }
         Some(self.dispatch_solid_args(feature, &args))

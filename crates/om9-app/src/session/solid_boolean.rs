@@ -109,6 +109,13 @@ impl Controller {
         self.solid_boolean_pick(id, remove)
     }
 
+    /// Whether a click may offer the object: the Boss boundary is a surface or a body, never
+    /// the curves drawn over it.
+    pub(crate) fn solid_boolean_offers(&self, id: om9_core::identity::ObjectId) -> bool {
+        !self.solid_pending.as_ref().is_some_and(|p| p.feature == "OM9-SOLID-021")
+            || !matches!(self.document().entities.get(&id).map(|e| &e.geometry), Some(Geometry::Curve(_) | Geometry::Point(_)))
+    }
+
     pub fn solid_boolean_pick(
         &mut self,
         id: om9_core::identity::ObjectId,
@@ -163,10 +170,12 @@ impl Controller {
                 "an object cannot belong to both Boolean sets",
             ));
         }
-        if !matches!(
-            self.document().entities.get(&id).map(|e| &e.geometry),
-            Some(Geometry::Brep(_))
-        ) {
+        let geometry = self.document().entities.get(&id).map(|e| &e.geometry);
+        if pending.feature == "OM9-SOLID-021" {
+            if !matches!(geometry, Some(Geometry::Brep(_) | Geometry::NativeBrep(_) | Geometry::Surface(_))) {
+                return Err(Error::Invalid("Boss boundary: pick a surface, polysurface or solid"));
+            }
+        } else if !matches!(geometry, Some(Geometry::Brep(_))) {
             return Err(Error::Invalid("selection is not a B-Rep solid"));
         }
         self.add_objects(&[id])?;

@@ -508,6 +508,10 @@ pub struct Reply {
     /// keeps its id, layer and attributes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replace: Vec<Replacement>,
+    /// With `done`: exact changes to selected solids, made by the B-Rep kernel. The solid
+    /// keeps its id, layer and attributes and stays one closed solid, or nothing changes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edits: Vec<SolidEdit>,
     /// With `done`: new `om9.gem` records (world frame) for selected objects, e.g. a material.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub records: Vec<RecordUpdate>,
@@ -532,6 +536,31 @@ pub struct Reply {
 pub struct Replacement {
     pub id: String,
     pub geo: Geo,
+}
+
+/// Closed bodies ([`Geo::Brep`] with `solid`) joined to and cut out of a selected solid.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SolidEdit {
+    pub id: String,
+    /// The solid to start from instead of the selected one (the same body with a hole filled).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<Geo>,
+    /// Parts that grow from their start until they meet the solid.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub raise: Vec<Raise>,
+    /// Bodies taken away. A cut that takes nothing away is refused.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cut: Vec<Geo>,
+}
+
+/// A body reaching through a solid, of which only the part from its start to the solid stays.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Raise {
+    pub tool: Geo,
+    /// The edges of the body's start, as runs of points along them, corners included.
+    pub from: Vec<Vec<Vec3>>,
+    /// The same at its far end.
+    pub to: Vec<Vec<Vec3>>,
 }
 
 /// A new gem record for one selected object, in world millimetres.

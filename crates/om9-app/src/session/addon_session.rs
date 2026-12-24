@@ -663,6 +663,14 @@ fn trimmed_geometry(
     }
 }
 
+/// Commands that need a solid kept as its 3dm source face by face.
+#[cfg(feature = "occt-brep")]
+const NATIVE_SOLID_EDITS: [&str; 4] = ["SolidSolidEditToolsFacesMoveFace", "SolidSolidEditToolsHolesArrayHole",
+    "SolidSolidEditToolsHolesArrayHolePolar", "SolidSolidEditToolsHolesMoveHole"];
+/// Commands that build an exact solid on a selected curve.
+const EXACT_CURVE_SOLIDS: [&str; 6] = ["SolidRib", "SolidSlab", "SolidSolidEditToolsHolesMakeHole", "SolidSolidEditToolsHolesArrayHole",
+    "SolidSolidEditToolsHolesArrayHolePolar", "SolidSolidEditToolsHolesMoveHole"];
+
 /// Sewing tolerance for add-on faces (millimetres): Rhino joins edges within twice the
 /// absolute tolerance (0.001 mm in jewellery templates); add-on faces are fitted to 0.001 mm.
 #[cfg(feature = "occt-brep")]
@@ -1700,6 +1708,13 @@ impl Controller {
     }
 
     /// The selection as add-ons see it (world millimetres).
+    /// The curve a joined curve is, exactly, for the commands that build solids on it.
+    fn joined_curve_in_world(entity: &Entity, k: f64) -> Option<Geo> {
+        let Geometry::Curve(Curve::Polycurve { segments, .. }) = &entity.geometry else { return None };
+        let parts = segments.iter()
+            .map(|part| exact_in_world(&Geometry::Curve(part.clone()), &entity.placement, k)).collect::<Option<Vec<_>>>()?;
+        om9_addon_geom::join::join(&parts, 1e-6)
+    }
     fn session_selection(&self, k: f64, session: &AddonSession) -> Result<Vec<Selected>> {
         use om9_scene::scene::RenderBuffers;
         let boolean_source = session.code == "BuilderBooleanBuilder";
@@ -1763,9 +1778,12 @@ impl Controller {
                     } else {
                         exact_in_world(&entity.geometry, &entity.placement, k)
                     };
-                    // A solid kept as its 3dm source: Move Face reads it as OM9's own solid.
+                    if exact.is_none() && EXACT_CURVE_SOLIDS.contains(&session.code.as_str()) {
+                        exact = Self::joined_curve_in_world(entity, k);
+                    }
+                    // A solid kept as its 3dm source: Move Face and the hole tools read it as OM9's own solid.
                     #[cfg(feature = "occt-brep")]
-                    if exact.is_none() && session.code == "SolidSolidEditToolsFacesMoveFace"
+                    if exact.is_none() && NATIVE_SOLID_EDITS.contains(&session.code.as_str())
                         && let Geometry::NativeBrep(native) = &entity.geometry
                     {
                         exact = NATIVE.with(|c| {
@@ -3234,6 +3252,133 @@ impl Controller {
         Ok(())
     }
 
+    /// A closed body of an add-on's exact edit, in a document frame. It is not the drawing's:
+    /// only the result of the edit is.
+    #[cfg(feature = "occt-brep")]
+    fn edit_body(g: &Geo, frame: &Transform, k: f64) -> Result<om9_core::brep::Brep> {
+        to_geometry(&geo_in_local(g, frame, k)?, k)?;
+        NEW_BREPS.with(|c| c.borrow_mut().pop()).ok_or(Error::Invalid("an exact edit needs solid bodies"))
+    }
+
+    /// The prism of a closed planar curve that has corners, with a wall for every smooth part
+    /// of it; `None` for a smooth curve. One wall folded over the corners meets itself, and
+    /// later Booleans on it go wrong.
+    #[cfg(feature = "occt-brep")]
+    pub(super) fn cornered_prism(curve: &Curve, normal: s::Vec3, by: s::Vec3) -> Result<Option<om9_core::brep::Brep>> {
+        use om9_addon_geom::{exact::Nc, ribbon};
+        let frame = Transform::identity();
+        let entity = Entity::new("", Geometry::Curve(curve.clone()), None);
+        let pieces = Self::joined_curve_in_world(&entity, 1.0).or_else(|| exact_in_world(&entity.geometry, &frame, 1.0))
+            .as_ref().and_then(Nc::from_geo).map(|c| c.smooth_pieces()).unwrap_or_default();
+        if pieces.len() < 2 { return Ok(None); }
+        let low = [pieces];
+        let Some(body) = ribbon::solid(&low, &ribbon::shifted(&low, by), normal) else { return Ok(None) };
+        Self::edit_body(&body, &frame, 1.0).map(Some)
+    }
+
+    #[cfg(feature = "occt-brep")]
+    fn edit_edges(runs: &[Vec<s::Vec3>], frame: &Transform, k: f64) -> Result<Vec<Vec<Point3>>> {
+        runs.iter().map(|run| match geo_in_local(&Geo::Polyline { points: run.clone(), closed: false }, frame, k)? {
+            Geo::Polyline { points, .. } => Ok(points.into_iter().map(|p| doc(p, k)).collect()),
+            _ => Err(Error::Invalid("the start of a raised body")),
+        }).collect()
+    }
+
+    /// The exact body of a solid, polysurface or surface, in the object's own frame.
+    #[cfg(feature = "occt-brep")]
+    pub(super) fn exact_body(&self, entity: &Entity) -> Result<om9_core::brep::Brep> {
+        use om9_kernel::creation::{DEFAULT_DEFLECTION_MM, trimmed_face};
+        let limits = self.coordinator.limits();
+        if entity.extensions.contains_key(om9_core::model::TRIM_SURFACE_EXTENSION_SLOT) {
+            // A surface kept with its trim loops: the face inside them.
+            let mut local = entity.clone();
+            local.placement = Transform::identity();
+            if let Some(face) = trimmed_in_world(&local, 1.0) {
+                return Self::edit_body(&face, &Transform::identity(), 1.0);
+            }
+        }
+        let exact = self.top11_exact_entity(entity)?;
+        match &exact.geometry {
+            Geometry::Brep(source) => om9_kernel::transform_ops::transform_brep(source, &Transform::identity(), DEFAULT_DEFLECTION_MM, limits)
+                .map_err(|e| Error::Io(e.to_string())),
+            Geometry::Surface(surface) => trimmed_face(surface, &[], DEFAULT_DEFLECTION_MM, limits).map_err(|e| Error::Io(e.to_string())),
+            _ => Err(Error::Invalid("the object is not a surface, polysurface or solid")),
+        }
+    }
+
+    /// The parts raised onto an open surface, in the world; `None` when the object is a solid.
+    #[cfg(feature = "occt-brep")]
+    fn raised_on_surface(&self, id: om9_core::identity::ObjectId, edit: &s::SolidEdit, k: f64) -> Result<Option<Vec<Geometry>>> {
+        use om9_kernel::{creation::{DEFAULT_DEFLECTION_MM, measure}, editing};
+        if edit.raise.is_empty() { return Ok(None); }
+        let limits = self.coordinator.limits();
+        let entity = self.document().entities.get(&id).ok_or(Error::Missing("object"))?;
+        let boundary = self.exact_body(entity)?;
+        if measure(&boundary, limits).map_err(|e| Error::Io(e.to_string()))?.closed { return Ok(None); }
+        let boundary = om9_kernel::transform_ops::transform_brep(&boundary, &entity.placement, DEFAULT_DEFLECTION_MM, limits)
+            .map_err(|e| Error::Io(e.to_string()))?;
+        let world = Transform::identity();
+        edit.raise.iter().map(|raise| {
+            let part = editing::raise_to_surface(&Self::edit_body(&raise.tool, &world, k)?, &Self::edit_edges(&raise.from, &world, k)?,
+                &Self::edit_edges(&raise.to, &world, k)?, &boundary, DEFAULT_DEFLECTION_MM, limits).map_err(|e| Error::Io(e.to_string()))?;
+            Ok(Geometry::Brep(new_brep(part)))
+        }).collect::<Result<Vec<_>>>().map(Some)
+    }
+
+    #[cfg(not(feature = "occt-brep"))]
+    fn raised_on_surface(&self, _id: om9_core::identity::ObjectId, _edit: &s::SolidEdit, _k: f64) -> Result<Option<Vec<Geometry>>> {
+        Ok(None)
+    }
+
+    /// The solid `id` after an add-on's exact edit, in the object's own frame.
+    #[cfg(feature = "occt-brep")]
+    fn solid_edit(&self, id: om9_core::identity::ObjectId, edit: &s::SolidEdit, k: f64) -> Result<Geometry> {
+        use om9_kernel::{creation::{DEFAULT_DEFLECTION_MM, measure}, editing};
+        let limits = self.coordinator.limits();
+        let entity = self.document().entities.get(&id).ok_or(Error::Missing("object"))?;
+        let failed = |e: editing::EditingError| match e {
+            editing::EditingError::Invalid(text) => Error::Io(text),
+            e => Error::Io(e.to_string()),
+        };
+        let measured = |b: &om9_core::brep::Brep| measure(b, limits).map_err(|e| Error::Io(e.to_string()));
+        let mut result = match &edit.base {
+            Some(base) => Self::edit_body(base, &entity.placement, k)?,
+            None => self.exact_body(entity)?,
+        };
+        let start = measured(&result)?;
+        if !start.closed || start.solids == 0 {
+            return Err(Error::Invalid("the object is not a closed solid"));
+        }
+        for raise in &edit.raise {
+            result = editing::raise_to_solid(&Self::edit_body(&raise.tool, &entity.placement, k)?,
+                &Self::edit_edges(&raise.from, &entity.placement, k)?, &Self::edit_edges(&raise.to, &entity.placement, k)?,
+                &result, DEFAULT_DEFLECTION_MM, limits).map_err(failed)?;
+        }
+        if !edit.cut.is_empty() {
+            let before = measured(&result)?.volume_mm3;
+            let tools = edit.cut.iter().map(|g| Self::edit_body(g, &entity.placement, k)).collect::<Result<Vec<_>>>()?;
+            for tools in tools.chunks(128) {
+                result = match editing::cut_tools(&result, tools, DEFAULT_DEFLECTION_MM, limits).map_err(failed)? {
+                    editing::BooleanOutcome::Body(body) => body,
+                    editing::BooleanOutcome::Empty => return Err(Error::Invalid("nothing of the solid would be left")),
+                };
+            }
+            let after = measured(&result)?;
+            if !after.closed || after.solids == 0 || after.naked_edges != 0 {
+                return Err(Error::Invalid("the cut does not leave a closed solid"));
+            }
+            if before - after.volume_mm3 <= 1e-9 * before.max(1.0) {
+                return Err(Error::Invalid("the hole does not reach the solid"));
+            }
+        }
+        Ok(Geometry::Brep(new_brep(result)))
+    }
+
+    #[cfg(not(feature = "occt-brep"))]
+    fn solid_edit(&self, _id: om9_core::identity::ObjectId, _edit: &s::SolidEdit, _k: f64) -> Result<Geometry> {
+        Err(Error::Unsupported("exact solid edits need the B-Rep kernel"))
+    }
+
     pub(super) fn commit_session_result(
         &mut self,
         code: &str,
@@ -3382,6 +3527,29 @@ impl Controller {
                 });
             mutations.push(Mutation::Geometry { source, geometry });
             if let Some(extensions) = extensions {
+                mutations.push(Mutation::Extensions { source, extensions });
+            }
+        }
+        for edit in &reply.edits {
+            let id = selected(&edit.id)?;
+            // An open surface stays as it is; what stands on it is a solid of its own.
+            if let Some(parts) = self.raised_on_surface(id, edit, k)? {
+                for geometry in parts {
+                    let mut entity = Entity::new(label, geometry, layer);
+                    if entity.attributes.layer.is_some() { entity.attributes.color = None; }
+                    created_ids.push(entity.id);
+                    mutations.push(Mutation::Insert { document: self.document, entity });
+                }
+                continue;
+            }
+            let geometry = self.solid_edit(id, edit, k)?;
+            let source = self.document().stamp(id)?;
+            // An extrusion or trim record describes the old shape.
+            let mut extensions = self.document().entities.get(&id).ok_or(Error::Missing("object"))?.extensions.clone();
+            let kept = extensions.len();
+            extensions.retain(|slot, _| ![om9_core::model::TRIM_SURFACE_EXTENSION_SLOT, om9_core::model::EXTRUSION_EXTENSION_SLOT].contains(&slot.as_str()));
+            mutations.push(Mutation::Geometry { source, geometry });
+            if extensions.len() != kept {
                 mutations.push(Mutation::Extensions { source, extensions });
             }
         }

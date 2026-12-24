@@ -12,7 +12,7 @@
 //! Objects from OM9's kernel (BRep) take part through their display mesh; the result is a
 //! mesh object.
 use om9_addon_abi::session::{
-    Event, Geo, Input, Interactive, OptionToken, Replacement, Reply, Selected, SelectedMesh, Vec3, Want, add,
+    Event, Geo, Input, Interactive, OptionToken, Replacement, Reply, Selected, SelectedMesh, SolidEdit, Vec3, Want, add,
     dist, dot, fmt, scale, sub,
 };
 use om9_addon_geom::cmd::{Collected, Flow, Show, load, save};
@@ -1262,15 +1262,13 @@ fn drill(curve: &[Vec3], n: Vec3, depth: f64) -> Option<Mesh> {
 
 fn holes(e: &Event) -> Reply {
     let cmd = e.command.as_str();
-    let n = e.plane.normal();
     // Rhino 5: "Select a hole" — a click on the edge of a hole in the solid. A closed curve
     // selected with the solid still names the hole the old way.
     let by_curve = curves(e).iter().any(|c| c.closed);
     let flow = match cmd {
-        MAKE_HOLE => Flow::new("Make Hole"),
         // Rhino 5 ArrayHole: the numbers in the A and B directions, a base point, then the
         // A direction and spacing (a point), the B direction and spacing (Rectangular: square
-        // to A in the CPlane; UseASpacing: the A spacing).
+        // to A in the hole's face; UseASpacing: the A spacing).
         ARRAY_HOLE => Flow::new("Array Hole")
             .number("Number of holes in the A-direction", 3.0)
             .number("Number of holes in the B-direction", 1.0)
@@ -1290,43 +1288,17 @@ fn holes(e: &Event) -> Reply {
     };
     let flow = if by_curve { flow } else { flow.point_first("Select a hole") };
     let off = usize::from(!by_curve);
-    let compute = |c: &Collected| -> Result<(String, Mesh, String), String> {
-        let objs = solids(e);
-        let s = objs.first().ok_or("select the solid")?;
-        let cs = curves(e);
-        let hole_pts: Vec<Vec3> = match cs.iter().find(|c| c.closed) {
-            Some(h) => h.points.clone(),
-            None => rhino_tools::pick_hole(s.mesh.as_ref().unwrap(), c.p(0).ok_or("select a hole")?)
-                .ok_or("no hole there: click on the edge of a hole in a flat face")?,
-        };
-        let hole = &HoleCurve { points: hole_pts };
-        // Point answers after the hole pick.
-        let c = &c.shifted(off);
-        let depth = dist(s.bbox[0], s.bbox[1]) + 1.0;
-        let base = to_mesh(s.mesh.as_ref().unwrap());
-        let moved = |d: Vec3| -> Vec<Vec3> { hole.points.iter().map(|&p| add(p, d)).collect() };
-        let rotated = |center: Vec3, a: f64| -> Vec<Vec3> {
-            let m = om9_addon_abi::session::rotation(center, n, a);
-            hole.points
-                .iter()
-                .map(|&p| om9_addon_abi::session::apply(&m, p))
-                .collect()
-        };
-        let mut cutters = Vec::new();
-        let mut result = base.clone();
-        let msg;
-        match cmd {
-            MAKE_HOLE => {
-                cutters.push(drill(&hole.points, n, depth).ok_or("the hole curve is not planar")?);
-                msg = "Make Hole: 1 hole".to_owned();
-            }
+    // Where the holes go (the identity is the hole itself) and what to say.
+    let places = |c: &Collected, n: Vec3| -> Result<(Vec<[f64; 16]>, String), String> {
+        let flat = |v: Vec3| sub(v, scale(n, dot(v, n)));
+        let shift = om9_addon_abi::session::translation;
+        Ok(match cmd {
             ARRAY_HOLE => {
                 let (nx, ny) = (
                     c.n(0).unwrap().round().max(1.0) as usize,
                     c.n(1).unwrap().round().max(1.0) as usize,
                 );
                 let base = c.p(0).ok_or("pick the base point")?;
-                let flat = |v: Vec3| sub(v, scale(n, dot(v, n)));
                 let a = flat(sub(c.p(1).ok_or("pick the A direction")?, base));
                 let mut b = flat(sub(c.p(2).ok_or("pick the B direction")?, base));
                 let la = dot(a, a).sqrt();
@@ -1346,76 +1318,97 @@ fn holes(e: &Event) -> Reply {
                 if ny > 1 && dot(b, b) < 1e-18 {
                     return Err("the B direction has no length".into());
                 }
-                for i in 0..nx {
-                    for j in 0..ny {
-                        let d = add(scale(a, i as f64), scale(b, j as f64));
-                        cutters.push(
-                            drill(&moved(d), n, depth).ok_or("the hole curve is not planar")?,
-                        );
-                    }
-                }
-                msg = format!("Array Hole: {} holes", nx * ny);
+                let at = (0..nx).flat_map(|i| (0..ny).map(move |j| shift(add(scale(a, i as f64), scale(b, j as f64))))).collect();
+                (at, format!("Array Hole: {} holes", nx * ny))
             }
             ARRAY_HOLE_POLAR => {
                 let count = c.n(0).unwrap().round().max(1.0) as usize;
                 let fill = c.n(1).unwrap();
-                let step = if (fill - 360.0).abs() < 1e-9 {
-                    TAU / count as f64
+                let step = if (fill.abs() - 360.0).abs() < 1e-9 {
+                    fill.signum() * TAU / count as f64
                 } else if count > 1 {
                     fill.to_radians() / (count - 1) as f64
                 } else {
                     0.0
                 };
-                for k in 0..count {
-                    cutters.push(
-                        drill(&rotated(c.p(0).unwrap(), k as f64 * step), n, depth)
-                            .ok_or("the hole curve is not planar")?,
-                    );
-                }
-                msg = format!("Array Hole Polar: {count} holes");
+                let center = c.p(0).ok_or("pick the center")?;
+                let at = (0..count).map(|k| om9_addon_abi::session::rotation(center, n, k as f64 * step)).collect();
+                (at, format!("Array Hole Polar: {count} holes"))
             }
             _ => {
-                // Fill the hole where it was (unless Copy), cut it where it goes.
-                if !c.yes(&flow, "Copy") {
-                    let plug = drill(&hole.points, n, depth).ok_or("the hole curve is not planar")?;
-                    let plug = csg::boolean(&plug, &base_slab(&base), Op::Intersection);
-                    result = csg::boolean(&result, &plug, Op::Union);
+                let d = flat(sub(c.p(1).ok_or("pick the point to move to")?, c.p(0).ok_or("pick the point to move from")?));
+                if dot(d, d) < 1e-18 {
+                    return Err("the two points are the same".into());
                 }
-                let d = sub(c.p(1).unwrap(), c.p(0).unwrap());
-                cutters.push(drill(&moved(d), n, depth).ok_or("the hole curve is not planar")?);
-                msg = "Move Hole: hole moved".to_owned();
+                (vec![shift(d)], "Move Hole: hole moved".to_owned())
             }
-        }
-        for cut in &cutters {
-            result = csg::boolean(&result, cut, Op::Difference);
-        }
-        Ok((s.id.clone(), result, msg))
+        })
     };
-    if cmd == MAKE_HOLE {
-        if !matches!(e.input, Input::Enter) {
-            return ask_objects(
-                "Make Hole: select the solid and closed curves on it, Enter".into(),
-                json!({}),
-            );
-        }
-        return match compute(&Collected::default()) {
-            Ok((id, m, msg)) => finish_replace(&id, m, Vec::new(), msg),
-            Err(w) => ask_objects(
-                "Make Hole: select the solid and a closed curve".into(),
-                json!({}),
-            )
-            .refuse(w),
+    let compute = |c: &Collected| -> Result<Reply, String> {
+        let objs = solids(e);
+        let s = objs.first().ok_or("select the solid")?;
+        let mesh = s.mesh.as_ref().unwrap();
+        let drawn = curves(e).into_iter().find(|c| c.closed);
+        // The hole itself stays where it is; only a drawn curve is cut at its own place too.
+        let moves = |at: Vec<[f64; 16]>| -> Vec<[f64; 16]> {
+            let home = om9_addon_abi::session::translation([0.0; 3]);
+            at.into_iter().filter(|m| drawn.is_some() || m.iter().zip(&home).any(|(a, b)| (a - b).abs() > 1e-12)).collect()
         };
-    }
-    flow.step(e, &|_, _| Show::default(), &|c| {
-        let (id, m, msg) = compute(c)?;
-        Ok(finish_replace(&id, m, Vec::new(), msg))
-    })
-}
-
-/// A hole outline (picked on the solid or a selected closed curve).
-struct HoleCurve {
-    points: Vec<Vec3>,
+        let fill_old = cmd == MOVE_HOLE && !c.yes(&flow, "Copy");
+        // Point answers after the hole pick.
+        let rest = &c.shifted(off);
+        if rhino_tools::exact_body(s) {
+            let mut edit = SolidEdit { id: s.id.clone(), ..Default::default() };
+            let (tool, n) = match drawn {
+                Some(h) => {
+                    let n = e.plane.normal();
+                    let depth = dist(s.bbox[0], s.bbox[1]) + dist(h.points[0], s.bbox[0]) + 1.0;
+                    (rhino_tools::exact_prism(h, n, -depth, depth)?, n)
+                }
+                None => {
+                    let click = c.p(0).ok_or("select a hole")?;
+                    let reach = 0.05 * dist(s.bbox[0], s.bbox[1]);
+                    let body = s.exact.as_ref().ok_or("this solid cannot be read exactly")?;
+                    let hole = om9_addon_geom::holes::hole_at(body, click, reach, 1e-4)
+                        .filter(|h| !rhino_tools::is_boss(mesh, h))
+                        .ok_or("no hole there: click on the edge of a hole in a flat face")?;
+                    if fill_old {
+                        edit.base = Some(hole.filled);
+                    }
+                    (hole.plug, hole.normal)
+                }
+            };
+            let (at, msg) = places(rest, n)?;
+            edit.cut = moves(at).iter().map(|m| om9_addon_geom::holes::placed(&tool, m)).collect();
+            if edit.cut.is_empty() {
+                return Err("there is nothing to add: only one hole was asked for".into());
+            }
+            let mut r = Reply::finish(Vec::new()).say(msg);
+            r.edits.push(edit);
+            return Ok(r);
+        }
+        // A mesh: the hole runs through along the CPlane normal.
+        let n = e.plane.normal();
+        let hole_pts: Vec<Vec3> = match drawn {
+            Some(h) => h.points.clone(),
+            None => rhino_tools::pick_hole(mesh, c.p(0).ok_or("select a hole")?)
+                .ok_or("no hole there: click on the edge of a hole in a flat face")?,
+        };
+        let depth = dist(s.bbox[0], s.bbox[1]) + 1.0;
+        let mut result = to_mesh(mesh);
+        if fill_old {
+            let plug = drill(&hole_pts, n, depth).ok_or("the hole curve is not planar")?;
+            let plug = csg::boolean(&plug, &base_slab(&result), Op::Intersection);
+            result = csg::boolean(&result, &plug, Op::Union);
+        }
+        let (at, msg) = places(rest, n)?;
+        for m in moves(at) {
+            let moved: Vec<Vec3> = hole_pts.iter().map(|&p| om9_addon_abi::session::apply(&m, p)).collect();
+            result = csg::boolean(&result, &drill(&moved, n, depth).ok_or("the hole curve is not planar")?, Op::Difference);
+        }
+        Ok(finish_replace(&s.id, result, Vec::new(), msg))
+    };
+    flow.step(e, &|_, _| Show::default(), &compute)
 }
 
 /// The box of a mesh (used to keep a plug inside the solid it fills).

@@ -1324,7 +1324,7 @@ impl SolidPending {
         }
         if self.feature == "OM9-SOLID-021" {
             return if self.difference_targets.is_some() {
-                "Select planar boundary surface"
+                "Select boundary surface, polysurface or solid"
             } else {
                 "Select closed planar curves (Enter to continue)"
             };

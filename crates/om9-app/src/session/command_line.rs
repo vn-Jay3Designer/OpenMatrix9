@@ -60,6 +60,9 @@ impl Controller {
         if let Some(prompt) = self.ring_cutter_prompt() {
             return prompt;
         }
+        if let Some(boss) = self.solid_pending.as_ref().filter(|p| p.feature == "OM9-SOLID-021") {
+            return boss.prompt().to_owned();
+        }
         if self.solid_pipe_needs_curve() {
             if self.solid_pending.as_ref().is_some_and(|p| {
                 matches!(
