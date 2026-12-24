@@ -965,7 +965,10 @@ impl MatrixApp {
                     if ui.add_enabled(!busy, egui::Button::new(if vi { "Chọn ảnh…" } else { "Choose picture…" }))
                         .on_hover_text(if vi { "Ảnh chụp bảng giá (PNG, JPG…); Windows đọc chữ bằng OCR" } else { "A picture of a price board; read with Windows OCR" })
                         .clicked() { input = Some(ImageInput::Pick); }
-                    let paste = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::V)) && ui.ui_contains_pointer();
+                    // On Windows Ctrl+V comes from the native shortcut hook (egui sends no key for
+                    // a picture); the key check covers other platforms.
+                    let paste = std::mem::take(&mut self.builder_ui.metal_paste_image)
+                        || (ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::V)) && ui.ui_contains_pointer());
                     if ui.add_enabled(!busy, egui::Button::new(if vi { "Dán ảnh (Ctrl+V)" } else { "Paste picture (Ctrl+V)" }))
                         .on_hover_text(if vi { "Dán ảnh đang copy hoặc vừa chụp màn hình (Win+Shift+S)" } else { "Paste the copied picture or screenshot (Win+Shift+S)" })
                         .clicked() || (paste && !busy) { input = Some(ImageInput::Paste); }

@@ -136,6 +136,20 @@ impl MatrixApp {
         let _ = ctx;
     }
 
+    /// Ctrl+V with a picture on the clipboard reaches egui as nothing at all (egui only turns
+    /// it into a text paste), so Metal Weights "Gắn hình" takes it from the native shortcut
+    /// hook. A geometry clipboard still pastes objects; a focused text box is never reached.
+    pub(super) fn metal_image_paste(&mut self, ctx: &egui::Context, paste: bool, has_geometry: bool) {
+        if paste
+            && !has_geometry
+            && self.controller.metal_panel_open()
+            && self.controller.metal_pricing().source == om9_core::metal_price::PriceSource::Image
+        {
+            self.builder_ui.metal_paste_image = true;
+            ctx.request_repaint();
+        }
+    }
+
     pub(super) fn clipboard_shortcuts_from_input(
         &mut self,
         ctx: &egui::Context,
@@ -178,6 +192,7 @@ impl MatrixApp {
             } else {
                 false
             };
+            self.metal_image_paste(ctx, events.contains(&Shortcut::Paste), has_geometry);
             let events: Vec<_> = events
                 .into_iter()
                 .filter(|event| {
@@ -294,5 +309,50 @@ mod tests {
         assert!(routes_to_model(Shortcut::Paste, false, true));
         assert!(!routes_to_model(Shortcut::Copy, false, true));
         assert!(routes_to_model(Shortcut::Copy3dm, true, false));
+    }
+}
+
+#[cfg(test)]
+mod metal_paste_tests {
+    use super::super::MatrixApp;
+    use eframe::egui;
+    use crate::session::InvocationOrigin;
+    use om9_core::metal_price::PriceSource;
+    use om9_core::model::Document;
+
+    #[test]
+    fn ctrl_v_reads_the_price_picture_only_for_gan_hinh_and_never_over_geometry() {
+        let mut app = MatrixApp::new(Document::new("metal paste")).unwrap();
+        let ctx = egui::Context::default();
+        // Panel closed: nothing.
+        app.metal_image_paste(&ctx, true, false);
+        assert!(!app.builder_ui.metal_paste_image);
+        app.controller.dispatch("OM9-TOOLS-006", InvocationOrigin::Menu).unwrap();
+        // Another price source, or objects on the clipboard: Ctrl+V is not a picture paste.
+        app.metal_image_paste(&ctx, true, false);
+        assert!(!app.builder_ui.metal_paste_image);
+        app.controller.metal_pricing_mut().source = PriceSource::Image;
+        app.metal_image_paste(&ctx, true, true);
+        assert!(!app.builder_ui.metal_paste_image);
+        app.metal_image_paste(&ctx, false, false);
+        assert!(!app.builder_ui.metal_paste_image);
+        app.metal_image_paste(&ctx, true, false);
+        assert!(app.builder_ui.metal_paste_image);
+        // The panel takes it on its next frame and starts reading the clipboard picture.
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280., 900.))),
+                ..Default::default()
+            }, |ui| app.show(ui));
+            output.textures_delta.clear();
+        }
+        assert!(!app.builder_ui.metal_paste_image);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while app.controller.metal_pricing().fetching() && std::time::Instant::now() < deadline {
+            app.controller.metal_pricing_mut().poll();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let pricing = app.controller.metal_pricing();
+        assert!(pricing.table.is_some() || pricing.error.is_some(), "the picture paste ran");
     }
 }

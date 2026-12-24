@@ -59,6 +59,8 @@ pub(crate) struct BuilderUi {
     pub metal_link_edit: Option<String>,
     /// Height of the Metal Weights content last frame, so a floating panel can grow to fit it.
     pub metal_content_height: f32,
+    /// Ctrl+V seen by the native shortcut hook while "Gắn hình" is the price source.
+    pub metal_paste_image: bool,
     /// Casting and polishing loss (%), reference only.
     pub metal_loss: Option<(f64, f64)>,
     pub metal_order_open: bool,
