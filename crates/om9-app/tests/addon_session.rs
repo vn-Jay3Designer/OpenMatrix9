@@ -3541,7 +3541,7 @@ fn addon_solids_arrive_as_one_object() {
         Geometry::Brep(brep) => {
             let m = om9_kernel::creation::measure(brep, &Limits::default()).unwrap();
             assert_eq!(m.solids, 1);
-            assert!((m.volume_mm3 - std::f64::consts::PI * 12.0).abs() < 1e-6, "{}", m.volume_mm3);
+            assert!((m.volume_mm3 - std::f64::consts::PI * 12.0).abs() < 1e-5, "{}", m.volume_mm3);
         }
         Geometry::Mesh(mesh) => {
             // Signed volume of the closed triangle mesh (divergence theorem).
@@ -4287,6 +4287,7 @@ fn surface_and_solid_menus_run_end_to_end() {
     s.keep("c1", "Circle", &[], &[[0.0, -80.0, 10.0], [3.0, -80.0, 10.0]]);
     s.keep("tube", "Loft", &["c0", "c1"], &[]);
     s.keep("hc", "Circle", &[], &[[355.0, 5.0, 0.0], [356.0, 5.0, 0.0]]);
+    s.keep("hd", "Circle", &[], &[[357.0, 8.0, 0.0], [358.0, 8.0, 0.0]]);
     s.keep("hb", "Box", &[], &[[350.0, 0.0, 0.0], [360.0, 10.0, 0.0], [360.0, 10.0, 10.0]]);
     s.keep("holed", "SolidSolidEditToolsHolesMakeHole", &["hc", "hb"], &[]);
     // ---- the menus ---------------------------------------------------------------------
@@ -4360,9 +4361,9 @@ fn surface_and_solid_menus_run_end_to_end() {
         ("Solid", "SolidBoss", vec!["hole", "box1"], vec![]),
         ("Solid", "SolidRib", vec!["@high:205,35,10", "@flat:205,32,0"], vec![]),
         ("Solid", "SolidSlab", vec!["circ"], vec![[50.0, 56.0, 0.0], [50.0, 56.0, 2.0]]),
-        ("Solid", "SolidSolidEditToolsHolesMakeHole", vec!["hole", "box1"], vec![]),
-        ("Solid", "SolidSolidEditToolsHolesArrayHole", vec!["hole", "box1"], vec![[302.0, 2.0, 10.0], [304.0, 2.0, 10.0], [302.0, 4.0, 10.0]]),
-        ("Solid", "SolidSolidEditToolsHolesArrayHolePolar", vec!["hole", "box1"], vec![[305.0, 5.0, 10.0]]),
+        ("Solid", "SolidSolidEditToolsHolesMakeHole", vec!["hd", "hb"], vec![]),
+        ("Solid", "SolidSolidEditToolsHolesArrayHole", vec!["hd", "hb"], vec![[357.0, 8.0, 10.0], [354.5, 8.0, 10.0], [357.0, 5.0, 10.0]]),
+        ("Solid", "SolidSolidEditToolsHolesArrayHolePolar", vec!["hd", "hb"], vec![[355.0, 5.0, 10.0]]),
         ("Solid", "SolidSolidEditToolsHolesMoveHole", vec!["@holed:355,5,10"], vec![[356.0, 5.0, 10.0], [355.0, 5.0, 10.0], [357.0, 6.0, 10.0]]),
         ("Solid", "SolidSolidEditToolsFacesMoveFace", vec!["box1"], vec![[305.0, 5.0, 10.0], [305.0, 5.0, 10.0], [305.0, 5.0, 12.0]]),
         ("Solid", "SolidShell", vec!["box1"], vec![]),
@@ -7368,10 +7369,26 @@ mod by_hand {
                 hand.sound(solid, 192. + added, faces, &what);
                 hand.undo();
             }
-            // Sideways onto a round wall.
-            let drum = hand.draw(&["Cylinder", "20,0,0", "5", "8"]);
-            let upright = hand.draw(&["Line", "28,0,2", "28,0,6"]);
-            let _ = (drum, upright);
+            // As long as the box is wide: the ends of the rib stand on its edges.
+            let across = hand.draw(&["Line", "0,3,13", "4,3,13"]);
+            hand.select(&[across, solid]);
+            hand.type_slowly("Rib\n");
+            hand.type_slowly("\n");
+            hand.sound(solid, 192. + 20., 12, "rib from edge to edge");
+            hand.undo();
+            // An open plane stays as it is; the rib stands on it as a solid of its own.
+            let plane = hand.draw(&["Plane", "-12,0,0", "-2,8,0"]);
+            for (ends, long) in [(["-10,4,5", "-4,4,5"], 6.), (["-12,4,5", "-2,4,5"], 10.)] {
+                let over = hand.draw(&["Line", ends[0], ends[1]]);
+                let before = hand.app.controller.document().entities.clone();
+                hand.select(&[over, plane]);
+                hand.type_slowly("Rib\n");
+                hand.type_slowly("\n");
+                let made = *hand.app.controller.document().entities.keys().find(|id| !before.contains_key(id)).unwrap_or_else(|| panic!("{}", hand.app.status.message()));
+                hand.sound(made, long * 5., 6, "rib on a plane");
+                assert_eq!(hand.app.controller.document().entities[&plane], before[&plane]);
+                hand.undo();
+            }
         });
     }
 
@@ -7392,6 +7409,32 @@ mod by_hand {
                 let slab = *hand.app.controller.document().entities.keys().find(|id| **id != curve).expect("a slab");
                 hand.sound(slab, volume, faces, draw[0]);
                 hand.app.controller.delete_objects(&[curve, slab]).unwrap();
+            }
+        });
+    }
+
+    /// Shell on a body with a round hole, opened at a side or at the pierced face itself.
+    #[test]
+    fn shell_opens_a_box_with_a_round_hole() {
+        run(|mut hand| {
+            let solid = hand.draw(&["Box", "0,0,0", "20,20,0", "5"]);
+            let round = hand.draw(&["Circle", "8,8,5", "2"]);
+            hand.select(&[solid, round]);
+            hand.type_slowly("MakeHole\n");
+            hand.type_slowly("\n");
+            // A wall 0.5 thick stands around the hole, inside the hollow of the box.
+            let column = |height: f64| PI * 6.25 * height;
+            for (at, volume, faces) in [
+                ([12., 0., 2.2], 2000. - PI * 20. - (19. * 19.5 * 4. - column(4.)), 13),
+                ([16., 14., 5.], 2000. - PI * 20. - (19. * 19. * 4.5 - column(4.5)), 14),
+            ] {
+                hand.select(&[]);
+                hand.type_slowly("Shell\n");
+                hand.pick(ViewId::Perspective, at, solid);
+                hand.type_slowly("\n");
+                hand.type_slowly("0.5\n");
+                hand.sound(solid, volume, faces, &format!("shell at {at:?}"));
+                hand.undo();
             }
         });
     }

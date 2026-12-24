@@ -6068,8 +6068,14 @@ impl Controller {
         }
         let witness = super::face_verification::choose_witness(display, index, None)?;
         let tolerance = self.document().tolerance().map_or(1e-6, |value| value.absolute_mm.min(1e-6));
-        editing::verify_face_display(self.solid_brep(reference.root)?, display, index, witness, tolerance, self.coordinator.limits())
-            .map_err(|error| Error::Io(format!("face display verification: {error}")))?;
+        if let Err(error) = editing::verify_face_display(self.solid_brep(reference.root)?, display, index, witness, tolerance, self.coordinator.limits()) {
+            // The chords of a round hole reach into the hole: such a face is accepted when its
+            // display is exactly the mesh its source gives.
+            let source = self.coordinator.capture_brep_source(&reference.source)?;
+            editing::verify_captured_face_display_cancellable(&source, display, index, witness, tolerance, self.coordinator.limits(),
+                &om9_core::transaction::Cancellation::default(), |_, _| Ok(()))
+                .map_err(|_| Error::Io(format!("face display verification: {error}")))?;
+        }
         Ok(witness)
     }
 

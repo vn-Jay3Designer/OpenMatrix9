@@ -482,8 +482,8 @@ static Handle(Geom2d_Curve) flat_pcurve(const Handle(Geom_BSplineCurve)& curve, 
  return new Geom2d_BSplineCurve(poles, weights, knots, mults, curve->Degree());
 }
 
-// A patch of a round cylinder that does not close on itself (an arc moved along its axis, either
-// way round) as that cylinder.
+// A patch of a round cylinder (an arc or a whole circle moved along its axis, either way round)
+// as that cylinder.
 struct RoundPatch {
  Handle(Geom_CylindricalSurface) surface;
  double u0 = 0.0, u1 = 0.0, v0 = 0.0, v1 = 0.0;
@@ -527,16 +527,18 @@ static RoundPatch round_patch(const Handle(Geom_BSplineSurface)& surface) {
    swept += last.AngleWithRef(now, gp_Vec(axis));
    last = now;
   }
-  if (!round || std::abs(swept) < 1.0e-6 || std::abs(swept) > 2.0 * M_PI - 0.05) continue;
-  // The seam lies opposite the patch.
+  if (!round || std::abs(swept) < 1.0e-6) continue;
+  const bool whole = std::abs(std::abs(swept) - 2.0 * M_PI) < 1.0e-6;
+  if (!whole && std::abs(swept) > 2.0 * M_PI - 0.05) continue;
+  // The seam lies opposite the patch; a whole circle keeps it at its own start.
   RoundPatch out;
-  const double first = M_PI - swept / 2.0;
+  const double first = whole ? 0.0 : M_PI - swept / 2.0;
   const gp_Dir start(gp_Vec(centre, p));
   gp_Ax3 frame(centre, axis, start);
   frame.Rotate(gp_Ax1(centre, axis), -first);
   out.surface = new Geom_CylindricalSurface(frame, radius);
-  out.u0 = std::min(first, first + swept);
-  out.u1 = std::max(first, first + swept);
+  out.u0 = whole ? 0.0 : std::min(first, first + swept);
+  out.u1 = whole ? 2.0 * M_PI : std::max(first, first + swept);
   out.v1 = height;
   gp_Pnt at;
   gp_Vec du, dv;
