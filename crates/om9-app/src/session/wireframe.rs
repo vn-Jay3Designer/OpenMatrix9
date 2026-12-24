@@ -411,7 +411,6 @@ pub(super) fn collapsed_clamped_surface_boundary(surface: &om9_core::geometry::N
     (1..surface.size[varying]).all(|i| pole(i) == first)
 }
 
-#[cfg(feature = "occt-brep")]
 fn surface_wire_sides(surface: &om9_core::geometry::NurbsSurface, limits: &om9_core::budget::Limits)
     -> Result<[(om9_core::surface_kernel::SurfaceIso, f64, bool); 4], Error> {
     use om9_core::surface_kernel::{self, SurfaceIso};
