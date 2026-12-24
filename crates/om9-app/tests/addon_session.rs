@@ -7413,6 +7413,42 @@ mod by_hand {
         });
     }
 
+    /// Ctrl+A selects every object, idle or while a command asks for objects, wherever the
+    /// focus is; with text in the command line it stays a text key.
+    #[test]
+    fn ctrl_a_selects_everything() {
+        run(|mut hand| {
+            for c in ["0,0,0", "10,0,0", "20,0,0"] { hand.draw(&["Circle", c, "2"]); }
+            let press = |hand: &mut Hand| {
+                for pressed in [true, false] {
+                    hand.frame(vec![Event::Key { key: Key::A, physical_key: None, pressed, repeat: false, modifiers: Modifiers { ctrl: true, command: true, ..Modifiers::NONE } }]);
+                }
+                hand.settle();
+            };
+            for focused in [true, false] {
+                hand.select(&[]);
+                if focused { hand.app.focus_command_editor(); } else {
+                    hand.click(ViewId::LookingDown, [5., 8., 0.]);
+                    hand.ctx.memory_mut(|m| if let Some(id) = m.focused() { m.surrender_focus(id) });
+                }
+                hand.frame(vec![]);
+                press(&mut hand);
+                assert_eq!(hand.app.controller.selected().len(), 3, "focused={focused} {}", hand.app.status.message());
+            }
+            hand.select(&[]);
+            hand.type_slowly("Rib\n");
+            assert!(hand.busy());
+            press(&mut hand);
+            assert_eq!(hand.app.controller.selected().len(), 3, "while Rib asks for objects");
+            hand.app.controller.cancel();
+            hand.select(&[]);
+            hand.app.focus_command_editor();
+            hand.type_slowly("Circ");
+            press(&mut hand);
+            assert_eq!((hand.app.controller.selected().len(), hand.app.transcript.draft()), (0, "Circ"));
+        });
+    }
+
     /// Shell on a body with a round hole, opened at a side or at the pierced face itself.
     #[test]
     fn shell_opens_a_box_with_a_round_hole() {

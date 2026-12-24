@@ -17,7 +17,7 @@ const RESERVED: &[&str] = &["Ctrl+C", "Ctrl+X", "Ctrl+V", "Alt+F4", "Esc", "Ente
 const BUILT_IN: &[(&str, &str)] = &[
     ("F2", "CommandHistory"), ("F4", "0,0,0"), ("F6", "gvObjectActionsView"), ("F7", "Grid"),
     ("F8", "Ortho"), ("F10", "PointsOn"), ("Ctrl+N", "New"), ("Ctrl+O", "Open"), ("Ctrl+S", "Save"),
-    ("Ctrl+Shift+S", "SaveAs"), ("Ctrl+Y", "Redo"), ("Ctrl+Z", "Undo"), ("Ctrl+Shift+Z", "Redo"),
+    ("Ctrl+Shift+S", "SaveAs"), ("Ctrl+Y", "Redo"), ("Ctrl+Z", "Undo"), ("Ctrl+A", "SelAll"), ("Ctrl+Shift+Z", "Redo"),
 ];
 
 #[derive(Clone, Default, Debug, PartialEq, Eq)]
@@ -264,7 +264,27 @@ impl MatrixApp {
             });
             if let Some((key, command)) = found { self.run_macro(&key, &command); }
         }
+        self.select_all_key(ctx);
         self.run_macro_steps(ctx);
+    }
+
+    /// Ctrl+A selects every object, before a command or while it asks for objects. With text in
+    /// the command line it still marks that text.
+    fn select_all_key(&mut self, ctx: &egui::Context) {
+        // An add-on command that asks for objects takes them from the selection itself.
+        let collecting = self.controller.addon_session().is_some_and(|s| s.wants() == om9_addon_abi::session::Want::Objects);
+        let idle = !self.controller.is_running() && self.controller.addon_session().is_none();
+        if self.transcript.draft().is_empty() && (idle || collecting || self.controller.waits_for_objects())
+            && self.keyboard_accepts(ctx)
+            && ctx.input_mut(|input| input.focused && input.consume_key(egui::Modifiers::CTRL, Key::A))
+        {
+            if collecting {
+                let result = self.controller.select_all().map(|_| ());
+                self.feedback(result);
+            } else {
+                self.run_macro("Ctrl+A", "SelAll");
+            }
+        }
     }
 
     /// Text boxes, dialogs and menus keep their own keys.

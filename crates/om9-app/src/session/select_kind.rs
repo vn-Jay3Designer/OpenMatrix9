@@ -148,6 +148,9 @@ impl Controller {
         Some(self.select_kind(kind))
     }
 
+    /// Every visible, unlocked object.
+    pub(crate) fn select_all(&mut self) -> Result<usize> { self.select_kind(Kind::All) }
+
     fn select_kind(&mut self, kind: Kind) -> Result<usize> {
         if kind == Kind::None {
             let had = self.selection.len();
