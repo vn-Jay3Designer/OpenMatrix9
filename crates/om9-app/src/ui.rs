@@ -6729,6 +6729,8 @@ impl MatrixApp {
         }
         if self.controller.gem_surface_manual() && published_scene_current {
             if let Some(pos) = response.hover_pos().filter(|_| !self.viewport_menu_owns_frame) {
+                #[cfg(feature = "occt-brep")]
+                self.gem_surface_follow_face_under(&view, viewport, [pos.x.into(), pos.y.into()], pick_tolerance(ui));
                 let ray = view.camera.visible_ray([pos.x.into(), pos.y.into()], viewport).ok();
                 let snap = self.gem_surface_snap_point(&view, viewport, pos);
                 self.controller.gem_surface_hover(ray, snap);
@@ -6818,6 +6820,13 @@ impl MatrixApp {
         }
         let pointer_pos = response.hover_pos().filter(|_| !self.viewport_menu_owns_frame);
         if let Some(pos) = pointer_pos {
+            // The line of sight under the cursor, for a command placing on a surface when the
+            // point it gets is snapped to something hidden behind the object (cleared again
+            // below for a point that is not snapped).
+            if self.controller.addon_session().is_some() {
+                let at = view.camera.ray([pos.x as f64, pos.y as f64], viewport).ok().map(|ray| ray.origin);
+                self.controller.set_session_cursor(at);
+            }
             let previous_hover = (self.hover, self.hover_view);
             let active = self.controller.workspace.active;
             if self.picking_points() || self.controller.top11_transform_is_pending() {
@@ -7134,6 +7143,9 @@ impl MatrixApp {
                     }
                 }
                 if let Some(point) = self.preview_hover_point() {
+                    if self.snap.is_none() {
+                        self.controller.set_session_cursor(None);
+                    }
                     self.controller.session_hover(point);
                 }
                 if response.clicked() && published_scene_current && !ambiguous_popup_owns_pointer
@@ -10058,6 +10070,10 @@ impl MatrixApp {
     fn accept_snapped_command_point(&mut self, point: Point3, anchor: Option<om9_scene::osnap::SnapCandidate>) -> Result<()> {
         if self.controller.addon_session().is_some() && !self.controller.is_running() {
             self.validate_snap_anchor(&anchor)?;
+            // The cursor's own line of sight goes along only for a snapped point.
+            if anchor.is_none() {
+                self.controller.set_session_cursor(None);
+            }
             self.controller.session_point(point)?;
         } else {
             self.accept_viewport_command_point(point, &anchor)?;

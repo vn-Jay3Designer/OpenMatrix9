@@ -9610,3 +9610,49 @@ fn nonrigid_splop_curved_trim_hole_keeps_valid_result_and_rejects_crossing() {
 #[cfg(feature = "test-fixtures")]
 #[path = "gem_placement/viewport_drag.rs"]
 mod viewport_drag;
+
+/// Gem on Surface on a solid takes stones on every face of it, as in Matrix: the face under the
+/// cursor takes the click (before, only the face clicked at the surface step did).
+#[cfg(feature = "occt-brep")]
+#[test]
+fn gem_on_surface_on_a_solid_follows_the_face_under_the_cursor() {
+    use om9_scene::{camera::{Camera, Viewport}, osnap::{self, SnapKind}};
+    let mut controller = controller_with(vec![]);
+    controller.solid_box_dimensions([5., 5., 0.], 10., 10., 10., om9_scene::camera::CPlane::world_xy()).unwrap();
+    let source = *controller.document().entities.keys().next().unwrap();
+    // An oblique view that sees the top (z = 10) and the front (y = 0).
+    let camera = Camera::orthographic([30., -40., 45.], [5., 5., 5.], [0., 0., 1.], 30.).unwrap();
+    let viewport = Viewport { origin: [0., 0.], size: [600., 600.] };
+    let face_at = |controller: &Controller, at: [f64; 3]| {
+        let screen = camera.project(at, viewport).unwrap().unwrap().screen;
+        let candidates = osnap::candidates(controller.scene().unwrap(), &camera, viewport, screen, Default::default(), None).unwrap();
+        let hit = candidates.iter().find(|candidate| candidate.kind == SnapKind::Surface && candidate.root == Some(source)
+            && (0..3).all(|k| (candidate.world[k] - at[k]).abs() < 1e-3)).unwrap();
+        let face_source = hit.surface_source.as_ref().unwrap();
+        (face_source.face.unwrap(), face_source.face_witness.unwrap(), camera.visible_ray(screen, viewport).unwrap())
+    };
+    let (top, top_witness, top_ray) = face_at(&controller, [4., 4., 10.]);
+    let (front, front_witness, front_ray) = face_at(&controller, [6., 0., 5.]);
+    assert_ne!(top, front);
+    controller.clear_selection();
+    controller.dispatch(ON_SURFACE, InvocationOrigin::Cmd).unwrap();
+    controller.gem_placement_pick_brep_face(source, top, top_witness, top_ray).unwrap();
+    controller.gem_surface_click(top_ray, None).unwrap();
+    // The cursor moves onto the front face: it takes the next stone.
+    assert!(controller.gem_surface_follow_face(source, front, front_witness).unwrap());
+    controller.gem_surface_click(front_ray, None).unwrap();
+    // Back onto the top.
+    assert!(controller.gem_surface_follow_face(source, top, top_witness).unwrap());
+    controller.gem_surface_click(top_ray, None).unwrap();
+    controller.submit("").unwrap();
+    let mut at: Vec<[f64; 3]> = gem_ids(&controller).iter()
+        .map(|id| { let t = controller.document().entities[id].placement.0; [t[0][3], t[1][3], t[2][3]] })
+        .collect();
+    at.sort_by(|a, b| a[2].total_cmp(&b[2]));
+    assert_eq!(at.len(), 3, "{at:?}");
+    // On the front, at the spot under the cursor (the stone sits on the face, along its normal).
+    assert!((at[0][0] - 6.).abs() < 1e-6 && (at[0][2] - 5.).abs() < 1e-6 && at[0][1] <= 1e-6, "{at:?}");
+    for top in &at[1..] {
+        assert!((top[0] - 4.).abs() < 1e-6 && (top[1] - 4.).abs() < 1e-6 && top[2] >= 10. - 1e-6, "{at:?}");
+    }
+}

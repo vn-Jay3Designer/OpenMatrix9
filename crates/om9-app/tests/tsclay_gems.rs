@@ -313,6 +313,7 @@ fn centre_of(c: &Controller, id: ObjectId) -> [f64; 3] {
     let m = match &e.geometry {
         Geometry::Mesh(m) => m,
         // With the solid kernel the prong or bead is an exact solid.
+        #[cfg(feature = "occt-brep")]
         Geometry::Brep(b) => {
             let [x0, y0, z0, x1, y1, z1] = om9_kernel::creation::measure(b, c.coordinator().limits()).unwrap().bounds_mm;
             return e.placement.point([(x0 + x1) / 2.0, (y0 + y1) / 2.0, (z0 + z1) / 2.0]).unwrap();
@@ -418,9 +419,8 @@ fn prongs_and_beads_land_under_the_cursor_on_a_tsclay_object_from_oblique_views(
     }
 }
 
-#[test]
-fn bead_on_a_plain_box_lands_under_the_cursor_from_perspective() {
-    // The case from the hands-on test: a plain 8 x 8 x 4 box, its top clicked at (1, -1, 4).
+/// A plain 8 x 8 x 4 box standing on the origin (a closed mesh object, not TSClay).
+fn plain_box() -> om9_core::model::Entity {
     let corners = std::array::from_fn(|i| {
         [if i & 1 == 0 { -4.0 } else { 4.0 }, if i & 2 == 0 { -4.0 } else { 4.0 }, if i & 4 == 0 { 0.0 } else { 4.0 }]
     });
@@ -430,13 +430,50 @@ fn bead_on_a_plain_box_lands_under_the_cursor_from_perspective() {
         tris.push(vec![f[0], f[1], f[2]]);
         tris.push(vec![f[0], f[2], f[3]]);
     }
-    let solid = om9_core::model::Entity::new(
-        "box",
-        Geometry::Mesh(om9_core::geometry::Mesh { faces: tris, ..quads }),
-        None,
-    );
+    om9_core::model::Entity::new("box", Geometry::Mesh(om9_core::geometry::Mesh { faces: tris, ..quads }), None)
+}
+
+#[test]
+fn pave_builder_and_springs_take_a_solid_and_pave_across_its_faces() {
+    // Before, they took only loose surfaces: a solid's face was refused at the surface step.
+    let solid = plain_box();
     let box_id = solid.id;
-    for (view, camera) in oblique_cameras() {
+    for code in ["BuilderPaveBuilder", "BuilderGemSprings", "BuilderPaveDialog"] {
+        let (mut c, _cube, tmp) = with_tsclay_box_and("pave-solid", vec![solid.clone()]);
+        c.dispatch(code, InvocationOrigin::Menu).unwrap();
+        assert!(c.gem_pave_session().is_some(), "{code}: OM9's own tool opens first");
+        if !c.gem_pave_needs_surface() {
+            c.gem_pave_request_surface().unwrap();
+        }
+        c.gem_pave_pick_surface(box_id).unwrap();
+        assert_eq!(active(&c), code, "{}", c.prompt_text());
+        if code == "BuilderPaveBuilder" {
+            // A stone on the top and one on the front, clicked from Perspective.
+            let camera = om9_scene::workspace::Workspace::default_camera(ViewId::Perspective);
+            let spots = [[1.0, -1.0, 4.0], [0.5, -4.0, 2.0]];
+            for at in spots {
+                let q = look(&mut c, &camera, at);
+                c.session_point(q).unwrap();
+            }
+            c.submit("").unwrap();
+            let g = gems(&c);
+            assert_eq!(g.len(), 2, "{}", c.prompt_text());
+            for at in spots {
+                let near = g.iter().map(|(_, p)| dist(*p, at)).fold(f64::MAX, f64::min);
+                assert!(near < 1e-3, "no stone at {at:?}: {g:?}");
+            }
+        }
+        c.cancel();
+        fs::remove_dir_all(&tmp).unwrap();
+    }
+}
+
+#[test]
+fn bead_on_a_plain_box_lands_under_the_cursor_from_perspective() {
+    // The case from the hands-on test: a plain 8 x 8 x 4 box, its top clicked at (1, -1, 4).
+    let solid = plain_box();
+    let box_id = solid.id;
+    for ((view, camera), snapped) in oblique_cameras().into_iter().flat_map(|v| [(v.clone(), false), (v, true)]) {
         let (mut c, _cube, tmp) = with_tsclay_box_and("bead-box", vec![solid.clone()]);
         // Only the plain box is the target (the helper's TSClay box stays unselected).
         c.select_objects(&[box_id]).unwrap();
@@ -445,12 +482,136 @@ fn bead_on_a_plain_box_lands_under_the_cursor_from_perspective() {
         let before: Vec<ObjectId> = c.document().entities.keys().copied().collect();
         let at = [1.0, -1.0, 4.0];
         let q = look(&mut c, &camera, at);
-        c.session_point(q).unwrap();
+        if snapped {
+            // An object snap took a point 0.6 mm aside on the box's hidden bottom: the bead
+            // still goes under the cursor (the report: it caught a hidden edge, 0.6 mm off).
+            c.set_session_cursor(Some(q));
+            c.session_point(add(q, [0.6, 0.0, 0.0])).unwrap();
+        } else {
+            c.session_point(q).unwrap();
+        }
         c.submit("").unwrap();
         let made = new_objects(&c, &before);
         assert_eq!(made.len(), 1, "{view}: {}", c.prompt_text());
         let m = centre_of(&c, made[0]);
-        assert!(dist([m[0], m[1], 0.0], [1.0, -1.0, 0.0]) < 1e-3 && m[2] >= 4.0 - 1e-6, "{view}: bead at {m:?}");
+        assert!(dist([m[0], m[1], 0.0], [1.0, -1.0, 0.0]) < 1e-3 && m[2] >= 4.0 - 1e-6, "{view} (snapped {snapped}): bead at {m:?}");
         fs::remove_dir_all(&tmp).unwrap();
     }
+}
+
+// ---- Clay commands that pick a face, edge or point of the cage ------------------------------
+// They picked along the CPlane normal through the CPlane point, so in Perspective a click on
+// the front face near the top took another face (Extrude pushed out the left side).
+
+/// The TSClay object's cage points (world mm).
+fn cage_points(c: &Controller) -> Vec<[f64; 3]> {
+    let e = c
+        .document()
+        .entities
+        .values()
+        .find(|e| om9_core::model::is_tspline_box_cage(e))
+        .expect("the TSClay object");
+    let Geometry::Mesh(m) = &e.geometry else { panic!("expected a cage") };
+    m.vertices.iter().map(|p| e.placement.point(*p).unwrap()).collect()
+}
+
+/// Runs a Clay face edit with nothing selected, clicking `at` from `camera`, and gives the
+/// cage points before and after.
+fn clay_face_edit(code: &str, camera: Option<&om9_scene::camera::Camera>, at: [f64; 3]) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
+    let (mut c, cube, tmp) = with_tsclay_box(code);
+    let before = cage_points(&c);
+    c.select_objects(&[cube]).unwrap();
+    c.run_addon_command(code).unwrap();
+    assert_eq!(active(&c), code, "{}", c.prompt_text());
+    let q = match camera {
+        Some(camera) => look(&mut c, camera, at),
+        None => {
+            c.activate_view("Looking Down").unwrap();
+            [at[0], at[1], 0.0]
+        }
+    };
+    c.session_point(q).unwrap();
+    c.submit(if code == "TSClayExtrude" { "1" } else { "0.25" }).unwrap();
+    if c.addon_session().is_some() {
+        c.submit("").unwrap();
+    }
+    assert!(c.addon_session().is_none(), "{code}: {}", c.prompt_text());
+    let after = cage_points(&c);
+    fs::remove_dir_all(&tmp).unwrap();
+    (before, after)
+}
+
+/// The points an edit added to the cage.
+fn added(before: &[[f64; 3]], after: &[[f64; 3]]) -> Vec<[f64; 3]> {
+    after.iter().filter(|p| !before.iter().any(|q| dist(**p, *q) < 1e-9)).copied().collect()
+}
+
+fn span(points: &[[f64; 3]], k: usize) -> (f64, f64) {
+    points.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p[k]), hi.max(p[k])))
+}
+
+#[test]
+fn clay_extrude_and_inset_take_the_face_under_the_cursor_in_perspective() {
+    let (_, cube, tmp) = with_tsclay_box("front-spot");
+    let c0 = with_tsclay_box("front-spot-2");
+    let limit = PickedSurface::Limit(limit_of(&c0.0, c0.1));
+    // The front face near the top, and the right side, as the report clicked them.
+    let front = limit.closest([2.0, -5.0, 6.5], None).unwrap().0;
+    let right = limit.closest([5.0, 2.0, 6.0], None).unwrap().0;
+    let _ = (cube, fs::remove_dir_all(&tmp), fs::remove_dir_all(&c0.2));
+    for (view, camera) in oblique_cameras() {
+        // Extrude: the new points stand 1 mm out in front of the front face, around the spot.
+        let (before, after) = clay_face_edit("TSClayExtrude", Some(&camera), front);
+        let new = added(&before, &after);
+        assert!(!new.is_empty(), "{view}: nothing extruded");
+        let front_y = span(&before, 1).0;
+        assert!(new.iter().all(|p| (p[1] - (front_y - 1.0)).abs() < 1e-6), "Extrude from {view} took another face: {new:?}");
+        let (x0, x1) = span(&new, 0);
+        let (z0, z1) = span(&new, 2);
+        assert!(x0 <= front[0] && front[0] <= x1 && z0 <= front[2] && front[2] <= z1, "Extrude from {view}: face {new:?} is not under {front:?}");
+        // Inset: the new points lie on the right side's face, around the spot.
+        let (before, after) = clay_face_edit("TSClayInset", Some(&camera), right);
+        let new = added(&before, &after);
+        let right_x = span(&before, 0).1;
+        assert!(!new.is_empty() && new.iter().all(|p| (p[0] - right_x).abs() < 1e-6), "Inset from {view} took another face: {new:?}");
+        let (y0, y1) = span(&new, 1);
+        let (z0, z1) = span(&new, 2);
+        assert!(y0 <= right[1] && right[1] <= y1 && z0 <= right[2] && right[2] <= z1, "Inset from {view}: face {new:?} is not around {right:?}");
+    }
+    // The top view still takes the top face under the cursor.
+    let (before, after) = clay_face_edit("TSClayExtrude", None, [2.0, -2.0, 8.0]);
+    let top_z = span(&before, 2).1;
+    let new = added(&before, &after);
+    assert!(!new.is_empty() && new.iter().all(|p| (p[2] - (top_z + 1.0)).abs() < 1e-6), "top view: {new:?}");
+}
+
+/// The same on an exact solid (a B-rep box): Pavé Builder takes it and paves its top and front.
+#[cfg(feature = "occt-brep")]
+#[test]
+fn pave_builder_paves_across_the_faces_of_an_exact_solid() {
+    let (mut c, cube, tmp) = with_tsclay_box("pave-brep");
+    c.solid_box_dimensions([20.0, 0.0, 0.0], 8.0, 8.0, 4.0, om9_scene::camera::CPlane::world_xy()).unwrap();
+    let solid = *c.document().entities.keys().find(|id| **id != cube).unwrap();
+    assert!(matches!(c.document().entities[&solid].geometry, Geometry::Brep(_)));
+    c.select_objects(&[]).unwrap();
+    c.dispatch("BuilderPaveBuilder", InvocationOrigin::Menu).unwrap();
+    if !c.gem_pave_needs_surface() {
+        c.gem_pave_request_surface().unwrap();
+    }
+    c.gem_pave_pick_surface(solid).unwrap();
+    assert_eq!(active(&c), "BuilderPaveBuilder", "{}", c.prompt_text());
+    let camera = om9_scene::camera::Camera::perspective([55., -35., 35.], [20., 0., 0.], [0., 0., 1.], 0.6).unwrap();
+    let spots = [[21.0, -1.0, 4.0], [20.5, -4.0, 2.0]];
+    for at in spots {
+        let q = look(&mut c, &camera, at);
+        c.session_point(q).unwrap();
+    }
+    c.submit("").unwrap();
+    let g = gems(&c);
+    assert_eq!(g.len(), 2, "{}", c.prompt_text());
+    for at in spots {
+        let near = g.iter().map(|(_, p)| dist(*p, at)).fold(f64::MAX, f64::min);
+        assert!(near < 0.02, "no stone at {at:?}: {g:?}");
+    }
+    fs::remove_dir_all(&tmp).unwrap();
 }

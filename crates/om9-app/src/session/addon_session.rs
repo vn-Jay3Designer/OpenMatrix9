@@ -166,6 +166,9 @@ pub struct AddonSession {
     sub_seen: u64,
     /// The pointer position last sent as a hover event; the UI reports it every frame.
     hover_at: Option<Point3>,
+    /// A point on the line of sight under the cursor (document units), as the viewport last
+    /// reported it: sent beside a snapped point, see [`s::CURSOR_RAY_ORIGIN`].
+    cursor_at: Option<Point3>,
     /// The command reads the triangles of selected meshes (`mesh_data = true`).
     mesh_data: bool,
     /// The command reads trimmed surfaces exactly (`brep_data = true`).
@@ -2233,6 +2236,7 @@ impl Controller {
             selection_seen: self.selection_revision,
             sub_seen: self.sub_revision(),
             hover_at: None,
+            cursor_at: None,
             mesh_data,
             brep_data,
             seen: Default::default(),
@@ -2351,6 +2355,15 @@ impl Controller {
         {
             settings.insert(s::VIEW_RAY_ORIGIN.into(), serde_json::json!(mm(origin, k)));
             settings.insert(s::VIEW_RAY_DIRECTION.into(), serde_json::json!(direction));
+            if let Some((origin, direction)) = self
+                .addon_session
+                .as_ref()
+                .and_then(|s| s.cursor_at)
+                .and_then(|at| self.view_ray_through(at))
+            {
+                settings.insert(s::CURSOR_RAY_ORIGIN.into(), serde_json::json!(mm(origin, k)));
+                settings.insert(s::CURSOR_RAY_DIRECTION.into(), serde_json::json!(direction));
+            }
         }
         if let Some(id) = self.addon_builder.as_ref().and_then(|b| b.award_source)
             && !self.document().entities.contains_key(&id)
@@ -2687,6 +2700,14 @@ impl Controller {
             s.last_point = Some(point);
         }
         result
+    }
+
+    /// Where the cursor is in the active view: any point on its line of sight (document
+    /// units). Sent with the next clicks and moves beside a snapped point.
+    pub fn set_session_cursor(&mut self, at: Option<Point3>) {
+        if let Some(s) = self.addon_session.as_mut() {
+            s.cursor_at = at.filter(|p| p.iter().all(|v| v.is_finite()));
+        }
     }
 
     /// The cursor moved over a viewport.

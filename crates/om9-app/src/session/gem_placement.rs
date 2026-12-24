@@ -4936,6 +4936,28 @@ impl Controller {
         Ok(())
     }
 
+    /// Gem on Surface on a solid: the cursor is over another face of the solid picked at the
+    /// surface step. Stones then go on that face, as in Matrix (any face of the object takes
+    /// stones, not only the first one clicked). Nothing changes for any other face or object.
+    #[cfg(feature = "occt-brep")]
+    pub fn gem_surface_follow_face(&mut self, id: ObjectId, face: uuid::Uuid, witness: ([Point3; 3], f64)) -> Result<bool> {
+        let Some(session) = self.gem_placement.as_ref() else { return Ok(false) };
+        let Some((bound, current, _)) = session.surface_brep_face else { return Ok(false) };
+        if session.tool != GemPlacementTool::OnSurface || bound != id || current == face || !self.gem_surface_manual() {
+            return Ok(false);
+        }
+        session.check_source(self)?;
+        let entity = self.document().entities.get(&id).ok_or(Error::Stale("gem surface B-rep"))?;
+        let Geometry::Brep(brep) = &entity.geometry else { return Err(Error::Stale("gem surface B-rep")) };
+        if !brep.topology().faces.contains(&face) {
+            return Err(Error::Stale("gem surface B-rep face"));
+        }
+        let session = self.gem_placement.as_mut().expect("active gem placement");
+        session.surface_brep_face = Some((id, face, witness));
+        session.surface_hover = None;
+        Ok(true)
+    }
+
     pub fn gem_surface_hover(&mut self, ray: Option<om9_scene::camera::Ray>, snap: Option<Point3>) {
         let Some(session) = self.gem_placement.as_ref() else { return; };
         if let Some(ray) = ray && session.surface_hover.as_ref()

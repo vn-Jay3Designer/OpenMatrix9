@@ -536,7 +536,8 @@ impl MatrixApp {
                 let hit = hits.iter().find(|hit| hit.path.is_empty()
                     && document.entities.get(&hit.root).is_some_and(|entity|
                         matches!(entity.geometry, om9_core::geometry::Geometry::Surface(_))
-                            || om9_core::model::is_tspline_box_cage(entity)))
+                            || om9_core::model::is_tspline_box_cage(entity)
+                            || self.controller.is_pave_solid(hit.root)))
                     .ok_or(Error::Missing("select a pave surface"))?;
                 hit.revalidate_in_scene(self.controller.coordinator(), Some(scene), &view.camera, viewport)?;
                 self.controller.gem_pave_pick_surface(hit.root)
@@ -588,6 +589,8 @@ impl MatrixApp {
                 .and_then(|ray| self.controller.gem_splop_click(ray)));
         }
         if self.controller.gem_surface_manual() {
+            #[cfg(feature = "occt-brep")]
+            self.gem_surface_follow_face_under(view, viewport, screen, super::pick_tolerance(ui));
             let snap = self.gem_surface_snap_point(view, viewport, pos);
             return Some(view.camera.visible_ray(screen, viewport)
                 .and_then(|ray| self.controller.gem_surface_click(ray, snap)));
@@ -599,6 +602,32 @@ impl MatrixApp {
             }));
         }
         None
+    }
+
+    /// Gem on Surface on a solid: the face of that solid under the cursor takes the stones, so
+    /// every face of it can be clicked, not only the first one.
+    #[cfg(feature = "occt-brep")]
+    pub(super) fn gem_surface_follow_face_under(&mut self, view: &om9_scene::workspace::ViewState,
+        viewport: Viewport, screen: [f64; 2], tolerance: f64) {
+        use om9_scene::scene::{PickIntent, PickKind, Subelement};
+        let Some(bound) = self.controller.gem_placement_session()
+            .and_then(|session| session.surface_brep_face).map(|(id, _, _)| id) else { return };
+        let found = (|| {
+            let scene = self.controller.scene()?;
+            let hits = scene.pick_kind_all(screen, &view.camera, viewport, tolerance, PickIntent::Select, PickKind::Face).ok()?;
+            // The front face under the cursor, when it is one of this solid's.
+            let hit = hits.iter().filter(|hit| hit.path.is_empty()).min_by(|a, b| a.depth.total_cmp(&b.depth))?;
+            let Subelement::BrepFace(face) = hit.subset else { return None };
+            if hit.root != bound { return None; }
+            let candidates = om9_scene::osnap::candidates(scene, &view.camera, viewport, screen, Default::default(), None).ok()?;
+            let witness = candidates.iter().filter_map(|candidate| candidate.surface_source.as_ref())
+                .find(|source| source.source == hit.source && source.path.is_empty() && source.face == Some(face))
+                .and_then(|source| source.face_witness)?;
+            Some((hit.root, face, witness))
+        })();
+        if let Some((id, face, witness)) = found {
+            let _ = self.controller.gem_surface_follow_face(id, face, witness);
+        }
     }
 
     pub(super) fn gem_surface_snap_point(&self, view: &om9_scene::workspace::ViewState,

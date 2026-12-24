@@ -76,6 +76,15 @@ impl Controller {
         self.document().entities.get(&id).is_some_and(om9_core::model::is_tspline_box_cage)
     }
 
+    /// A solid or mesh object (not a loose surface, not a TSClay object) that Pavé Builder,
+    /// Auto Pavé and Gem Springs hand to the add-on's command, which paves across its faces.
+    pub fn is_pave_solid(&self, id: ObjectId) -> bool {
+        self.document().entities.get(&id).is_some_and(|e| {
+            !om9_core::model::is_tspline_box_cage(e)
+                && matches!(e.geometry, Geometry::Brep(_) | Geometry::NativeBrep(_) | Geometry::Mesh(_))
+        })
+    }
+
     /// A gem command started with a TSClay object selected runs the add-on's command at once.
     /// `None` when the command is not one of them, nothing selected is a TSClay object, or no
     /// enabled add-on provides the command.

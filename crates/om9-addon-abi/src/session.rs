@@ -64,17 +64,32 @@ impl Plane {
 pub const VIEW_RAY_ORIGIN: &str = "_om9_view_origin";
 /// See [`VIEW_RAY_ORIGIN`].
 pub const VIEW_RAY_DIRECTION: &str = "_om9_view_direction";
+/// Settings keys OM9 adds beside [`VIEW_RAY_ORIGIN`] when the point is an object snap: the
+/// line of sight through the cursor itself (world mm, unit vector). A snap to something hidden
+/// behind the object (an edge at its back) is then no reason to place off the cursor.
+pub const CURSOR_RAY_ORIGIN: &str = "_om9_cursor_origin";
+/// See [`CURSOR_RAY_ORIGIN`].
+pub const CURSOR_RAY_DIRECTION: &str = "_om9_cursor_direction";
 
 impl Event {
     /// The line of sight through this event's point, when OM9 sent one: (origin, unit direction).
     pub fn view_ray(&self) -> Option<(Vec3, Vec3)> {
+        self.ray_of(VIEW_RAY_ORIGIN, VIEW_RAY_DIRECTION)
+    }
+
+    /// The line of sight through the cursor itself, when OM9 sent one ([`CURSOR_RAY_ORIGIN`]).
+    pub fn cursor_ray(&self) -> Option<(Vec3, Vec3)> {
+        self.ray_of(CURSOR_RAY_ORIGIN, CURSOR_RAY_DIRECTION)
+    }
+
+    fn ray_of(&self, origin: &str, direction: &str) -> Option<(Vec3, Vec3)> {
         let v = |key: &str| -> Option<Vec3> {
             let a = self.settings.get(key)?.as_array()?;
             let p = [a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2)?.as_f64()?];
             p.iter().all(|x| x.is_finite()).then_some(p)
         };
-        let d = v(VIEW_RAY_DIRECTION)?;
-        (norm(d) > 1e-12).then(|| (v(VIEW_RAY_ORIGIN), unit(d)))
+        let d = v(direction)?;
+        (norm(d) > 1e-12).then(|| (v(origin), unit(d)))
             .and_then(|(o, d)| Some((o?, d)))
     }
 }

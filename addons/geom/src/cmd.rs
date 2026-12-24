@@ -148,6 +148,10 @@ pub struct Collected {
     /// A number option clicked or typed without a value: the next number sets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending: Option<String>,
+    /// The line of sight each clicked point came with (point, origin, unit direction), so a
+    /// later step can still tell what was under the cursor. Typed points have none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sights: Vec<(Vec3, Vec3, Vec3)>,
 }
 
 impl Collected {
@@ -171,6 +175,12 @@ impl Collected {
         let mut c = self.clone();
         c.answers.drain(..k.min(c.answers.len()));
         c
+    }
+    /// The line of sight the k-th point answer was clicked along (origin, unit direction):
+    /// None for a typed point or when OM9 sent none.
+    pub fn sight(&self, k: usize) -> Option<(Vec3, Vec3)> {
+        let p = self.p(k)?;
+        self.sights.iter().rev().find(|(q, ..)| *q == p).map(|&(_, o, d)| (o, d))
     }
     /// The k-th point answer.
     pub fn p(&self, k: usize) -> Option<Vec3> {
@@ -455,7 +465,13 @@ impl Flow {
         }
         match &e.input {
             Input::Point { point } => match next {
-                Some(Need::Point(_) | Need::Value(..)) => c.answers.push(Answer::Point(*point)),
+                Some(Need::Point(_) | Need::Value(..)) => {
+                    c.sights.retain(|(q, ..)| q != point);
+                    if let Some((o, d)) = e.view_ray() {
+                        c.sights.push((*point, o, d));
+                    }
+                    c.answers.push(Answer::Point(*point));
+                }
                 Some(Need::Number(..)) => {
                     // A click for a number: the distance from the last point.
                     match c.points().last() {
@@ -488,7 +504,10 @@ impl Flow {
                 Some(Need::Point(_)) => {
                     let number_option = self.options.iter().find(|o| o.1.is_empty()).map(|o| o.0.clone());
                     match om9_addon_abi::session::parse_point(text, &e.plane, c.points().last().copied()) {
-                        Some(p) => c.answers.push(Answer::Point(p)),
+                        Some(p) => {
+                            c.sights.retain(|(q, ..)| *q != p);
+                            c.answers.push(Answer::Point(p));
+                        }
                         // A plain number sets the first number option (Rhino: `2` at `Side
                         // to offset ( Distance=1 … )` makes Distance=2).
                         None => match (number_option, om9_addon_abi::session::parse_number(text)) {

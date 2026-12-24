@@ -14,20 +14,6 @@ fn sharp_only(id: &str, p: &Poly, sh: &Sharpness, label: &str, what: String) -> 
     Reply::finish(Vec::new()).say(format!("{label}: {what}"))
 }
 
-/// The cage vertex nearest to the line through `q` along `dir` (of those as near, the highest).
-pub fn pick_vertex(p: &Poly, q: Vec3, dir: Vec3) -> Option<u32> {
-    let d = unit(dir);
-    let off = |v: usize| {
-        let c = sub(p.verts[v], q);
-        norm(sub(c, scale(d, dot(c, d))))
-    };
-    let used = p.face_verts(&(0..p.faces.len()).collect());
-    let best = used.iter().map(|&v| off(v as usize)).fold(f64::MAX, f64::min);
-    used.into_iter()
-        .filter(|&v| off(v as usize) <= best + 1e-6 * (1.0 + best))
-        .max_by(|&a, &b| dot(p.verts[a as usize], d).total_cmp(&dot(p.verts[b as usize], d)))
-}
-
 /// The border edges of a face set (edges used once by those faces).
 pub fn faces_border(p: &Poly, faces: &BTreeSet<usize>) -> BTreeSet<Edge> {
     let mut count: BTreeMap<Edge, usize> = BTreeMap::new();
@@ -130,12 +116,13 @@ pub fn thicken(e: &Event) -> Reply {
 
 // ---- edge / vertex picks shared by Crease, Remove Creases, Unweld, Slide --------------------
 
-/// What a pick means: `Loop`, `Edge` or `Vertex`.
-fn picked(p: &Poly, how: &str, q: Vec3, dir: Vec3) -> (BTreeSet<Edge>, BTreeSet<u32>) {
+/// What a pick means: `Loop`, `Edge` or `Vertex` (under the cursor in the view clicked in;
+/// `sh`: the cage's creases, which shape the surface the cursor is over).
+fn picked(p: &Poly, sh: &Sharpness, how: &str, aim: Aim) -> (BTreeSet<Edge>, BTreeSet<u32>) {
     if how == "Vertex" {
-        return (BTreeSet::new(), pick_vertex(p, q, dir).into_iter().collect());
+        return (BTreeSet::new(), aim.vertex(p, sh).into_iter().collect());
     }
-    match p.pick_edge(q, dir) {
+    match aim.edge(p, sh) {
         Some(ed) if how == "Loop" => (p.edge_loop(ed).into_iter().collect(), BTreeSet::new()),
         Some(ed) => (BTreeSet::from([ed]), BTreeSet::new()),
         None => (BTreeSet::new(), BTreeSet::new()),
@@ -167,9 +154,9 @@ pub fn crease(e: &Event) -> Reply {
         show_picks(&s.id, &hp);
         return r;
     }
-    let apply = |c: &Collected, at: Option<Vec3>| -> Reply {
+    let apply = |c: &Collected, at: Option<Aim>| -> Reply {
         let (es, vs) = match at {
-            Some(q) => picked(&p, c.opt(&flow, "Pick"), q, e.plane.normal()),
+            Some(a) => picked(&p, &current, c.opt(&flow, "Pick"), a),
             None => (faces_border(&p, &faces), BTreeSet::new()),
         };
         let add_them = c.opt(&flow, "Action") != "Remove";
@@ -209,8 +196,8 @@ pub fn crease(e: &Event) -> Reply {
         &|c, h| {
             let mut g = lines(&p, &current.edges.keys().copied().collect());
             g.extend(dots(&p, &current.verts.keys().copied().collect()));
-            if let Some(q) = c.p(0).or(h) {
-                let (es, vs) = picked(&p, c.opt(&flow, "Pick"), q, e.plane.normal());
+            if let Some(a) = Aim::of(e, c, 0, h) {
+                let (es, vs) = picked(&p, &current, c.opt(&flow, "Pick"), a);
                 g.extend(lines(&p, &es));
                 g.extend(dots(&p, &vs));
             }
@@ -219,7 +206,7 @@ pub fn crease(e: &Event) -> Reply {
                 ..Default::default()
             }
         },
-        &|c| Ok(apply(c, c.p(0))),
+        &|c| Ok(apply(c, Aim::of(e, c, 0, None))),
     )
 }
 
@@ -275,8 +262,8 @@ pub fn remove_creases(e: &Event) -> Reply {
         &|c, h| {
             let mut g = lines(&p, &current.edges.keys().copied().collect());
             g.extend(dots(&p, &current.verts.keys().copied().collect()));
-            if let Some(q) = c.p(0).or(h) {
-                let (es, vs) = picked(&p, c.opt(&flow, "Pick"), q, e.plane.normal());
+            if let Some(a) = Aim::of(e, c, 0, h) {
+                let (es, vs) = picked(&p, &current, c.opt(&flow, "Pick"), a);
                 g.extend(lines(&p, &es));
                 g.extend(dots(&p, &vs));
             }
@@ -286,7 +273,8 @@ pub fn remove_creases(e: &Event) -> Reply {
             }
         },
         &|c| {
-            let (es, vs) = picked(&p, c.opt(&flow, "Pick"), c.p(0).unwrap(), e.plane.normal());
+            let aim = Aim::of(e, c, 0, None).ok_or(format!("{label}: pick an edge or point"))?;
+            let (es, vs) = picked(&p, &current, c.opt(&flow, "Pick"), aim);
             let mut sh = current.clone();
             let before = sh.edges.len() + sh.verts.len();
             for ed in &es {
@@ -317,10 +305,10 @@ pub fn unweld(e: &Event) -> Reply {
         return need_target(e, label);
     };
     let faces = selected_faces(&s.id, &p);
-    let cut_of = |c: &Collected, at: Option<Vec3>| -> BTreeSet<Edge> {
+    let cut_of = |c: &Collected, at: Option<Aim>| -> BTreeSet<Edge> {
         let ef = p.edge_faces();
         let es = match at {
-            Some(q) => picked(&p, c.opt(&flow, "Pick"), q, e.plane.normal()).0,
+            Some(a) => picked(&p, &sharpness(&s.id, &p), c.opt(&flow, "Pick"), a).0,
             None => faces_border(&p, &faces),
         };
         // Only edges between two faces can be cut open.
@@ -348,10 +336,10 @@ pub fn unweld(e: &Event) -> Reply {
     flow.step(
         e,
         &|c, h| Show {
-            geo: lines(&p, &cut_of(c, c.p(0).or(h))),
+            geo: lines(&p, &cut_of(c, Aim::of(e, c, 0, h))),
             ..Default::default()
         },
-        &|c| run(cut_of(c, c.p(0))),
+        &|c| run(cut_of(c, Aim::of(e, c, 0, None))),
     )
 }
 
@@ -370,7 +358,7 @@ pub fn insert_point(e: &Event) -> Reply {
         if !(t > 0.0 && t < 1.0) {
             return None;
         }
-        let ed = p.pick_edge(c.p(0).or(h)?, e.plane.normal())?;
+        let ed = Aim::of(e, c, 0, h)?.edge(&p, &sharpness(&s.id, &p))?;
         Some(ts::insert_point(&p, ed, t))
     };
     flow.step(
@@ -408,8 +396,7 @@ pub fn slide(e: &Event) -> Reply {
         return need_target(e, label);
     };
     let make = |c: &Collected, h: Option<Vec3>| -> Option<Poly> {
-        let q = c.p(0).or(h)?;
-        let ed = p.pick_edge(q, e.plane.normal())?;
+        let ed = Aim::of(e, c, 0, h)?.edge(&p, &sharpness(&s.id, &p))?;
         let chain: Vec<Edge> = if c.opt(&flow, "Pick") == "Loop" {
             p.edge_loop(ed)
         } else {
@@ -724,7 +711,7 @@ pub fn extrude_curve(e: &Event) -> Reply {
     }
     flow = flow.number("Segments", 4.0);
     let make = |c: &Collected| {
-        let faces = work_faces(&s.id, &p, c.p(0), e);
+        let faces = work_faces(&s.id, &p, Aim::of(e, c, 0, None));
         ts::extrude_along(&p, &faces, &path, c.n(0).unwrap_or(4.0).round().clamp(1.0, 200.0) as usize)
     };
     flow.step(
@@ -783,16 +770,14 @@ pub fn weight(e: &Event) -> Reply {
     flow.step(
         e,
         &|c, h| Show {
-            geo: c
-                .p(0)
-                .or(h)
-                .and_then(|q| pick_vertex(&p, q, e.plane.normal()))
+            geo: Aim::of(e, c, 0, h)
+                .and_then(|a| a.vertex(&p, &sharpness(&s.id, &p)))
                 .map(|v| dots(&p, &BTreeSet::from([v])))
                 .unwrap_or_default(),
             ..Default::default()
         },
         &|c| {
-            let v = pick_vertex(&p, c.p(0).unwrap(), e.plane.normal());
+            let v = Aim::of(e, c, 0, None).and_then(|a| a.vertex(&p, &sharpness(&s.id, &p)));
             apply(c.n(0).unwrap_or(2.0), v.into_iter().collect())
         },
     )
@@ -937,11 +922,10 @@ pub fn edit_points(e: &Event) -> Reply {
         None => (shown.clone(), sharpness(&s.id, &shown)),
     };
     let levels = e.number("sd_levels", 2.0).round().clamp(1.0, 4.0) as usize;
-    let n = e.plane.normal();
     let moved = |c: &Collected, to: Option<Vec3>| -> Option<(Poly, u32)> {
         let a = c.p(0)?;
         let b = c.p(1).or(to)?;
-        let v = pick_vertex(&p, a, n)?;
+        let v = Aim::of(e, c, 0, None)?.vertex(&p, &sh)?;
         let mut q = p.clone();
         q.verts[v as usize] = add(p.verts[v as usize], sub(b, a));
         Some((q, v))
@@ -950,7 +934,7 @@ pub fn edit_points(e: &Event) -> Reply {
         e,
         &|c, h| {
             if c.p(0).is_none() {
-                let g = h.and_then(|q| pick_vertex(&p, q, n)).map(|v| dots(&p, &BTreeSet::from([v]))).unwrap_or_default();
+                let g = Aim::of(e, c, 0, h).and_then(|a| a.vertex(&p, &sh)).map(|v| dots(&p, &BTreeSet::from([v]))).unwrap_or_default();
                 let mut geo = wire(&p);
                 geo.extend(g);
                 return Show { geo, ..Default::default() };

@@ -20,6 +20,7 @@ use om9_addon_geom::path::Path;
 use om9_addon_geom::subd::sharp::{self as sharpen, Sharpness};
 use om9_addon_geom::subd::ts::{self, Carry};
 use om9_addon_geom::subd::{self, Edge, Poly, edge};
+use om9_addon_geom::subd::limit::Aim;
 use om9_addon_geom::{fit, interpolate};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -1320,13 +1321,14 @@ fn library(e: &Event) -> Reply {
 
 // ---- edits -----------------------------------------------------------------------------------
 
-/// The faces an edit works on: the stored selection, else the face picked at `p`.
-fn work_faces(id: &str, poly: &Poly, pick: Option<Vec3>, e: &Event) -> BTreeSet<usize> {
+/// The faces an edit works on: the stored selection, else the face picked (under the cursor
+/// in the view it was clicked in).
+fn work_faces(id: &str, poly: &Poly, pick: Option<Aim>) -> BTreeSet<usize> {
     let sel = selected_faces(id, poly);
     if !sel.is_empty() {
         return sel;
     }
-    pick.and_then(|p| poly.pick_face(p, e.plane.normal()))
+    pick.and_then(|a| a.face(poly, &sharpness(id, poly)))
         .into_iter()
         .collect()
 }
@@ -1382,7 +1384,7 @@ fn face_edit(e: &Event) -> Reply {
         _ => flow,
     };
     let make = |c: &Collected| -> Result<(Poly, BTreeSet<usize>), String> {
-        let faces = work_faces(&s.id, &p, c.p(0), e);
+        let faces = work_faces(&s.id, &p, Aim::of(e, c, 0, None));
         if faces.is_empty() {
             return Err("pick a face".into());
         }
@@ -1408,7 +1410,7 @@ fn face_edit(e: &Event) -> Reply {
     let show = |c: &Collected, h: Option<Vec3>| -> Show {
         let mut geo = highlight(&p, &sel);
         if sel.is_empty()
-            && let Some(f) = c.p(0).or(h).and_then(|q| p.pick_face(q, e.plane.normal()))
+            && let Some(f) = Aim::of(e, c, 0, h).and_then(|a| a.face(&p, &sharpness(&s.id, &p)))
         {
             geo.extend(highlight(&p, &BTreeSet::from([f])));
         }
@@ -1446,7 +1448,7 @@ fn face_edit(e: &Event) -> Reply {
         let how = match cmd {
             // The extruded faces move onto copies of their points (in point order).
             EXTRUDE => {
-                let moved = p.face_verts(&work_faces(&s.id, &p, c.p(0), e));
+                let moved = p.face_verts(&work_faces(&s.id, &p, Aim::of(e, c, 0, None)));
                 let base = p.verts.len() as u32;
                 Carry::Index(moved.into_iter().enumerate().map(|(i, v)| (v, base + i as u32)).collect())
             }
@@ -1601,7 +1603,7 @@ fn split_sides(e: &Event) -> Reply {
         };
     };
     let make = |c: &Collected, h: Option<Vec3>| -> Option<Poly> {
-        let ed = p.pick_edge(c.p(0).or(h)?, e.plane.normal())?;
+        let ed = Aim::of(e, c, 0, h)?.edge(&p, &sharpness(&s.id, &p))?;
         Some(subd::insert_loop(&p, ed, c.n(0).unwrap_or(0.5)))
     };
     flow.step(
@@ -2306,21 +2308,22 @@ fn pick_select(e: &Event) -> Reply {
     if matches!(e.input, Input::Start) {
         st.faces = selected_faces(&s.id, &p);
     }
-    let dir = e.plane.normal();
+    let sh = sharpness(&s.id, &p);
     let uv_v = e.text("sd_uv", "u") == "v";
     let angle = e.number("sd_coplanar_angle", 5.0).to_radians().cos();
     let picked = |q: Vec3| -> BTreeSet<usize> {
+        let aim = Aim::event(e, q);
         match cmd {
-            SELECT_RING => p
-                .pick_edge(q, dir)
+            SELECT_RING => aim
+                .edge(&p, &sh)
                 .map(|ed| p.face_ring(ed).into_iter().collect())
                 .unwrap_or_default(),
-            SELECT_LOOP => p
-                .pick_edge(q, dir)
+            SELECT_LOOP => aim
+                .edge(&p, &sh)
                 .map(|ed| p.face_loop(ed).into_iter().collect())
                 .unwrap_or_default(),
-            SELECT_UV => p
-                .pick_face(q, dir)
+            SELECT_UV => aim
+                .face(&p, &sh)
                 .map(|f| {
                     let face = &p.faces[f];
                     let k = if uv_v { 1 } else { 0 };
@@ -2329,8 +2332,8 @@ fn pick_select(e: &Event) -> Reply {
                         .collect()
                 })
                 .unwrap_or_default(),
-            SELECT_COPLANAR => p
-                .pick_face(q, dir)
+            SELECT_COPLANAR => aim
+                .face(&p, &sh)
                 .map(|f0| {
                     let n0 = p.face_normal(f0);
                     let ef = p.edge_faces();
@@ -2350,7 +2353,7 @@ fn pick_select(e: &Event) -> Reply {
                     set
                 })
                 .unwrap_or_default(),
-            _ => p.pick_face(q, dir).into_iter().collect(),
+            _ => aim.face(&p, &sh).into_iter().collect(),
         }
     };
     match &e.input {
@@ -2490,12 +2493,12 @@ fn selection_sets(e: &Event) -> Reply {
 
 fn set_plane(e: &Event) -> Reply {
     let flow = Flow::new("Set SubD Plane").point("Pick the face the plane lies on");
-    let Some((_, p)) = target(e) else {
+    let Some((s, p)) = target(e) else {
         return ask_target("Set SubD Plane");
     };
     flow.step(e, &|_, _| Show::default(), &|c| {
-        let f = p
-            .pick_face(c.p(0).unwrap(), e.plane.normal())
+        let f = Aim::of(e, c, 0, None)
+            .and_then(|a| a.face(&p, &sharpness(&s.id, &p)))
             .ok_or("pick a face")?;
         let (o, n) = (p.face_center(f), p.face_normal(f));
         with_state(|s| s.plane = Some((o, n)));
@@ -2529,8 +2532,8 @@ fn isocurves(e: &Event) -> Reply {
     let Some((s, p)) = target(e) else {
         return ask_target(label);
     };
-    let make = |q: Vec3| -> Option<Geo> {
-        let ed = p.pick_edge(q, e.plane.normal())?;
+    let make = |a: Aim| -> Option<Geo> {
+        let ed = a.edge(&p, &sharpness(&s.id, &p))?;
         let lp = p.edge_loop(ed);
         // Order the loop's edges into a vertex chain.
         let segs: Vec<[Vec3; 2]> = lp
@@ -2553,12 +2556,12 @@ fn isocurves(e: &Event) -> Reply {
     flow.step(
         e,
         &|_, h| Show {
-            geo: h.and_then(make).into_iter().collect(),
+            geo: h.map(|q| Aim::event(e, q)).and_then(make).into_iter().collect(),
             ..Default::default()
         },
         &|c| {
             Ok(
-                Reply::finish(vec![make(c.p(0).unwrap()).ok_or("pick an edge")?])
+                Reply::finish(vec![Aim::of(e, c, 0, None).and_then(make).ok_or("pick an edge")?])
                     .say(format!("{label}: curve along the edge loop")),
             )
         },

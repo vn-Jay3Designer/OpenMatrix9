@@ -377,6 +377,79 @@ pub fn blended_normal(normals: &[Vec3], t: [u32; 3], u: f64, v: f64, facet: Vec3
 
 thread_local! {
     static LAST: RefCell<Option<(u64, Rc<LimitMesh>)>> = const { RefCell::new(None) };
+    static SMOOTH: RefCell<Option<(u64, Rc<LimitMesh>)>> = const { RefCell::new(None) };
+}
+
+/// Facets meeting at more than this angle meet at an edge of the object (kept sharp).
+const SHARP_EDGE: f64 = 30.0;
+
+/// An object's triangles with smooth normals: at each corner of a triangle, the average of
+/// the facets around that point that bend less than [`SHARP_EDGE`] from it. A point on an edge
+/// of the object is split in one per side, so each face stays smooth up to its edges and
+/// the edges stay sharp. The last one is kept, as for [`cage_limit`].
+pub fn smooth_mesh(m: &SelectedMesh) -> Rc<LimitMesh> {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for p in &m.vertices {
+        p.map(f64::to_bits).hash(&mut h);
+    }
+    m.triangles.hash(&mut h);
+    let key = h.finish();
+    if let Some(hit) = SMOOTH.with(|l| l.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, m)| m.clone())) {
+        return hit;
+    }
+    let facet: Vec<Vec3> = m
+        .triangles
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|i| m.vertices[i as usize]);
+            cross(sub(b, a), sub(c, a))
+        })
+        .collect();
+    let mut around: Vec<Vec<u32>> = vec![Vec::new(); m.vertices.len()];
+    for (i, t) in m.triangles.iter().enumerate() {
+        for &v in t {
+            if let Some(a) = around.get_mut(v as usize) {
+                a.push(i as u32);
+            }
+        }
+    }
+    let cos = SHARP_EDGE.to_radians().cos();
+    let (mut vertices, mut normals, mut triangles) = (Vec::new(), Vec::new(), Vec::new());
+    let mut made: std::collections::HashMap<(u32, [u64; 3]), u32> = std::collections::HashMap::new();
+    for (i, t) in m.triangles.iter().enumerate() {
+        // A facet with no area has no side to take: it is left out.
+        if !(norm(facet[i]) > 1e-30) {
+            continue;
+        }
+        let own = unit(facet[i]);
+        let mut corner = [0u32; 3];
+        for (k, &v) in t.iter().enumerate() {
+            // Weighted by the facet's angle at the point, over the facets on this side.
+            let sum = around[v as usize]
+                .iter()
+                .filter(|&&f| norm(facet[f as usize]) > 1e-30 && dot(unit(facet[f as usize]), own) >= cos)
+                .map(|&f| {
+                    let tri = m.triangles[f as usize];
+                    let at = tri.iter().position(|&x| x == v).unwrap_or(0);
+                    let p0 = m.vertices[v as usize];
+                    let e1 = unit(sub(m.vertices[tri[(at + 1) % 3] as usize], p0));
+                    let e2 = unit(sub(m.vertices[tri[(at + 2) % 3] as usize], p0));
+                    scale(unit(facet[f as usize]), dot(e1, e2).clamp(-1.0, 1.0).acos())
+                })
+                .fold([0.0; 3], add);
+            let n = if norm(sum) > 1e-30 { unit(sum) } else { own };
+            let q = n.map(|x| (x * 1e6).round() as i64 as u64);
+            corner[k] = *made.entry((v, q)).or_insert_with(|| {
+                vertices.push(m.vertices[v as usize]);
+                normals.push(n);
+                (vertices.len() - 1) as u32
+            });
+        }
+        triangles.push(corner);
+    }
+    let out = Rc::new(LimitMesh { mesh: SelectedMesh { vertices, triangles }, normals, closed: false });
+    SMOOTH.with(|l| *l.borrow_mut() = Some((key, out.clone())));
+    out
 }
 
 /// The limit surface of an OM9 T-Spline cage ([`Geo::Cage`]) in its own (world) coordinates,
@@ -414,6 +487,10 @@ pub enum PickedSurface<'a> {
     Mesh(&'a SelectedMesh, Option<&'a [Vec3]>),
     /// A cage's limit surface ([`cage_limit`]).
     Limit(Rc<LimitMesh>),
+    /// Another object's triangles with smooth normals across each face of it and sharp ones
+    /// at its edges ([`smooth_mesh`]): stones on a curved face of a solid follow the face, not
+    /// the facet under them.
+    Smooth(Rc<LimitMesh>),
 }
 
 impl<'a> PickedSurface<'a> {
@@ -424,13 +501,13 @@ impl<'a> PickedSurface<'a> {
         {
             return Some(Self::Limit(m));
         }
-        s.mesh.as_ref().filter(|m| !m.triangles.is_empty()).map(|m| Self::Mesh(m, None))
+        s.mesh.as_ref().filter(|m| !m.triangles.is_empty()).map(|m| Self::Smooth(smooth_mesh(m)))
     }
 
     pub fn mesh(&self) -> &SelectedMesh {
         match self {
             Self::Mesh(m, _) => m,
-            Self::Limit(l) => &l.mesh,
+            Self::Limit(l) | Self::Smooth(l) => &l.mesh,
         }
     }
 
@@ -438,7 +515,7 @@ impl<'a> PickedSurface<'a> {
     pub fn normals(&self) -> Option<&[Vec3]> {
         match self {
             Self::Mesh(m, n) => n.filter(|n| n.len() == m.vertices.len()),
-            Self::Limit(l) => Some(&l.normals),
+            Self::Limit(l) | Self::Smooth(l) => Some(&l.normals),
         }
     }
 
@@ -477,9 +554,23 @@ impl<'a> PickedSurface<'a> {
 
     /// Where a point event lands on this surface in any view: where the line of sight OM9 sent
     /// with the event first meets the surface. None without a line of sight, or when it misses.
+    ///
+    /// A point snapped to something hidden behind the surface (an edge at the object's back)
+    /// does not pull the spot off the cursor: then, and when the line through the point misses,
+    /// the line of sight through the cursor itself counts, when OM9 sent it.
     pub fn view_hit(&self, e: &om9_addon_abi::session::Event) -> Option<(Vec3, Vec3)> {
         let (o, d) = e.view_ray()?;
-        self.ray_hit(o, d)
+        let hit = self.ray_hit(o, d);
+        let point = match &e.input {
+            om9_addon_abi::session::Input::Point { point } | om9_addon_abi::session::Input::Hover { point } => Some(*point),
+            _ => None,
+        };
+        let hidden = |h: &(Vec3, Vec3)| point.is_some_and(|p| dot(sub(p, h.0), d) > 1e-3);
+        match (hit, e.cursor_ray()) {
+            (Some(h), Some((co, cd))) if hidden(&h) => self.ray_hit(co, cd).or(Some(h)),
+            (None, Some((co, cd))) => self.ray_hit(co, cd),
+            (hit, _) => hit,
+        }
     }
 
     /// The nearest point to `p` and the unit normal there (turned toward `toward`, when
@@ -526,6 +617,185 @@ fn barycentric(q: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (f64, f64) {
         return (0.0, 0.0);
     }
     ((d22 * d1 - d12 * d2) / den, (d11 * d2 - d12 * d1) / den)
+}
+
+// ---- Picking a cage's parts as the user sees them ------------------------------------------
+
+/// The smooth surface of a cage as triangles that know their cage face, for picking.
+struct PickMesh {
+    verts: Vec<Vec3>,
+    tris: Vec<[u32; 3]>,
+    face: Vec<u32>,
+}
+
+thread_local! {
+    static PICK: RefCell<Option<(u64, Rc<PickMesh>)>> = const { RefCell::new(None) };
+}
+
+fn pick_mesh(p: &Poly, s: &Sharpness) -> Option<Rc<PickMesh>> {
+    let n = p.verts.len() as u32;
+    if p.faces.is_empty() || p.faces.iter().any(|f| f.len() < 3 || f.iter().any(|i| *i >= n)) {
+        return None;
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for v in &p.verts {
+        v.map(f64::to_bits).hash(&mut h);
+    }
+    p.faces.hash(&mut h);
+    for (e, k) in &s.edges {
+        (e, k.to_bits()).hash(&mut h);
+    }
+    for (v, k) in &s.verts {
+        (v, k.to_bits()).hash(&mut h);
+    }
+    let key = h.finish();
+    if let Some(m) = PICK.with(|l| l.borrow().as_ref().filter(|(k, _)| *k == key).map(|(_, m)| m.clone())) {
+        return Some(m);
+    }
+    // Refining keeps the children of a face together: face f's n sides become n quads in a
+    // row at the first step, and each quad becomes 4 in a row at every later one.
+    let levels = levels_for(p.faces.len()).clamp(1, 3);
+    let (fine, fs) = sharp::refine(&p.oriented(), levels, s);
+    let verts = limit_points(&fine, &fs);
+    let mut first = Vec::with_capacity(p.faces.len() + 1);
+    let mut at = 0usize;
+    for f in &p.faces {
+        first.push(at);
+        at += f.len();
+    }
+    first.push(at);
+    let per = 1usize << (2 * (levels - 1));
+    let (mut tris, mut face) = (Vec::new(), Vec::new());
+    for (q, f) in fine.faces.iter().enumerate() {
+        let top = q / per;
+        let owner = first.partition_point(|&k| k <= top).saturating_sub(1) as u32;
+        for i in 1..f.len().saturating_sub(1) {
+            tris.push([f[0], f[i], f[i + 1]]);
+            face.push(owner);
+        }
+    }
+    let m = Rc::new(PickMesh { verts, tris, face });
+    PICK.with(|l| *l.borrow_mut() = Some((key, m.clone())));
+    Some(m)
+}
+
+/// Where the line of sight `origin + t direction` (t > 0) first meets the smooth surface of
+/// cage `p` (creases `s`): the cage face whose part of the surface it meets, and the point.
+pub fn sight_hit(p: &Poly, s: &Sharpness, origin: Vec3, direction: Vec3) -> Option<(usize, Vec3)> {
+    let m = pick_mesh(p, s)?;
+    let d = unit(direction);
+    let mut best: Option<(f64, usize)> = None;
+    for (i, t) in m.tris.iter().enumerate() {
+        let [a, b, c] = t.map(|k| m.verts[k as usize]);
+        if let Some((h, ..)) = crate::path::ray_triangle_uv(origin, d, a, b, c)
+            && h > 1e-9
+            && best.is_none_or(|(bh, _)| h < bh)
+        {
+            best = Some((h, i));
+        }
+    }
+    best.map(|(h, i)| (m.face[i] as usize, add(origin, scale(d, h))))
+}
+
+/// How far the line through `o` along unit `d` passes from segment `a`-`b`, and how far along
+/// the line that closest spot is.
+fn line_segment_gap(o: Vec3, d: Vec3, a: Vec3, b: Vec3) -> (f64, f64) {
+    let u = sub(b, a);
+    let w = sub(a, o);
+    let (uu, ud) = (dot(u, u), dot(u, d));
+    let den = uu - ud * ud;
+    let mut t = if den > 1e-18 { ((ud * dot(w, d)) - dot(w, u)) / den } else { 0.0 };
+    t = t.clamp(0.0, 1.0);
+    let q = add(a, scale(u, t));
+    let along = dot(sub(q, o), d);
+    let gap = norm(sub(sub(q, o), scale(d, along)));
+    (gap, along)
+}
+
+/// The faces around face `f` (it and those sharing a point with it).
+fn around(p: &Poly, f: usize) -> Vec<usize> {
+    let own: std::collections::BTreeSet<u32> = p.faces[f].iter().copied().collect();
+    (0..p.faces.len()).filter(|&g| p.faces[g].iter().any(|v| own.contains(v))).collect()
+}
+
+/// How a click picks part of a cage: along the line of sight it came with (any view), else
+/// along `normal` (the CPlane normal) through the point, nearest the viewer.
+#[derive(Debug, Clone, Copy)]
+pub struct Aim {
+    pub point: Vec3,
+    pub sight: Option<(Vec3, Vec3)>,
+    pub normal: Vec3,
+}
+
+impl Aim {
+    /// The k-th clicked point of a flow, else (with no k-th point yet) the point the cursor is
+    /// over now.
+    pub fn of(e: &om9_addon_abi::session::Event, c: &crate::cmd::Collected, k: usize, hover: Option<Vec3>) -> Option<Aim> {
+        let normal = e.plane.normal();
+        if let Some(point) = c.p(k) {
+            return Some(Aim { point, sight: c.sight(k), normal });
+        }
+        hover.map(|point| Aim { point, sight: e.view_ray(), normal })
+    }
+
+    /// The point of a click or move event.
+    pub fn event(e: &om9_addon_abi::session::Event, point: Vec3) -> Aim {
+        Aim { point, sight: e.view_ray(), normal: e.plane.normal() }
+    }
+
+    /// The cage face under the cursor: where the line of sight meets the smooth surface, else
+    /// the face whose middle is nearest the line.
+    pub fn face(&self, p: &Poly, s: &Sharpness) -> Option<usize> {
+        match self.sight {
+            Some((o, d)) => sight_hit(p, s, o, d).map(|(f, _)| f).or_else(|| p.pick_face(self.point, scale(d, -1.0))),
+            None => p.pick_face(self.point, self.normal),
+        }
+    }
+
+    /// The cage edge under the cursor: of the edges around the face under it, the one the line
+    /// of sight passes nearest (without a hit, of all edges; ties go to the nearer one).
+    pub fn edge(&self, p: &Poly, s: &Sharpness) -> Option<Edge> {
+        let Some((o, d)) = self.sight else { return p.pick_edge(self.point, self.normal) };
+        let edges: Vec<Edge> = match sight_hit(p, s, o, d) {
+            Some((f, _)) => {
+                let mut v: Vec<Edge> = around(p, f)
+                    .into_iter()
+                    .flat_map(|g| {
+                        let face = &p.faces[g];
+                        (0..face.len()).map(move |k| super::edge(face[k], face[(k + 1) % face.len()]))
+                    })
+                    .collect();
+                v.sort_unstable();
+                v.dedup();
+                v
+            }
+            None => p.edge_faces().keys().copied().collect(),
+        };
+        let gap = |e: Edge| line_segment_gap(o, d, p.verts[e.0 as usize], p.verts[e.1 as usize]);
+        let best = edges.iter().map(|&e| gap(e).0).fold(f64::MAX, f64::min);
+        edges
+            .into_iter()
+            .filter(|&e| gap(e).0 <= best + 1e-6 * (1.0 + best))
+            .min_by(|&a, &b| gap(a).1.total_cmp(&gap(b).1))
+    }
+
+    /// The cage point under the cursor: of the points around the face under it, the one
+    /// nearest the line of sight (without a hit, of all points; ties go to the nearer one).
+    pub fn vertex(&self, p: &Poly, s: &Sharpness) -> Option<u32> {
+        let (o, d, near) = match self.sight {
+            Some((o, d)) => (o, d, sight_hit(p, s, o, d).map(|(f, _)| p.face_verts(&around(p, f).into_iter().collect()))),
+            None => (self.point, unit(scale(self.normal, -1.0)), None),
+        };
+        let used = near.unwrap_or_else(|| p.face_verts(&(0..p.faces.len()).collect()));
+        let gap = |v: u32| {
+            let c = sub(p.verts[v as usize], o);
+            (norm(sub(c, scale(d, dot(c, d)))), dot(c, d))
+        };
+        let best = used.iter().map(|&v| gap(v).0).fold(f64::MAX, f64::min);
+        used.into_iter()
+            .filter(|&v| gap(v).0 <= best + 1e-6 * (1.0 + best))
+            .min_by(|&a, &b| gap(a).1.total_cmp(&gap(b).1))
+    }
 }
 
 #[cfg(test)]
@@ -667,5 +937,73 @@ mod tests {
         }
         assert_eq!(levels_for(6), 4);
         assert_eq!(levels_for(100_000), 1);
+    }
+
+    #[test]
+    fn aim_picks_the_face_edge_and_point_under_the_cursor_from_an_oblique_view() {
+        // An 8 mm box cage, 2 x 2 x 2 faces, seen from the default Perspective eye.
+        let p = box_cage([-4.0, -4.0, 0.0], [4.0, 4.0, 8.0], [2, 2, 2]);
+        let s = Sharpness::default();
+        let eye = [35.0, -35.0, 35.0];
+        let aim = |at: Vec3| Aim { point: at, sight: Some((eye, unit(sub(at, eye)))), normal: [0.0, 0.0, 1.0] };
+        let limit = limit_mesh(&p, &s, 3);
+        let on = PickedSurface::Limit(Rc::new(limit));
+        // Front face near the top: the front face's upper right quarter (the old pick along
+        // the CPlane normal took the left side).
+        let spot = on.closest([2.0, -5.0, 6.5], None).unwrap().0;
+        let f = aim(spot).face(&p, &s).unwrap();
+        let c = p.face_center(f);
+        assert!((c[1] + 4.0).abs() < 1e-9 && c[0] > 0.0 && c[2] > 4.0, "face {f} at {c:?}");
+        // The cage edge in the middle of the front face's top half, and the top front corner.
+        let ed = aim([0.0, -4.0, 6.0]).edge(&p, &s).unwrap();
+        let ends = [p.verts[ed.0 as usize], p.verts[ed.1 as usize]];
+        assert!(ends.iter().all(|q| q[0].abs() < 1e-9 && (q[1] + 4.0).abs() < 1e-9 && q[2] >= 4.0 - 1e-9), "{ends:?}");
+        let v = aim([4.0, -4.0, 8.0]).vertex(&p, &s).unwrap();
+        assert_eq!(p.verts[v as usize], [4.0, -4.0, 8.0]);
+        // The hidden back corner is never taken over the visible one in front of it.
+        let back = [-4.0, 4.0, 0.0];
+        let v = aim(back).vertex(&p, &s).unwrap();
+        assert_ne!(p.verts[v as usize], back);
+        // Without a line of sight: along the CPlane normal, the highest, as before.
+        let top = Aim { point: [2.0, -2.0, 0.0], sight: None, normal: [0.0, 0.0, 1.0] }.face(&p, &s).unwrap();
+        assert!((p.face_center(top)[2] - 8.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn smooth_mesh_keeps_a_box_sharp_and_a_cylinder_round() {
+        // A box: every corner normal is its own face's.
+        let p = box_cage([0.0, 0.0, 0.0], [2.0, 2.0, 2.0], [1, 1, 1]);
+        let mut tris = Vec::new();
+        for f in &p.faces {
+            tris.push([f[0], f[1], f[2]]);
+            tris.push([f[0], f[2], f[3]]);
+        }
+        let b = smooth_mesh(&SelectedMesh { vertices: p.verts.clone(), triangles: tris });
+        for t in &b.mesh.triangles {
+            let [x, y, z] = t.map(|i| b.mesh.vertices[i as usize]);
+            let f = unit(cross(sub(y, x), sub(z, x)));
+            for &i in t {
+                assert!(dot(b.normals[i as usize], f) > 1.0 - 1e-12);
+            }
+        }
+        // A 24-sided cylinder side: the normals point straight out from the axis.
+        let n = 24;
+        let mut vertices = Vec::new();
+        for k in 0..n {
+            let a = k as f64 / n as f64 * std::f64::consts::TAU;
+            vertices.push([a.cos(), a.sin(), 0.0]);
+            vertices.push([a.cos(), a.sin(), 1.0]);
+        }
+        let mut triangles = Vec::new();
+        for k in 0..n as u32 {
+            let (a, b, c, d) = (2 * k, 2 * k + 1, 2 * ((k + 1) % n as u32), 2 * ((k + 1) % n as u32) + 1);
+            triangles.push([a, c, d]);
+            triangles.push([a, d, b]);
+        }
+        let s = smooth_mesh(&SelectedMesh { vertices, triangles });
+        for (p, nn) in s.mesh.vertices.iter().zip(&s.normals) {
+            let radial = unit([p[0], p[1], 0.0]);
+            assert!(dot(*nn, radial) > 1.0 - 1e-9, "{p:?} {nn:?}");
+        }
     }
 }

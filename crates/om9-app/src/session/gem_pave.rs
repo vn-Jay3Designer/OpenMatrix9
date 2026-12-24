@@ -1479,8 +1479,9 @@ impl Controller {
     }
 
     pub fn gem_pave_pick_surface(&mut self, id: ObjectId) -> Result<()> {
-        // Stones on a TSClay object: the add-on's command places them on its smooth surface.
-        if self.is_tsclay_object(id)
+        // Stones on a TSClay object (on its smooth surface) or on a solid (across its faces):
+        // the add-on's command places them.
+        if (self.is_tsclay_object(id) || self.is_pave_solid(id))
             && let Some(session) = self.gem_pave.as_ref()
             && !session.bottom_pick
             && matches!(session.tool, PaveTool::Auto | PaveTool::Manual | PaveTool::Springs)
