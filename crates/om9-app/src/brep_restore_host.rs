@@ -1044,10 +1044,7 @@ impl BrepRestoreHost {
         if actual > reservation.bytes() { return Err(Error::Budget("BRep archive accounting")); }
         reservation.set_allocated_bytes(actual)?;
         reservation.shrink_to(actual)?;
-        let restored = self.restore_document(coordinator, &bytes, true,
-            SAVE_CHECK_DEFLECTION_MM, 0.3, held, cancel)?;
-        if restored.document() != document { return Err(Error::Invalid("BRep archive document verification")); }
-        drop(restored);
+        self.verify_document(coordinator, &bytes, document, held, cancel)?;
         if coordinator.capture_context(None)?.0 != context { return Err(Error::Stale("BRep archive context")); }
         Ok(ReservedBrepArchive { bytes, reservation })
     }
@@ -1078,10 +1075,7 @@ impl BrepRestoreHost {
         if actual > reservation.bytes() { return Err(Error::Budget("mixed BRep archive accounting")); }
         reservation.set_allocated_bytes(actual)?;
         reservation.shrink_to(actual)?;
-        let restored = self.restore_mixed_document(native_host, coordinator, &bytes, true,
-            SAVE_CHECK_DEFLECTION_MM, 0.3, held, cancel)?;
-        if restored.document() != document { return Err(Error::Invalid("mixed BRep archive verification")); }
-        drop(restored);
+        self.verify_mixed_document(native_host, coordinator, &bytes, document, held, cancel)?;
         if coordinator.capture_context(None)?.0 != context { return Err(Error::Stale("mixed BRep archive context")); }
         Ok(ReservedBrepArchive { bytes, reservation })
     }
@@ -1115,9 +1109,7 @@ impl BrepRestoreHost {
         let file = om9_archive::canonical_brep::prepare_verified_mixed_document_candidate(path, &encoded.bytes, &limits,
             cancel, &mut admit, |input| {
                 if coordinator.capture_context(None)?.0 != context { return Err(Error::Stale("mixed BRep save context")); }
-                let restored = self.restore_mixed_document(native_host, coordinator, input, true,
-                    SAVE_CHECK_DEFLECTION_MM, 0.3, held, cancel)?;
-                if restored.document() != document { return Err(Error::Invalid("mixed BRep saved document verification")); }
+                self.verify_mixed_document(native_host, coordinator, input, document, held, cancel)?;
                 if coordinator.capture_context(None)?.0 != context { return Err(Error::Stale("mixed BRep save context")); }
                 Ok(())
             })?;
@@ -1167,9 +1159,7 @@ impl BrepRestoreHost {
         let file = om9_archive::canonical_brep::prepare_verified_document_candidate(path, &bytes, &limits, cancel,
             &mut admit, |input| {
                 if coordinator.capture_context(None)?.0 != context { return Err(Error::Stale("BRep save context")); }
-                let restored = self.restore_document(coordinator, input, true,
-                    SAVE_CHECK_DEFLECTION_MM, 0.3, held, cancel)?;
-                if restored.document() != document { return Err(Error::Invalid("BRep saved document verification")); }
+                self.verify_document(coordinator, input, document, held, cancel)?;
                 if coordinator.capture_context(None)?.0 != context { return Err(Error::Stale("BRep save context")); }
                 Ok(())
             })?;
@@ -1182,7 +1172,7 @@ impl BrepRestoreHost {
     pub fn restore_document<'a>(&self, coordinator: &TransactionCoordinator, input: &'a [u8],
         input_accounted: bool, deflection: f64, angular: f64, held: Usage, cancel: &Cancellation)
         -> Result<ReservedBrepDocument<'a>> {
-        self.restore_document_inner(coordinator, input, input_accounted, deflection, angular, held, cancel, false)
+        self.restore_document_inner(coordinator, input, input_accounted, deflection, angular, held, cancel, false, false)
     }
 
     /// Verify all v7 payloads and canonical packets without publishing or
@@ -1190,9 +1180,37 @@ impl BrepRestoreHost {
     pub fn restore_mixed_document<'a>(&self, native_host: &NativeBrepRestoreHost,
         coordinator: &TransactionCoordinator, input: &'a [u8], input_accounted: bool,
         deflection: f64, angular: f64, held: Usage, cancel: &Cancellation) -> Result<ReservedMixedBrepDocument<'a>> {
+        self.restore_mixed_document_inner(native_host, coordinator, input, input_accounted, deflection, angular, held, cancel, false)
+    }
+
+    /// Prove that `input` opens and holds `document`. A solid whose exact
+    /// packet a worker already restored in this run is not restored again: the
+    /// worker is pinned and its answer depends on nothing but the packet.
+    fn verify_document(&self, coordinator: &TransactionCoordinator, input: &[u8], document: &om9_core::model::Document,
+        held: Usage, cancel: &Cancellation) -> Result<()> {
+        let restored = self.restore_document_inner(coordinator, input, true, SAVE_CHECK_DEFLECTION_MM, 0.3, held, cancel, false, true)?;
+        if restored.document() != document { return Err(Error::Invalid("BRep saved document verification")); }
+        Ok(())
+    }
+
+    /// `verify_document` for an archive that also holds 3DM solids.
+    fn verify_mixed_document(&self, native_host: &NativeBrepRestoreHost, coordinator: &TransactionCoordinator, input: &[u8],
+        document: &om9_core::model::Document, held: Usage, cancel: &Cancellation) -> Result<()> {
+        let restored = self.restore_mixed_document_inner(native_host, coordinator, input, true,
+            SAVE_CHECK_DEFLECTION_MM, 0.3, held, cancel, true)?;
+        if restored.document() != document { return Err(Error::Invalid("mixed BRep saved document verification")); }
+        Ok(())
+    }
+
+    /// With `check_only` the result omits the displays of the solids that were
+    /// already restored in this run.
+    #[allow(clippy::too_many_arguments)]
+    fn restore_mixed_document_inner<'a>(&self, native_host: &NativeBrepRestoreHost,
+        coordinator: &TransactionCoordinator, input: &'a [u8], input_accounted: bool,
+        deflection: f64, angular: f64, held: Usage, cancel: &Cancellation, check_only: bool) -> Result<ReservedMixedBrepDocument<'a>> {
         use om9_core::geometry::Geometry;
         let context = coordinator.capture_context(None)?.0;
-        let mut canonical = self.restore_document_inner(coordinator, input, input_accounted, deflection, angular, held, cancel, true)?;
+        let mut canonical = self.restore_document_inner(coordinator, input, input_accounted, deflection, angular, held, cancel, true, check_only)?;
         let document = canonical.document();
         let geometry = || document.entities.values().chain(document.definitions.values().flat_map(|definition| &definition.members))
             .map(|entity| &entity.geometry).chain(document.results.values().map(|result| &result.geometry_snapshot));
@@ -1227,7 +1245,10 @@ impl BrepRestoreHost {
         for item in geometry() {
             if cancel.is_canceled() { return Err(Error::Canceled); }
             if let Geometry::NativeBrep(source) = item && seen.insert(source.identity()) {
+                let key = restored_key(native_host.program.fingerprint(), &[&tolerance.to_bits().to_le_bytes(), source.payload()]);
+                if check_only && was_restored(&key) { continue; }
                 native.push(native_host.restore_display(coordinator, source, tolerance, deflection, angular, held, cancel)?);
+                note_restored(key);
             }
         }
         drop(seen);
@@ -1236,8 +1257,11 @@ impl BrepRestoreHost {
         Ok(ReservedMixedBrepDocument { canonical, native, _native_vectors: vectors })
     }
 
+    /// With `check_only` the result omits the candidates of the solids that
+    /// were already restored in this run.
+    #[allow(clippy::too_many_arguments)]
     fn restore_document_inner<'a>(&self, coordinator: &TransactionCoordinator, input: &'a [u8],
-        input_accounted: bool, deflection: f64, angular: f64, held: Usage, cancel: &Cancellation, mixed: bool)
+        input_accounted: bool, deflection: f64, angular: f64, held: Usage, cancel: &Cancellation, mixed: bool, check_only: bool)
         -> Result<ReservedBrepDocument<'a>> {
         if cancel.is_canceled() { return Err(Error::Canceled); }
         let context = coordinator.capture_context(None)?.0;
@@ -1306,8 +1330,17 @@ impl BrepRestoreHost {
             scratch.recheck_pending()
         })?;
         drop(scratch);
-        for ((id, _), candidate) in document.packets().iter().zip(self.restore_packets(coordinator, &packets, deflection, angular, held, cancel)?) {
-            candidates.push((*id, candidate));
+        let mut wanted = Vec::new();
+        wanted.try_reserve_exact(count).map_err(|_| Error::Budget("BRep document candidates"))?;
+        for ((id, bytes), packet) in document.packets().iter().zip(&packets) {
+            let key = restored_key(self.program.fingerprint(), &[bytes]);
+            if !check_only || !was_restored(&key) { wanted.push((*id, key, packet)); }
+        }
+        let restored = self.restore_packets(coordinator, &wanted.iter().map(|(_, _, packet)| *packet).collect::<Vec<_>>(),
+            deflection, angular, held, cancel)?;
+        for ((id, key, _), candidate) in wanted.into_iter().zip(restored) {
+            note_restored(key);
+            candidates.push((id, candidate));
         }
         if cancel.is_canceled() { return Err(Error::Canceled); }
         if coordinator.capture_context(None)?.0 != context { return Err(Error::Stale("BRep document worker context")); }
@@ -1323,7 +1356,7 @@ impl BrepRestoreHost {
     /// Restore every packet, several worker processes at a time. Results keep
     /// the packet order. When memory does not allow several at once, the
     /// remaining packets run one after another.
-    fn restore_packets(&self, coordinator: &TransactionCoordinator, packets: &[om9_archive::canonical_brep::ReservedBrepPacket<'_>],
+    fn restore_packets(&self, coordinator: &TransactionCoordinator, packets: &[&om9_archive::canonical_brep::ReservedBrepPacket<'_>],
         deflection: f64, angular: f64, held: Usage, cancel: &Cancellation) -> Result<Vec<ReservedBrepCandidate>> {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
         // One core stays free for the viewport.
@@ -1340,7 +1373,7 @@ impl BrepRestoreHost {
                 let mut finished = Vec::new();
                 while !stop.load(Ordering::Acquire) {
                     let Some(&index) = order.get(next.fetch_add(1, Ordering::Relaxed)) else { break; };
-                    let packet = &packets[index];
+                    let packet = packets[index];
                     match self.restore_packet(coordinator, packet, deflection, angular, held, cancel) {
                         Ok(candidate) => finished.push((index, candidate)),
                         Err(Error::Budget(_)) => break,
@@ -1480,6 +1513,27 @@ impl BrepRestoreHost {
         decode.shrink_to(actual.max(1))?;
         Ok(ReservedBrepCandidate { candidate, reservation: decode, context })
     }
+}
+
+/// Solids that a pinned worker restored in this run, by worker image and exact
+/// packet. A save proves only the ones it has not seen; opening a file still
+/// restores everything, because it needs the displays.
+static RESTORED: std::sync::Mutex<std::collections::BTreeSet<[u8; 32]>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+const RESTORED_KEYS: usize = 100_000;
+
+fn restored_key(worker: [u8; 32], parts: &[&[u8]]) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update(worker);
+    for part in parts { digest.update((part.len() as u64).to_le_bytes()); digest.update(part); }
+    digest.finalize().into()
+}
+
+fn was_restored(key: &[u8; 32]) -> bool { RESTORED.lock().unwrap_or_else(|e| e.into_inner()).contains(key) }
+
+fn note_restored(key: [u8; 32]) {
+    let mut keys = RESTORED.lock().unwrap_or_else(|e| e.into_inner());
+    if keys.len() >= RESTORED_KEYS { keys.clear(); }
+    keys.insert(key);
 }
 
 /// Save restores every solid once to prove that the file can be opened. That
