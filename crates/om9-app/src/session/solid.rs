@@ -1699,40 +1699,21 @@ impl Controller {
         }
         let boundary_brep = self.exact_body(&self.document().entities[&boundary])?;
         let m = creation::measure(&boundary_brep, self.coordinator.limits()).map_err(|e| Error::Io(format!("Boss: {e}")))?;
-        if m.closed && m.solids > 0 {
-            let local = self.boss_on_solid(&local_profiles, boundary_brep, m.bounds_mm)?;
-            return self.commit_reserved_brep_replacement("OM9-SOLID-021", "Boss", source, local);
-        }
-        let boundary_brep = &boundary_brep;
-        let local = match editing::boss_parallel_planar_sections(
-            &local_profiles,
-            boundary_brep,
-            creation::DEFAULT_DEFLECTION_MM,
-            self.coordinator.limits(),
-        ) {
-            Ok(body) => body,
-            Err(planar_error) => editing::boss_cylindrical_sections(
-                &local_profiles,
-                boundary_brep,
-                creation::DEFAULT_DEFLECTION_MM,
-                self.coordinator.limits(),
-            )
-            .map_err(|cylinder_error| {
-                Error::Io(format!("Boss: {planar_error}; cylinder: {cylinder_error}"))
-            })?,
-        };
+        let local = self.boss_on_body(&local_profiles, boundary_brep, m)?;
         self.commit_reserved_brep_replacement("OM9-SOLID-021", "Boss", source, local)
     }
 
     /// Boss on a closed solid: each curve is extruded square to its plane until it meets the
     /// solid, and becomes part of it. A curve inside the solid cuts a hole from its plane to
-    /// the nearer side instead (Rhino 5).
+    /// the nearer side instead (Rhino 5). On an open surface the boss, closed on top as on a
+    /// solid, stands on the hole it leaves in the surface and is joined to its rim.
     #[cfg(feature = "occt-brep")]
-    fn boss_on_solid(&self, sections: &[editing::BossSection], mut body: om9_core::brep::Brep, bounds: [f64; 6]) -> Result<om9_core::brep::Brep> {
+    fn boss_on_body(&self, sections: &[editing::BossSection], mut body: om9_core::brep::Brep, boundary: creation::Measures) -> Result<om9_core::brep::Brep> {
         use om9_core::{evaluation::{Parameter, evaluate_curve}, geometry::{Curve, Point3, Transform}};
         const DEFLECTION: f64 = creation::DEFAULT_DEFLECTION_MM;
         let limits = self.coordinator.limits();
         let failed = |e: String| Error::Io(format!("Boss: {}", e.trim_start_matches("invalid ")));
+        let (bounds, open) = (boundary.bounds_mm, !(boundary.closed && boundary.solids > 0));
         for section in sections {
             let (normal, edge): (Point3, Vec<Point3>) = match section {
                 editing::BossSection::Polygon(profile) => {
@@ -1770,6 +1751,8 @@ impl Controller {
                 (hi - lo).powi(2)
             }).sum::<f64>().sqrt();
             let mut sides = Vec::new();
+            let mut parts = Vec::new();
+            let mut why = String::new();
             for sign in [1.0, -1.0] {
                 let direction = normal.map(|v| v * sign * reach);
                 let tool = match section {
@@ -1779,16 +1762,29 @@ impl Controller {
                         None => om9_kernel::extrusion::solid(curve, direction, DEFLECTION, limits),
                     },
                 }.map_err(|e| failed(e.to_string()))?;
+                let far = edge.iter().map(|p| std::array::from_fn(|i| p[i] + direction[i])).collect();
+                if open {
+                    match editing::raise_to_surface(&tool, std::slice::from_ref(&edge), &[far], &body, DEFLECTION, limits) {
+                        Ok(part) => parts.push((creation::measure(&part, limits).map_err(|e| failed(e.to_string()))?.volume_mm3, part, tool)),
+                        Err(e) => why = e.to_string(),
+                    }
+                    continue;
+                }
                 let common = editing::boolean_checked(&tool, &body, editing::BooleanOp::Intersection, DEFLECTION, limits)
                     .map_err(|e| failed(e.to_string()))?;
                 let volume = match common.body() {
                     Some(b) => creation::measure(b, limits).map_err(|e| failed(e.to_string()))?.volume_mm3,
                     None => 0.0,
                 };
-                let far = edge.iter().map(|p| std::array::from_fn(|i| p[i] + direction[i])).collect();
                 sides.push((tool, vec![far], volume));
             }
             let from = [edge];
+            if open {
+                // The nearer way, when the surface lies on both sides of the curve.
+                let (_, part, tool) = parts.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)).ok_or_else(|| failed(why))?;
+                body = editing::stand_on_surface(&part, &tool, &from, &body, DEFLECTION, limits).map_err(|e| failed(e.to_string()))?;
+                continue;
+            }
             let whole = creation::measure(&sides[0].0, limits).map_err(|e| failed(e.to_string()))?.volume_mm3;
             sides.retain(|side| side.2 > 1e-9 * whole);
             sides.sort_by(|a, b| a.2.total_cmp(&b.2));
@@ -1805,7 +1801,7 @@ impl Controller {
             };
         }
         let m = creation::measure(&body, limits).map_err(|e| failed(e.to_string()))?;
-        if !m.closed || m.naked_edges != 0 { return Err(failed("the result is not a closed solid".into())); }
+        if !open && (!m.closed || m.naked_edges != 0) { return Err(failed("the result is not a closed solid".into())); }
         Ok(body)
     }
 

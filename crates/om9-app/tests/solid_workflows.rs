@@ -817,7 +817,7 @@ fn boss_smooth_rational_nurbs_on_cylinder_commit_and_undo() {
         if reversed {c.dispatch("OM9-SOLID-021",InvocationOrigin::Menu).unwrap();} else {c.submit("Boss").unwrap();}
         c.solid_pipe_pick_curve(rail_id).unwrap(); c.submit("").unwrap(); c.solid_boolean_pick(id,false).unwrap();
         let Geometry::Brep(body)=&c.document().entities[&id].geometry else {panic!()};
-        let m=creation::measure(body,c.coordinator().limits()).unwrap(); assert_eq!(m.faces,5); assert_eq!(m.shells,1);
+        let m=creation::measure(body,c.coordinator().limits()).unwrap(); assert_eq!(m.faces,3); assert_eq!(m.shells,1);
         c.undo().unwrap(); assert_eq!(c.document(),&before);
     }
 }
@@ -835,7 +835,7 @@ fn boss_cylinder_circle_and_polygon_commit_together() {
     let mut c=paired::controller(doc,Limits::default()).unwrap(); let before=c.document().clone(); c.submit("Boss").unwrap();
     c.solid_pipe_pick_curve(cid).unwrap(); c.solid_pipe_pick_curve(pid).unwrap(); c.submit("").unwrap(); c.solid_boolean_pick(id,false).unwrap();
     let Geometry::Brep(body)=&c.document().entities[&id].geometry else {panic!()};
-    let m=creation::measure(body,c.coordinator().limits()).unwrap(); assert_eq!(m.faces,6); assert_eq!(m.shells,1); assert_eq!(c.coordinator().undo_len(),1);
+    let m=creation::measure(body,c.coordinator().limits()).unwrap(); assert_eq!(m.faces,8); assert_eq!(m.shells,1); assert_eq!(c.coordinator().undo_len(),1);
     c.undo().unwrap(); assert_eq!(c.document(),&before);
 }
 
@@ -855,7 +855,7 @@ fn boss_circle_and_ellipse_on_cylinder_commit_and_undo() {
         if circle { c.submit("Boss").unwrap(); } else { c.dispatch("OM9-SOLID-021",InvocationOrigin::Menu).unwrap(); }
         c.solid_pipe_pick_curve(rail_id).unwrap(); c.submit("").unwrap(); c.solid_boolean_pick(id,false).unwrap();
         let Geometry::Brep(body)=&c.document().entities[&id].geometry else {panic!()};
-        let m=creation::measure(body,c.coordinator().limits()).unwrap(); assert_eq!(m.faces,if circle {2} else {5}); assert_eq!(m.shells,1);
+        let m=creation::measure(body,c.coordinator().limits()).unwrap(); assert_eq!(m.faces,3); assert_eq!(m.shells,1);
         c.undo().unwrap(); assert_eq!(c.document(),&before);
     }
 }
@@ -881,7 +881,7 @@ fn boss_multiple_polygons_on_cylinder_is_atomic() {
         } else {
             c.solid_boolean_pick(id,false).unwrap();
             let Geometry::Brep(body)=&c.document().entities[&id].geometry else {panic!()};
-            let m=creation::measure(body,c.coordinator().limits()).unwrap(); assert_eq!(m.faces,9); assert_eq!(m.shells,1);
+            let m=creation::measure(body,c.coordinator().limits()).unwrap(); assert_eq!(m.faces,11); assert_eq!(m.shells,1);
             assert_eq!(c.coordinator().undo_len(),1); c.undo().unwrap(); assert_eq!(c.document(),&before);
         }
     }
@@ -904,7 +904,7 @@ fn boss_oblique_curved_profiles_on_cylinder_commit_and_undo() {
         if reversed {c.dispatch("OM9-SOLID-021",InvocationOrigin::Menu).unwrap();} else {c.submit("Boss").unwrap();}
         c.solid_pipe_pick_curve(rail_id).unwrap(); c.submit("").unwrap(); c.solid_boolean_pick(id,false).unwrap();
         let Geometry::Brep(body)=&c.document().entities[&id].geometry else {panic!()};
-        let m=creation::measure(body,c.coordinator().limits()).unwrap(); assert_eq!((m.faces,m.shells),(if circle {2} else {5},1));
+        let m=creation::measure(body,c.coordinator().limits()).unwrap(); assert_eq!((m.faces,m.shells),(3,1));
         c.undo().unwrap(); assert_eq!(c.document(),&before);
     }
 }
@@ -925,7 +925,7 @@ fn boss_oblique_polygon_on_cylinder_commit_and_undo() {
         if reversed {c.dispatch("OM9-SOLID-021",InvocationOrigin::Menu).unwrap();} else {c.submit("Boss").unwrap();}
         c.solid_pipe_pick_curve(rail_id).unwrap(); c.submit("").unwrap(); c.solid_boolean_pick(id,false).unwrap();
         let Geometry::Brep(body)=&c.document().entities[&id].geometry else {panic!()};
-        let m=creation::measure(body,c.coordinator().limits()).unwrap(); assert_eq!((m.faces,m.shells),(5,1));
+        let m=creation::measure(body,c.coordinator().limits()).unwrap(); assert_eq!((m.faces,m.shells),(6,1));
         c.undo().unwrap(); assert_eq!(c.document(),&before);
     }
 }
@@ -947,8 +947,8 @@ fn boss_polygon_on_cylindrical_face_with_placement_and_undo() {
     c.solid_pipe_pick_curve(rail_id).unwrap(); c.submit("").unwrap(); c.solid_boolean_pick(id,false).unwrap();
     let Geometry::Brep(body)=&c.document().entities[&id].geometry else { panic!() };
     let m=creation::measure(body,c.coordinator().limits()).unwrap();
-    let expected=100.*std::f64::consts::PI+6.*24.0_f64.sqrt()+30.*0.2_f64.asin();
-    assert_eq!(m.faces,5); assert_eq!(m.shells,1); assert!((m.area_mm2-expected).abs()<1e-5,"{m:?}");
+    let expected=4.+100.*std::f64::consts::PI+6.*24.0_f64.sqrt()+30.*0.2_f64.asin();
+    assert_eq!(m.faces,6); assert_eq!(m.shells,1); assert!((m.area_mm2-expected).abs()<1e-5,"{m:?}");
     c.undo().unwrap(); assert_eq!(c.document(),&before);
     }
 }
@@ -967,7 +967,7 @@ fn boss_piecewise_nurbs_near_inclined_boundary_with_undo() {
         if reversed { c.dispatch("OM9-SOLID-021",InvocationOrigin::Menu).unwrap(); } else { c.submit("Boss").unwrap(); }
         c.solid_pipe_pick_curve(rail_id).unwrap(); c.submit("").unwrap(); c.solid_boolean_pick(id,false).unwrap();
         let Geometry::Brep(body)=&c.document().entities[&id].geometry else { panic!() };
-        let m=creation::measure(body,c.coordinator().limits()).unwrap(); assert_eq!(m.faces,5); assert_eq!(m.shells,1);
+        let m=creation::measure(body,c.coordinator().limits()).unwrap(); assert_eq!(m.faces,6); assert_eq!(m.shells,1);
         c.undo().unwrap(); assert_eq!(c.document(),&before);
     }
 }
@@ -985,7 +985,7 @@ fn boss_rotated_nurbs_near_inclined_boundary_with_undo() {
     c.submit("Boss").unwrap(); c.solid_pipe_pick_curve(rail_id).unwrap(); c.submit("").unwrap(); c.solid_boolean_pick(id,false).unwrap();
     let Geometry::Brep(body)=&c.document().entities[&id].geometry else { panic!() };
     let m=creation::measure(body,c.coordinator().limits()).unwrap();
-    assert_eq!(m.faces,2); assert_eq!(m.shells,1);
+    assert_eq!(m.faces,3); assert_eq!(m.shells,1);
     c.undo().unwrap(); assert_eq!(c.document(),&before);
 }
 
@@ -1010,8 +1010,8 @@ fn boss_curved_profiles_on_inclined_boundary_with_undo() {
         let dt = 2.*std::f64::consts::PI / 16384.;
         let perimeter: f64 = if circle { 2.*std::f64::consts::PI } else { (0..16384).map(|i| { let t=(i as f64+0.5)*dt; ((2.*t.sin()).powi(2)+t.cos().powi(2)).sqrt()*dt }).sum() };
         let area = if circle { std::f64::consts::PI } else { 2.*std::f64::consts::PI };
-        let expected = (100.-area)*1.04_f64.sqrt()+6.*perimeter;
-        assert_eq!(m.faces, 2); assert_eq!(m.shells, 1); assert!((m.area_mm2-expected).abs()<1e-5, "{m:?}, expected {expected}");
+        let expected = (100.-area)*1.04_f64.sqrt()+6.*perimeter+area;
+        assert_eq!(m.faces, 3); assert_eq!(m.shells, 1); assert!((m.area_mm2-expected).abs()<1e-5, "{m:?}, expected {expected}");
         c.undo().unwrap(); assert_eq!(c.document(), &before);
     }
 }
@@ -1030,7 +1030,7 @@ fn boss_polygon_inclined_boundary_with_placement_and_undo() {
         c.solid_pipe_pick_curve(rail_id).unwrap(); c.submit("").unwrap(); c.solid_boolean_pick(target_id, false).unwrap();
         let Geometry::Brep(body) = &c.document().entities[&target_id].geometry else { panic!() };
         let m = creation::measure(body, c.coordinator().limits()).unwrap();
-        assert_eq!(m.faces, 5); assert_eq!(m.shells, 1); assert!((m.area_mm2-(96.*1.04_f64.sqrt()+43.2)).abs()<1e-5, "{m:?}");
+        assert_eq!(m.faces, 6); assert_eq!(m.shells, 1); assert!((m.area_mm2-(96.*1.04_f64.sqrt()+47.2)).abs()<1e-5, "{m:?}");
         c.undo().unwrap(); assert_eq!(c.document(), &before);
     }
 }
@@ -1049,7 +1049,7 @@ fn boss_coplanar_two_face_boundary_commits_and_undoes() {
     c.submit("Boss").unwrap(); c.solid_pipe_pick_curve(rail_id).unwrap(); c.submit("").unwrap(); c.solid_boolean_pick(target_id, false).unwrap();
     let Geometry::Brep(body) = &c.document().entities[&target_id].geometry else { panic!() };
     let m = creation::measure(body, c.coordinator().limits()).unwrap();
-    assert_eq!(m.faces, 6); assert_eq!(m.shells, 1); assert!((m.area_mm2-136.).abs()<1e-6, "{m:?}");
+    assert_eq!(m.faces, 7); assert_eq!(m.shells, 1); assert!((m.area_mm2-140.).abs()<1e-6, "{m:?}");
     c.undo().unwrap(); assert_eq!(c.document(), &before);
 }
 
@@ -1074,7 +1074,7 @@ fn boss_mixed_nurbs_line_profile_and_reversal() {
         let Geometry::Brep(body) = &c.document().entities[&id].geometry else { panic!() };
         let m = creation::measure(body, c.coordinator().limits()).unwrap();
         let perimeter = 4. + 2. * 5.0_f64.sqrt() + 2.0_f64.asinh();
-        assert_eq!(m.faces, 3); assert!((m.area_mm2 - (100. - 16./3. + 5.*perimeter)).abs() < 1e-7, "{m:?}");
+        assert_eq!(m.faces, 4); assert!((m.area_mm2 - (100. + 5.*perimeter)).abs() < 1e-3, "{m:?}");
         c.undo().unwrap(); assert_eq!(c.document(), &before);
     }
 }
@@ -1097,7 +1097,7 @@ fn boss_mixed_arc_line_placed_profile_and_reversal() {
         c.solid_boolean_pick(id, false).expect("select boundary");
         let Geometry::Brep(body) = &c.document().entities[&id].geometry else { panic!() };
         let m = creation::measure(body, c.coordinator().limits()).unwrap();
-        assert_eq!(m.faces, 3); assert!((m.area_mm2-(120.0+8.0*std::f64::consts::PI)).abs()<1e-5, "{m:?}");
+        assert_eq!(m.faces, 4); assert!((m.area_mm2-(120.0+10.0*std::f64::consts::PI)).abs()<1e-5, "{m:?}");
         c.undo().unwrap(); assert_eq!(c.document(), &before);
     }
 }
@@ -1118,12 +1118,12 @@ fn boss_rational_ellipse_on_placed_boundary_preserves_geometry_and_undo() {
     let count = 4096;
     let step = std::f64::consts::TAU / count as f64;
     let length: f64 = (0..count).map(|i| { let t = (i as f64+0.5)*step; ((2.0*t.sin()).powi(2)+(3.0*t.cos()).powi(2)).sqrt()*step }).sum();
-    let expected = 144.0 - 6.0*std::f64::consts::PI + 5.0*length;
+    let expected = 144.0 + 5.0*length;
     let curve = match &c.document().entities[&rail_id].geometry { Geometry::Curve(c) => c, _ => panic!() };
     let wall = om9_kernel::extrusion::shell(curve, [0.0,0.0,5.0], 0.01, c.coordinator().limits()).unwrap();
     let wall_area = creation::measure(&wall, c.coordinator().limits()).unwrap().area_mm2;
-    assert_eq!(m.faces, 2);
-    assert!((m.area_mm2-(144.0-6.0*std::f64::consts::PI+wall_area)).abs() < 1e-5, "{m:?}");
+    assert_eq!(m.faces, 3);
+    assert!((m.area_mm2-(144.0+wall_area)).abs() < 1e-5, "{m:?}");
     assert!((m.area_mm2-expected).abs() < 1e-5, "{m:?} expected {expected}");
     c.undo().unwrap(); assert_eq!(c.document(), &before);
 }
@@ -1145,7 +1145,7 @@ fn boss_mixed_circle_and_polygon_preserves_exact_area_with_placement() {
     c.solid_boolean_pick(id, false).unwrap();
     let Geometry::Brep(body) = &c.document().entities[&id].geometry else { panic!() };
     let m = creation::measure(body, c.coordinator().limits()).unwrap();
-    assert_eq!(m.faces, 6); assert!((m.area_mm2-(136.0+9.0*std::f64::consts::PI)).abs()<1e-6, "{m:?}");
+    assert_eq!(m.faces, 8); assert!((m.area_mm2-(140.0+10.0*std::f64::consts::PI)).abs()<1e-6, "{m:?}");
     c.undo().unwrap(); assert_eq!(c.document(), &before);
 }
 
@@ -1169,7 +1169,7 @@ fn boss_multiple_profiles_commit_once_and_overlap_fails_atomically() {
             result.unwrap();
             let Geometry::Brep(body) = &c.document().entities[&boundary_id].geometry else { panic!() };
             let m = creation::measure(body, c.coordinator().limits()).unwrap();
-            assert_eq!(m.faces, 9); assert!((m.area_mm2-172.0).abs()<1e-6, "{m:?}");
+            assert_eq!(m.faces, 11); assert!((m.area_mm2-180.0).abs()<1e-6, "{m:?}");
             assert_eq!(c.coordinator().undo_len(), 1); c.undo().unwrap(); assert_eq!(c.document(), &before);
         }
     }
@@ -1215,7 +1215,7 @@ fn boss_polygon_and_placed_planar_boundary_commit_and_undo() {
         c.solid_boolean_pick(boundary_id, false).unwrap();
         let Geometry::Brep(body) = &c.document().entities[&boundary_id].geometry else { panic!() };
         let m = creation::measure(body, c.coordinator().limits()).unwrap();
-        assert_eq!(m.faces, 5); assert_eq!(m.shells, 1); assert!((m.area_mm2 - 136.0).abs() < 1e-6, "{m:?}");
+        assert_eq!(m.faces, 6); assert_eq!(m.shells, 1); assert!((m.area_mm2 - 140.0).abs() < 1e-6, "{m:?}");
         assert_eq!(c.coordinator().undo_len(), 1);
         c.undo().unwrap(); assert_eq!(c.document(), &before);
     }

@@ -2304,16 +2304,7 @@ pub fn boss_parallel_planar_sections(
 
 /// Whether a body has an edge or corner on one of the runs of points.
 fn touches(piece: &Brep, lines: &[Vec<Point3>], deflection_mm: f64) -> bool {
-    let near = 2.0 * deflection_mm;
-    piece.display().points.iter().any(|p| {
-        lines.iter().flat_map(|line| line.windows(2)).any(|w| {
-            let ab: Point3 = std::array::from_fn(|i| w[1][i] - w[0][i]);
-            let ap: Point3 = std::array::from_fn(|i| p[i] - w[0][i]);
-            let dot = |x: &Point3, y: &Point3| (0..3).map(|i| x[i] * y[i]).sum::<f64>();
-            let t = (dot(&ap, &ab) / dot(&ab, &ab).max(1e-300)).clamp(0.0, 1.0);
-            (0..3).map(|i| (ap[i] - ab[i] * t).powi(2)).sum::<f64>() < near * near
-        })
-    })
+    piece.display().points.iter().any(|p| near_lines(p, lines, 2.0 * deflection_mm))
 }
 
 /// The part of a closed `tool` between its start and an open surface it passes through, as a
@@ -2331,6 +2322,45 @@ pub fn raise_to_surface(
         part = Some(piece);
     }
     part.ok_or_else(beside)
+}
+
+/// Join a `part` from [`raise_to_surface`] to the open surface it ends on: the surface loses
+/// what the `tool` covers, the part loses its foot, and the two become one (Rhino's Boss).
+pub fn stand_on_surface(
+    part: &Brep, tool: &Brep, from: &[Vec<Point3>], surface: &Brep, deflection_mm: f64, limits: &Limits,
+) -> Result<Brep, EditingError> {
+    let before = measure(surface, limits)?;
+    let trimmed = trim_surface_by_solid(surface, tool, deflection_mm, limits)?;
+    let holed = trimmed.body().ok_or_else(|| EditingError::Invalid("nothing of the boundary would be left".into()))?;
+    // The foot is what does not reach up to the start.
+    let near = 2.0 * deflection_mm;
+    let display = part.display();
+    let mut up = vec![false; measure(part, limits)?.faces];
+    for t in &display.triangles {
+        let Some(up) = up.get_mut(t[3] as usize) else { return Err(EditingError::Invalid("the part has no faces".into())) };
+        *up = *up || t[..3].iter().any(|i| near_lines(&display.points[*i as usize], from, near));
+    }
+    let mut standing = part.clone();
+    for face in (0..up.len()).rev().filter(|f| !up[*f]) {
+        standing = remove_face(&standing, face, deflection_mm, limits)?;
+    }
+    let joined = sew(holed, &standing, 1e-5, deflection_mm, limits)?;
+    let after = measure(&joined, limits)?;
+    if after.solids != 0 || after.shells != before.shells.max(1) || after.naked_edges != before.naked_edges {
+        return Err(EditingError::Invalid("the curve meets the boundary more than once or at its edge".into()));
+    }
+    Ok(joined)
+}
+
+/// Whether a point is within `near` of one of the runs of points.
+fn near_lines(p: &Point3, lines: &[Vec<Point3>], near: f64) -> bool {
+    lines.iter().flat_map(|line| line.windows(2)).any(|w| {
+        let ab: Point3 = std::array::from_fn(|i| w[1][i] - w[0][i]);
+        let ap: Point3 = std::array::from_fn(|i| p[i] - w[0][i]);
+        let dot = |x: &Point3, y: &Point3| (0..3).map(|i| x[i] * y[i]).sum::<f64>();
+        let t = (dot(&ap, &ab) / dot(&ab, &ab).max(1e-300)).clamp(0.0, 1.0);
+        (0..3).map(|i| (ap[i] - ab[i] * t).powi(2)).sum::<f64>() < near * near
+    })
 }
 
 /// Carry a closed `tool` from its start to a solid and join it there: the part of the tool
@@ -4025,8 +4055,14 @@ pub fn verify_captured_face_display_cancellable(source: &om9_core::transaction::
                 // an exact regeneration plus an independently verified witness.
                 let light_chord = display.deflection_mm == 0.1
                     && message.contains("source face display: triangle does not match selected face");
-                let angle = if light_chord { 0.5 } else { 0.3 };
-                verify_captured_face_exact_remesh(source, display, face, witness, tolerance, limits, canonical, cancel, angle, &mut admit)
+                // The stored display of a solid is meshed at DISPLAY_ANGLE, a kernel result at 0.3.
+                let shown = crate::brep::display_angle(source.source(), crate::brep::DISPLAY_ANGLE);
+                let built = if light_chord { 0.5 } else { 0.3 };
+                match verify_captured_face_exact_remesh(source, display, face, witness, tolerance, limits, canonical, cancel, shown, &mut admit) {
+                    Err(om9_core::Error::Stale(_)) if shown != built =>
+                        verify_captured_face_exact_remesh(source, display, face, witness, tolerance, limits, canonical, cancel, built, &mut admit),
+                    checked => checked,
+                }
             }
         Err(FaceCheckError::Editing(other)) => Err(om9_core::Error::Io(other.to_string())),
     }

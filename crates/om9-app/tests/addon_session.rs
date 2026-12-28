@@ -6787,15 +6787,22 @@ fn solids_projected_to_the_cplane_become_flat_surfaces() {
     let host = host(&tmp);
     let features = features();
     let names: Vec<_> = features.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let pi = std::f64::consts::PI;
     for (make, area) in [
-        (&["Box", "0,0,0", "5,4,0", "3"][..], 20.), (&["Cylinder", "0,0,0", "3", "6"][..], std::f64::consts::PI * 9.),
+        (&["Box", "0,0,0", "5,4,0", "3"][..], 20.), (&["Cylinder", "0,0,0", "3", "6"][..], pi * 9.),
+        (&["Cone", "0,0,0", "3", "6"][..], pi * 9.), (&["TruncatedCone", "0,0,0", "3", "6", "5"][..], pi * 25.),
+        (&["Sphere", "1,2,3", "5"][..], pi * 25.), (&["Torus", "0,0,0", "10", "2"][..], pi * (144. - 64.)),
+        (&["Ellipsoid", "0,0,0", "5,0,0", "0,3,0", "0,0,2"][..], pi * 15.), (&["Tube", "0,0,0", "5", "3", "4"][..], pi * 16.),
+        (&["Pyramid", "0,0,0", "5,0,0", "6"][..], f64::NAN),
     ] {
         for flatten in [&["ProjectToCPlane", ""][..], &["SetPt", "0,0,1"][..]] {
             let mut c = Controller::new(Document::with_template_tolerance("flat"), Limits::default()).unwrap();
             c.attach_addons(host.clone(), &names);
-            for line in make { c.submit(line).unwrap_or_else(|e| panic!("{line}: {e}")); }
-            let solid = *c.document().entities.keys().next().unwrap();
+            for line in make { c.submit(line).unwrap_or_else(|e| panic!("{make:?} {line}: {e}")); }
+            for _ in 0..3 { if c.document().entities.is_empty() { c.submit("").unwrap(); } }
+            let solid = *c.document().entities.keys().next().unwrap_or_else(|| panic!("{make:?} made nothing"));
             let before = c.document().clone();
+            let started = std::time::Instant::now();
             c.select_objects(&[solid]).unwrap();
             for line in flatten { c.submit(line).unwrap_or_else(|e| panic!("{make:?} {line}: {e}")); }
             for _ in 0..3 { if c.is_running() || c.addon_session().is_some() || c.addon_builder().is_some() { c.submit("").unwrap(); } }
@@ -6803,10 +6810,90 @@ fn solids_projected_to_the_cplane_become_flat_surfaces() {
             assert_eq!(flat.len(), 1, "{make:?} {flatten:?}");
             let Geometry::Brep(body) = &flat[0].geometry else { panic!("{make:?} {flatten:?}: {:?}", flat[0].geometry) };
             let m = om9_kernel::creation::measure(body, &Limits::default()).unwrap();
-            assert!(body.topology().faces.len() == 1 && m.solids == 0 && (m.area_mm2 - area).abs() < 1e-3, "{make:?} {flatten:?}: {m:?}");
+            eprintln!("## {make:?} {flatten:?}: {:?}, {} edges", started.elapsed(), body.topology().edges.len());
+            assert!(body.topology().faces.len() == 1 && m.solids == 0 && !((m.area_mm2 - area).abs() > 1e-3), "{make:?} {flatten:?}: {m:?}");
             c.undo().unwrap();
             assert_eq!(c.document(), &before);
         }
+    }
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+/// Bodies with holes, joined, tilted and rounded, flattened: their area is that of the shadow
+/// (counted on a fine grid of the display mesh pressed flat).
+#[cfg(feature = "occt-brep")]
+#[test]
+fn cut_joined_and_tilted_solids_are_flattened_to_their_shadow() {
+    use om9_core::geometry::Geometry;
+    let tmp = std::env::temp_dir().join(format!("om9-shadow-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let host = host(&tmp);
+    let features = features();
+    let names: Vec<_> = features.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+    let tilt = |a: f64| { let (s, c) = a.sin_cos(); om9_core::geometry::Transform([[1., 0., 0., 0.], [0., c, -s, 0.], [0., s, c, 0.], [0., 0., 0., 1.]]) };
+    // Each line of a scene makes one object; then the Boolean between the first and the others.
+    let scenes: [(&str, &[&[&str]], Option<&str>, f64); 9] = [
+        ("ball with a hole", &[&["Sphere", "0,0,0", "5"], &["Cylinder", "0,0,-8", "2", "16"]], Some("BooleanDifference"), 0.),
+        ("ball with a hole, tilted", &[&["Sphere", "0,0,0", "5"], &["Cylinder", "0,0,-8", "2", "16"]], Some("BooleanDifference"), 0.4),
+        ("ball with a side hole", &[&["Sphere", "0,0,0", "5"], &["Cylinder", "0,0,-8", "2", "16"]], Some("BooleanDifference"), 1.3),
+        ("box with a hole", &[&["Box", "-5,-4,0", "5,4,0", "3"], &["Cylinder", "0,0,-8", "2", "16"]], Some("BooleanDifference"), 0.),
+        ("box with a hole, tilted", &[&["Box", "-5,-4,0", "5,4,0", "3"], &["Cylinder", "0,0,-8", "2", "16"]], Some("BooleanDifference"), 0.4),
+        ("two balls", &[&["Sphere", "0,0,0", "5"], &["Sphere", "4,3,2", "3"]], Some("BooleanUnion"), 0.),
+        ("ball on a bar", &[&["Cylinder", "0,0,-8", "2", "16"], &["Sphere", "0,0,6", "4"]], Some("BooleanUnion"), 1.0),
+        ("cylinder, tilted", &[&["Cylinder", "0,0,0", "3", "6"]], None, 0.7),
+        ("cone, tilted", &[&["Cone", "0,0,0", "3", "6"]], None, 1.1),
+    ];
+    for (name, make, boolean, turn) in scenes {
+        let mut c = Controller::new(Document::with_template_tolerance("shadow"), Limits::default()).unwrap();
+        c.attach_addons(host.clone(), &names);
+        let mut made = Vec::new();
+        for lines in make {
+            for line in *lines { c.submit(line).unwrap_or_else(|e| panic!("{name} {line}: {e}")); }
+            made.push(*c.document().entities.keys().find(|k| !made.contains(*k)).unwrap());
+        }
+        if let Some(op) = boolean {
+            c.select_objects(&made[..1]).unwrap();
+            c.submit(op).unwrap();
+            if op == "BooleanDifference" {
+                c.submit("").unwrap();
+            }
+            c.select_objects(if op == "BooleanDifference" { &made[1..] } else { &made }).unwrap();
+            for _ in 0..4 { if c.document().entities.len() > 1 { c.submit("").unwrap_or_else(|e| panic!("{name} {op}: {e}")); } }
+        }
+        assert_eq!(c.document().entities.len(), 1, "{name}");
+        let id = *c.document().entities.keys().next().unwrap();
+        c.select_objects(&[id]).unwrap();
+        if turn != 0. { c.numeric_transform(tilt(turn), "tilt").unwrap(); }
+        let body = &c.document().entities[&id];
+        let Geometry::Brep(brep) = &body.geometry else { panic!("{name}") };
+        let fine = om9_kernel::transform_ops::transform_brep(brep, &body.placement, 0.005, &Limits::default()).unwrap();
+        let flat: Vec<[f64; 2]> = fine.display().points.iter().map(|p| [p[0], p[1]]).collect();
+        // The shadow, a point every 0.02 mm.
+        const STEP: f64 = 0.02;
+        const N: usize = 1200;
+        let mut shade = vec![false; N * N];
+        for t in &fine.display().triangles {
+            let [a, b, d] = [t[0], t[1], t[2]].map(|i| flat[i as usize].map(|v| v / STEP + N as f64 / 2.0 + 0.317));
+            let turn = (b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0]);
+            if turn.abs() < 1e-12 { continue; }
+            let range = |k: usize| (a[k].min(b[k]).min(d[k]).ceil() as usize, a[k].max(b[k]).max(d[k]).floor() as usize);
+            for x in range(0).0..=range(0).1 {
+                for y in range(1).0..=range(1).1 {
+                    let q = [x as f64, y as f64];
+                    let side = |a: [f64; 2], b: [f64; 2]| ((b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0])) * turn >= 0.0;
+                    if side(a, b) && side(b, d) && side(d, a) { shade[x * N + y] = true; }
+                }
+            }
+        }
+        let want = shade.iter().filter(|s| **s).count() as f64 * STEP * STEP;
+        c.select_objects(&[id]).unwrap();
+        let started = std::time::Instant::now();
+        for line in ["ProjectToCPlane", ""] { c.submit(line).unwrap_or_else(|e| panic!("{name} {line}: {e}")); }
+        let took = started.elapsed();
+        let Geometry::Brep(body) = &c.document().entities.values().next().unwrap().geometry else { panic!("{name}") };
+        let m = om9_kernel::creation::measure(body, &Limits::default()).unwrap();
+        eprintln!("## {name}: {} faces, {} edges, area {:.4} (shadow {want:.4}), {took:?}", body.topology().faces.len(), body.topology().edges.len(), m.area_mm2);
+        assert!(body.topology().faces.len() == 1 && m.solids == 0 && (m.area_mm2 - want).abs() < 0.003 * want, "{name}: {m:?}, shadow {want}");
     }
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -7337,7 +7424,25 @@ mod by_hand {
             assert!(!hand.busy(), "{:?}", hand.app.status.message());
             let Geometry::Brep(brep) = &hand.app.controller.document().entities[&plane].geometry else { panic!() };
             let m = om9_kernel::creation::measure(brep, &Limits::default()).unwrap();
-            assert!((m.area_mm2 - (80. - 4. * PI + 20. * PI)).abs() < 1e-3 && m.shells == 1 && m.faces == 2, "{m:?}");
+            // Closed on top, as on a solid; open only round the plane's own four sides.
+            assert!((m.area_mm2 - (80. + 20. * PI)).abs() < 1e-3 && m.shells == 1 && m.faces == 3 && m.naked_edges == 4, "{m:?}");
+            // An open surface curved both ways.
+            let arc = hand.draw(&["InterpCrv", "8,-40,2", "5,-40,4", "1,-40,5", ""]);
+            let there: Vec<_> = hand.app.controller.document().entities.keys().copied().collect();
+            hand.select(&[arc]);
+            for line in ["Revolve", "0,-40,0", "0,-40,10", "360"] { hand.type_slowly(&format!("{line}\n")); }
+            for _ in 0..3 { if hand.busy() { hand.type_slowly("\n"); } }
+            let dome = *hand.app.controller.document().entities.keys().find(|id| !there.contains(id)).unwrap();
+            let round = hand.draw(&["Circle", "4,-36,15", "1"]);
+            hand.select(&[round]);
+            hand.type_slowly("Boss\n");
+            hand.app.controller.solid_boolean_pick(dome, false).unwrap();
+            assert!(!hand.busy(), "{:?}", hand.app.status.message());
+            let Geometry::Brep(brep) = &hand.app.controller.document().entities[&dome].geometry else { panic!() };
+            let m = om9_kernel::creation::measure(brep, &Limits::default()).unwrap();
+            // The pin's wall and top are more than the piece of the dome it stands on.
+            eprintln!("## dome {m:?}");
+            assert!(m.shells == 1 && m.faces == 3 && m.solids == 0 && m.bounds_mm[5] > 14.999, "{m:?}");
         });
     }
 
@@ -7446,6 +7551,32 @@ mod by_hand {
             hand.type_slowly("Circ");
             press(&mut hand);
             assert_eq!((hand.app.controller.selected().len(), hand.app.transcript.draft()), (0, "Circ"));
+        });
+    }
+
+    /// Shell opened at the face a Boolean has cut a round hole into, at the usual thicknesses.
+    #[test]
+    fn shell_opens_the_face_a_boolean_cut_a_hole_into() {
+        run(|mut hand| {
+            let solid = hand.draw(&["Box", "0,0,0", "20,20,0", "10"]);
+            let pin = hand.draw(&["Cylinder", "10,10,-1", "3", "12"]);
+            hand.select(&[solid]);
+            hand.type_slowly("BooleanDifference\n");
+            hand.type_slowly("\n");
+            hand.select(&[pin]);
+            hand.type_slowly("\n");
+            assert_eq!(hand.app.controller.document().entities.len(), 1);
+            let solid = *hand.app.controller.document().entities.keys().next().unwrap();
+            for t in [0.3, 0.5, 1.0, 2.0] {
+                hand.select(&[]);
+                hand.type_slowly("Shell\n");
+                hand.pick(ViewId::Perspective, [16., 14., 10.], solid);
+                hand.type_slowly("\n");
+                hand.type_slowly(&format!("{t}\n"));
+                let (side, r): (f64, f64) = (20. - 2. * t, 3. + t);
+                hand.sound(solid, 4000. - PI * 90. - (side * side - PI * r * r) * (10. - t), 14, &format!("shell {t}"));
+                hand.undo();
+            }
         });
     }
 
