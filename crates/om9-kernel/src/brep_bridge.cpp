@@ -4,6 +4,9 @@
 #include "brep_snapshot.hxx"
 
 #include <BRepGProp.hxx>
+#include <GeomConvert.hxx>
+#include <Geom_BSplineSurface.hxx>
+#include <Geom_BezierSurface.hxx>
 #include <BRepGProp_Domain.hxx>
 #include <BRepGProp_Face.hxx>
 #include <BRepGProp_VinertGK.hxx>
@@ -41,11 +44,40 @@
 // depends on v, so by Green's theorem both are integrals of one variable along the trims: exact
 // to rounding and quick, where surface quadrature on a cut wall does not see the knots of C,
 // takes a second or more and still ends at 2e-10. False when the face has another shape.
+// A wall that was stored as a spline: degree 1 with one span along D, and both rows of poles the
+// same curve. 1 when D runs along v, 2 when it runs along u, 0 for any other surface.
+static int om9_spline_wall(const BRepAdaptor_Surface& surface) {
+ const auto type = surface.GetType();
+ if (type != GeomAbs_BSplineSurface && type != GeomAbs_BezierSurface) return 0;
+ const Handle(Geom_BSplineSurface) spline = type == GeomAbs_BSplineSurface ? surface.BSpline()
+  : GeomConvert::SurfaceToBSplineSurface(surface.Bezier());
+ if (spline.IsNull()) return 0;
+ const auto straight = [&](bool along_v) {
+  if ((along_v ? spline->VDegree() : spline->UDegree()) != 1 || (along_v ? spline->NbVPoles() : spline->NbUPoles()) != 2) return false;
+  const int count = along_v ? spline->NbUPoles() : spline->NbVPoles();
+  const auto pole = [&](int k, int row) { return along_v ? spline->Pole(k, row) : spline->Pole(row, k); };
+  const auto weight = [&](int k, int row) { return along_v ? spline->Weight(k, row) : spline->Weight(row, k); };
+  const gp_XYZ d = pole(1, 2).XYZ() - pole(1, 1).XYZ();
+  for (int k = 1; k <= count; ++k) {
+   const gp_XYZ a = pole(k, 1).XYZ(), b = pole(k, 2).XYZ();
+   const double size = d.Modulus() + a.Modulus() + b.Modulus();
+   if ((b - a - d).Modulus() > 1.0e-14 * size || std::fabs(weight(k, 1) - weight(k, 2)) > 1.0e-14 * weight(k, 1)) return false;
+  }
+  return d.Modulus() > 0.0;
+ };
+ return straight(true) ? 1 : straight(false) ? 2 : 0;
+}
+
 struct Om9WallShare { double area = 0.0, volume = 0.0; };
 static bool om9_ruled_share(const TopoDS_Face& face, const gp_Pnt& apex, Om9WallShare& share) {
  const BRepAdaptor_Surface surface(face, false);
  const GeomAbs_SurfaceType type = surface.GetType();
- if (type != GeomAbs_Plane && type != GeomAbs_Cylinder && type != GeomAbs_SurfaceOfExtrusion) return false;
+ int spline = -1;
+ if (type != GeomAbs_Plane && type != GeomAbs_Cylinder && type != GeomAbs_SurfaceOfExtrusion) spline = om9_spline_wall(surface);
+ if (spline == 0) return false;
+ // x runs along C and y along D; the trims turn the other way round when D runs along u.
+ const bool turned = spline == 2;
+ const double base = spline < 0 ? 0.0 : turned ? surface.FirstUParameter() : surface.FirstVParameter();
  // Gauss 7, Kronrod 15.
  static const double nodes[8] = {0.991455371120812639206854697526329, 0.949107912342758524526189684047851,
   0.864864423359769072789712788640926, 0.741531185599394439863864773280788, 0.586087235467691130294144838693013,
@@ -59,23 +91,26 @@ static bool om9_ruled_share(const TopoDS_Face& face, const gp_Pnt& apex, Om9Wall
  int spans = 0;
  const auto weigh = [&](const gp_Pnt2d& uv, const gp_Vec2d& along) {
   gp_Pnt point; gp_Vec du, dv;
-  surface.D1(uv.X(), 0.0, point, du, dv);
+  const double x = turned ? uv.Y() : uv.X(), y = (turned ? uv.X() : uv.Y()) - base, dx = turned ? along.Y() : along.X();
+  if (turned) surface.D1(base, x, point, du, dv);
+  else surface.D1(x, base, point, du, dv);
   const gp_Vec normal = du.Crossed(dv);
   const gp_Vec arm(apex, point);
-  const double step = -uv.Y() * along.X(), density = normal.Magnitude();
+  const double step = turned ? y * dx : -y * dx, density = normal.Magnitude();
   // The last two are the sizes the sums are held against; the 1e-2 stands for rounding where
   // the trim runs along D or the wall points at the apex.
-  const double size = density * std::fabs(uv.Y()) * (std::fabs(along.X()) + 1.0e-2 * along.Magnitude());
+  const double size = density * std::fabs(y) * (std::fabs(dx) + 1.0e-2 * along.Magnitude());
   return std::array<double, 4>{density * step, arm.Dot(normal) * step, size, size * arm.Magnitude()};
  };
  // Where C breaks. The rules can agree on a wrong value beside such a break, so spans end there.
  std::vector<double> breaks;
- if (type == GeomAbs_SurfaceOfExtrusion) {
-  NCollection_Array1<double> found(1, surface.NbUIntervals(GeomAbs_CN) + 1);
-  surface.UIntervals(found, GeomAbs_CN);
+ if (type != GeomAbs_Plane && type != GeomAbs_Cylinder) {
+  NCollection_Array1<double> found(1, (turned ? surface.NbVIntervals(GeomAbs_CN) : surface.NbUIntervals(GeomAbs_CN)) + 1);
+  if (turned) surface.VIntervals(found, GeomAbs_CN);
+  else surface.UIntervals(found, GeomAbs_CN);
   for (int k = found.Lower(); k <= found.Upper(); ++k) breaks.push_back(found(k));
  }
- const double period = surface.IsUPeriodic() ? surface.UPeriod() : 0.0;
+ const double period = turned ? (surface.IsVPeriodic() ? surface.VPeriod() : 0.0) : surface.IsUPeriodic() ? surface.UPeriod() : 0.0;
  std::array<double, 2> total{0.0, 0.0};
  for (TopoDS_Iterator loop(forward); loop.More(); loop.Next()) {
   if (loop.Value().ShapeType() != TopAbs_WIRE) continue;
@@ -108,7 +143,7 @@ static bool om9_ruled_share(const TopoDS_Face& face, const gp_Pnt& apex, Om9Wall
    NCollection_Array1<double> knots(1, trim.NbIntervals(GeomAbs_CN) + 1);
    trim.Intervals(knots, GeomAbs_CN);
    std::vector<double> stops;
-   const auto along_c = [&](double t) { return trim.Value(t).X(); };
+   const auto along_c = [&](double t) { return turned ? trim.Value(t).Y() : trim.Value(t).X(); };
    for (int k = knots.Lower(); k < knots.Upper(); ++k) {
     stops.push_back(knots(k));
     constexpr int steps = 16;

@@ -2929,6 +2929,25 @@ fn pipe_runs_all_the_way_round_closed_polycurves() {
 /// The wall of an extruded ellipse, whole and cut by a round pin. Integrated over the surface,
 /// each cut piece took a second, and the area of the wall came out up to 1% off.
 #[test]
+fn a_wall_stored_as_a_spline_is_measured_exactly() {
+    let limits=Limits::default(); let identity=om9_core::geometry::Transform::identity();
+    let (arch,line)=([[3.,5.],[5.,9.],[7.,5.]],vec![0.,0.,0.,1.,1.,1.]);
+    // The arc length of the parabola by the height, whichever way the straight lines run.
+    let exact=5.*(2.*5_f64.sqrt()+2_f64.asinh());
+    for turned in [false,true] {
+        let poles=if turned { [3.,8.].iter().flat_map(|&z| arch.map(|[x,y]| [x,y,z])).collect() }
+            else { arch.iter().flat_map(|&[x,y]| [3.,8.].map(|z| [x,y,z])).collect() };
+        let (mut degree,mut size,mut knots,mut domain)=([2,1],[3,2],[line.clone(),vec![2.,2.,9.,9.]],[[0.,1.],[2.,9.]]);
+        if turned { degree.reverse(); size.reverse(); knots.reverse(); domain.reverse(); }
+        let wall=om9_core::geometry::NurbsSurface {degree,size,poles,weights:vec![1.;6],knots,domain,periodic:[false;2],reversed:false};
+        let source=om9_kernel::measurement::surface_to_face_source(&wall,identity,&limits).unwrap();
+        let body=om9_kernel::brep::read_brep(&source,0.01,&limits).unwrap();
+        let area=creation::measure(&body,&limits).unwrap().area_mm2;
+        assert!((area-exact).abs()<1e-9,"turned {turned}: {area} {exact}");
+    }
+}
+
+#[test]
 fn a_cut_curved_wall_is_measured_exactly() {
     let limits=Limits::default(); let pi=std::f64::consts::PI;
     let ellipse=Curve::Nurbs(om9_core::curve_build::ellipse([0.;3],[1.,0.,0.],[0.,1.,0.],2.,1.,&limits).unwrap());
