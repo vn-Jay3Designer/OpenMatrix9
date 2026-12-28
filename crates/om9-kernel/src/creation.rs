@@ -2420,7 +2420,27 @@ pub fn measure_native_3dm_cancellable_admitted(
 }
 
 /// Caller must have validated and admitted the immutable source beforehand.
+///
+/// One command measures the same body several times on its way (before, after, per check), and
+/// the volume of a curved cut takes about a second to integrate. The last results are kept by
+/// the digest of their source, so a body is integrated once.
 pub(crate) fn measure_validated_source(source: &str) -> Result<Measures, CreationError> {
+    use sha2::{Digest, Sha256};
+    use std::{collections::VecDeque, sync::{Mutex, PoisonError}};
+    const KEPT: usize = 256;
+    static LAST: Mutex<VecDeque<([u8; 32], Measures)>> = Mutex::new(VecDeque::new());
+    let key: [u8; 32] = Sha256::digest(source.as_bytes()).into();
+    if let Some((_, known)) = LAST.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|(k, _)| *k == key) {
+        return Ok(*known);
+    }
+    let measured = integrate_source(source)?;
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if last.len() == KEPT { last.pop_front(); }
+    last.push_back((key, measured));
+    Ok(measured)
+}
+
+fn integrate_source(source: &str) -> Result<Measures, CreationError> {
     let mut out = MeasuresOut {
         volume_mm3: 0.0,
         area_mm2: 0.0,

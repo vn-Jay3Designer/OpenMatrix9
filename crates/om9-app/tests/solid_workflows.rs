@@ -2925,3 +2925,30 @@ fn pipe_runs_all_the_way_round_closed_polycurves() {
         }
     }
 }
+
+/// The wall of an extruded ellipse, whole and cut by a round pin. Integrated over the surface,
+/// each cut piece took a second, and the area of the wall came out up to 1% off.
+#[test]
+fn a_cut_curved_wall_is_measured_exactly() {
+    let limits=Limits::default(); let pi=std::f64::consts::PI;
+    let ellipse=Curve::Nurbs(om9_core::curve_build::ellipse([0.;3],[1.,0.,0.],[0.,1.,0.],2.,1.,&limits).unwrap());
+    let prism=om9_kernel::extrusion::solid(&ellipse,[0.,0.,6.],0.01,&limits).unwrap();
+    let whole=creation::measure(&prism,&limits).unwrap();
+    // The circumference of an ellipse of half axes 2 and 1.
+    let wall=6.*9.688448220547675;
+    assert!((whole.volume_mm3/(12.*pi)-1.).abs()<1e-10,"{}",whole.volume_mm3);
+    assert!((whole.area_mm2/(4.*pi+wall)-1.).abs()<1e-10,"{}",whole.area_mm2);
+    let round=Curve::Circle{center:[0.,-3.,3.],x:[1.,0.,0.],y:[0.,0.,1.],radius:0.8,domain:[0.,2.*pi],angle_domain:None};
+    let pin=om9_kernel::extrusion::solid(&round,[0.,6.,0.],0.01,&limits).unwrap();
+    let piece=|op| { let made=om9_kernel::editing::boolean(&prism,&pin,op,0.01,&limits).unwrap(); creation::measure(made.body().unwrap(),&limits).unwrap() };
+    let (outside,inside)=(piece(om9_kernel::editing::BooleanOp::Difference),piece(om9_kernel::editing::BooleanOp::Intersection));
+    assert!((outside.volume_mm3+inside.volume_mm3-whole.volume_mm3).abs()<1e-6,"{outside:?} {inside:?}");
+    // The chord of the ellipse over the round of the pin: a periodic sum, exact to rounding.
+    let (mut hole,mut core)=(0.,0.);
+    for i in 0..720 {
+        let (sin,cos)=(f64::from(i)*pi/360.).sin_cos(); let chord=2.*(1.-(0.8*cos).powi(2)/4.).sqrt();
+        hole+=chord*0.8*pi/360.; core+=chord*(0.8*sin).powi(2)*pi/360.;
+    }
+    assert!((inside.volume_mm3-core).abs()<1e-6,"{} {core}",inside.volume_mm3);
+    assert!((outside.area_mm2+inside.area_mm2-whole.area_mm2-2.*hole).abs()<1e-5,"{outside:?} {inside:?} {hole}");
+}

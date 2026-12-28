@@ -4,8 +4,14 @@
 #include "brep_snapshot.hxx"
 
 #include <BRepGProp.hxx>
+#include <BRepGProp_Domain.hxx>
+#include <BRepGProp_Face.hxx>
+#include <BRepGProp_VinertGK.hxx>
+#include <BRepAdaptor_Curve2d.hxx>
 #include <BRepAdaptor_Surface.hxx>
 #include <BRepTools_ShapeSet.hxx>
+#include <BRepTools_WireExplorer.hxx>
+#include <TopoDS_Iterator.hxx>
 #include <BRepPrimAPI_MakeBox.hxx>
 #include <BRepPrimAPI_MakeSphere.hxx>
 #include <BRepBuilderAPI_MakeSolid.hxx>
@@ -21,16 +27,202 @@
 #include <BRepBndLib.hxx>
 #include <GProp_GProps.hxx>
 #include <ShapeFix_Shape.hxx>
-#include <ShapeUpgrade_ShapeDivideContinuity.hxx>
-#include <ShapeUpgrade_ShapeDivideArea.hxx>
 #include <TopTools_IndexedDataMapOfShapeListOfShape.hxx>
 #include <TopTools_ListOfShape.hxx>
 #include <TopoDS_Shell.hxx>
 #include <TopLoc_Location.hxx>
 
 #include <algorithm>
+#include <limits>
 #include <vector>
-#include <BRepBuilderAPI_NurbsConvert.hxx>
+
+// Area of a plane, a cylinder or an extruded wall, and the signed volume between it and `apex`.
+// On S(u,v) = C(u) + v D neither the area density |C' x D| nor the flux (C - apex) . (C' x D)
+// depends on v, so by Green's theorem both are integrals of one variable along the trims: exact
+// to rounding and quick, where surface quadrature on a cut wall does not see the knots of C,
+// takes a second or more and still ends at 2e-10. False when the face has another shape.
+struct Om9WallShare { double area = 0.0, volume = 0.0; };
+static bool om9_ruled_share(const TopoDS_Face& face, const gp_Pnt& apex, Om9WallShare& share) {
+ const BRepAdaptor_Surface surface(face, false);
+ const GeomAbs_SurfaceType type = surface.GetType();
+ if (type != GeomAbs_Plane && type != GeomAbs_Cylinder && type != GeomAbs_SurfaceOfExtrusion) return false;
+ // Gauss 7, Kronrod 15.
+ static const double nodes[8] = {0.991455371120812639206854697526329, 0.949107912342758524526189684047851,
+  0.864864423359769072789712788640926, 0.741531185599394439863864773280788, 0.586087235467691130294144838693013,
+  0.405845151377397166906606412076961, 0.207784955007898467600689403773245, 0.0};
+ static const double kronrod[8] = {0.022935322010529224963732008058970, 0.063092092629978553290700663189204,
+  0.104790010322250183839876322541518, 0.140653259715525918745189590510238, 0.169004726639267902826583426598550,
+  0.190350578064785409913256402421014, 0.204432940075298892414161999234649, 0.209482141084727828012999174891714};
+ static const double gauss[4] = {0.129484966168869693270611432679082, 0.279705391489276667901467771423780,
+  0.381830050505118944950369775488975, 0.417959183673469387755102040816327};
+ const TopoDS_Face forward = TopoDS::Face(face.Oriented(TopAbs_FORWARD));
+ int spans = 0;
+ const auto weigh = [&](const gp_Pnt2d& uv, const gp_Vec2d& along) {
+  gp_Pnt point; gp_Vec du, dv;
+  surface.D1(uv.X(), 0.0, point, du, dv);
+  const gp_Vec normal = du.Crossed(dv);
+  const gp_Vec arm(apex, point);
+  const double step = -uv.Y() * along.X(), density = normal.Magnitude();
+  // The last two are the sizes the sums are held against; the 1e-2 stands for rounding where
+  // the trim runs along D or the wall points at the apex.
+  const double size = density * std::fabs(uv.Y()) * (std::fabs(along.X()) + 1.0e-2 * along.Magnitude());
+  return std::array<double, 4>{density * step, arm.Dot(normal) * step, size, size * arm.Magnitude()};
+ };
+ // Where C breaks. The rules can agree on a wrong value beside such a break, so spans end there.
+ std::vector<double> breaks;
+ if (type == GeomAbs_SurfaceOfExtrusion) {
+  NCollection_Array1<double> found(1, surface.NbUIntervals(GeomAbs_CN) + 1);
+  surface.UIntervals(found, GeomAbs_CN);
+  for (int k = found.Lower(); k <= found.Upper(); ++k) breaks.push_back(found(k));
+ }
+ const double period = surface.IsUPeriodic() ? surface.UPeriod() : 0.0;
+ std::array<double, 2> total{0.0, 0.0};
+ for (TopoDS_Iterator loop(forward); loop.More(); loop.Next()) {
+  if (loop.Value().ShapeType() != TopAbs_WIRE) continue;
+  const TopoDS_Wire wire = TopoDS::Wire(loop.Value());
+  // In running order, so that the gap between two trims, up to a tolerance wide, can be closed.
+  std::vector<TopoDS_Edge> trims;
+  size_t whole = 0;
+  for (TopoDS_Iterator it(wire); it.More(); it.Next())
+   if (it.Value().Orientation() == TopAbs_FORWARD || it.Value().Orientation() == TopAbs_REVERSED) ++whole;
+  for (BRepTools_WireExplorer it(wire, forward); it.More(); it.Next()) trims.push_back(it.Current());
+  const bool ordered = trims.size() == whole;
+  if (!ordered) {
+   trims.clear();
+   for (TopoDS_Iterator it(wire); it.More(); it.Next())
+    if (it.Value().Orientation() == TopAbs_FORWARD || it.Value().Orientation() == TopAbs_REVERSED)
+     trims.push_back(TopoDS::Edge(it.Value()));
+  }
+  if (trims.empty()) return false;
+  std::vector<std::pair<gp_Pnt2d, gp_Pnt2d>> ends;
+  for (const TopoDS_Edge& edge : trims) {
+   double first = 0.0, last = 0.0;
+   if (BRep_Tool::CurveOnSurface(edge, forward, first, last).IsNull()) return false;
+   const BRepAdaptor_Curve2d trim(edge, forward);
+   const auto at = [&](double t) {
+    gp_Pnt2d uv; gp_Vec2d along;
+    trim.D1(t, uv, along);
+    return weigh(uv, along);
+   };
+   std::array<double, 2> sum{0.0, 0.0};
+   NCollection_Array1<double> knots(1, trim.NbIntervals(GeomAbs_CN) + 1);
+   trim.Intervals(knots, GeomAbs_CN);
+   std::vector<double> stops;
+   const auto along_c = [&](double t) { return trim.Value(t).X(); };
+   for (int k = knots.Lower(); k < knots.Upper(); ++k) {
+    stops.push_back(knots(k));
+    constexpr int steps = 16;
+    double t0 = knots(k), u0 = along_c(t0);
+    for (int n = 1; n <= steps && !breaks.empty(); ++n) {
+     const double t1 = knots(k) + (knots(k + 1) - knots(k)) * n / steps, u1 = along_c(t1);
+     const double left = std::min(u0, u1), right = std::max(u0, u1);
+     for (const double at_break : breaks) {
+      const double first_turn = period > 0.0 ? std::ceil((left - at_break) / period) : 0.0;
+      for (double goal = at_break + first_turn * period; goal < right; goal += period) {
+       if (goal > left) {
+        double from = t0, to = t1;
+        for (int half = 0; half < 60; ++half) {
+         const double middle = 0.5 * (from + to);
+         ((along_c(middle) < goal) == (u0 < goal) ? from : to) = middle;
+        }
+        stops.push_back(0.5 * (from + to));
+       }
+       if (period <= 0.0) break;
+      }
+     }
+     t0 = t1;
+     u0 = u1;
+    }
+   }
+   stops.push_back(knots(knots.Upper()));
+   std::sort(stops.begin(), stops.end());
+   // Halved further where the two rules differ.
+   struct Span { double from, to; int depth; };
+   std::vector<Span> open;
+   for (size_t k = 0; k + 1 < stops.size(); ++k)
+    if (stops[k] < stops[k + 1]) open.push_back({stops[k], stops[k + 1], 0});
+   while (!open.empty()) {
+    const Span span = open.back();
+    open.pop_back();
+    const double middle = 0.5 * (span.from + span.to), half = 0.5 * (span.to - span.from);
+    double fine[2] = {0.0, 0.0}, rough[2] = {0.0, 0.0}, size[2] = {0.0, 0.0};
+    for (int n = 0; n < 8; ++n) for (int side = n == 7 ? 1 : -1; side <= 1; side += 2) {
+     const auto value = at(middle + side * half * nodes[n]);
+     for (int q = 0; q < 2; ++q) {
+      fine[q] += kronrod[n] * value[q];
+      size[q] += kronrod[n] * value[size_t(q) + 2];
+      if (n % 2) rough[q] += gauss[n / 2] * value[q];
+     }
+    }
+    const bool settled = std::fabs(fine[0] - rough[0]) <= 1.0e-13 * size[0] && std::fabs(fine[1] - rough[1]) <= 1.0e-13 * size[1];
+    if (++spans > 100000) return false;
+    if (!settled && span.depth < 40) {
+     open.push_back({middle, span.to, span.depth + 1});
+     open.push_back({span.from, middle, span.depth + 1});
+     continue;
+    }
+    for (int q = 0; q < 2; ++q) sum[q] += half * fine[q];
+   }
+   const bool back = edge.Orientation() == TopAbs_REVERSED;
+   for (int q = 0; q < 2; ++q) total[q] += back ? -sum[q] : sum[q];
+   ends.emplace_back(trim.Value(back ? last : first), trim.Value(back ? first : last));
+  }
+  if (ordered) for (size_t k = 0; k < ends.size(); ++k) {
+   const gp_Pnt2d from = ends[k].second, to = ends[(k + 1) % ends.size()].first;
+   const auto gap = weigh(gp_Pnt2d(0.5 * (from.XY() + to.XY())), gp_Vec2d(from, to));
+   for (int q = 0; q < 2; ++q) total[q] += gap[q];
+  }
+ }
+ if (!spans) return false;
+ share.area = std::fabs(total[0]);
+ share.volume = total[1] / 3.0;
+ if (face.Orientation() == TopAbs_REVERSED) share.volume = -share.volume;
+ else if (face.Orientation() != TopAbs_FORWARD) share.volume = 0.0;
+ return std::isfinite(share.area) && std::isfinite(share.volume);
+}
+
+// Signed volume, face by face from one apex. Other surfaces need adaptive quadrature: the no-Eps
+// overload uses a fixed Gauss rule, and its error must not be mistaken for a geometry defect.
+static double om9_exact_volume(const TopoDS_Shape& shape) {
+ gp_XYZ middle(0.0, 0.0, 0.0);
+ int corners = 0;
+ for (TopExp_Explorer it(shape, TopAbs_VERTEX); it.More(); it.Next(), ++corners)
+  middle += BRep_Tool::Pnt(TopoDS::Vertex(it.Current())).XYZ();
+ const gp_Pnt apex(corners ? middle / corners : middle);
+ double volume = 0.0;
+ for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
+  const TopoDS_Face face = TopoDS::Face(it.Current());
+  if (face.Orientation() != TopAbs_FORWARD && face.Orientation() != TopAbs_REVERSED) continue;
+  Om9WallShare wall;
+  if (om9_ruled_share(face, apex, wall)) { volume += wall.volume; continue; }
+  BRepGProp_Face surface(true);
+  surface.Load(face);
+  BRepGProp_VinertGK part;
+  part.SetLocation(apex);
+  double error;
+  if (face.NbChildren() == 0) error = part.Perform(surface, 1.0e-12);
+  else {
+   BRepGProp_Domain domain;
+   domain.Init(face);
+   error = part.Perform(surface, domain, 1.0e-12);
+  }
+  if (error < 0.0) throw std::runtime_error("BRep volume integration failed");
+  volume += part.Mass();
+ }
+ return volume;
+}
+
+static double om9_exact_area(const TopoDS_Shape& shape) {
+ double area = 0.0;
+ for (TopExp_Explorer it(shape, TopAbs_FACE); it.More(); it.Next()) {
+  Om9WallShare wall;
+  if (om9_ruled_share(TopoDS::Face(it.Current()), gp_Pnt(), wall)) { area += wall.area; continue; }
+  GProp_GProps part;
+  BRepGProp::SurfaceProperties(it.Current(), part, 1.0e-12);
+  area += std::fabs(part.Mass());
+ }
+ return area;
+}
 
 // Descriptor visitation is opt-in and only valid during the snapshot sink.
 // Subshape bytes are streamed to Rust for hashing; no native descriptor string
@@ -469,12 +661,7 @@ extern "C" int om9_occt_brep_volume(const char* source, size_t length, double* v
   std::istringstream input(std::string(source, length));
   BRepTools::Read(shape, input, builder);
   if (shape.IsNull() || !BRepCheck_Analyzer(shape).IsValid()) return 1;
-  GProp_GProps properties;
-  // Rational surfaces need adaptive quadrature. The no-Eps overload uses a fixed
-  // Gauss rule; its integration error must not be mistaken for a geometry defect.
-  if (BRepGProp::VolumePropertiesGK(shape, properties, 1.0e-12, false, true) < 0.0)
-   throw std::runtime_error("BRep volume integration failed");
-  *volume = properties.Mass();
+  *volume = om9_exact_volume(shape);
   return std::isfinite(*volume) ? 0 : 1;
  } catch (...) {
   return 2;
@@ -709,62 +896,9 @@ extern "C" int om9_occt_brep_measure(const char* source, size_t length, double* 
   *vertices = vertex_map.Extent();
   *solids = solid_map.Extent();
   *shells = shell_map.Extent();
-  GProp_GProps surface;
-  BRepGProp::SurfaceProperties(shape, surface, 1.0e-12);
-  *area = std::fabs(surface.Mass());
-  // Adaptive surface integration can miss knot boundaries or underresolve a
-  // smooth extrusion. Subdivide temporary integration shapes; do not replace
-  // the returned B-Rep or alter its topology.
-  for (int i = 1; i <= face_map.Extent(); ++i) {
-   const TopoDS_Face face = TopoDS::Face(face_map(i));
-   BRepAdaptor_Surface adaptor(face);
-   if (adaptor.GetType() != GeomAbs_SurfaceOfExtrusion) continue;
-   GProp_GProps before, after;
-   BRepGProp::SurfaceProperties(face, before, 1.0e-12);
-   // OCCT cannot cut some short curved walls (a letter's, a mitred tube's) in parts. As a NURBS
-   // face the integration breaks at the knots by itself.
-   auto area_as_nurbs = [&]() {
-    BRepBuilderAPI_NurbsConvert nurbs(face, Standard_True);
-    if (!nurbs.IsDone() || nurbs.Shape().IsNull())
-     throw std::runtime_error("surface integration continuity split failed");
-    BRepGProp::SurfaceProperties(nurbs.Shape(), after, 1.0e-12);
-    *area += std::fabs(after.Mass()) - std::fabs(before.Mass());
-   };
-   TopoDS_Shape integration_shape = face;
-   if (adaptor.UContinuity() == GeomAbs_C0 || adaptor.UContinuity() == GeomAbs_C1) {
-    ShapeUpgrade_ShapeDivideContinuity split(face);
-    split.SetSurfaceCriterion(GeomAbs_C2);
-    if (split.Perform() && !split.Result().IsNull() && BRepCheck_Analyzer(split.Result()).IsValid())
-     integration_shape = split.Result();
-    else {
-     area_as_nurbs();
-     continue;
-    }
-   }
-   ShapeUpgrade_ShapeDivideArea divide(integration_shape);
-   divide.SetSplittingByNumber(true);
-   divide.SetNumbersUVSplits(4, 1);
-   TopoDS_Shape pieces;
-   if (divide.Perform() && !divide.Result().IsNull() && BRepCheck_Analyzer(divide.Result()).IsValid())
-    pieces = divide.Result();
-   else {
-    ShapeUpgrade_ShapeDivideArea retry(integration_shape);
-    retry.SetSplittingByNumber(true);
-    retry.SetNumbersUVSplits(2, 1);
-    if (!retry.Perform() || retry.Result().IsNull() || !BRepCheck_Analyzer(retry.Result()).IsValid()) {
-     area_as_nurbs();
-     continue;
-    }
-    pieces = retry.Result();
-   }
-   BRepGProp::SurfaceProperties(pieces, after, 1.0e-12);
-   *area += std::fabs(after.Mass()) - std::fabs(before.Mass());
-  }
+  *area = om9_exact_area(shape);
   if (solid_map.Extent() > 0) {
-   GProp_GProps solid;
-   if (BRepGProp::VolumePropertiesGK(shape, solid, 1.0e-12, false, true) < 0.0)
-    throw std::runtime_error("BRep volume integration failed");
-   *volume = std::fabs(solid.Mass());
+   *volume = std::fabs(om9_exact_volume(shape));
   } else {
    *volume = 0.0;
   }
