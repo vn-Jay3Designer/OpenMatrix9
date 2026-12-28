@@ -19,7 +19,7 @@ the icon table and the bundled add-on manifests. Do not edit by hand; regenerate
 | Group | OM9 built in | OM9 Matrix add-on | Neither | Commands |
 |---|---|---|---|---|
 | Top 11 buttons | 11 | 11 | 0 | 11 |
-| Curve | 58 | 58 | 0 | 58 |
+| Curve | 58 | 57 | 0 | 58 |
 | Surface | 38 | 40 | 0 | 40 |
 | Solid | 35 | 10 | 0 | 43 |
 | Transform | 37 | 40 | 0 | 40 |
@@ -50,7 +50,7 @@ Menu colour: —. OM9 built in: 11, OM9 Matrix add-on: 11, neither: 0 of 11.
 
 ## Curve
 
-Menu colour: Yellow. OM9 built in: 58, OM9 Matrix add-on: 58, neither: 0 of 58.
+Menu colour: Yellow. OM9 built in: 58, OM9 Matrix add-on: 57, neither: 0 of 58.
 
 | Position | Code | Name | Icon | Runs |
 |---|---|---|---|---|
@@ -92,7 +92,7 @@ Menu colour: Yellow. OM9 built in: 58, OM9 Matrix add-on: 58, neither: 0 of 58.
 | 36 | `OthersCurveDivideCurve` | Divide Curve | `curve-minimal/OthersCurveDivideCurve.svg` | add-on `om9_matrix` (OM9 also has it) |
 | 37 | `CurveCurveEditToolsCurveBoolean` | Curve Boolean | `curve-minimal/CurveCurveEditToolsCurveBoolean.svg` | add-on `om9_matrix` (OM9 also has it) |
 | 38 | `CurveTweenCurves` | Tween Curves | `curve-minimal/CurveTweenCurves.svg` | add-on `om9_matrix` (OM9 also has it) |
-| 39 | `CurveCurveFromObjectsDuplicateEdge` | Duplicate Edge | `curve-minimal/CurveCurveFromObjectsDuplicateEdge.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 39 | `CurveCurveFromObjectsDuplicateEdge` | Duplicate Edge | `curve-minimal/CurveCurveFromObjectsDuplicateEdge.svg` | OM9 |
 | 40 | `CurveCurveFromObjectsDuplicateBorder` | Duplicate Border | `curve-minimal/CurveCurveFromObjectsDuplicateBorder.svg` | add-on `om9_matrix` (OM9 also has it) |
 | 41 | `CurveFreeFormControlPoints` | Curve | `curve-minimal/CurveFreeFormControlPoints.svg` | add-on `om9_matrix` (OM9 also has it) |
 | 42 | `CurveFreeFormContinueCurve` | Continue Control Point Curve | `curve-minimal/CurveFreeFormContinueCurve.svg` | add-on `om9_matrix` (OM9 also has it) |

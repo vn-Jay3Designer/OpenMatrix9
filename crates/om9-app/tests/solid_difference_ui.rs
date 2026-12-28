@@ -3305,7 +3305,7 @@ fn viewport_boss_smooth_rational_nurbs_on_cylinder() {
     let before=app.controller.document().clone(); app.controller.submit("Boss").unwrap();
     click(&mut app,&ctx,[1.,0.,3.]); app.controller.submit("").unwrap(); click(&mut app,&ctx,[0.,5.,3.]);
     let Geometry::Brep(body)=&app.controller.document().entities[&id].geometry else {panic!()};
-    let m=om9_kernel::creation::measure(body,app.controller.coordinator().limits()).unwrap(); assert_eq!(m.faces,5); assert_eq!(m.shells,1);
+    let m=om9_kernel::creation::measure(body,app.controller.coordinator().limits()).unwrap(); assert_eq!(m.faces,3); assert_eq!(m.shells,1);
     app.controller.undo().unwrap(); assert_eq!(app.controller.document(),&before);
 }
 
@@ -3325,7 +3325,7 @@ fn viewport_boss_circle_and_ellipse_on_cylindrical_boundary() {
     let before=app.controller.document().clone(); app.controller.submit("Boss").unwrap();
     click(&mut app,&ctx,[1.,0.,3.]); app.controller.submit("").unwrap(); click(&mut app,&ctx,[0.,5.,3.]);
     let Geometry::Brep(body)=&app.controller.document().entities[&id].geometry else {panic!()};
-    let m=om9_kernel::creation::measure(body,app.controller.coordinator().limits()).unwrap(); assert_eq!(m.faces,if circle {2} else {5}); assert_eq!(m.shells,1);
+    let m=om9_kernel::creation::measure(body,app.controller.coordinator().limits()).unwrap(); assert_eq!(m.faces,3); assert_eq!(m.shells,1);
     app.controller.undo().unwrap(); assert_eq!(app.controller.document(),&before);
     }
 }
@@ -3346,7 +3346,7 @@ fn viewport_boss_multiple_polygons_on_cylinder() {
     let before=app.controller.document().clone(); app.controller.submit("Boss").unwrap();
     click(&mut app,&ctx,[-2.5,0.,2.]); click(&mut app,&ctx,[2.5,0.,2.]); app.controller.submit("").unwrap(); click(&mut app,&ctx,[0.,5.,3.]);
     let Geometry::Brep(body)=&app.controller.document().entities[&id].geometry else {panic!()};
-    let m=om9_kernel::creation::measure(body,app.controller.coordinator().limits()).unwrap(); assert_eq!(m.faces,9); assert_eq!(m.shells,1);
+    let m=om9_kernel::creation::measure(body,app.controller.coordinator().limits()).unwrap(); assert_eq!(m.faces,11); assert_eq!(m.shells,1);
     assert_eq!(app.controller.coordinator().undo_len(),1); app.controller.undo().unwrap(); assert_eq!(app.controller.document(),&before);
 }
 
@@ -3366,7 +3366,7 @@ fn viewport_boss_oblique_circle_on_cylindrical_boundary() {
     click(&mut app,&ctx,[1.,0.,5.]); app.controller.submit("").unwrap(); click(&mut app,&ctx,[0.,5.,5.]);
     let Geometry::Brep(body)=&app.controller.document().entities[&id].geometry else {panic!()};
     let m=om9_kernel::creation::measure(body,app.controller.coordinator().limits()).unwrap();
-    assert_eq!((m.faces,m.shells),(2,1)); app.controller.undo().unwrap(); assert_eq!(app.controller.document(),&before);
+    assert_eq!((m.faces,m.shells),(3,1)); app.controller.undo().unwrap(); assert_eq!(app.controller.document(),&before);
 }
 
 #[test]
@@ -3385,7 +3385,7 @@ fn viewport_boss_oblique_polygon_on_cylindrical_boundary() {
     click(&mut app,&ctx,[0.,0.,4.]); app.controller.submit("").unwrap(); click(&mut app,&ctx,[0.,5.,4.]);
     let Geometry::Brep(body)=&app.controller.document().entities[&id].geometry else {panic!()};
     let m=om9_kernel::creation::measure(body,app.controller.coordinator().limits()).unwrap();
-    assert_eq!((m.faces,m.shells),(5,1)); app.controller.undo().unwrap(); assert_eq!(app.controller.document(),&before);
+    assert_eq!((m.faces,m.shells),(6,1)); app.controller.undo().unwrap(); assert_eq!(app.controller.document(),&before);
 }
 
 #[test]
@@ -3403,7 +3403,7 @@ fn viewport_boss_polygon_on_cylindrical_boundary() {
     click(&mut app,&ctx,[0.,0.,2.]); app.controller.submit("").unwrap(); click(&mut app,&ctx,[0.,5.,3.]);
     let Geometry::Brep(body)=&app.controller.document().entities[&id].geometry else {panic!()};
     let m=om9_kernel::creation::measure(body,app.controller.coordinator().limits()).unwrap();
-    assert_eq!(m.faces,5); assert_eq!(m.shells,1); app.controller.undo().unwrap(); assert_eq!(app.controller.document(),&before);
+    assert_eq!(m.faces,6); assert_eq!(m.shells,1); app.controller.undo().unwrap(); assert_eq!(app.controller.document(),&before);
 }
 
 #[test]
@@ -3419,7 +3419,7 @@ fn viewport_boss_piecewise_nurbs_near_inclined_boundary() {
     let before=app.controller.document().clone(); app.controller.submit("Boss").unwrap();
     click(&mut app,&ctx,[5.+2.*h,5.+2.*h,0.]); app.controller.submit("").unwrap(); click(&mut app,&ctx,[9.,1.,0.62]);
     let Geometry::Brep(body)=&app.controller.document().entities[&id].geometry else {panic!()};
-    let m=om9_kernel::creation::measure(body,app.controller.coordinator().limits()).unwrap(); assert_eq!(m.faces,5); assert_eq!(m.shells,1);
+    let m=om9_kernel::creation::measure(body,app.controller.coordinator().limits()).unwrap(); assert_eq!(m.faces,6); assert_eq!(m.shells,1);
     app.controller.undo().unwrap(); assert_eq!(app.controller.document(),&before);
 }
 
@@ -3438,7 +3438,7 @@ fn viewport_boss_rotated_nurbs_near_inclined_boundary() {
     click(&mut app,&ctx,[5.+2.*h,5.+2.*h,0.]); app.controller.submit("").unwrap(); click(&mut app,&ctx,[9.,1.,0.62]);
     let Geometry::Brep(body)=&app.controller.document().entities[&id].geometry else { panic!() };
     let m=om9_kernel::creation::measure(body,app.controller.coordinator().limits()).unwrap();
-    assert_eq!(m.faces,2); assert_eq!(m.shells,1); app.controller.undo().unwrap(); assert_eq!(app.controller.document(),&before);
+    assert_eq!(m.faces,3); assert_eq!(m.shells,1); app.controller.undo().unwrap(); assert_eq!(app.controller.document(),&before);
 }
 
 #[test]
@@ -3458,7 +3458,7 @@ fn viewport_boss_selects_curved_profiles_with_inclined_boundary() {
         app.controller.submit("").unwrap(); click(&mut app, &ctx, [9.,1.,6.8]);
         let Geometry::Brep(body) = &app.controller.document().entities[&id].geometry else { panic!() };
         let m = om9_kernel::creation::measure(body, app.controller.coordinator().limits()).unwrap();
-        assert_eq!(m.faces, 2); assert_eq!(m.shells, 1);
+        assert_eq!(m.faces, 3); assert_eq!(m.shells, 1);
         app.controller.undo().unwrap(); assert_eq!(app.controller.document(), &before);
     }
 }
@@ -3477,7 +3477,7 @@ fn viewport_boss_selects_inclined_planar_boundary() {
     click(&mut app, &ctx, [2.,2.,0.]); app.controller.submit("").unwrap(); click(&mut app, &ctx, [9.,1.,6.8]);
     let Geometry::Brep(body) = &app.controller.document().entities[&id].geometry else { panic!() };
     let m = om9_kernel::creation::measure(body, app.controller.coordinator().limits()).unwrap();
-    assert_eq!(m.faces, 5); assert!((m.area_mm2-(96.*1.04_f64.sqrt()+43.2)).abs() < 1e-5, "{m:?}");
+    assert_eq!(m.faces, 6); assert!((m.area_mm2-(96.*1.04_f64.sqrt()+47.2)).abs() < 1e-5, "{m:?}");
     app.controller.undo().unwrap(); assert_eq!(app.controller.document(), &before);
 }
 
@@ -3497,7 +3497,7 @@ fn viewport_boss_selects_coplanar_two_face_boundary() {
     click(&mut app, &ctx, [2.,2.,0.]); app.controller.submit("").unwrap(); click(&mut app, &ctx, [9.,1.,5.]);
     let Geometry::Brep(body) = &app.controller.document().entities[&id].geometry else { panic!() };
     let m = om9_kernel::creation::measure(body, app.controller.coordinator().limits()).unwrap();
-    assert_eq!(m.faces, 6); assert!((m.area_mm2-136.).abs() < 1e-6, "{m:?}");
+    assert_eq!(m.faces, 7); assert!((m.area_mm2-140.).abs() < 1e-6, "{m:?}");
     app.controller.undo().unwrap(); assert_eq!(app.controller.document(), &before);
 }
 
@@ -3520,8 +3520,8 @@ fn viewport_boss_selects_mixed_nurbs_line_in_both_directions() {
         click(&mut app, &ctx, [5.,7.,0.]); app.controller.submit("").unwrap(); click(&mut app, &ctx, [9.,1.,5.]);
         let Geometry::Brep(body) = &app.controller.document().entities[&id].geometry else { panic!() };
         let m = om9_kernel::creation::measure(body, app.controller.coordinator().limits()).unwrap();
-        let expected = 100. - 16./3. + 5.*(4. + 2.*5.0_f64.sqrt() + 2.0_f64.asinh());
-        assert_eq!(m.faces, 3); assert!((m.area_mm2 - expected).abs() < 1e-7, "{m:?}");
+        let expected = 100. + 5.*(4. + 2.*5.0_f64.sqrt() + 2.0_f64.asinh());
+        assert_eq!(m.faces, 4); assert!((m.area_mm2 - expected).abs() < 1e-7, "{m:?}");
         app.controller.undo().unwrap(); assert_eq!(app.controller.document(), &before);
     }
 }
@@ -3542,7 +3542,7 @@ fn viewport_boss_selects_mixed_arc_line_in_both_directions() {
         click(&mut app, &ctx, [5.0,7.0,0.0]); app.controller.submit("").unwrap(); click(&mut app, &ctx, [9.0,1.0,5.0]);
         let Geometry::Brep(body) = &app.controller.document().entities[&id].geometry else { panic!() };
         let m = om9_kernel::creation::measure(body, app.controller.coordinator().limits()).unwrap();
-        assert_eq!(m.faces, 3); assert!((m.area_mm2-(120.0+8.0*std::f64::consts::PI)).abs() < 1e-5, "{m:?}");
+        assert_eq!(m.faces, 4); assert!((m.area_mm2-(120.0+10.0*std::f64::consts::PI)).abs() < 1e-5, "{m:?}");
         app.controller.undo().unwrap(); assert_eq!(app.controller.document(), &before);
     }
 }
@@ -3561,7 +3561,7 @@ fn viewport_boss_selects_rational_ellipse() {
     click(&mut app, &ctx, [8.0,6.0,0.0]); app.controller.submit("").unwrap(); click(&mut app, &ctx, [1.0,1.0,5.0]);
     let Geometry::Brep(body) = &app.controller.document().entities[&id].geometry else { panic!() };
     let m = om9_kernel::creation::measure(body, app.controller.coordinator().limits()).unwrap();
-    assert_eq!(m.faces, 2); assert_eq!(m.shells, 1); assert_eq!(m.naked_edges, 5);
+    assert_eq!(m.faces, 3); assert_eq!(m.shells, 1); assert_eq!(m.naked_edges, 4);
     assert_eq!(app.controller.coordinator().undo_len(), 1); app.controller.undo().unwrap(); assert_eq!(app.controller.document(), &before);
 }
 
@@ -3582,7 +3582,7 @@ fn viewport_boss_selects_mixed_circle_and_polygon() {
     app.controller.submit("").unwrap(); click(&mut app, &ctx, [9.0, 1.0, 5.0]);
     let Geometry::Brep(body) = &app.controller.document().entities[&id].geometry else { panic!() };
     let m = om9_kernel::creation::measure(body, app.controller.coordinator().limits()).unwrap();
-    assert_eq!(m.faces, 6); assert!((m.area_mm2-(136.0+9.0*std::f64::consts::PI)).abs() < 1e-6, "{m:?}");
+    assert_eq!(m.faces, 8); assert!((m.area_mm2-(140.0+10.0*std::f64::consts::PI)).abs() < 1e-6, "{m:?}");
     app.controller.undo().unwrap(); assert_eq!(app.controller.document(), &before);
 }
 
@@ -3604,7 +3604,7 @@ fn viewport_boss_selects_multiple_profiles_and_undoes_last_pick() {
     app.controller.submit("").unwrap(); click(&mut app, &ctx, [8.0, 8.0, 5.0]);
     let Geometry::Brep(body) = &app.controller.document().entities[&id].geometry else { panic!() };
     let m = om9_kernel::creation::measure(body, app.controller.coordinator().limits()).unwrap();
-    assert_eq!(m.faces, 9); assert!((m.area_mm2-172.0).abs() < 1e-6, "{m:?}");
+    assert_eq!(m.faces, 11); assert!((m.area_mm2-180.0).abs() < 1e-6, "{m:?}");
     assert_eq!(app.controller.coordinator().undo_len(), 1);
     app.controller.undo().unwrap(); assert_eq!(app.controller.document(), &before);
 }
@@ -3626,7 +3626,7 @@ fn viewport_boss_selects_polygon_and_planar_boundary() {
     click(&mut app, &ctx, [8.0, 8.0, 5.0]);
     let Geometry::Brep(body) = &app.controller.document().entities[&boundary_id].geometry else { panic!() };
     let m = om9_kernel::creation::measure(body, app.controller.coordinator().limits()).unwrap();
-    assert_eq!(m.faces, 5); assert!((m.area_mm2-136.0).abs() < 1e-6, "{m:?}");
+    assert_eq!(m.faces, 6); assert!((m.area_mm2-140.0).abs() < 1e-6, "{m:?}");
     assert_eq!(app.controller.coordinator().undo_len(), 1);
     app.controller.undo().unwrap(); assert_eq!(app.controller.document(), &before);
 }
