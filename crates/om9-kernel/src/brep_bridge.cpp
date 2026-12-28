@@ -89,6 +89,12 @@ static bool om9_ruled_share(const TopoDS_Face& face, const gp_Pnt& apex, Om9Wall
   0.381830050505118944950369775488975, 0.417959183673469387755102040816327};
  const TopoDS_Face forward = TopoDS::Face(face.Oriented(TopAbs_FORWARD));
  int spans = 0;
+ // How far the trims reach from the base along D. The rounding of a trim that runs along the base
+ // is held against this and not against its own y, which is rounding too and never settles.
+ double low_u, high_u, low_v, high_v;
+ BRepTools::UVBounds(forward, low_u, high_u, low_v, high_v);
+ const double reach = turned ? std::max(std::fabs(low_u - base), std::fabs(high_u - base))
+  : std::max(std::fabs(low_v - base), std::fabs(high_v - base));
  const auto weigh = [&](const gp_Pnt2d& uv, const gp_Vec2d& along) {
   gp_Pnt point; gp_Vec du, dv;
   const double x = turned ? uv.Y() : uv.X(), y = (turned ? uv.X() : uv.Y()) - base, dx = turned ? along.Y() : along.X();
@@ -99,7 +105,7 @@ static bool om9_ruled_share(const TopoDS_Face& face, const gp_Pnt& apex, Om9Wall
   const double step = turned ? y * dx : -y * dx, density = normal.Magnitude();
   // The last two are the sizes the sums are held against; the 1e-2 stands for rounding where
   // the trim runs along D or the wall points at the apex.
-  const double size = density * std::fabs(y) * (std::fabs(dx) + 1.0e-2 * along.Magnitude());
+  const double size = density * reach * (std::fabs(dx) + 1.0e-2 * along.Magnitude());
   return std::array<double, 4>{density * step, arm.Dot(normal) * step, size, size * arm.Magnitude()};
  };
  // Where C breaks. The rules can agree on a wrong value beside such a break, so spans end there.
@@ -176,19 +182,37 @@ static bool om9_ruled_share(const TopoDS_Face& face, const gp_Pnt& apex, Om9Wall
    std::vector<Span> open;
    for (size_t k = 0; k + 1 < stops.size(); ++k)
     if (stops[k] < stops[k + 1]) open.push_back({stops[k], stops[k + 1], 0});
+   struct Rule { double fine[2] = {0.0, 0.0}, rough[2] = {0.0, 0.0}, size[2] = {0.0, 0.0}; };
+   const auto measure = [&](const Span& span) {
+    const double middle = 0.5 * (span.from + span.to), half = 0.5 * (span.to - span.from);
+    Rule rule;
+    for (int n = 0; n < 8; ++n) for (int side = n == 7 ? 1 : -1; side <= 1; side += 2) {
+     const auto value = at(middle + side * half * nodes[n]);
+     for (int q = 0; q < 2; ++q) {
+      rule.fine[q] += kronrod[n] * value[q];
+      rule.size[q] += kronrod[n] * value[size_t(q) + 2];
+      if (n % 2) rule.rough[q] += gauss[n / 2] * value[q];
+     }
+    }
+    return rule;
+   };
+   // Where C turns to run along D the density falls to nothing and only rounding is left of it,
+   // which no halving settles: a span is held against the whole trim as well as against itself.
+   double usual[2] = {0.0, 0.0}, length = 0.0;
+   for (const Span& span : open) {
+    const Rule rule = measure(span);
+    for (int q = 0; q < 2; ++q) usual[q] += rule.size[q] * (span.to - span.from);
+    length += span.to - span.from;
+   }
+   for (int q = 0; q < 2 && length > 0.0; ++q) usual[q] /= length;
    while (!open.empty()) {
     const Span span = open.back();
     open.pop_back();
     const double middle = 0.5 * (span.from + span.to), half = 0.5 * (span.to - span.from);
-    double fine[2] = {0.0, 0.0}, rough[2] = {0.0, 0.0}, size[2] = {0.0, 0.0};
-    for (int n = 0; n < 8; ++n) for (int side = n == 7 ? 1 : -1; side <= 1; side += 2) {
-     const auto value = at(middle + side * half * nodes[n]);
-     for (int q = 0; q < 2; ++q) {
-      fine[q] += kronrod[n] * value[q];
-      size[q] += kronrod[n] * value[size_t(q) + 2];
-      if (n % 2) rough[q] += gauss[n / 2] * value[q];
-     }
-    }
+    const Rule rule = measure(span);
+    const double* const fine = rule.fine;
+    const double* const rough = rule.rough;
+    const double size[2] = {std::max(rule.size[0], usual[0]), std::max(rule.size[1], usual[1])};
     const bool settled = std::fabs(fine[0] - rough[0]) <= 1.0e-13 * size[0] && std::fabs(fine[1] - rough[1]) <= 1.0e-13 * size[1];
     if (++spans > 100000) return false;
     if (!settled && span.depth < 40) {

@@ -2947,6 +2947,24 @@ fn a_wall_stored_as_a_spline_is_measured_exactly() {
     }
 }
 
+/// Halfway, the curve of this wall runs along the wall's straight lines, as on every wall of a
+/// knot: the area there falls to nothing. The halving never settled beside such a point, half a
+/// second a wall, and then the slow integration answered instead.
+#[test]
+fn a_wall_whose_curve_turns_along_its_lines_is_measured_exactly() {
+    let limits=Limits::default(); let identity=om9_core::geometry::Transform::identity();
+    let line=vec![0.,0.,0.,1.,1.,1.];
+    // x = 4u(1-u), y = (u-1/2)^2, z = u^2+u; five high.
+    let curve=[[0.,0.25,0.],[2.,-0.25,0.5],[0.,0.25,2.]];
+    let poles=curve.iter().flat_map(|&[x,y,z]| [0.,5.].map(|up| [x,y,z+up])).collect();
+    let wall=om9_core::geometry::NurbsSurface {degree:[2,1],size:[3,2],poles,weights:vec![1.;6],
+        knots:[line,vec![0.,0.,5.,5.]],domain:[[0.,1.],[0.,5.]],periodic:[false;2],reversed:false};
+    let source=om9_kernel::measurement::surface_to_face_source(&wall,identity,&limits).unwrap();
+    let body=om9_kernel::brep::read_brep(&source,0.01,&limits).unwrap();
+    let (area,exact)=(creation::measure(&body,&limits).unwrap().area_mm2,5.*68_f64.sqrt()/4.);
+    assert!((area-exact).abs()<1e-11,"{area} {exact}");
+}
+
 #[test]
 fn a_cut_curved_wall_is_measured_exactly() {
     let limits=Limits::default(); let pi=std::f64::consts::PI;
