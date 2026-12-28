@@ -1687,6 +1687,15 @@ fn halo_and_cluster_generate_real_metal_and_prongs_atomically() {
     controller.submit("").unwrap();
     let feature = controller.cluster_feature(center).unwrap().unwrap();
     assert_eq!(feature.metal_objects.len(), 2);
+    // Equal accents are one solid at eight places, made and saved once.
+    #[cfg(feature = "occt-brep")]
+    {
+        let solids: std::collections::BTreeSet<_> = feature.accents.iter().map(|id| {
+            let Geometry::Brep(solid) = &controller.document().entities[&id.object()].geometry else { panic!("BRep accent") };
+            solid.identity()
+        }).collect();
+        assert_eq!((feature.accents.len(), solids.len()), (8, 1));
+    }
     controller.undo().unwrap();
     assert_eq!(controller.document().entities.len(), 1);
 }

@@ -2791,7 +2791,7 @@ impl Controller {
         self.gem_geometry(mesh, brep)
     }
 
-    fn pave_child_geometry_cached(&self, spec: &GemSpec, brep: bool,
+    pub(super) fn pave_child_geometry_cached(&self, spec: &GemSpec, brep: bool,
         cache: &mut Vec<(GemSpec, Geometry)>) -> Result<Geometry> {
         if brep && let Some((_, geometry)) = cache.iter().find(|(key, _)| key == spec) {
             return Ok(geometry.clone());

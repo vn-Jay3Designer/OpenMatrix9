@@ -5416,6 +5416,12 @@ fn builder_stones_are_om9_gems_the_gem_cutter_reads() {
         assert_eq!(bands, 1, "one solid band");
         let brep_gems = gems.iter().filter(|g| matches!(g.geometry, Geometry::Brep(_))).count();
         assert_eq!(brep_gems, gems.len(), "B-Rep stones");
+        // Stones of one spec are one solid at many places, as copies are: made, kept and saved once.
+        let solids: std::collections::BTreeSet<_> = gems.iter().map(|g| {
+            let Geometry::Brep(solid) = &g.geometry else { unreachable!() };
+            solid.identity()
+        }).collect();
+        assert_eq!(solids.len(), 1, "{} solids for {} equal stones", solids.len(), gems.len());
     }
     // OM9's own Gem Cutter takes the Builder stones.
     let ids: Vec<_> = gems.iter().take(3).map(|g| g.id).collect();

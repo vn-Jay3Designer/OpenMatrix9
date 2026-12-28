@@ -496,7 +496,7 @@ pub(super) fn to_geometry(g: &Geo, k: f64) -> Result<(Geometry, Option<Value>, S
                 if n.is_empty() { "SubD".into() } else { n.clone() },
             )
         }
-        Geo::Mesh { meta: Some(m), .. } if m.get("om9_gem").is_some() => return addon_gem_geometry(m),
+        Geo::Mesh { meta: Some(m), .. } if m.get("om9_gem").is_some() => return addon_gem_geometry(m, &mut Vec::new()),
         Geo::Mesh {
             name: n,
             vertices,
@@ -534,15 +534,23 @@ pub(super) fn to_geometry(g: &Geo, k: f64) -> Result<(Geometry, Option<Value>, S
 /// that record — OM9's own procedural stone (a B-Rep solid when the kernel is there), in the
 /// gem's local frame, with the plain `om9.gem` record — so the gem cutters, F6 Gem Properties
 /// and the reports read it like any other gem. [`addon_gem_placement`] places it.
-fn addon_gem_geometry(meta: &Value) -> Result<(Geometry, Option<Value>, String)> {
+///
+/// `stones` holds the stones this command has made: the next one of the same spec is the same
+/// solid at another placement, as a copy is, instead of being sewn and checked again.
+fn addon_gem_geometry(meta: &Value, stones: &mut Vec<(om9_core::gem::GemSpec, Geometry)>)
+    -> Result<(Geometry, Option<Value>, String)> {
     let record: om9_core::gem::GemRecord = serde_json::from_value(meta["om9_gem"].clone())
         .map_err(|_| Error::Invalid("add-on gem record"))?;
     record.spec.validate()?;
+    let name = format!("{} {}", record.spec.shape.label(), record.spec.cut.label());
+    let stored = Some(serde_json::to_value(&record).map_err(|_| Error::Invalid("gem record"))?);
+    if let Some((_, geometry)) = stones.iter().find(|(spec, _)| *spec == record.spec) {
+        return Ok((geometry.clone(), stored, name));
+    }
     let mesh = om9_core::gem::build_mesh(&record.spec)?;
     if !mesh.closed {
         return Err(Error::Invalid("gem mesh open"));
     }
-    let name = format!("{} {}", record.spec.shape.label(), record.spec.cut.label());
     #[cfg(feature = "occt-brep")]
     let geometry = {
         let limits = om9_core::budget::Limits::default();
@@ -553,7 +561,8 @@ fn addon_gem_geometry(meta: &Value) -> Result<(Geometry, Option<Value>, String)>
     };
     #[cfg(not(feature = "occt-brep"))]
     let geometry = Geometry::Mesh(mesh.mesh);
-    Ok((geometry, Some(serde_json::to_value(&record).map_err(|_| Error::Invalid("gem record"))?), name))
+    if matches!(geometry, Geometry::Brep(_)) { stones.push((record.spec, geometry.clone())); }
+    Ok((geometry, stored, name))
 }
 
 /// The placement of an add-on stone with an OM9 gem record: girdle centre `center`, table
@@ -3421,8 +3430,12 @@ impl Controller {
         let mut explicit_layers = std::collections::BTreeSet::new();
         // A head's parts (prongs, rings) are one head for Object Summary, as in Matrix.
         let head_id = uuid::Uuid::new_v4();
+        let mut stones = Vec::new();
         for g in &reply.create {
-            let (geometry, meta, name) = to_geometry(g, k)?;
+            let (geometry, meta, name) = match g {
+                Geo::Mesh { meta: Some(m), .. } if m.get("om9_gem").is_some() => addon_gem_geometry(m, &mut stones)?,
+                _ => to_geometry(g, k)?,
+            };
             let layer = layer_of(g)
                 .and_then(|wanted| {
                     self.document()

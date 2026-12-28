@@ -1082,11 +1082,21 @@ impl Controller {
         let document = self.document;
         let mut mutations = Vec::new();
         let mut gem_ids = Vec::with_capacity(session.accents.len());
+        // Accents of one spec share one solid, as copies and pave stones do, instead of each
+        // being sewn and checked again. A guard stands for one solid with one owner, so only
+        // an accent that is the single one of its spec carries a guard and a proof.
+        let mut shared: Vec<(om9_core::gem::GemSpec, Geometry)> = Vec::new();
         for (index, instance) in session.accents.iter().enumerate() {
+            let repeats = session.brep
+                && session.accents.iter().filter(|other| other.spec == instance.spec).nth(1).is_some();
             #[cfg(feature = "occt-brep")]
-            let (geometry, guard, proof) = self.cluster_child_geometry_attested(instance, session.brep)?;
+            let (geometry, guard, proof) = if repeats {
+                (self.pave_child_geometry_cached(&instance.spec, true, &mut shared)?, None, None)
+            } else { self.cluster_child_geometry_attested(instance, session.brep)? };
             #[cfg(not(feature = "occt-brep"))]
-            let (geometry, guard) = self.cluster_child_geometry(instance, session.brep)?;
+            let (geometry, guard) = if repeats {
+                (self.pave_child_geometry_cached(&instance.spec, true, &mut shared)?, None)
+            } else { self.cluster_child_geometry(instance, session.brep)? };
             #[cfg(feature = "occt-brep")]
             if let Some(guard) = guard {
                 self.grow_solid_guard_vector(&mut guards, &mut guard_storage, 1)?;
