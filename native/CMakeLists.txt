@@ -14,6 +14,10 @@ endif()
 include(opennurbs-static.cmake)
 option(OM9_SDK_ONLY "Configure only the pinned openNURBS static SDK" OFF)
 if(OM9_SDK_ONLY)
+    # The library sits in a subdirectory left out of the default build, so a Visual
+    # Studio solution lists it only when a target of this directory needs it.
+    add_custom_target(om9-opennurbs-sdk ALL)
+    add_dependencies(om9-opennurbs-sdk OpenNURBS zlib)
     return()
 endif()
 set_property(TARGET zlib PROPERTY INTERFACE_INCLUDE_DIRECTORIES "")
