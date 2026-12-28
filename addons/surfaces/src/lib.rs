@@ -3015,17 +3015,10 @@ fn variable_fillet(e: &Event) -> Reply {
     }
 }
 
-/// The value a new handle starts with: the current profile there.
+/// The value of the handles at a place on the edge (`which`: first or second distance).
 fn fillet_profile(handles: &[(f64, f64, f64)], place: f64, which: usize) -> f64 {
-    let mut h: Vec<(f64, f64)> = handles.iter().map(|x| (x.0, if which == 1 { x.1 } else { x.2 })).collect();
-    h.sort_by(|a, b| a.0.total_cmp(&b.0));
-    for w in h.windows(2) {
-        if place <= w[1].0 {
-            let t = ((place - w[0].0) / (w[1].0 - w[0].0).max(1e-300)).clamp(0.0, 1.0);
-            return w[0].1 + (w[1].1 - w[0].1) * t * t * (3.0 - 2.0 * t);
-        }
-    }
-    h.last().map_or(1.0, |x| x.1)
+    let h: Vec<(f64, f64)> = handles.iter().map(|x| (x.0, if which == 1 { x.1 } else { x.2 })).collect();
+    om9_addon_geom::fillet::profile(&h, place, false)
 }
 
 /// BlendSrf command state.

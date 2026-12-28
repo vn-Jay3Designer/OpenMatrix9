@@ -619,11 +619,12 @@ pub fn chamfer_with(g1: &Geo, g2: &Geo, d1: f64, d2: f64, keep1: Vec3, keep2: Ve
 struct Along {
     pts: Vec<Vec3>,
     s: Vec<f64>,
+    closed: bool,
 }
 
 impl Along {
     fn of(balls: &[Ball], s: &[f64]) -> Along {
-        Along { pts: balls.iter().map(|b| b.c).collect(), s: s.to_vec() }
+        Along { pts: balls.iter().map(|b| b.c).collect(), s: s.to_vec(), closed: comes_back(balls) }
     }
     fn place(&self, p: Vec3) -> f64 {
         let mut best = (f64::MAX, 0.0);
@@ -641,22 +642,62 @@ impl Along {
     }
 }
 
-/// A smooth profile through (place, value) handles: flat at each handle, smoothstep between
-/// (Rhino's handles: the value changes smoothly from one to the next).
-fn profile(handles: &[(f64, f64)], s: f64) -> f64 {
+/// A smooth profile through (place, value) handles. Two handles change evenly from one to the
+/// other; between more, the value never leaves the range of its two handles and passes a
+/// handle without a stop (1, 2, 3 is a straight run, not two steps). As in Rhino, two equal
+/// handles beside each other make a level stretch. On a `closed` edge the ends meet smoothly.
+pub fn profile(handles: &[(f64, f64)], s: f64, closed: bool) -> f64 {
     let mut h: Vec<(f64, f64)> = handles.to_vec();
     h.sort_by(|a, b| a.0.total_cmp(&b.0));
+    h.dedup_by(|b, a| b.0 - a.0 < 1e-9);
+    let n = h.len();
     if s <= h[0].0 {
         return h[0].1;
     }
-    for w in h.windows(2) {
-        if s <= w[1].0 {
-            let t = ((s - w[0].0) / (w[1].0 - w[0].0).max(1e-300)).clamp(0.0, 1.0);
-            let t = t * t * (3.0 - 2.0 * t);
-            return w[0].1 + (w[1].1 - w[0].1) * t;
-        }
+    if s >= h[n - 1].0 {
+        return h[n - 1].1;
     }
-    h[h.len() - 1].1
+    // Monotone cubic (Fritsch and Butland): the slope at a handle is a mean of the slopes
+    // beside it that keeps to the smaller one, and 0 where the value turns.
+    let run: Vec<f64> = h.windows(2).map(|w| w[1].0 - w[0].0).collect();
+    let rise: Vec<f64> = h.windows(2).zip(&run).map(|(w, l)| (w[1].1 - w[0].1) / l).collect();
+    let mean = |i: usize, j: usize| {
+        if rise[i] * rise[j] <= 0.0 {
+            return 0.0;
+        }
+        let (w1, w2) = (2.0 * run[j] + run[i], run[j] + 2.0 * run[i]);
+        (w1 + w2) / (w1 / rise[i] + w2 / rise[j])
+    };
+    // At an open end: the parabola through the three nearest handles, kept monotone.
+    let end = |i: usize, j: usize| {
+        let m = ((2.0 * run[i] + run[j]) * rise[i] - run[i] * rise[j]) / (run[i] + run[j]);
+        if m * rise[i] <= 0.0 {
+            0.0
+        } else if rise[i] * rise[j] <= 0.0 && m.abs() > 3.0 * rise[i].abs() {
+            3.0 * rise[i]
+        } else {
+            m
+        }
+    };
+    let joined = closed && (h[0].1 - h[n - 1].1).abs() < 1e-9;
+    let slope = |i: usize| match i {
+        _ if n == 2 => rise[0],
+        0 if joined => mean(n - 2, 0),
+        0 => end(0, 1),
+        i if i == n - 1 && joined => mean(n - 2, 0),
+        i if i == n - 1 => end(n - 2, n - 3),
+        i => mean(i - 1, i),
+    };
+    let i = h.windows(2).position(|w| s <= w[1].0).unwrap_or(n - 2);
+    let (l, t) = (run[i], (s - h[i].0) / run[i]);
+    let u = 1.0 - t;
+    h[i].1 * (1.0 + 2.0 * t) * u * u + slope(i) * l * t * u * u + h[i + 1].1 * t * t * (3.0 - 2.0 * t) - slope(i + 1) * l * t * t * u
+}
+
+/// Whether a traced intersection comes back to its start.
+fn comes_back(balls: &[Ball]) -> bool {
+    let long: f64 = balls.windows(2).map(|w| dist(w[0].c, w[1].c)).sum();
+    balls.len() > 3 && dist(balls[0].c, balls[balls.len() - 1].c) < 1e-6 * long
 }
 
 /// Rhino 5 VariableFilletSrf RailType: what a handle's value measures.
@@ -729,7 +770,7 @@ pub fn variable_fillet_rail(g1: &Geo, g2: &Geo, handles: &[(f64, f64)], keep1: V
     };
     let radius = |p: Vec3| {
         let t = along.place(p);
-        to_radius(profile(handles, t), angle_at(t))
+        to_radius(profile(handles, t, along.closed), angle_at(t))
     };
     let rmax = handles.iter().map(|h| to_radius(h.1, angle_at(h.0))).fold(0.0, f64::max);
     if !(rmax > 0.0 && rmax.is_finite()) {
@@ -769,10 +810,11 @@ pub fn variable_chamfer(g1: &Geo, g2: &Geo, handles: &[(f64, f64, f64)], keep1: 
     let (balls, s) = trace(&pair, size)?;
     let h1: Vec<(f64, f64)> = handles.iter().map(|h| (h.0, h.1)).collect();
     let h2: Vec<(f64, f64)> = handles.iter().map(|h| (h.0, h.2)).collect();
+    let closed = comes_back(&balls);
     let placed = |t: f64| -> Vec<H> {
         let b = ball_at(&pair, &balls, &s, t);
         let tan = pair.tangent(&b);
-        let (d1, d2) = (profile(&h1, t), profile(&h2, t));
+        let (d1, d2) = (profile(&h1, t, closed), profile(&h2, t, closed));
         let p1 = contact(&pair.s1, (b.x[0], b.x[1]), b.c, tan, pair.n1(b.x[0], b.x[1]), d1, keep1);
         let p2 = contact(&pair.s2, (b.x[2], b.x[3]), b.c, tan, pair.n2(b.x[2], b.x[3]), d2, keep2);
         match (p1, p2) {
@@ -832,7 +874,7 @@ pub fn variable_blend(g1: &Geo, g2: &Geo, handles: &[(f64, f64)], keep1: Vec3, k
         let (balls, s) = trace(&pair0, size)?;
         Along::of(&balls, &s)
     };
-    let radius = |p: Vec3| profile(handles, along.place(p));
+    let radius = |p: Vec3| profile(handles, along.place(p), along.closed);
     let side_of = |s: &Srf, toward: Vec3| -> f64 {
         let (a, b) = s.closest_st(toward);
         let n = normal(s, a, b);
@@ -885,6 +927,48 @@ mod tests {
             .map(|j| Nc { degree: sw.degree[0], points: sw.rows.iter().map(|r| r[j]).collect(), knots: sw.knots[0].clone() }.eval_h(u))
             .collect();
         Nc { degree: sw.degree[1], points: row, knots: sw.knots[1].clone() }.eval(v)
+    }
+
+    #[test]
+    fn the_profile_runs_evenly_through_its_handles() {
+        let run = |h: &[(f64, f64)], closed| -> Vec<f64> { (0..=200).map(|i| profile(h, i as f64 / 200.0, closed)).collect() };
+        // Two handles, or handles on one line: a straight run, no steps.
+        for h in [&[(0.0, 1.0), (1.0, 3.0)][..], &[(1.0, 3.0), (0.0, 1.0), (0.5, 2.0)], &[(0.0, 1.0), (0.2, 1.4), (1.0, 3.0)]] {
+            for (i, d) in run(h, false).iter().enumerate() {
+                assert!((d - 1.0 - i as f64 / 100.0).abs() < 1e-12, "{h:?} at {i}: {d}");
+            }
+        }
+        // Up and down again: over the middle handle, never past it, one turn only.
+        let d = run(&[(0.0, 1.0), (0.5, 3.0), (1.0, 1.0)], false);
+        assert!((d[100] - 3.0).abs() < 1e-12 && d.iter().all(|x| (1.0..=3.0 + 1e-12).contains(x)));
+        assert_eq!(d.windows(3).filter(|w| (w[1] - w[0]) * (w[2] - w[1]) < 0.0 || w[1] == 3.0).count(), 1);
+        // Two equal handles beside each other: level between them, without going past.
+        let d = run(&[(0.0, 1.0), (0.1, 1.0), (0.9, 2.0), (1.0, 2.0)], false);
+        assert!(d[..=20].iter().all(|x| (x - 1.0).abs() < 1e-12) && d[180..].iter().all(|x| (x - 2.0).abs() < 1e-12) && d.windows(2).all(|w| w[1] >= w[0] - 1e-12));
+        // Round a closed edge the ends meet with one slope.
+        let d = run(&[(0.0, 2.0), (0.25, 3.0), (0.75, 1.0), (1.0, 2.0)], true);
+        assert!(((d[1] - d[0]) - (d[200] - d[199])).abs() < 1e-3, "{} {}", d[1] - d[0], d[200] - d[199]);
+        assert!(d[1] - d[0] > 5e-3);
+    }
+
+    #[test]
+    fn a_variable_chamfer_has_no_waves() {
+        let floor = plane([0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 8.0, 0.0]);
+        let wall = plane([0.0, 0.0, 0.0], [0.0, 0.0, 6.0], [0.0, 8.0, 0.0]);
+        // A wall standing on an arc of radius 4.
+        let r = 0.5f64.sqrt();
+        let round = Geo::Surface { degree: [2, 1], size: [3, 2], points: vec![[4.0, 0.0, 0.0], [4.0, 0.0, 6.0], [4.0, 4.0, 0.0], [4.0, 4.0, 6.0], [0.0, 4.0, 0.0], [0.0, 4.0, 6.0]], weights: vec![1.0, 1.0, r, r, 1.0, 1.0], knots: [vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]] };
+        let base = plane([-10.0, -10.0, 0.0], [20.0, 0.0, 0.0], [0.0, 20.0, 0.0]);
+        let handles = [(0.0, 1.0, 1.0), (0.5, 2.0, 2.0), (1.0, 3.0, 3.0)];
+        for (a, b, keep, straight) in [(&floor, &wall, ([5.0, 4.0, 0.0], [0.0, 4.0, 3.0]), true), (&base, &round, ([8.0, 8.0, 0.0], [2.83, 2.83, 3.0]), false)] {
+            let f = variable_chamfer(a, b, &handles, keep.0, keep.1, 0.001).unwrap();
+            let mut d: Vec<f64> = (0..=200).map(|i| { let p = eval(&f, i as f64 / 200.0, 0.0); if straight { p[0] } else { p[0].hypot(p[1]) - 4.0 } }).collect();
+            if d[0] > d[200] { d.reverse(); }
+            assert!((d[0] - 1.0).abs() < 1e-3 && (d[200] - 3.0).abs() < 1e-3, "{} {}", d[0], d[200]);
+            for (i, x) in d.iter().enumerate() {
+                assert!((x - 1.0 - i as f64 / 100.0).abs() < if straight { 1e-6 } else { 2e-2 }, "{straight} at {i}: {x}");
+            }
+        }
     }
 
     #[test]
@@ -959,8 +1043,7 @@ mod tests {
             let (a, b) = (eval(&f, i as f64 / 20.0, 0.0), eval(&f, i as f64 / 20.0, 1.0));
             // On the floor at x = r(y), on the wall at z = r(y): equal (a ball touching both).
             let y = a[1];
-            let t = (y / 8.0).clamp(0.0, 1.0);
-            let want = 1.0 + (t * t * (3.0 - 2.0 * t));
+            let want = 1.0 + (y / 8.0).clamp(0.0, 1.0);
             assert!(a[2].abs() < 1e-9 && (a[0] - want).abs() < 2e-3, "floor contact {a:?} want x {want}");
             assert!(b[0].abs() < 1e-9 && (b[2] - a[0]).abs() < 2e-3, "wall contact {b:?}");
         }
@@ -1011,7 +1094,7 @@ pub fn fin_heights(curve: &crate::exact::Nc, g: &Geo, heights: &[(f64, f64)], ta
     if wrap && heights.len() > 1 {
         handles.extend(heights.iter().flat_map(|(t, h)| [(t - 1.0, *h), (t + 1.0, *h)]));
     }
-    let height_at = |t: f64| if heights.len() == 1 { heights[0].1 } else { profile(&handles, t) };
+    let height_at = |t: f64| if heights.len() == 1 { heights[0].1 } else { profile(&handles, t, false) };
     let s = Srf::of(g).ok_or("not a NURBS surface")?;
     let orient = orientation(&s);
     // Parameters on the surface along the curve, found once on a fine table and then
