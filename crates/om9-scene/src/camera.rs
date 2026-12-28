@@ -98,21 +98,57 @@ pub struct PointProjector<'a> {
     camera: &'a Camera,
     viewport: Viewport,
     basis: [Point3; 3],
+    /// Where depth is measured from.
+    origin: Point3,
+    /// Tangent of half the vertical view angle; unused by parallel views.
+    half_tan: f64,
 }
 impl PointProjector<'_> {
+    pub fn camera(&self) -> &Camera { self.camera }
+    pub fn viewport(&self) -> Viewport { self.viewport }
+    pub fn clip_segment(&self, a: Point3, b: Point3) -> Result<Option<[Point3; 2]>> {
+        finite(a)?;
+        finite(b)?;
+        Ok(self.camera.clip_segment_from(a, b, self.basis[2], self.origin))
+    }
     pub(crate) fn depth(&self, p: Point3) -> f64 {
         dot(sub(p, self.camera.eye), self.basis[2])
     }
 
     pub fn project(&self, p: Point3) -> Result<Option<Projected>> {
         finite(p)?;
-        self.camera.project_from_basis(p, self.viewport, self.basis, true)
+        self.project_clipped(p, true)
+    }
+
+    fn project_clipped(&self, p: Point3, clip_depth: bool) -> Result<Option<Projected>> {
+        let (camera, viewport, [right, up, forward]) = (self.camera, self.viewport, self.basis);
+        let delta = sub(p, self.origin);
+        let z = dot(delta, forward);
+        if !z.is_finite()
+            || (clip_depth && (z < camera.near_mm || z > camera.far_mm))
+            || (z <= 0. && matches!(camera.projection, Projection::Perspective { .. }))
+        {
+            return Ok(None);
+        }
+        let height = match camera.projection {
+            Projection::Orthographic { vertical_span_mm } => vertical_span_mm,
+            Projection::Perspective { .. } => 2. * z * self.half_tan,
+        };
+        let scale = viewport.size[1] / height;
+        let screen = [
+            viewport.origin[0] + viewport.size[0] / 2. + dot(delta, right) * scale,
+            viewport.origin[1] + viewport.size[1] / 2. - dot(delta, up) * scale,
+        ];
+        if !screen.iter().all(|v| v.is_finite()) {
+            return Err(Error::Invalid("camera projection arithmetic"));
+        }
+        Ok(Some(Projected { screen, depth: z }))
     }
 
     /// Project a rational curve control point before clipping the evaluated curve.
     pub(crate) fn project_unclipped(&self, p: Point3) -> Result<Option<Projected>> {
         finite(p)?;
-        self.camera.project_from_basis(p, self.viewport, self.basis, false)
+        self.project_clipped(p, false)
     }
     /// Project a conservative affine box, clipping its edges against the depth
     /// slab. Extremes of a perspective projection occur at clipped box vertices.
@@ -130,7 +166,7 @@ impl PointProjector<'_> {
             for i in 0..8 {
                 for axis in 0..3 {
                     let j=i^(1<<axis);
-                    if j>i && let Some(segment)=self.camera.clip_segment(corners[i],corners[j])? {
+                    if j>i && let Some(segment)=self.clip_segment(corners[i],corners[j])? {
                         for p in segment { if let Some(p)=self.project(p)? {include(p);} }
                     }
                 }
@@ -407,15 +443,18 @@ impl Camera {
         Ok(())
     }
     pub fn project(&self, p: Point3, viewport: Viewport) -> Result<Option<Projected>> {
-        self.validate()?;
-        viewport.validate()?;
         finite(p)?;
-        self.project_from_basis(p, viewport, self.basis()?, true)
+        self.projector(viewport)?.project_clipped(p, true)
     }
     pub fn projector(&self, viewport: Viewport) -> Result<PointProjector<'_>> {
         self.validate()?;
         viewport.validate()?;
-        Ok(PointProjector { camera: self, viewport, basis: self.basis()? })
+        let basis = self.basis()?;
+        let half_tan = match self.projection {
+            Projection::Perspective { vertical_fov_rad } => (vertical_fov_rad / 2.).tan(),
+            Projection::Orthographic { .. } => 0.,
+        };
+        Ok(PointProjector { camera: self, viewport, basis, origin: self.depth_origin(basis[2]), half_tan })
     }
     /// Where depth is measured from. A parallel (orthographic) view sees the whole line of sight, as
     /// Rhino's Top/Front/Right views do: an object above the camera's eye (a curve at Z 150 in Looking
@@ -444,30 +483,6 @@ impl Camera {
             Projection::Perspective { .. } => self.eye,
             Projection::Orthographic { .. } => self.ortho_origin(forward),
         }
-    }
-    fn project_from_basis(&self, p: Point3, viewport: Viewport, basis: [Point3; 3], clip_depth: bool) -> Result<Option<Projected>> {
-        let [right, up, forward] = basis;
-        let delta = sub(p, self.depth_origin(forward));
-        let z = dot(delta, forward);
-        if !z.is_finite()
-            || (clip_depth && (z < self.near_mm || z > self.far_mm))
-            || (z <= 0. && matches!(self.projection, Projection::Perspective { .. }))
-        {
-            return Ok(None);
-        }
-        let height = match self.projection {
-            Projection::Orthographic { vertical_span_mm } => vertical_span_mm,
-            Projection::Perspective { vertical_fov_rad } => 2. * z * (vertical_fov_rad / 2.).tan(),
-        };
-        let scale = viewport.size[1] / height;
-        let screen = [
-            viewport.origin[0] + viewport.size[0] / 2. + dot(delta, right) * scale,
-            viewport.origin[1] + viewport.size[1] / 2. - dot(delta, up) * scale,
-        ];
-        if !screen.iter().all(|v| v.is_finite()) {
-            return Err(Error::Invalid("camera projection arithmetic"));
-        }
-        Ok(Some(Projected { screen, depth: z }))
     }
     pub fn ray(&self, screen: [f64; 2], viewport: Viewport) -> Result<Ray> {
         self.validate()?;
@@ -534,19 +549,21 @@ impl Camera {
         finite(a)?;
         finite(b)?;
         let [_, _, forward] = self.basis()?;
-        let origin = self.depth_origin(forward);
+        Ok(self.clip_segment_from(a, b, forward, self.depth_origin(forward)))
+    }
+    fn clip_segment_from(&self, a: Point3, b: Point3, forward: Point3, origin: Point3) -> Option<[Point3; 2]> {
         let za = dot(sub(a, origin), forward);
         let zb = dot(sub(b, origin), forward);
         let dz = zb - za;
         if dz == 0. {
-            return Ok((za >= self.near_mm && za <= self.far_mm).then_some([a, b]));
+            return (za >= self.near_mm && za <= self.far_mm).then_some([a, b]);
         }
         let t0 = (self.near_mm - za) / dz;
         let t1 = (self.far_mm - za) / dz;
         let mut lo = t0.min(t1).max(0.);
         let mut hi = t0.max(t1).min(1.);
         if lo > hi {
-            return Ok(None);
+            return None;
         }
         // Keep computed intersections a few parameter ULPs inside the depth slab. This avoids
         // subtractive roundoff projecting an exact near-plane intersection outside the slab.
@@ -557,10 +574,10 @@ impl Camera {
         if hi < 1. {
             hi = (hi - slack).max(lo);
         }
-        Ok(Some([
+        Some([
             std::array::from_fn(|i| a[i] + (b[i] - a[i]) * lo),
             std::array::from_fn(|i| a[i] + (b[i] - a[i]) * hi),
-        ]))
+        ])
     }
     pub fn pan(&mut self, delta: [f64; 2]) -> Result<()> {
         if !delta.iter().all(|v| v.is_finite()) {

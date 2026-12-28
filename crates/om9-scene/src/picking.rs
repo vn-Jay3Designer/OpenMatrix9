@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 use crate::{
-    camera::{Camera, Projected, Projection, Ray, Viewport, add, cross, dot, mul, sub},
+    camera::{Camera, PointProjector, Projected, Projection, Ray, Viewport, add, cross, dot, mul, sub},
     scene::{PickHit, PickIntent, PickKind, RenderBuffers, SceneObject, Subelement},
 };
 
@@ -161,15 +161,14 @@ fn curve_parameter(
     evaluator: &CurveEvaluator<'_>,
     transform: Transform,
     screen: [f64; 2],
-    camera: &Camera,
-    viewport: Viewport,
+    projector: &PointProjector<'_>,
     points: &[Point3],
     parameters: &[f64],
 ) -> Result<Option<f64>> {
     if let Curve::Line { start, end, domain } = c {
         let a = transform.point(*start)?;
         let b = transform.point(*end)?;
-        let ray = camera.ray(screen, viewport)?;
+        let ray = projector.camera().ray(screen, projector.viewport())?;
         let d = sub(b, a);
         let v = sub(a, ray.origin);
         let aa = dot(d, d);
@@ -190,7 +189,7 @@ fn curve_parameter(
     }
     let mut best = None;
     for (i, p) in points.iter().enumerate() {
-        if let Some(projected) = camera.project(transform.point(*p)?, viewport)? {
+        if let Some(projected) = projector.project(transform.point(*p)?)? {
             let d = distance(screen, projected.screen);
             if best.is_none_or(|(_, old)| d < old) {
                 best = Some((i, d));
@@ -204,8 +203,8 @@ fn curve_parameter(
     let mut right = parameters[(i + 1).min(parameters.len() - 1)];
     let metric = |u| -> Result<f64> {
         let p = evaluator.evaluate(Parameter::Native(u), 0, transform)?[0];
-        Ok(camera
-            .project(p, viewport)?
+        Ok(projector
+            .project(p)?
             .map_or(f64::INFINITY, |p| distance(screen, p.screen)))
     };
     for _ in 0..36 {
@@ -223,14 +222,13 @@ fn curve_parameter(
 fn hit(
     scene: &impl PickScene,
     object: &SceneObject,
-    camera: &Camera,
-    viewport: Viewport,
+    projector: &PointProjector<'_>,
     screen: [f64; 2],
     world_point: Point3,
     subset: Subelement,
     tolerance: f64,
 ) -> Result<Option<PickHit>> {
-    let Some(p) = camera.project(world_point, viewport)? else {
+    let Some(p) = projector.project(world_point)? else {
         return Ok(None);
     };
     let d = distance(screen, p.screen);
@@ -247,8 +245,8 @@ fn hit(
         scene_publication: scene.publication_id(),
         screen_distance: d,
         depth: p.depth,
-        camera: camera.clone(),
-        viewport,
+        camera: projector.camera().clone(),
+        viewport: projector.viewport(),
     }))
 }
 pub(crate) fn pick(
@@ -327,6 +325,7 @@ pub(crate) fn pick_candidates_resolved<'a>(
         return Err(Error::Invalid("pixel pick tolerance"));
     }
     let ray = camera.ray(screen, viewport)?;
+    let projector = camera.projector(viewport)?;
     let world_per_pixel = match camera.projection {
         crate::camera::Projection::Perspective { vertical_fov_rad } => {
             let distance = ((camera.eye[0] - camera.target[0]).powi(2)
@@ -367,7 +366,7 @@ pub(crate) fn pick_candidates_resolved<'a>(
         let (centre, radius) = spheres[index];
         let mut sphere_depth = f64::INFINITY;
         if radius > 0.0
-            && let Some(projected) = camera.project(centre, viewport)?
+            && let Some(projected) = projector.project(centre)?
         {
             sphere_depth = projected.depth;
             let height = viewport.size[1].max(1.0);
@@ -455,8 +454,7 @@ pub(crate) fn pick_candidates_resolved<'a>(
                     if let Some(h) = hit(
                         scene,
                         object,
-                        camera,
-                        viewport,
+                        &projector,
                         screen,
                         transform.point(*p)?,
                         subset,
@@ -479,13 +477,13 @@ pub(crate) fn pick_candidates_resolved<'a>(
                         continue;
                     }
                     for pair in points.windows(2) {
-                        let Some([a, b]) = camera
+                        let Some([a, b]) = projector
                             .clip_segment(transform.point(pair[0])?, transform.point(pair[1])?)?
                         else {
                             continue;
                         };
                         let (Some(pa), Some(pb)) =
-                            (camera.project(a, viewport)?, camera.project(b, viewport)?)
+                            (projector.project(a)?, projector.project(b)?)
                         else {
                             continue;
                         };
@@ -493,8 +491,7 @@ pub(crate) fn pick_candidates_resolved<'a>(
                         if let Some(candidate) = hit(
                             scene,
                             object,
-                            camera,
-                            viewport,
+                            &projector,
                             screen,
                             point,
                             Subelement::Whole,
@@ -506,14 +503,13 @@ pub(crate) fn pick_candidates_resolved<'a>(
                 } else {
                     let evaluator = CurveEvaluator::capture(curve, scene.limits())?;
                     if let Some(parameter) = curve_parameter(
-                        curve, &evaluator, transform, screen, camera, viewport, points, parameters,
+                        curve, &evaluator, transform, screen, &projector, points, parameters,
                     )? {
                         let p = evaluator.evaluate(Parameter::Native(parameter), 0, transform)?[0];
                         if let Some(h) = hit(
                             scene,
                             object,
-                            camera,
-                            viewport,
+                            &projector,
                             screen,
                             p,
                             Subelement::CurveParameter(parameter),
@@ -534,8 +530,7 @@ pub(crate) fn pick_candidates_resolved<'a>(
                         if let Some(h) = hit(
                             scene,
                             object,
-                            camera,
-                            viewport,
+                            &projector,
                             screen,
                             transform.point(*vertex)?,
                             Subelement::MeshVertex(index as u32),
@@ -561,7 +556,7 @@ pub(crate) fn pick_candidates_resolved<'a>(
                             (*first).min(*second) as usize,
                             (*first).max(*second) as usize,
                         );
-                        let Some([world_start, world_end]) = camera.clip_segment(
+                        let Some([world_start, world_end]) = projector.clip_segment(
                             transform.point(vertices[a])?,
                             transform.point(vertices[b])?,
                         )?
@@ -569,8 +564,8 @@ pub(crate) fn pick_candidates_resolved<'a>(
                             continue;
                         };
                         let (Ok(Some(start)), Ok(Some(end))) = (
-                            camera.project(world_start, viewport),
-                            camera.project(world_end, viewport),
+                            projector.project(world_start),
+                            projector.project(world_end),
                         ) else {
                             continue;
                         };
@@ -587,8 +582,7 @@ pub(crate) fn pick_candidates_resolved<'a>(
                         if let Some(h) = hit(
                             scene,
                             object,
-                            camera,
-                            viewport,
+                            &projector,
                             screen,
                             midpoint,
                             Subelement::MeshEdge {
@@ -643,8 +637,7 @@ pub(crate) fn pick_candidates_resolved<'a>(
                             && let Some(h) = hit(
                                 scene,
                                 object,
-                                camera,
-                                viewport,
+                                &projector,
                                 screen,
                                 p,
                                 Subelement::MeshFace(*face),
@@ -662,18 +655,30 @@ pub(crate) fn pick_candidates_resolved<'a>(
                     if !face_hit {
                         // Screen-space fallback for a ray that threaded exactly through a shared edge.
                         let mut nearest: Option<(f64, PickHit)> = None;
+                        // Triangles share their vertices, so each is projected once.
+                        let mut projected = vec![None; vertices.len()];
+                        let mut project = |index: u32, point: Point3| {
+                            *projected[index as usize].get_or_insert_with(|| projector.project(point).ok().flatten())
+                        };
                         for (indices, face) in triangles {
                             if data.hidden_faces.get(*face as usize)==Some(&true){continue;}
                             let a = world_vertex(indices[0])?;
                             let b = world_vertex(indices[1])?;
                             let c = world_vertex(indices[2])?;
-                            let (Ok(Some(pa)), Ok(Some(pb)), Ok(Some(pc))) = (
-                                camera.project(a, viewport),
-                                camera.project(b, viewport),
-                                camera.project(c, viewport),
+                            let (Some(pa), Some(pb), Some(pc)) = (
+                                project(indices[0], a),
+                                project(indices[1], b),
+                                project(indices[2], c),
                             ) else {
                                 continue;
                             };
+                            // Its nearest point would be out of reach; half a pixel covers rounding.
+                            if (0..2).any(|i| {
+                                let [a, b, c] = [pa.screen[i], pb.screen[i], pc.screen[i]];
+                                a.min(b).min(c) > screen[i] + tolerance + 0.5 || a.max(b).max(c) < screen[i] - tolerance - 0.5
+                            }) {
+                                continue;
+                            }
                             let Some((u, v)) =
                                 closest_on_triangle_2d(screen, pa.screen, pb.screen, pc.screen)
                             else {
@@ -697,8 +702,7 @@ pub(crate) fn pick_candidates_resolved<'a>(
                             if let Some(h) = hit(
                                 scene,
                                 object,
-                                camera,
-                                viewport,
+                                &projector,
                                 screen,
                                 world,
                                 Subelement::MeshFace(*face),

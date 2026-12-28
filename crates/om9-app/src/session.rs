@@ -4978,9 +4978,13 @@ mod surface_snap;
 pub use surface_snap::{SurfaceSnapJob, SurfaceSnapReceipt, SurfaceSnapScheduler};
 pub(crate) use surface_snap::TypedSurfaceJob;
 #[cfg(feature = "occt-brep")]
+mod edge_bounds;
+#[cfg(feature = "occt-brep")]
+pub(crate) use edge_bounds::{EdgeBoundsCache, WORKER_BYTES as EDGE_BOUNDS_WORKER_BYTES};
+#[cfg(feature = "occt-brep")]
 mod edge_snap;
 #[cfg(feature = "occt-brep")]
-pub(crate) use edge_snap::{EdgeBoundsCache, EdgeSnapSourceCache, EdgeSnapViewInput, EdgeSnapViewJob, EdgeSnapViewScheduler};
+pub(crate) use edge_snap::{EdgeSnapSourceCache, EdgeSnapViewInput, EdgeSnapViewJob, EdgeSnapViewScheduler};
 #[cfg(feature = "occt-brep")]
 mod intersection_snap;
 #[cfg(feature = "occt-brep")]

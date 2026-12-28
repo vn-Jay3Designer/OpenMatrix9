@@ -650,6 +650,8 @@ pub struct MatrixApp {
     /// Selection frame per viewport, keyed by (selection revision, camera revision, size): projecting every
     /// selected vertex each frame is wasted work while nothing changes.
     selection_frames: std::collections::BTreeMap<ViewId, SelectionFrame>,
+    /// Toolbar button states of the current pass, selection revision and running flag.
+    top11_states: Option<((u64, u64, bool), [om9_core::top11::Top11Availability; 11])>,
     /// Opt-in same-binary control for the former per-point camera preparation.
     selection_frame_baseline: bool,
     /// Objects under the last click when more than one was there: the disambiguation popup lists them.
@@ -1445,6 +1447,7 @@ impl MatrixApp {
             band_start: None,
             band_view: None,
             selection_frames: std::collections::BTreeMap::new(),
+            top11_states: None,
             selection_frame_baseline: std::env::var_os("OM9_SELECTION_FRAME_BASELINE").is_some(),
             ambiguous: Vec::new(),
             ambiguous_pos: None,
@@ -4292,11 +4295,14 @@ impl MatrixApp {
             egui::pos2(f32::MIN, f32::MIN),
             false,
         );
+        let Ok(projector) = view.camera.projector(viewport) else {
+            return;
+        };
         for point in points {
             let Ok(point) = transform.point(*point) else {
                 continue;
             };
-            if let Ok(Some(projected)) = view.camera.project(point, viewport) {
+            if let Ok(Some(projected)) = projector.project(point) {
                 let screen = egui::pos2(projected.screen[0] as f32, projected.screen[1] as f32);
                 min = min.min(screen);
                 max = max.max(screen);
@@ -10236,29 +10242,24 @@ impl MatrixApp {
                     return Err(Error::Budget("edge snap visible occurrences"));
                 }
                 sources.try_reserve(1).map_err(|_| Error::Budget("edge snap visible occurrences"))?;
-                sources.push(om9_scene::osnap::occurrence_source(scene, index)?);
+                sources.push((index, om9_scene::osnap::occurrence_source(scene, index)?));
             }
         }
-        self.edge_snap_bounds.poll(&self.controller)?;
-        for source in &sources {
-            if self.edge_snap_bounds.may_hit(&self.controller, source, camera, viewport, cursor, settings.radius_px)?.is_some() { continue; }
-            if !self.edge_snap_bounds.is_busy() {
-                let held = self.controller.scene_cache_usage()?;
-                let physical = om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes));
-                let reservation = self.controller.coordinator().reserve_external_memory_with_held(
-                    MemoryClass::Kernel, 32 * 1024 * 1024, physical, held)?;
-                self.edge_snap_bounds.request(&self.controller, source.clone(), reservation)?;
-            }
+        let physical = om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes));
+        let controller = &self.controller;
+        if !self.edge_snap_bounds.prepare(controller, &sources, || controller.coordinator().reserve_external_memory_with_held(
+            MemoryClass::Kernel, crate::session::EDGE_BOUNDS_WORKER_BYTES, physical, controller.scene_cache_usage()?))? {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
             return Ok(None);
         }
-        let mut broadphase_error = None;
-        sources.retain(|source| if settings.is_effective(SnapKind::Center) { true } else { match self.edge_snap_bounds.may_hit(&self.controller, source, camera, viewport, cursor, settings.radius_px) {
-            Ok(Some(keep)) => keep,
-            Ok(None) => { broadphase_error = Some(Error::Stale("edge bounds cache")); false },
-            Err(error) => { broadphase_error = Some(error); false },
-        }});
-        if let Some(error) = broadphase_error { return Err(error); }
+        let mut near = Vec::new();
+        for (index, source) in sources {
+            if self.edge_snap_bounds.may_hit(&source, &scene.objects[index], camera, viewport, cursor,
+                settings.radius_px, settings.is_effective(SnapKind::Center))?.ok_or(Error::Stale("edge bounds cache"))? {
+                near.push(source);
+            }
+        }
+        let sources = near;
         self.edge_snap_sources.poll(&self.controller)?;
         for source in &sources {
             if self.edge_snap_sources.ready(&self.controller, source).is_some() { continue; }
@@ -10333,7 +10334,7 @@ impl MatrixApp {
             let edges = if matches!(entity.geometry, Geometry::Brep(_) | Geometry::NativeBrep(_))
                 || matches!(entity.geometry, Geometry::Surface(_))
                     && entity.extensions.contains_key(om9_core::model::TRIM_SURFACE_EXTENSION_SLOT) {
-                match self.edge_snap_bounds.may_hit(&self.controller, &source, camera, viewport, cursor, settings.radius_px)? {
+                match self.edge_snap_bounds.may_hit(&source, object, camera, viewport, cursor, settings.radius_px, false)? {
                     Some(false) => continue,
                     Some(true) => {},
                     None => return Err(Error::Stale("intersection edge bounds")),

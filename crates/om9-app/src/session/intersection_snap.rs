@@ -563,8 +563,11 @@ impl IntersectionJob {
                         let mut hits = match om9_scene::osnap::source_curve_intersection_candidates(curve, occurrence.transform, &occurrence.source,
                             second.curve, b.transform, &b.source, &input.camera, input.viewport, input.cursor,
                             input.settings.radius_px, tolerance, &pair_limits, &|| worker_cancel.load(Ordering::Acquire)) {
+                            // One pair without a proven point (it overlaps or just touches) must not
+                            // take away the snaps found on every other curve.
                             Err(error @ Error::Unsupported("overlapping line segments" | "overlapping line and NURBS"
-                                | "line and NURBS may overlap" | "overlapping NURBS curves")) => {
+                                | "line and NURBS may overlap" | "overlapping NURBS curves"
+                                | "quadratic intersection needs higher precision")) => {
                                 overlap.get_or_insert(error);
                                 continue;
                             }

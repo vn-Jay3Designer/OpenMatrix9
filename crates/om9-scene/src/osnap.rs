@@ -196,9 +196,12 @@ fn snap_source(scene: &Scene, object: &crate::scene::SceneObject) -> SnapSource 
 /// Bind a scene occurrence to source-curve work retained outside the scene.
 pub fn occurrence_source(scene: &Scene, index: usize) -> Result<SnapSource> {
     let object = scene.objects.get(index).ok_or(Error::Invalid("snap occurrence index"))?;
-    let source = snap_source(scene, object);
-    source.validate(scene)?;
-    Ok(source)
+    // The object is at hand: `SnapSource::validate` would search the scene for it.
+    if !object.visible || !(object.selectable || object.reference_snappable) {
+        return Err(Error::Stale("snap source instance"));
+    }
+    scene.document.resolve(&object.source).map_err(|_| Error::Stale("snap source publication"))?;
+    Ok(snap_source(scene, object))
 }
 
 pub fn contains_nurbs(curve: &Curve) -> bool {
@@ -344,11 +347,12 @@ pub fn source_point_candidates(points: &[Point3], kind: SnapKind, source: &SnapS
     camera: &Camera, viewport: Viewport, cursor: [f64; 2], radius: f64,
     max_candidates: u64, canceled: impl Fn() -> bool) -> Result<Vec<SnapCandidate>> {
     if !matches!(kind, SnapKind::End | SnapKind::Center) { return Err(Error::Invalid("source point snap kind")); }
+    let projector = camera.projector(viewport)?;
     let mut out = Vec::new();
     for &point in points {
         if canceled() { return Err(Error::Canceled); }
         let world = transform.point(point)?;
-        let Some(projected) = camera.project(world, viewport)? else { continue; };
+        let Some(projected) = projector.project(world)? else { continue; };
         let distance_px = (projected.screen[0] - cursor[0]).hypot(projected.screen[1] - cursor[1]);
         if !distance_px.is_finite() || !(distance_px <= radius) { continue; }
         if out.len() as u64 >= max_candidates { return Err(Error::Budget("source point snap candidates")); }
@@ -2625,8 +2629,9 @@ fn closest_on_segment(point: Point3, a: Point3, b: Point3) -> (Point3, f64) {
 
 fn closest_segment_on_screen(camera: &Camera, viewport: Viewport, cursor: [f64; 2], a: Point3, b: Point3)
     -> Result<Option<(Point3, f64)>> {
-    let Some([start, end]) = camera.clip_segment(a, b)? else { return Ok(None) };
-    let (Some(first), Some(last)) = (camera.project(start, viewport)?, camera.project(end, viewport)?) else { return Ok(None) };
+    let projector = camera.projector(viewport)?;
+    let Some([start, end]) = projector.clip_segment(a, b)? else { return Ok(None) };
+    let (Some(first), Some(last)) = (projector.project(start)?, projector.project(end)?) else { return Ok(None) };
     let delta = [last.screen[0] - first.screen[0], last.screen[1] - first.screen[1]];
     let denominator = delta[0] * delta[0] + delta[1] * delta[1];
     let s = if denominator > 0. {

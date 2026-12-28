@@ -769,9 +769,17 @@ impl MatrixApp {
 
     fn top11_icon(&mut self, ui: &mut egui::Ui, name: &str) -> egui::Response {
         let action = om9_core::top11::Top11Action::from_icon(name).expect("Top 11 icon");
-        let state = self
-            .controller
-            .top11_availability()
+        // The toolbar asks once per icon; with many objects selected the answer is not free.
+        let key = (ui.ctx().cumulative_pass_nr(), self.controller.selection_state().revision, self.controller.is_running());
+        let states = match self.top11_states {
+            Some((old, states)) if old == key => states,
+            _ => {
+                let states = self.controller.top11_availability();
+                self.top11_states = Some((key, states));
+                states
+            }
+        };
+        let state = states
             .into_iter()
             .find(|state| state.action == action)
             .expect("Top 11 state");

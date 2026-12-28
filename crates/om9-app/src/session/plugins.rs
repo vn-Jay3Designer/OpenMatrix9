@@ -99,7 +99,7 @@ struct IssuedEndDirection {
 #[derive(Default)]
 pub(super) struct PluginSnapWorkers {
     publication: Option<uuid::Uuid>,
-    bounds: super::edge_snap::EdgeBoundsCache,
+    bounds: super::edge_bounds::EdgeBoundsCache,
     sources: super::edge_snap::EdgeSnapSourceCache,
     views: super::edge_snap::EdgeSnapViewScheduler,
     intersections: super::intersection_snap::IntersectionScheduler,
@@ -190,23 +190,17 @@ impl PluginSnapWorkers {
             if !needs_source { continue; }
             if sources.len() as u64 >= controller.coordinator().limits().max_outputs { return Err(Error::Budget("SDK snap sources")); }
             sources.try_reserve(1).map_err(|_| Error::Budget("SDK snap sources"))?;
-            sources.push(occurrence_source(scene, index)?);
+            sources.push((index, occurrence_source(scene, index)?));
         }
         let physical = om9_native_owner::physical_memory().map(|sample| (sample.total_bytes, sample.available_bytes));
-        self.bounds.poll(controller)?;
-        for source in &sources {
-            if self.bounds.may_hit(controller, source, &input.camera, input.viewport, input.cursor, settings.radius_px)?.is_some() { continue; }
-            if !self.bounds.is_busy() {
-                let reservation = controller.coordinator().reserve_external_memory_with_held(MemoryClass::Kernel,
-                    32 * 1024 * 1024, physical, controller.scene_cache_usage()?)?;
-                self.bounds.request(controller, source.clone(), reservation)?;
-            }
+        if !self.bounds.prepare(controller, &sources, || controller.coordinator().reserve_external_memory_with_held(
+            MemoryClass::Kernel, super::EDGE_BOUNDS_WORKER_BYTES, physical, controller.scene_cache_usage()?))? {
             return Ok(None);
         }
         let mut eligible = Vec::new();
-        for source in sources {
-            if settings.is_effective(SnapKind::Center)
-                || self.bounds.may_hit(controller, &source, &input.camera, input.viewport, input.cursor, settings.radius_px)? == Some(true) {
+        for (index, source) in sources {
+            if self.bounds.may_hit(&source, &scene.objects[index], &input.camera, input.viewport, input.cursor,
+                settings.radius_px, settings.is_effective(SnapKind::Center))?.ok_or(Error::Stale("SDK edge bounds cache"))? {
                 eligible.try_reserve(1).map_err(|_| Error::Budget("SDK snap sources"))?;
                 eligible.push(source);
             }
@@ -256,7 +250,7 @@ impl PluginSnapWorkers {
                 let source = occurrence_source(scene, index)?;
                 let edges = if matches!(entity.geometry, Geometry::Brep(_) | Geometry::NativeBrep(_))
                     || matches!(entity.geometry, Geometry::Surface(_)) && entity.extensions.contains_key(om9_core::model::TRIM_SURFACE_EXTENSION_SLOT) {
-                    if self.bounds.may_hit(controller, &source, &input.camera, input.viewport, input.cursor, settings.radius_px)? != Some(true) { continue; }
+                    if self.bounds.may_hit(&source, object, &input.camera, input.viewport, input.cursor, settings.radius_px, false)? != Some(true) { continue; }
                     let receipt = self.sources.ready(controller, &source).ok_or(Error::Stale("SDK intersection edge cache"))?;
                     if !receipt.may_hit(controller, &input.camera, input.viewport, input.cursor, settings.radius_px)? { continue; }
                     Some(receipt)

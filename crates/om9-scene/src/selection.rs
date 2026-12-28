@@ -106,10 +106,11 @@ impl Scene {
         }) {
             return Err(Error::Invalid("selection rectangle"));
         }
+        let projector = camera.projector(viewport)?;
         let forward = crate::camera::unit(sub(camera.target, camera.eye))?;
         let depth = |p| dot(sub(p, camera.eye), forward);
         let projected =
-            |p| -> Result<Option<[f64; 2]>> { Ok(camera.project(p, viewport)?.map(|p| p.screen)) };
+            |p| -> Result<Option<[f64; 2]>> { Ok(projector.project(p)?.map(|p| p.screen)) };
         let intersects = |points: &[Point3]| -> Result<bool> {
             let clipped = clip(
                 &clip(points, &depth, camera.near_mm, true),
@@ -138,6 +139,22 @@ impl Scene {
             // An enclosing window can still select the complete object.
             if !window && object.buffers.is_trim_display_fallback() {
                 continue;
+            }
+            // Most objects lie wholly inside or outside the rectangle: their box tells.
+            if let Some(corners) = object.display_bounds_corners()? {
+                let (mut min, mut max, mut visible) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2], true);
+                for corner in corners {
+                    let Some(p) = projected(corner)? else { visible = false; break; };
+                    for i in 0..2 { min[i] = min[i].min(p[i]); max[i] = max[i].max(p[i]); }
+                }
+                const ROUNDING: f64 = 1e-6;
+                if visible && (0..2).any(|i| min[i] > rect.max[i] + ROUNDING || max[i] < rect.min[i] - ROUNDING) {
+                    continue;
+                }
+                if visible && (0..2).all(|i| min[i] > rect.min[i] + ROUNDING && max[i] < rect.max[i] - ROUNDING) {
+                    selected.insert(object.root);
+                    continue;
+                }
             }
             let transform = object.display_transform()?;
             let points = match object.buffers.as_ref() {
