@@ -1628,6 +1628,23 @@ fn split_sides(e: &Event) -> Reply {
     )
 }
 
+/// A face of more than 4 sides as quads (and a last triangle) fanned from its first point.
+fn quads_from_first(f: Vec<u32>) -> Vec<Vec<u32>> {
+    if f.len() <= 4 {
+        return vec![f];
+    }
+    let mut out = Vec::new();
+    let mut k = 1;
+    while k + 1 < f.len() {
+        let end = (k + 2).min(f.len() - 1);
+        let mut g = vec![f[0]];
+        g.extend_from_slice(&f[k..=end]);
+        out.push(g);
+        k = end;
+    }
+    out
+}
+
 /// Cut every face the plane crosses (through `a`, `b` and the CPlane normal) in two.
 pub fn knife_cut(p: &Poly, a: Vec3, b: Vec3, up: Vec3) -> Poly {
     let n = unit(cross(sub(b, a), up));
@@ -1666,8 +1683,12 @@ pub fn knife_cut(p: &Poly, a: Vec3, b: Vec3, up: Vec3) -> Poly {
             let f1: Vec<u32> = ring[i..=j].iter().map(|x| x.0).collect();
             let mut f2: Vec<u32> = ring[j..].iter().map(|x| x.0).collect();
             f2.extend(ring[..=i].iter().map(|x| x.0));
-            faces.push(f1);
-            faces.push(f2);
+            // A cut across a corner leaves a triangle and a pentagon: the cage keeps 3- and
+            // 4-sided faces only, so the pentagon is split into a quad and a triangle from the
+            // new point.
+            for f in [f1, f2] {
+                faces.extend(quads_from_first(f));
+            }
         } else {
             faces.push(ring.into_iter().map(|x| x.0).collect());
         }
@@ -1689,17 +1710,56 @@ fn knife(e: &Event) -> Reply {
             r
         };
     };
+    // The cut runs along the CPlane normal through the two spots clicked on the smooth surface.
+    // A click comes as the CPlane point under the cursor: in the Top view that is right above
+    // the spot, but in Perspective it lies far behind the object, so the spot is taken where
+    // the click's line of sight meets the smooth surface.
+    // The spot is found on a fine copy of the smooth surface: a low view looks along the top
+    // at a slant, where a coarse one moves the spot by millimetres. A line of sight that only
+    // grazes the surface and passes it by takes the point of the line nearest the surface.
+    let sh = sharpness(&s.id, &p);
+    let fine_levels = (1..=4).rev().find(|&l| p.faces.len() << (2 * l) <= 60_000).unwrap_or(1);
+    let (fine, fs) = sharpen::refine(&p, fine_levels, &sh);
+    let near = om9_addon_geom::subd::limit::limit_points(&fine, &fs);
+    let on_surface = |q: Vec3, sight: Option<(Vec3, Vec3)>| -> Vec3 {
+        let Some((o, d)) = sight else { return q };
+        let d = unit(d);
+        let mut best: Option<f64> = None;
+        for f in &fine.faces {
+            for i in 1..f.len().saturating_sub(1) {
+                let [a, b, c] = [f[0], f[i], f[i + 1]].map(|k| near[k as usize]);
+                if let Some((h, ..)) = om9_addon_geom::path::ray_triangle_uv(o, d, a, b, c)
+                    && h > 1e-9
+                    && best.is_none_or(|bh| h < bh)
+                {
+                    best = Some(h);
+                }
+            }
+        }
+        if let Some(h) = best {
+            return add(o, scale(d, h));
+        }
+        near.iter()
+            .map(|&v| {
+                let t = dot(sub(v, o), d).max(0.0);
+                let at = add(o, scale(d, t));
+                (dist(at, v), at)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map_or(q, |(_, at)| at)
+    };
+    let up = e.plane.normal();
     flow.step(
         e,
         &|c, h| Show {
             geo: match (c.p(0), h) {
-                (Some(a), Some(b)) => wire(&knife_cut(&p, a, b, e.plane.normal())),
+                (Some(a), Some(b)) => wire(&knife_cut(&p, on_surface(a, c.sight(0)), on_surface(b, e.view_ray()), up)),
                 _ => Vec::new(),
             },
             ..Default::default()
         },
         &|c| {
-            let q = knife_cut(&p, c.p(0).unwrap(), c.p(1).unwrap(), e.plane.normal());
+            let q = knife_cut(&p, on_surface(c.p(0).unwrap(), c.sight(0)), on_surface(c.p(1).unwrap(), c.sight(1)), up);
             let added = q.faces.len() - p.faces.len();
             Ok(commit(&s.id, &p, &q, Carry::Index(vec![]), None, label, format!("{added} faces cut")))
         },
@@ -1853,6 +1913,21 @@ pub fn append_corner(p: &Poly, at: Vec3, reach: f64) -> Option<u32> {
         .map(|(v, _)| v)
 }
 
+/// The cage point nearest the line of sight `o + t d` within `reach` of it (ties: the nearer
+/// to the viewer): a click in Perspective lands on the CPlane far behind the cage point seen
+/// under the cursor.
+pub fn append_corner_on_sight(p: &Poly, o: Vec3, d: Vec3, reach: f64) -> Option<u32> {
+    let d = unit(d);
+    let gap = |v: u32| {
+        let c = sub(p.verts[v as usize], o);
+        (norm(sub(c, scale(d, dot(c, d)))), dot(c, d))
+    };
+    let best = (0..p.verts.len() as u32).map(|v| gap(v).0).filter(|g| *g <= reach).fold(f64::INFINITY, f64::min);
+    (0..p.verts.len() as u32)
+        .filter(|&v| gap(v).0 <= best + 1e-6 * (1.0 + best))
+        .min_by(|&a, &b| gap(a).1.total_cmp(&gap(b).1))
+}
+
 /// How near a pick must be to a cage point to snap to it: a third of the shortest edge.
 fn append_reach(p: &Poly) -> f64 {
     let ef = p.edge_faces();
@@ -1921,12 +1996,16 @@ fn append_face(e: &Event) -> Reply {
     let base = existing.as_ref().map(|(_, p)| p).unwrap_or(&empty);
     let reach = append_reach(base);
     let corners = |c: &Collected, h: Option<Vec3>| -> Vec<Vec3> {
-        let mut out: Vec<Vec3> = (0..4).filter_map(|i| c.p(i)).collect();
+        let mut out: Vec<(Vec3, Option<(Vec3, Vec3)>)> = (0..4).filter_map(|i| c.p(i).map(|q| (q, c.sight(i)))).collect();
         if out.len() < 4 && let Some(h) = h {
-            out.push(h);
+            out.push((h, e.view_ray()));
         }
         out.into_iter()
-            .map(|x| append_corner(base, x, reach).map_or(x, |v| base.verts[v as usize]))
+            .map(|(x, sight)| {
+                append_corner(base, x, reach)
+                    .or_else(|| sight.and_then(|(o, d)| append_corner_on_sight(base, o, d, reach)))
+                    .map_or(x, |v| base.verts[v as usize])
+            })
             .collect()
     };
     let show = |c: &Collected, h: Option<Vec3>| -> Show {
@@ -1975,7 +2054,9 @@ fn append_face_from_edge(e: &Event) -> Reply {
         let a = c.p(0)?;
         let b = c.p(1).or(to)?;
         let naked = p.naked_edges();
-        let n = e.plane.normal();
+        // The open edge nearest the line of sight of the click (any view), else nearest the
+        // point along the CPlane normal.
+        let n = unit(c.sight(0).map(|(_, d)| d).unwrap_or_else(|| e.plane.normal()));
         let e0 = naked.iter().copied().min_by(|x, y| {
             let off = |ed: &Edge| {
                 let m = scale(add(p.verts[ed.0 as usize], p.verts[ed.1 as usize]), 0.5);
@@ -2525,6 +2606,66 @@ fn reset_plane(e: &Event) -> Reply {
     })
 }
 
+/// The cage edges `lp` (one edge loop) as a chain of cage points, and whether it closes.
+fn loop_chain(lp: &[Edge]) -> Option<(Vec<u32>, bool)> {
+    let mut next: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+    for ed in lp {
+        next.entry(ed.0).or_default().push(ed.1);
+        next.entry(ed.1).or_default().push(ed.0);
+    }
+    let start = next.iter().find(|(_, n)| n.len() == 1).map(|(v, _)| *v).or_else(|| next.keys().next().copied())?;
+    let mut chain = vec![start];
+    let mut prev = u32::MAX;
+    let mut at = start;
+    loop {
+        let Some(&to) = next[&at].iter().find(|&&v| v != prev) else { break };
+        if to == start {
+            return Some((chain, true));
+        }
+        if chain.contains(&to) {
+            break;
+        }
+        chain.push(to);
+        (prev, at) = (at, to);
+    }
+    Some((chain, false))
+}
+
+/// The curve an edge loop of the cage makes on the smooth (limit) surface: the chain of cage
+/// points is followed through `levels` Catmull–Clark steps (each edge gains the new point both
+/// its ends are joined to; the original points keep their numbers) and the chain's points of the
+/// fine cage are pushed to the limit surface.
+pub fn loop_on_surface(p: &Poly, s: &Sharpness, chain: &[u32], closed: bool, levels: usize) -> Vec<Vec3> {
+    let mut cur = (p.clone(), s.clone());
+    let mut ids = chain.to_vec();
+    for _ in 0..levels {
+        let (fine, fs) = sharpen::refine(&cur.0, 1, &cur.1);
+        let mut nb: Vec<BTreeSet<u32>> = vec![BTreeSet::new(); fine.verts.len()];
+        for f in &fine.faces {
+            for k in 0..f.len() {
+                let (a, b) = (f[k], f[(k + 1) % f.len()]);
+                nb[a as usize].insert(b);
+                nb[b as usize].insert(a);
+            }
+        }
+        let mut out = Vec::with_capacity(ids.len() * 2);
+        let pairs = if closed { ids.len() } else { ids.len().saturating_sub(1) };
+        for k in 0..ids.len() {
+            out.push(ids[k]);
+            if k < pairs {
+                let (a, b) = (ids[k], ids[(k + 1) % ids.len()]);
+                if let Some(&m) = nb[a as usize].intersection(&nb[b as usize]).next() {
+                    out.push(m);
+                }
+            }
+        }
+        ids = out;
+        cur = (fine, fs);
+    }
+    let at = om9_addon_geom::subd::limit::limit_points(&cur.0, &cur.1);
+    ids.into_iter().map(|v| at[v as usize]).collect()
+}
+
 fn isocurves(e: &Event) -> Reply {
     let smooth = e.flag("sd_iso_smooth", true);
     let label = "Create Isocurves";
@@ -2532,17 +2673,15 @@ fn isocurves(e: &Event) -> Reply {
     let Some((s, p)) = target(e) else {
         return ask_target(label);
     };
+    let sh = sharpness(&s.id, &p);
     let make = |a: Aim| -> Option<Geo> {
-        let ed = a.edge(&p, &sharpness(&s.id, &p))?;
-        let lp = p.edge_loop(ed);
-        // Order the loop's edges into a vertex chain.
-        let segs: Vec<[Vec3; 2]> = lp
-            .iter()
-            .map(|ed| [p.verts[ed.0 as usize], p.verts[ed.1 as usize]])
-            .collect();
-        let (pts, closed) = om9_addon_geom::section::chain(&segs, 1e-9)
-            .into_iter()
-            .next()?;
+        let ed = a.edge(&p, &sh)?;
+        let (chain, closed) = loop_chain(&p.edge_loop(ed))?;
+        if chain.len() < 2 {
+            return None;
+        }
+        // The curve lies on the smooth surface the user sees, not on the cage around it.
+        let pts = loop_on_surface(&p, &sh, &chain, closed, if smooth { 4 } else { 3 });
         if smooth {
             interpolate(&pts, 3, closed)
         } else {
@@ -2552,7 +2691,6 @@ fn isocurves(e: &Event) -> Reply {
             })
         }
     };
-    let _ = &s;
     flow.step(
         e,
         &|_, h| Show {
@@ -2562,7 +2700,7 @@ fn isocurves(e: &Event) -> Reply {
         &|c| {
             Ok(
                 Reply::finish(vec![Aim::of(e, c, 0, None).and_then(make).ok_or("pick an edge")?])
-                    .say(format!("{label}: curve along the edge loop")),
+                    .say(format!("{label}: curve along the edge loop on the smooth surface")),
             )
         },
     )

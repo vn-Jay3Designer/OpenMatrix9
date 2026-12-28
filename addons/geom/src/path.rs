@@ -295,7 +295,7 @@ pub(crate) fn ray_triangle(o: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Opt
 }
 
 /// [`ray_triangle`] with the hit's barycentric `(u, v)` (weights of `b` and `c`).
-pub(crate) fn ray_triangle_uv(o: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<(f64, Vec3, f64, f64)> {
+pub fn ray_triangle_uv(o: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<(f64, Vec3, f64, f64)> {
     let e1 = sub(b, a);
     let e2 = sub(c, a);
     let pv = cross(dir, e2);

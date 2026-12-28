@@ -655,3 +655,112 @@ fn tsclay_primitives_measure_what_was_typed_on_their_smooth_surface() {
         fs::remove_dir_all(&tmp).unwrap();
     }
 }
+
+/// The TSClay object's cage faces.
+fn cage_face_count(c: &Controller) -> usize {
+    let e = c.document().entities.values().find(|e| om9_core::model::is_tspline_box_cage(e)).expect("the TSClay object");
+    let Geometry::Mesh(m) = &e.geometry else { panic!("expected a cage") };
+    m.faces.len()
+}
+
+// Windows test of 7d1b6384: TSClayKnife clicked on the top face in Perspective left the box at
+// 24 faces (the cut plane ran down the CPlane normal through the CPlane points, behind the
+// box); the same line in the Top view gave 32.
+#[test]
+fn clay_knife_cuts_where_the_line_is_drawn_in_perspective() {
+    let (c0, cube0, tmp0) = with_tsclay_box("knife-limit");
+    let limit = PickedSurface::Limit(limit_of(&c0, cube0));
+    let faces0 = cage_face_count(&c0);
+    let _ = fs::remove_dir_all(&tmp0);
+    let mut views: Vec<(&str, Option<om9_scene::camera::Camera>)> = vec![("top", None)];
+    views.extend(oblique_cameras().into_iter().map(|(v, cam)| (v, Some(cam))));
+    for (view, camera) in views {
+        // Two spots on the top as this view sees them: where its line of sight toward
+        // (-1.5, ±1.5) on the top first meets the smooth surface.
+        let spot = |y: f64| {
+            let aim = limit.ray_hit([-1.5, y, 50.0], [0.0, 0.0, -1.0]).unwrap().0;
+            match &camera {
+                None => aim,
+                Some(cam) => {
+                    let d = match cam.projection {
+                        om9_scene::camera::Projection::Perspective { .. } => unit(sub(aim, cam.eye)),
+                        om9_scene::camera::Projection::Orthographic { .. } => unit(sub(cam.target, cam.eye)),
+                    };
+                    limit.ray_hit(add(aim, scale(d, -100.0)), d).unwrap().0
+                }
+            }
+        };
+        let (a, b) = (spot(-1.5), spot(1.5));
+        let (mut c, cube, tmp) = with_tsclay_box("knife");
+        c.select_objects(&[cube]).unwrap();
+        c.run_addon_command("TSClayKnife").unwrap();
+        assert_eq!(active(&c), "TSClayKnife", "{}", c.prompt_text());
+        for at in [a, b] {
+            let q = match &camera {
+                Some(cam) => look(&mut c, cam, at),
+                None => {
+                    c.activate_view("Looking Down").unwrap();
+                    [at[0], at[1], 0.0]
+                }
+            };
+            c.session_point(q).unwrap();
+        }
+        if c.addon_session().is_some() {
+            c.submit("").unwrap();
+        }
+        assert!(c.addon_session().is_none(), "{view}: {}", c.prompt_text());
+        let faces = cage_face_count(&c);
+        assert!(faces > faces0, "{view}: nothing cut ({faces} faces)");
+        // The new points on the top lie on the drawn line (seen from above: through a and b).
+        let pts = cage_points(&c);
+        let top_z = pts.iter().map(|p| p[2]).fold(f64::MIN, f64::max);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let off = |p: &[f64; 3]| ((p[0] - a[0]) * dy - (p[1] - a[1]) * dx).abs() / dx.hypot(dy);
+        let cut: Vec<_> = pts.iter().filter(|p| (p[2] - top_z).abs() < 1e-6 && off(p) < 0.05).collect();
+        assert!(cut.len() >= 3, "{view}: the cut does not cross the top under the line {a:?}-{b:?}: {pts:?}");
+        println!("{view}: {faces0} -> {faces} faces, line {a:?} - {b:?}");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}
+
+// Windows test of 7d1b6384: Clay Create Isocurves on a TSClay box drew a curve that bulged out
+// of the smooth surface and went below z = 0 (it was fitted through the cage points).
+#[test]
+fn clay_create_isocurves_lie_on_the_smooth_surface() {
+    let mut views: Vec<(&str, Option<om9_scene::camera::Camera>)> = vec![("top", None)];
+    views.extend(oblique_cameras().into_iter().map(|(v, cam)| (v, Some(cam))));
+    for (view, camera) in views {
+        let (mut c, cube, tmp) = with_tsclay_box("iso");
+        let limit = PickedSurface::Limit(limit_of(&c, cube));
+        // An edge of the cage seen on the top: near the middle of the top's smooth surface.
+        let at = limit.ray_hit([0.3, 0.0, 50.0], [0.0, 0.0, -1.0]).unwrap().0;
+        let before: Vec<ObjectId> = c.document().entities.keys().copied().collect();
+        c.select_objects(&[cube]).unwrap();
+        c.run_addon_command("TSClayCreateIsocurves").unwrap();
+        let q = match &camera {
+            Some(cam) => look(&mut c, cam, at),
+            None => {
+                c.activate_view("Looking Down").unwrap();
+                [at[0], at[1], 0.0]
+            }
+        };
+        c.session_point(q).unwrap();
+        if c.addon_session().is_some() {
+            c.submit("").unwrap();
+        }
+        assert!(c.addon_session().is_none(), "{view}: {}", c.prompt_text());
+        let new = new_objects(&c, &before);
+        assert_eq!(new.len(), 1, "{view}: one curve");
+        let Geometry::Curve(curve) = &c.document().entities[&new[0]].geometry else { panic!("{view}: not a curve") };
+        let pts = om9_core::curve_ops::sample_curve(curve, 400, &Limits::default()).unwrap();
+        let mut worst: f64 = 0.0;
+        for p in &pts {
+            assert!(p[2] > -1e-3, "{view}: the curve goes below the box ({p:?})");
+            let on = limit.closest(*p, None).unwrap().0;
+            worst = worst.max(dist(*p, on));
+        }
+        println!("{view}: {} samples, worst gap {worst:.4} mm", pts.len());
+        assert!(worst < 0.02, "{view}: the curve leaves the smooth surface by {worst} mm");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

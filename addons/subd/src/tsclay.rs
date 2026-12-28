@@ -490,8 +490,9 @@ pub fn merge(e: &Event) -> Reply {
         ts::merge_loops(&all, &loops[i], &loops[j], true)
     };
     let naked = ts::naked(&all);
-    let pick_side = |q: Vec3| -> Option<(Vec<u32>, bool)> {
-        let d = unit(e.plane.normal());
+    // The open edge nearest the click's line of sight (any view), else along the CPlane normal.
+    let pick_side = |(q, sight): (Vec3, Option<(Vec3, Vec3)>)| -> Option<(Vec<u32>, bool)> {
+        let d = unit(sight.map(|(_, d)| d).unwrap_or_else(|| e.plane.normal()));
         let mid = |ed: &Edge| scale(add(all.verts[ed.0 as usize], all.verts[ed.1 as usize]), 0.5);
         let off = |ed: &Edge| {
             let c = sub(mid(ed), q);
@@ -502,8 +503,8 @@ pub fn merge(e: &Event) -> Reply {
         (!chain.is_empty()).then_some((chain, round))
     };
     let picked_pair = |c: &Collected, h: Option<Vec3>| -> Result<Poly, String> {
-        let a = c.p(0).and_then(pick_side).ok_or(format!("{label}: pick an open edge"))?;
-        let b = c.p(1).or(h).and_then(pick_side).ok_or(format!("{label}: pick the second open edge"))?;
+        let a = c.p(0).map(|q| (q, c.sight(0))).and_then(pick_side).ok_or(format!("{label}: pick an open edge"))?;
+        let b = c.p(1).map(|q| (q, c.sight(1))).or(h.map(|q| (q, e.view_ray()))).and_then(pick_side).ok_or(format!("{label}: pick the second open edge"))?;
         ts::merge_loops(&all, &a.0, &b.0, a.1 && b.1).map_err(|w| format!("{label}: {w}"))
     };
     let finish = |q: Poly| -> Reply {
@@ -529,7 +530,8 @@ pub fn merge(e: &Event) -> Reply {
         e,
         &|c, h| {
             let mut g: Vec<Geo> = Vec::new();
-            for q in [c.p(0), c.p(1).or(h)].into_iter().flatten() {
+            let second = c.p(1).map(|q| (q, c.sight(1))).or(h.map(|q| (q, e.view_ray())));
+            for q in [c.p(0).map(|q| (q, c.sight(0))), second].into_iter().flatten() {
                 if let Some((chain, round)) = pick_side(q) {
                     let pts: Vec<Vec3> = chain.iter().map(|&v| all.verts[v as usize]).collect();
                     g.push(Geo::Polyline { points: pts, closed: round });

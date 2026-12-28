@@ -1049,3 +1049,15 @@ fn tsclay_ring_commands_take_the_explicit_rail_in_world_mm() {
         assert!(refused.error.is_some() && refused.create.is_empty());
     }
 }
+
+/// A knife line across corners of the faces (a slanted cut, as from a low Perspective view) keeps
+/// the cage to 3- and 4-sided faces, closed: OM9 stores no other faces.
+#[test]
+fn knife_across_corners_keeps_quads_and_triangles() {
+    let (_, p) = cube("cube-k");
+    let r = run(KNIFE, vec![obj("cube-k", &p)], json!({}), vec![pt([-5.0, -4.3, 0.0]), pt([5.0, 4.9, 0.0])]);
+    let q = cage_of(&r.replace[0].geo);
+    assert!(q.faces.len() > p.faces.len());
+    assert!(q.faces.iter().all(|f| (3..=4).contains(&f.len())), "{:?}", q.faces);
+    assert!(q.to_mesh().is_closed());
+}
