@@ -36,6 +36,7 @@ pub mod subd;
 pub mod blendsrf;
 pub mod extend;
 pub mod fillet;
+pub mod flatten;
 pub mod matchsrf;
 pub mod merge;
 pub mod network;

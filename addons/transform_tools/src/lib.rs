@@ -191,12 +191,20 @@ fn finish_deform(e: &Event, label: &str, f: &dyn Fn(Vec3) -> Vec3) -> Result<Rep
     Ok(r)
 }
 
-/// [`finish_deform`] onto a plane or a line: solids become the flat faces that are left of them.
+/// [`finish_deform`] onto a plane or a line: solids and surfaces that would lie folded over
+/// themselves become the one flat face they cover, others the flat faces that are left of them.
 fn finish_flat(e: &Event, label: &str, f: &dyn Fn(Vec3) -> Vec3) -> Result<Reply, String> {
     let mut r = finish_deform(e, label, f)?;
     let n = r.replace.len();
     r.replace = std::mem::take(&mut r.replace).into_iter()
-        .filter_map(|x| Some(Replacement { geo: om9_addon_geom::deform::pressed_flat(x.geo)?, id: x.id }))
+        .filter_map(|x| {
+            let before = e.selection.iter().find(|s| s.id == x.id).and_then(|s| s.exact.as_ref());
+            let geo = match before.and_then(|g| om9_addon_geom::flatten::flattened(g, f)) {
+                Some(faces) => Geo::Brep { faces, solid: false, display: None },
+                None => om9_addon_geom::deform::pressed_flat(x.geo)?,
+            };
+            Some(Replacement { geo, id: x.id })
+        })
         .collect();
     let gone = n - r.replace.len();
     if r.replace.is_empty() {
