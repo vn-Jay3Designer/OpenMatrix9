@@ -91,7 +91,7 @@ impl Aliases {
 
 /// Why a macro cannot run as written.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Problem {
+pub(super) enum Problem {
     /// The quote or the length is wrong.
     Broken(String),
     /// OM9 has no command of this name.
@@ -100,7 +100,7 @@ enum Problem {
     Filler { word: String, fix: String },
 }
 impl Problem {
-    fn text(&self, vi: bool) -> String {
+    pub(super) fn text(&self, vi: bool) -> String {
         match (self, vi) {
             (Self::Broken(reason), _) => reason.clone(),
             (Self::Missing(name), true) => format!("OM9 chưa có lệnh {name}."),
@@ -242,6 +242,10 @@ impl MatrixApp {
         let words: Vec<&str> = command.split_whitespace().collect();
         let word = words.iter().skip(1).copied().find(|word| filler(&word))?;
         Some(Problem::Filler { word: word.to_owned(), fix: words.into_iter().filter(|word| !filler(word)).collect::<Vec<_>>().join(" ") })
+    }
+
+    pub(super) fn shortcut_problem(&self, command: &str) -> Option<Problem> {
+        self.macro_problem(&self.lower_command_names(), command)
     }
 
     /// Whether the typed text runs the user's alias. While a command runs, its

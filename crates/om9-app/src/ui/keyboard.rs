@@ -84,10 +84,16 @@ pub(super) struct Page {
     new_macro: String,
     pub(super) capture: bool,
     selected: Option<String>,
+    /// The row to bring into view once.
+    reveal: bool,
     notice: Option<(bool, String)>,
 }
 impl Page {
     pub(super) fn of(map: &Keymap) -> Self { Self { map: map.clone(), ..Self::default() } }
+    /// The table has the last word on a key that also stands in the fields below it.
+    fn forget(&mut self, key: &str) {
+        if self.new_key == key { self.new_key.clear(); self.new_macro.clear(); }
+    }
     pub(super) fn merge(&mut self, map: Keymap) { self.map.0.extend(map.0); }
 }
 
@@ -498,13 +504,14 @@ impl MatrixApp {
             ui.data_mut(|data| data.insert_temp(egui::Id::new("keyboard-capture"), button.rect));
             if button.clicked() { page.capture = !page.capture; ui.memory_mut(|memory| memory.stop_text_input()); }
             let add_width = 70.;
-            ui.add_sized([(ui.available_width() - add_width).max(80.), 22.],
+            let field = ui.add_sized([(ui.available_width() - add_width).max(80.), 22.],
                 egui::TextEdit::singleline(&mut page.new_macro).hint_text("! _Mirror Y Enter"));
+            ui.data_mut(|data| data.insert_temp(egui::Id::new("keyboard-macro-field"), field.rect));
             let ready = !page.new_key.is_empty() && !page.new_macro.trim().is_empty();
             if ui.add_enabled(ready, egui::Button::new(if vi { "Thêm" } else { "Add" })).clicked() {
                 let result = parse_macro(&page.new_macro).and_then(|_| page.map.set(&page.new_key, &page.new_macro));
                 page.notice = match result {
-                    Ok(()) => { let key = std::mem::take(&mut page.new_key); page.new_macro.clear(); Some((true, format!("{key} ✓"))) }
+                    Ok(()) => { let key = std::mem::take(&mut page.new_key); page.new_macro.clear(); page.selected = Some(key.clone()); page.reveal = true; Some((true, format!("{key} ✓"))) }
                     Err(reason) => Some((false, reason)),
                 };
             }
@@ -540,10 +547,16 @@ impl MatrixApp {
             // The row's macro goes away; its built-in action, if any, is back.
             let chosen = page.selected.clone().filter(|key| page.map.0.contains_key(key));
             if ui.add_enabled(chosen.is_some(), egui::Button::new(if vi { "Xoá" } else { "Delete" })).clicked()
-                && let Some(key) = chosen { page.map.0.remove(&key); page.notice = None; }
+                && let Some(key) = chosen { page.map.0.remove(&key); page.forget(&key); page.notice = None; }
         });
         if let Some((ok, text)) = &page.notice {
             ui.colored_label(if *ok { ui.visuals().text_color() } else { ui.visuals().error_fg_color }, text);
+        }
+        // The command of the row being looked at, checked as on the Aliases page.
+        if let Some((key, command)) = page.selected.as_ref().and_then(|key| page.map.0.get_key_value(key))
+            && let Some(problem) = self.shortcut_problem(command)
+        {
+            ui.colored_label(ui.visuals().warn_fg_color, format!("{key}: {}", problem.text(vi)));
         }
     }
 
@@ -564,8 +577,11 @@ impl MatrixApp {
         ui.spacing_mut().item_spacing.y = 0.;
         let height = (ui.ctx().content_rect().height() - 330.).clamp(ROW * 6., 330.);
         egui::Frame::new().stroke(line).show(ui, |ui| {
-            egui::ScrollArea::vertical().id_salt("keyboard-map").max_height(height).auto_shrink([false, false])
-                .show_rows(ui, ROW, keys.len(), |ui, rows| for key in &keys[rows] {
+            let mut area = egui::ScrollArea::vertical().id_salt("keyboard-map").max_height(height).auto_shrink([false, false]);
+            if std::mem::take(&mut page.reveal) && let Some(at) = keys.iter().position(|key| page.selected.as_ref() == Some(key)) {
+                area = area.vertical_scroll_offset(((at + 1) as f32 * ROW - height * 0.5).max(0.));
+            }
+            area.show_rows(ui, ROW, keys.len(), |ui, rows| for key in &keys[rows] {
                     let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW), egui::Sense::hover());
                     let id = egui::Id::new(("keyboard-macro", key));
                     let selected = page.selected.as_deref() == Some(key);
@@ -585,6 +601,7 @@ impl MatrixApp {
                     let left = Rect::from_min_max(row.min, egui::pos2(split, row.bottom()));
                     if ui.interact(left, id.with("key"), egui::Sense::click()).clicked() { edit.request_focus(); }
                     if edit.changed() {
+                        page.forget(key);
                         // Keep the spaces while typing; OK stores it tidy.
                         if text.is_empty() { page.map.0.remove(key); }
                         else { page.map.0.insert(key.clone(), text.chars().take(MACRO_BYTES / 4).collect()); }
@@ -599,6 +616,11 @@ impl MatrixApp {
     pub(super) fn checked_keymap(page: &Page) -> Result<Keymap> {
         let mut map = Keymap::default();
         for (key, command) in &page.map.0 {
+            parse_macro(command).and_then(|_| map.set(key, command)).map_err(|reason| Error::Io(format!("{key}: {reason}")))?;
+        }
+        // A key and macro filled in below the table count without Add.
+        if !page.new_key.is_empty() && !page.new_macro.trim().is_empty() {
+            let (key, command) = (&page.new_key, &page.new_macro);
             parse_macro(command).and_then(|_| map.set(key, command)).map_err(|reason| Error::Io(format!("{key}: {reason}")))?;
         }
         Ok(map)

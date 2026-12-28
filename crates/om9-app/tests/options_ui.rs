@@ -324,3 +324,118 @@ fn the_files_page_shows_where_copies_are_kept() {
         let _ = std::fs::remove_dir_all(directory);
     }).unwrap().join().unwrap();
 }
+
+/// Keys and aliases made, changed and deleted by hand on their pages run their
+/// command, stay for the next start and go out to a file and back.
+#[test]
+fn keys_and_aliases_made_in_options_run_their_commands() {
+    fn chord(app: &mut MatrixApp, ctx: &egui::Context, key: Key, modifiers: Modifiers) {
+        for _ in 0..2 { frame(app, ctx, vec![]); }
+        for pressed in [true, false] {
+            frame(app, ctx, vec![Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers }]);
+        }
+        for _ in 0..3 { frame(app, ctx, vec![]); }
+    }
+    fn button(app: &mut MatrixApp, ctx: &egui::Context, label: &str) {
+        let at = text_position(app, ctx, label);
+        click(app, ctx, at);
+        frame(app, ctx, vec![]);
+    }
+    fn line(app: &mut MatrixApp, ctx: &egui::Context, text: &str) {
+        for _ in 0..2 { frame(app, ctx, vec![]); }
+        frame(app, ctx, vec![Event::Text(text.into())]);
+        press_key(app, ctx, Key::Enter);
+        for _ in 0..3 { frame(app, ctx, vec![]); }
+    }
+    /// The prompt of the running command, which is then cancelled.
+    fn running(app: &mut MatrixApp, ctx: &egui::Context) -> String {
+        let prompt = app.controller.prompt_text().to_string();
+        for _ in 0..3 { press_key(app, ctx, Key::Escape); }
+        prompt
+    }
+    const CTRL: Modifiers = Modifiers { alt: false, ctrl: true, shift: false, mac_cmd: false, command: true };
+    std::thread::Builder::new().stack_size(16 * 1024 * 1024).spawn(|| {
+        let directory = std::env::temp_dir().join(format!("om9-options-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        let config = om9_app::startup::AppConfig { layout_path: Some(directory.join("layout.json")), ..Default::default() };
+        let ctx = egui::Context::default();
+        let mut app = MatrixApp::start(&config).unwrap();
+        frame(&mut app, &ctx, vec![]);
+        let idle = running(&mut app, &ctx);
+        line(&mut app, &ctx, "Circle");
+        let circle = running(&mut app, &ctx);
+        line(&mut app, &ctx, "Polyline");
+        let chain = running(&mut app, &ctx);
+        assert!(circle != idle && chain != idle && circle != chain, "{idle} / {circle} / {chain}");
+
+        // A key with Add, a second one left in the fields when OK is pressed.
+        open_page(&mut app, &ctx, "Keyboard");
+        button(&mut app, &ctx, "Choose key");
+        chord(&mut app, &ctx, Key::G, CTRL);
+        press(&mut app, &ctx, "keyboard-macro-field");
+        frame(&mut app, &ctx, vec![Event::Text("! _Circle".into())]);
+        button(&mut app, &ctx, "Add");
+        button(&mut app, &ctx, "Choose key");
+        chord(&mut app, &ctx, Key::F9, Modifiers::NONE);
+        press(&mut app, &ctx, "keyboard-macro-field");
+        frame(&mut app, &ctx, vec![Event::Text("! _Polyline".into())]);
+        press(&mut app, &ctx, "undo-apply-rect");
+        chord(&mut app, &ctx, Key::G, CTRL);
+        assert_eq!(running(&mut app, &ctx), circle);
+        chord(&mut app, &ctx, Key::F9, Modifiers::NONE);
+        assert_eq!(running(&mut app, &ctx), chain);
+
+        // An alias from New, typed into its row.
+        open_page(&mut app, &ctx, "Aliases");
+        button(&mut app, &ctx, "New");
+        frame(&mut app, &ctx, vec![Event::Text("qz".into())]);
+        press_key(&mut app, &ctx, Key::Tab);
+        frame(&mut app, &ctx, vec![Event::Text("! _Circle".into())]);
+        press(&mut app, &ctx, "undo-apply-rect");
+        line(&mut app, &ctx, "QZ");
+        assert_eq!(running(&mut app, &ctx), circle);
+        drop(app);
+
+        // Both are there at the next start; then the alias is changed in place.
+        let ctx = egui::Context::default();
+        let mut app = MatrixApp::start(&config).unwrap();
+        frame(&mut app, &ctx, vec![]);
+        chord(&mut app, &ctx, Key::G, CTRL);
+        assert_eq!(running(&mut app, &ctx), circle);
+        line(&mut app, &ctx, "qz");
+        assert_eq!(running(&mut app, &ctx), circle);
+        open_page(&mut app, &ctx, "Aliases");
+        let cell = text_position(&mut app, &ctx, "! _Circle");
+        click(&mut app, &ctx, cell);
+        frame(&mut app, &ctx, vec![Event::Key { key: Key::A, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::COMMAND }]);
+        frame(&mut app, &ctx, vec![Event::Text("! _Polyline".into())]);
+        press(&mut app, &ctx, "undo-apply-rect");
+        line(&mut app, &ctx, "qz");
+        assert_eq!(running(&mut app, &ctx), chain);
+
+        // Delete takes both away again, and Cancel keeps them.
+        let files = || ["aliases.txt", "keyboard.txt"].map(|name| std::fs::read_to_string(directory.join(name)).unwrap_or_default());
+        let kept = files();
+        for (close, gone) in [("options-cancel-rect", false), ("undo-apply-rect", true)] {
+            open_page(&mut app, &ctx, "Aliases");
+            let cell = text_position(&mut app, &ctx, "qz");
+            click(&mut app, &ctx, cell);
+            button(&mut app, &ctx, "Delete");
+            let page = text_position(&mut app, &ctx, "Keyboard");
+            click(&mut app, &ctx, page);
+            let cell = text_position(&mut app, &ctx, "F9");
+            click(&mut app, &ctx, cell);
+            button(&mut app, &ctx, "Delete");
+            press(&mut app, &ctx, close);
+            assert_eq!(files() == kept, !gone, "{close}: {:?}", files());
+        }
+        chord(&mut app, &ctx, Key::F9, Modifiers::NONE);
+        assert_eq!(running(&mut app, &ctx), idle);
+        line(&mut app, &ctx, "qz");
+        assert_eq!(running(&mut app, &ctx), idle);
+        chord(&mut app, &ctx, Key::G, CTRL);
+        assert_eq!(running(&mut app, &ctx), circle, "the other key stays");
+        drop(app);
+        std::fs::remove_dir_all(directory).unwrap();
+    }).unwrap().join().unwrap();
+}
