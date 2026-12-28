@@ -273,7 +273,8 @@ fn m03_03_20_002_angle_and_radius_report_degrees_and_millimetres() {
 
     controller.select_objects(&[id]).expect("selection");
     controller.submit("Radius").expect("Radius by name");
-    assert_eq!(controller.last_measurement(), Some("Radius = 5 mm"));
+    // Under the smallest ring size: no ring size is claimed.
+    assert_eq!(controller.last_measurement(), Some("Radius = 5 mm · Diameter = 10 mm"));
 
     // A zero-length direction and a spline have no single answer: both are refused,
     // never guessed.
@@ -430,3 +431,15 @@ fn m03_03_20_005_the_label_is_transient_and_never_stale() {
 
 #[path = "common/paired.rs"]
 mod paired;
+
+#[test]
+fn radius_of_a_ring_circle_gives_its_ring_size() {
+    use om9_app::session::measure::measure_radius;
+    let circle = om9_core::geometry::Curve::Circle {
+        center: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], radius: 17.35 / 2.0,
+        domain: [0.0, std::f64::consts::TAU], angle_domain: None,
+    };
+    let text = measure_radius(&circle).unwrap().label().to_owned();
+    assert!(text.starts_with("Radius = 8.675 mm · Diameter = 17.35 mm · Ring size VN 17.35 · US 7"), "{text}");
+    assert!(text.contains("EU 55") && text.contains("JP 14"), "{text}");
+}

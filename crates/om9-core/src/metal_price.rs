@@ -217,6 +217,11 @@ fn number(value: &serde_json::Value) -> Option<f64> {
 /// `Nữ trang 58.3%` → 583, `Vàng 750 (18K)` → 750.
 fn fineness_in(text: &str) -> Option<u16> {
     let mut best = None;
+    // "58,3%" is 58.3 % (SJC writes the decimal with a comma too).
+    let text: String = text.char_indices().map(|(i, c)| {
+        let digit_around = |j: Option<char>| j.is_some_and(|c| c.is_ascii_digit());
+        if c == ',' && digit_around(text[..i].chars().next_back()) && digit_around(text[i + 1..].chars().next()) { '.' } else { c }
+    }).collect();
     for token in text.split(|c: char| !(c.is_ascii_digit() || c == '.')) {
         if token.is_empty() { continue; }
         let Ok(value) = token.parse::<f64>() else { continue };
@@ -696,5 +701,19 @@ mod tests {
                 Ok(table) => assert!(table.quotes.iter().all(|q| q.sell_per_chi != 9_999_000.0 && q.buy_per_chi != 9_999_000.0), "{table:?}"),
             }
         }
+    }
+
+    #[test]
+    fn sjc_comma_decimals_are_fineness() {
+        let json = r#"{"latestDate":"13:48 28/12/2026","data":[
+          {"TypeName":"Nữ trang 99,99%","BranchName":"Hồ Chí Minh","BuyValue":129700.0,"SellValue":133700.0},
+          {"TypeName":"Nữ trang 99%","BranchName":"Hồ Chí Minh","BuyValue":125376.0,"SellValue":132376.0},
+          {"TypeName":"Nữ trang 58,3%","BranchName":"Hồ Chí Minh","BuyValue":68305.0,"SellValue":78105.0},
+          {"TypeName":"Nữ trang 41,7%","BranchName":"Hồ Chí Minh","BuyValue":46108.0,"SellValue":55908.0}]}"#;
+        let table = parse_sjc(json).unwrap();
+        let fine: Vec<u16> = table.quotes.iter().map(|q| q.fineness_permille).collect();
+        assert_eq!(fine, [1000, 990, 583, 417]);
+        assert_eq!(table.quote(999).unwrap().sell_per_chi, 13_370_000.0);
+        assert_eq!(table.quote(585).unwrap().sell_per_chi, 7_810_500.0);
     }
 }

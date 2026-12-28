@@ -213,12 +213,16 @@ pub struct MetalCatalogReport {
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MetalCommand {
     /// `material=<id>` from the command line; the default material otherwise.
     pub material: Option<String>,
     pub all: bool,
     pub calculate: bool,
+    /// `source=SJC|PNJ|MiHong|GoldAPI|Swissquote|Manual`: the price source (MCP and scripts).
+    pub source: Option<om9_core::metal_price::PriceSource>,
+    /// `price=<đồng per chỉ>`: the shop price typed for the material (`price=none` clears it).
+    pub price: Option<Option<f64>>,
 }
 
 pub fn handles_command(feature: &str) -> bool {
@@ -226,7 +230,8 @@ pub fn handles_command(feature: &str) -> bool {
         .iter().any(|name| feature.eq_ignore_ascii_case(name))
 }
 
-/// Parse `MetalWeights`, `Metal Weights` and optional `material=<id>`.
+/// Parse `MetalWeights`, `Metal Weights` and optional `material=<id>`, `all`, `calculate`,
+/// `source=<price source>` and `price=<đồng per chỉ>|none`.
 ///
 /// It returns `Ok(None)` for a different command, so the shared dispatcher can fall through.
 /// An unknown option is a typed refusal instead of a silently ignored token.
@@ -240,7 +245,27 @@ pub fn parse_command(text: &str) -> Result<Option<MetalCommand>> {
     let mut material = None;
     let mut all = false;
     let mut calculate = false;
+    let mut source = None;
+    let mut price = None;
     for token in rest.split_whitespace() {
+        if let Some((key, value)) = token.split_once('=') && key.eq_ignore_ascii_case("source") {
+            let wanted = value.trim().to_ascii_lowercase().replace(['-', ' ', '_'], "");
+            let found = om9_core::metal_price::PriceSource::ALL.into_iter().find(|s| {
+                let label = s.label(false).to_ascii_lowercase().replace(['-', ' ', '_'], "");
+                label == wanted || label.split('(').next().is_some_and(|l| l == wanted) || (wanted == "mihong" && label == "mihồng")
+            }).ok_or(Error::Invalid("metal price source (SJC, PNJ, MiHong, GoldAPI, Swissquote, Manual)"))?;
+            if source.replace(found).is_some() { return Err(Error::Invalid("duplicate metal price source option")); }
+            continue;
+        }
+        if let Some((key, value)) = token.split_once('=') && key.eq_ignore_ascii_case("price") {
+            let value = value.trim();
+            let parsed = if value.eq_ignore_ascii_case("none") { None } else {
+                let digits: String = value.chars().filter(|c| c.is_ascii_digit()).collect();
+                Some(digits.parse::<f64>().ok().filter(|v| *v > 0.0 && *v < 1.0e12).ok_or(Error::Invalid("metal price per chi"))?)
+            };
+            if price.replace(parsed).is_some() { return Err(Error::Invalid("duplicate metal price option")); }
+            continue;
+        }
         if let Some((key, value)) = token.split_once('=')
             && key.eq_ignore_ascii_case("material")
         {
@@ -261,7 +286,7 @@ pub fn parse_command(text: &str) -> Result<Option<MetalCommand>> {
         }
     }
     if all && material.is_some() { return Err(Error::Invalid("conflicting metal material options")); }
-    Ok(Some(MetalCommand { material, all, calculate }))
+    Ok(Some(MetalCommand { material, all, calculate, source, price }))
 }
 
 impl Controller {
@@ -909,11 +934,20 @@ impl Controller {
         self.metal_request_generation = self.metal_request_generation.saturating_add(1);
         #[cfg(feature = "occt-brep")]
         { self.metal_report_owner = None; }
+        // The price and amount go into the read-out too, so MCP and the command history see
+        // the same total as the panel.
+        let mut text = report.text.clone();
+        if let Some(price) = self.metal_pricing.price(&report.material_id) {
+            let chi = report.grams / om9_core::metal_weight::GRAMS_PER_CHI;
+            text.push_str(&format!("\nPrice\t{:.0} VND/chi ({})\tAmount\t{:.0} VND{}", price.per_chi,
+                if price.origin == super::metal_price::PriceOrigin::Typed { "typed" } else { self.metal_pricing.source.label(false) },
+                price.per_chi * chi, if price.stale { "\t(stale price)" } else { "" }));
+        }
         self.report_measurement(Measurement::with_text(
             METAL_WEIGHTS_COMMAND,
             report.grams,
             MeasureUnit::Gram,
-            report.text.clone(),
+            text,
         ));
         self.last_metal_report = Some(report);
         self.last_metal_kind = Some(MetalReportKind::Single);

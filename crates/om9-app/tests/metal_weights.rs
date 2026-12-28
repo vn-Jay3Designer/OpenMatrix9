@@ -789,3 +789,21 @@ fn a_stray_curve_in_the_selection_is_skipped_not_refused() {
     assert_close(controller.metal_report().unwrap().volume_mm3, 1000.0);
     assert_eq!(controller.metal_selection_summary().other, 1);
 }
+
+#[test]
+fn metal_weights_by_command_line_sets_price_source_and_price_and_reports_the_amount() {
+    // The same line an MCP client sends with om9_command.
+    let mut controller = controller_with(vec![box_entity("ring", [10.0, 10.0, 10.0])]);
+    let ids: Vec<_> = controller.document().entities.keys().copied().collect();
+    controller.select_objects(&ids).unwrap();
+    controller.submit("MetalWeights material=gold_18k_yellow source=Manual price=9.146.000").unwrap();
+    let text = controller.last_measurement().unwrap().to_owned();
+    // 1000 mm³ of 18KY = 15.41 g = 4.109333 chỉ × 9.146.000 = 37.583.963 VND.
+    assert!(text.contains("Price\t9146000 VND/chi (typed)") && text.contains("Amount\t37583963 VND"), "{text}");
+    assert_eq!(controller.metal_pricing().source, om9_core::metal_price::PriceSource::Manual);
+    controller.submit("MetalWeights material=gold_18k_yellow price=none").unwrap();
+    assert!(!controller.last_measurement().unwrap().contains("Price"));
+    assert!(controller.submit("MetalWeights source=Nowhere").is_err());
+    controller.submit("MetalWeights source=GoldAPI").unwrap();
+    assert_eq!(controller.metal_pricing().source, om9_core::metal_price::PriceSource::GoldApi);
+}

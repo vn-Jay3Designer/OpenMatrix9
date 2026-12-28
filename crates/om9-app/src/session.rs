@@ -8153,6 +8153,11 @@ impl Controller {
             return self.run_addon_command(&code).map(|_| DispatchOutcome::Command);
         }
         if let Some(command) = self::metal::parse_command(text)? {
+            if let Some(source) = command.source { self.metal_pricing.set_source(source)?; }
+            if let Some(price) = command.price {
+                let material = command.material.clone().unwrap_or_else(|| om9_core::metal_weight::DEFAULT_MATERIAL_ID.to_owned());
+                self.metal_pricing.set_typed(&material, price)?;
+            }
             #[cfg(feature = "occt-brep")]
             if self.background_metal && (command.all || command.material.is_some()) {
                 self.dispatch_metal_tool("MetalWeights")?;

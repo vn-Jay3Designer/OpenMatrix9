@@ -317,12 +317,19 @@ pub fn measure_radius(curve: &Curve) -> Result<Measurement> {
             if !radius.is_finite() || *radius <= 0.0 {
                 return Err(Error::Invalid("circle radius"));
             }
-            Ok(Measurement::new(
-                RADIUS,
-                "Radius",
-                *radius,
-                MeasureUnit::Millimetre,
-            ))
+            let base = Measurement::new(RADIUS, "Radius", *radius, MeasureUnit::Millimetre);
+            // A ring's inner circle: also give the ring size (VN = inside diameter in mm).
+            let diameter = 2.0 * radius;
+            let sizes: Vec<String> = [("US", "us"), ("EU", "european"), ("JP", "japan")].into_iter()
+                .filter_map(|(name, system)| om9_core::ring_size::rail_size_for_diameter(system, diameter).ok()
+                    .map(|size| format!("{name} {}", Measurement::format_value(size))))
+                .collect();
+            let mut text = format!("{} · Diameter = {} mm", base.label(), Measurement::format_value(diameter));
+            // Only a ring-sized circle (inside diameter 12–25 mm) gets ring sizes.
+            if !sizes.is_empty() && (12.0..=25.0).contains(&diameter) {
+                text.push_str(&format!(" · Ring size VN {} · {}", Measurement::format_value(diameter), sizes.join(" · ")));
+            }
+            Ok(Measurement::with_text(RADIUS, *radius, MeasureUnit::Millimetre, text))
         }
         _ => Err(Error::Unsupported("radius needs a circle curve")),
     }
