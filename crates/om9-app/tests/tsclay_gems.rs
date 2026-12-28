@@ -615,3 +615,43 @@ fn pave_builder_paves_across_the_faces_of_an_exact_solid() {
     }
     fs::remove_dir_all(&tmp).unwrap();
 }
+
+// ---- TSClay primitives measure what was typed ------------------------------------------------
+// A sphere of radius 5 showed only about 8.4 mm across: the cage stood on the typed sphere and
+// its smooth surface shrank inside. The typed sizes now are the smooth surface's.
+
+#[test]
+fn tsclay_primitives_measure_what_was_typed_on_their_smooth_surface() {
+    let cases: [(&str, &[(&str, f64)], [f64; 3], [f64; 3]); 6] = [
+        ("TSClaySphere", &[("csp_radius", 5.0)], [-5.0, -5.0, -5.0], [5.0, 5.0, 5.0]),
+        ("TSClayBox", &[("cbx_size_x", 10.0), ("cbx_size_y", 8.0), ("cbx_size_z", 6.0)], [-5.0, -4.0, 0.0], [5.0, 4.0, 6.0]),
+        ("TSClayCylinder", &[("ccy_radius", 3.0), ("ccy_height", 6.0)], [-3.0, -3.0, 0.0], [3.0, 3.0, 6.0]),
+        ("TSClayCone", &[("ccn_radius", 3.0), ("ccn_height", 6.0)], [-3.0, -3.0, 0.0], [3.0, 3.0, 6.0]),
+        ("TSClayTorus", &[("cto_radius", 8.0), ("cto_tube_radius", 1.5)], [-9.5, -9.5, -1.5], [9.5, 9.5, 1.5]),
+        ("TSClayPlane", &[("cpl_size_x", 10.0), ("cpl_size_y", 8.0)], [-5.0, -4.0, 0.0], [5.0, 4.0, 0.0]),
+    ];
+    for (code, values, lo, hi) in cases {
+        let (mut c, cube, tmp) = with_tsclay_box(code);
+        c.activate_view("Looking Down").unwrap();
+        c.run_addon_command(code).unwrap();
+        for (k, v) in values {
+            c.set_builder_value(k, om9_addons::settings::SettingValue::Float(*v)).unwrap();
+        }
+        c.session_point([0.0, 0.0, 0.0]).unwrap();
+        c.submit("").unwrap();
+        assert!(c.addon_session().is_none(), "{code}: {}", c.prompt_text());
+        let id = *c.document().entities.keys().find(|id| **id != cube && om9_core::model::is_tspline_box_cage(&c.document().entities[id])).unwrap();
+        let limit = limit_of(&c, id);
+        let (mut a, mut b) = ([f64::MAX; 3], [f64::MIN; 3]);
+        for p in &limit.mesh.vertices {
+            for k in 0..3 {
+                a[k] = a[k].min(p[k]);
+                b[k] = b[k].max(p[k]);
+            }
+        }
+        for k in 0..3 {
+            assert!((a[k] - lo[k]).abs() < 0.02 && (b[k] - hi[k]).abs() < 0.02, "{code}: smooth surface spans {a:?}..{b:?}, typed {lo:?}..{hi:?}");
+        }
+        fs::remove_dir_all(&tmp).unwrap();
+    }
+}

@@ -6731,8 +6731,8 @@ fn om9_shapes_export_closed_stl_with_the_smooth_surface() {
     let cage = c.document().clone();
     let (triangles, volume) = export(&mut c, clay);
     let Geometry::Mesh(m) = &cage.entities[&clay].geometry else { panic!() };
-    // The corners of the cage lie on the 5 mm sphere it was asked for; the surface it draws runs inside them.
-    assert!((volume / 305.9 - 1.0).abs() < 0.005, "TSClay sphere: {volume} mm3");
+    // The surface it draws is the 5 mm sphere it was asked for (its cage stands outside).
+    assert!((volume / 523.6 - 1.0).abs() < 0.01, "TSClay sphere: {volume} mm3");
     assert!(triangles > 10 * m.faces.len());
     assert_eq!(*c.document(), cage, "the cage itself stays as it was");
 

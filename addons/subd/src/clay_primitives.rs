@@ -11,6 +11,13 @@
 //! - Cylinder: Radius, Height, Sides, Segments Z, Top / Bottom cap Polygonal, Ngon or None.
 //! - Cone: Radius, Top Radius (> 0: truncated), Height, Sides, Segments, caps.
 //! - Torus: Radius, Tube Radius, Sides, Segments.
+//!
+//! The typed sizes are the sizes of the smooth surface that is shown and made (Rhino 8 too
+//! fixed its SubD sphere to the typed radius as a bug): a sphere of radius 5 is 10 mm across, not the
+//! 8.4 mm a cage on the 5 mm sphere smooths down to. Round primitives (sphere, cylinder,
+//! cone, torus) get a cage whose smooth surface passes through the points laid out on the
+//! typed shape ([`interpolated`]); box and plane a cage whose smooth surface just fills the
+//! typed box ([`fitted`]).
 use super::*;
 use std::f64::consts::PI;
 
@@ -133,6 +140,60 @@ pub fn quad_sphere_cage(f: &Frame, r: f64, n: usize) -> Poly {
     c
 }
 
+/// The cage moved so its smooth surface passes through the points it was laid out with (on
+/// the typed sphere, rings, cap centres, tube): each round, every point moves by how far its
+/// limit position still is from where it belongs. The limit position of a cage point is an
+/// average of the points around it, so the rounds converge; a smooth shape takes a handful.
+pub(crate) fn interpolated(mut p: Poly) -> Poly {
+    let target = p.verts.clone();
+    let size = target.iter().fold(0.0f64, |m, v| m.max(norm(*v))).max(1.0);
+    let none = Sharpness::default();
+    for _ in 0..400 {
+        // One step makes every face a quad; the cage points stay first, in order.
+        let (fine, fs) = sharpen::refine(&p, 1, &none);
+        let at = om9_addon_geom::subd::limit::limit_points(&fine, &fs);
+        let mut worst = 0.0f64;
+        for (i, v) in p.verts.iter_mut().enumerate() {
+            let d = sub(target[i], at[i]);
+            worst = worst.max(norm(d));
+            *v = add(*v, d);
+        }
+        if worst <= 1e-10 * size {
+            break;
+        }
+    }
+    p
+}
+
+/// The cage stretched along the frame's axes so its smooth surface spans `size` (an axis of
+/// size 0 is left as it is): centred on the frame's X and Y, from the CPlane up along Z.
+pub(crate) fn fitted(mut p: Poly, f: &Frame, size: Vec3) -> Poly {
+    let none = Sharpness::default();
+    // Four steps: the extremes of the surface lie between sample points by well under 0.01 mm.
+    let (fine, fs) = sharpen::refine(&p, 4, &none);
+    let surface: Vec<Vec3> = om9_addon_geom::subd::limit::limit_points(&fine, &fs).iter().map(|q| f.local(*q)).collect();
+    let mut lo = [f64::MAX; 3];
+    let mut hi = [f64::MIN; 3];
+    for q in &surface {
+        for k in 0..3 {
+            lo[k] = lo[k].min(q[k]);
+            hi[k] = hi[k].max(q[k]);
+        }
+    }
+    for v in &mut p.verts {
+        let mut q = f.local(*v);
+        for k in 0..3 {
+            let span = hi[k] - lo[k];
+            if size[k] > 0.0 && span > 1e-12 {
+                let from = if k == 2 { 0.0 } else { -size[k] / 2.0 };
+                q[k] = from + (q[k] - lo[k]) * size[k] / span;
+            }
+        }
+        *v = f.point(q);
+    }
+    p
+}
+
 /// Builds the cage of primitive `cmd` from the panel, at `at` in the active CPlane.
 pub fn primitive_cage(e: &Event, cmd: &str, at: Vec3) -> (Poly, String, &'static str) {
     let p = prefix(cmd);
@@ -146,7 +207,7 @@ pub fn primitive_cage(e: &Event, cmd: &str, at: Vec3) -> (Poly, String, &'static
             for v in &mut c.verts {
                 *v = f.point(*v);
             }
-            (c, format!("{} × {} × {} mm, {}×{}×{} segments", fmt(sx), fmt(sy), fmt(sz), n[0], n[1], n[2]), "TSClay Box")
+            (fitted(c, &f, [sx, sy, sz]), format!("{} × {} × {} mm, {}×{}×{} segments", fmt(sx), fmt(sy), fmt(sz), n[0], n[1], n[2]), "TSClay Box")
         }
         PLANE => {
             let (sx, sy) = (len(e, &k("size_x"), 10.0), len(e, &k("size_y"), 10.0));
@@ -158,17 +219,17 @@ pub fn primitive_cage(e: &Event, cmd: &str, at: Vec3) -> (Poly, String, &'static
                         .collect()
                 })
                 .collect();
-            (subd::grid(&rows, false, false), format!("{} × {} mm, {}×{} segments", fmt(sx), fmt(sy), nx, ny), "TSClay Plane")
+            (fitted(subd::grid(&rows, false, false), &f, [sx, sy, 0.0]), format!("{} × {} mm, {}×{} segments", fmt(sx), fmt(sy), nx, ny), "TSClay Plane")
         }
         SPHERE => {
             let r = len(e, &k("radius"), 5.0);
             let sides = int(e, &k("sides"), 8.0, 3.0, 64.0);
             if e.text(&k("mode"), "quad") == "polygonal" {
                 let rows = int(e, &k("seg_z"), 4.0, 2.0, 64.0);
-                (uv_sphere_cage(&f, r, sides, rows), format!("R {} mm, polygonal, {sides} sides × {rows}", fmt(r)), "TSClay Sphere")
+                (interpolated(uv_sphere_cage(&f, r, sides, rows)), format!("R {} mm, polygonal, {sides} sides × {rows}", fmt(r)), "TSClay Sphere")
             } else {
                 let n = (sides / 4).max(1);
-                (quad_sphere_cage(&f, r, n), format!("R {} mm, quad, {n} per side", fmt(r)), "TSClay Sphere")
+                (interpolated(quad_sphere_cage(&f, r, n)), format!("R {} mm, quad, {n} per side", fmt(r)), "TSClay Sphere")
             }
         }
         CYLINDER | CONE => {
@@ -179,14 +240,16 @@ pub fn primitive_cage(e: &Event, cmd: &str, at: Vec3) -> (Poly, String, &'static
             let rows = int(e, &k("seg_z"), 2.0, 1.0, 64.0);
             let caps = [e.text(&k("bottom_cap"), "polygonal"), e.text(&k("top_cap"), "polygonal")];
             let label = if cmd == CONE { "TSClay Cone" } else { "TSClay Cylinder" };
-            (tube_cage(&f, r, top, h, sides, rows, caps), format!("R {} mm, H {} mm, {sides} sides × {rows}", fmt(r), fmt(h)), label)
+            // The widest ring and the height: a cage through the ring points would bulge out
+            // round the rims of its caps.
+            (fitted(tube_cage(&f, r, top, h, sides, rows, caps), &f, [2.0 * r.max(top), 2.0 * r.max(top), h]), format!("R {} mm, H {} mm, {sides} sides × {rows}", fmt(r), fmt(h)), label)
         }
         _ => {
             let big = len(e, &k("radius"), 8.0);
             let small = len(e, &k("tube_radius"), 1.5).min(big * 0.95);
             let nu = int(e, &k("sides"), 16.0, 3.0, 128.0);
             let nv = int(e, &k("seg"), 8.0, 3.0, 64.0);
-            (torus_cage(&f, big, small, nu, nv), format!("R {} mm, tube {} mm, {nu} × {nv}", fmt(big), fmt(small)), "TSClay Torus")
+            (interpolated(torus_cage(&f, big, small, nu, nv)), format!("R {} mm, tube {} mm, {nu} × {nv}", fmt(big), fmt(small)), "TSClay Torus")
         }
     }
 }
@@ -218,4 +281,60 @@ pub fn clay_primitive(e: &Event) -> Reply {
     )
     .want(Want::Point)
     .preview(geo)
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    /// The smooth surface's extent along X, Y and Z (deeply refined points on the limit).
+    fn extent(p: &Poly) -> ([f64; 3], [f64; 3]) {
+        let (fine, fs) = sharpen::refine(p, 5, &Sharpness::default());
+        let pts = om9_addon_geom::subd::limit::limit_points(&fine, &fs);
+        let mut lo = [f64::MAX; 3];
+        let mut hi = [f64::MIN; 3];
+        for q in &pts {
+            for k in 0..3 {
+                lo[k] = lo[k].min(q[k]);
+                hi[k] = hi[k].max(q[k]);
+            }
+        }
+        (lo, hi)
+    }
+
+    #[test]
+    fn the_smooth_surface_has_the_typed_sizes() {
+        let f = Frame::WORLD;
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+        // The widest spot of a cone's rounded base lies between sample points.
+        let close = |a: f64, b: f64| (a - b).abs() < 0.01;
+        // Sphere r = 5, both kinds: 10 mm across every way (it was 8.4).
+        for p in [interpolated(quad_sphere_cage(&f, 5.0, 2)), interpolated(uv_sphere_cage(&f, 5.0, 8, 4))] {
+            let (lo, hi) = extent(&p);
+            assert!((0..3).all(|k| near(lo[k], -5.0) && near(hi[k], 5.0)), "{lo:?} {hi:?}");
+            // And round: every limit point within 1.5 % of the radius.
+            let (fine, fs) = sharpen::refine(&p, 4, &Sharpness::default());
+            for q in om9_addon_geom::subd::limit::limit_points(&fine, &fs) {
+                assert!((norm(q) - 5.0).abs() < 0.075, "{q:?}");
+            }
+        }
+        // Cylinder r = 3, h = 6, every cap kind; cone r = 3, h = 6.
+        for caps in ["polygonal", "ngon", "none"] {
+            for top in [3.0, 0.0, 1.5] {
+                let p = fitted(tube_cage(&f, 3.0, top, 6.0, 8, 2, [caps, caps]), &f, [6.0, 6.0, 6.0]);
+                let (lo, hi) = extent(&p);
+                assert!(close(lo[0], -3.0) && close(hi[0], 3.0) && close(lo[1], -3.0) && close(hi[1], 3.0), "{caps} {top}: {lo:?} {hi:?}");
+                assert!(close(lo[2], 0.0) && close(hi[2], 6.0), "{caps} {top}: {lo:?} {hi:?}");
+            }
+        }
+        // Torus R = 8, tube 1.5: 19 mm across, 3 mm thick.
+        let (lo, hi) = extent(&interpolated(torus_cage(&f, 8.0, 1.5, 16, 8)));
+        assert!(near(lo[0], -9.5) && near(hi[0], 9.5) && near(lo[2], -1.5) && near(hi[2], 1.5), "{lo:?} {hi:?}");
+        // Box 10 × 8 × 6 with 1 and 3 segments; plane 10 × 8.
+        for n in [1, 3] {
+            let p = fitted(subd::box_cage([-5.0, -4.0, 0.0], [5.0, 4.0, 6.0], [n, n, n]), &f, [10.0, 8.0, 6.0]);
+            let (lo, hi) = extent(&p);
+            assert!(near(lo[0], -5.0) && near(hi[0], 5.0) && near(lo[1], -4.0) && near(hi[1], 4.0) && near(lo[2], 0.0) && near(hi[2], 6.0), "{n}: {lo:?} {hi:?}");
+        }
+    }
 }
