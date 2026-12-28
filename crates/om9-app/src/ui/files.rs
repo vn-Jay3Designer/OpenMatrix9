@@ -1,6 +1,38 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 use super::*;
 use crate::file_lifecycle::{FileKind, FileOutcome, FilePhase, FileToken, UnsavedDecision};
+
+pub(super) struct RhinoUnits {
+    path: PathBuf,
+    open: Option<FileToken>,
+    target: (om9_core::identity::DocumentId, u64, u64),
+    blocks: Vec<(uuid::Uuid, String)>,
+    model: bool,
+    page: bool,
+    units: om9_exchange::UnitResolution,
+}
+impl RhinoUnits {
+    fn missing(error: &Error, path: PathBuf, open: Option<FileToken>, doc: &Document) -> Option<Self> {
+        let (model, page) = match error {
+            Error::MissingBlockUnits(items) if !items.is_empty() => (false, false),
+            Error::Missing("3DM model units") => (true, false),
+            Error::Missing("3DM page units") => (false, true),
+            Error::Missing("3DM model and page units") => (true, true),
+            _ => return None,
+        };
+        Some(Self { path, open, target: (doc.id, doc.revision, doc.context_revision),
+            blocks: match error {
+                Error::MissingBlockUnits(items) => items.clone(),
+                _ => Vec::new(),
+            },
+            model, page, units: Default::default() })
+    }
+    fn ready(&self) -> bool {
+        (!self.model || self.units.model_mm_per_unit.is_some())
+            && (!self.page || self.units.page_mm_per_unit.is_some())
+            && self.blocks.iter().all(|(id, _)| self.units.definition_mm_per_unit.contains_key(id))
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FileControl {
     Save,
@@ -13,6 +45,73 @@ pub enum FileControl {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    #[test]
+    fn rhino_cmd_routes_to_file_pickers() {
+        let mut app = MatrixApp::new(Document::with_template_tolerance("3DM commands")).unwrap();
+        app.current_ui_context = Some(egui::Context::default());
+        app.transcript.set_draft("_Import");
+        app.submit_draft();
+        assert_eq!(app.three_dm_request.take(), Some(false));
+        assert!(app.transcript.draft().is_empty());
+        app.transcript.set_draft("Open");
+        app.submit_draft();
+        assert_eq!(app.controller.file_operation().unwrap().phase(), FilePhase::OpenPath);
+    }
+    #[test]
+    fn rhino_block_units_require_each_missing_definition() {
+        let doc = Document::with_template_tolerance("3DM blocks");
+        let ids = [uuid::Uuid::new_v4(), uuid::Uuid::new_v4()];
+        let error = Error::MissingBlockUnits(ids.map(|id| (id, "same label".into())).into());
+        let mut prompt = RhinoUnits::missing(&error, PathBuf::new(), None, &doc).unwrap();
+        assert!(!prompt.ready());
+        prompt.units.definition_mm_per_unit.insert(ids[0], 25.4);
+        assert!(!prompt.ready());
+        prompt.units.definition_mm_per_unit.insert(ids[1], 1.);
+        assert!(prompt.ready());
+        assert_eq!(prompt.units.model_mm_per_unit, None);
+        assert_eq!(prompt.units.page_mm_per_unit, None);
+    }
+    #[test]
+    fn rhino_units_never_default_or_override_a_declared_axis() {
+        let doc = Document::with_template_tolerance("3DM units");
+        for (error, model, page) in [
+            ("3DM model units", true, false),
+            ("3DM page units", false, true),
+            ("3DM model and page units", true, true),
+        ] {
+            let mut prompt = RhinoUnits::missing(&Error::Missing(error), PathBuf::new(), None, &doc).unwrap();
+            assert_eq!((prompt.model, prompt.page), (model, page));
+            assert!(!prompt.ready());
+            if model { prompt.units.model_mm_per_unit = Some(25.4); }
+            if page {
+                assert!(!prompt.ready());
+                prompt.units.page_mm_per_unit = Some(1.);
+            }
+            assert!(prompt.ready());
+        }
+        assert!(RhinoUnits::missing(&Error::Missing("layer"), PathBuf::new(), None, &doc).is_none());
+    }
+    #[test]
+    fn rhino_units_escape_preserves_the_document() {
+        for open in [false, true] {
+            let mut app = MatrixApp::new(Document::with_template_tolerance("3DM units")).unwrap();
+            let ctx = egui::Context::default();
+            let before = app.controller.coordinator().snapshot();
+            if open { app.controller.begin_file_operation(FileKind::Open).unwrap(); }
+            let token = app.controller.file_operation().map(|op| op.token());
+            app.rhino_units = RhinoUnits::missing(&Error::Missing("3DM model units"),
+                "units.3dm".into(), token, app.controller.document());
+            ctx.run_ui(egui::RawInput::default(), |ui| app.file_ui(ui.ctx()))
+                .textures_delta.clear();
+            assert!(!app.rhino_units.as_ref().unwrap().ready());
+            let mut raw = egui::RawInput::default();
+            raw.events.push(egui::Event::Key { key: egui::Key::Escape, physical_key: None,
+                pressed: true, repeat: false, modifiers: egui::Modifiers::NONE });
+            ctx.run_ui(raw, |ui| app.file_ui(ui.ctx())).textures_delta.clear();
+            assert!(app.rhino_units.is_none() && app.controller.file_operation().is_none());
+            assert_eq!(before, app.controller.coordinator().snapshot());
+        }
+    }
     #[test]
     fn named_jobbag_open_uses_unsaved_lifecycle() {
         let mut app = MatrixApp::new(Document::new("snapshot lifecycle")).unwrap();
@@ -700,14 +799,130 @@ impl MatrixApp {
             let vi = self.controller.tr().lang() == om9_addons::i18n::Lang::Vi;
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             self.status.info(&if vi { format!("Đang mở {name}… (Esc để hủy)") } else { format!("Opening {name}… (Esc to cancel)") });
+            self.rhino_open_source = result.is_ok().then_some((path, Default::default()));
             result
         } else {
             self.controller.accept_file_path(token, &path)
         };
         self.file_feedback(ctx, result)
     }
+    pub(super) fn rhino_open_feedback(&mut self, ctx: &egui::Context, result: Result<FileOutcome>) {
+        if let (Some((path, units)), Err(error), Some(op)) =
+            (self.rhino_open_source.take(), &result, self.controller.file_operation())
+            && op.phase() == FilePhase::OpenPath
+            && let Some(mut prompt) = RhinoUnits::missing(error, path, Some(op.token()), self.controller.document())
+        {
+            if !prompt.blocks.is_empty() { prompt.units = units; }
+            self.rhino_units = Some(prompt);
+            self.file_picker_request = None;
+            return;
+        }
+        let _ = self.file_feedback(ctx, result);
+    }
+    fn rhino_units_ui(&mut self, ctx: &egui::Context) {
+        let Some(mut prompt) = self.rhino_units.take() else { return };
+        let doc = self.controller.document();
+        if self.controller.file_operation().map(|op| op.token()) != prompt.open
+            || (doc.id, doc.revision, doc.context_revision) != prompt.target
+        {
+            self.status.error("Document changed. Choose the Rhino file again.");
+            return;
+        }
+        let mut accept = false;
+        let mut cancel = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        super::theme::modal(ctx, egui::Id::new("rhino-source-units")).show(ctx, |ui| {
+            ui.set_width(390.);
+            ui.heading("Rhino file units");
+            ui.label(prompt.path.file_name().unwrap_or_default().to_string_lossy());
+            ui.label("The file does not specify these units. Choose the original units to preserve size.");
+            for (show, title, value) in [
+                (prompt.model, "Model", &mut prompt.units.model_mm_per_unit),
+                (prompt.page, "Page", &mut prompt.units.page_mm_per_unit),
+            ] {
+                if !show { continue; }
+                ui.horizontal(|ui| {
+                    ui.label(title);
+                    for (label, mm) in [("mm",1.),("cm",10.),("m",1000.),("in",25.4),("ft",304.8)] {
+                        ui.selectable_value(value, Some(mm), label);
+                    }
+                });
+            }
+            if !prompt.blocks.is_empty() {
+                ui.label("Block definitions with missing units");
+                let choices = [("mm",1.),("cm",10.),("m",1000.),("in",25.4),("ft",304.8)];
+                let values = &mut prompt.units.definition_mm_per_unit;
+                if prompt.blocks.len() > 1 {
+                    ui.horizontal(|ui| {
+                        ui.label("Set all listed blocks");
+                        for (label, mm) in choices {
+                            if ui.button(label).clicked() {
+                                values.extend(prompt.blocks.iter().map(|(id, _)| (*id, mm)));
+                            }
+                        }
+                    });
+                }
+                egui::ScrollArea::vertical().max_height(260.).show(ui, |ui| {
+                    for (id, name) in &prompt.blocks {
+                        ui.push_id(id, |ui| {
+                            ui.label(if name.is_empty() { id.to_string() } else { name.clone() })
+                                .on_hover_text(id.to_string());
+                            ui.horizontal(|ui| {
+                                for (label, mm) in choices {
+                                    if ui.selectable_label(values.get(id) == Some(&mm), label).clicked() {
+                                        values.insert(*id, mm);
+                                    }
+                                }
+                            });
+                        });
+                    }
+                });
+            }
+            ui.separator();
+            ui.horizontal(|ui| {
+                let label = if prompt.open.is_some() { "Open" } else { "Import" };
+                accept = ui.add_enabled(prompt.ready(), super::theme::apply_button(label)).clicked();
+                cancel |= ui.button("Cancel").clicked();
+            });
+        });
+        if cancel {
+            if let Some(token) = prompt.open { let _ = self.controller.cancel_file_operation(token); }
+            self.restore_keyboard_after_file_action(ctx);
+        } else if !accept {
+            self.rhino_units = Some(prompt);
+        } else if let Some(token) = prompt.open {
+            let result = self.controller.request_rhino_open_with_units(token, &prompt.path, prompt.units.clone());
+            self.rhino_open_source = result.is_ok().then_some((prompt.path, prompt.units));
+            let _ = self.file_feedback(ctx, result);
+        } else {
+            self.run_rhino_import(ctx, prompt.path, prompt.units);
+        }
+    }
+    fn run_rhino_import(&mut self, ctx: &egui::Context, path: PathBuf, units: om9_exchange::UnitResolution) {
+        match self.controller.import_3dm_with_units(&path, units.clone()) {
+            Ok(diagnostics) => {
+                self.transcript.append_history(&format!("Imported Rhino 3DM: {}",
+                    crate::transcript::redact_paths(&path.display().to_string())));
+                for diagnostic in &diagnostics { self.transcript.append_history(diagnostic); }
+                if let Some(last) = diagnostics.last() { self.status.warning(last); }
+                self.focus_cmd = true;
+            }
+            Err(error) if crate::session::tolerant_reader_may_retry(&error) => self.start_foreign_import(ctx, &path),
+            Err(error) => {
+                self.rhino_units = RhinoUnits::missing(&error, path, None, self.controller.document());
+                if let Some(prompt) = self.rhino_units.as_mut() {
+                    if !prompt.blocks.is_empty() { prompt.units = units; }
+                } else {
+                    let message = crate::transcript::redact_paths(&error.to_string());
+                    self.transcript.append_history(&message);
+                    self.status.error(&message);
+                }
+            }
+        }
+        ctx.request_repaint();
+    }
     pub(super) fn file_ui(&mut self, ctx: &egui::Context) {
         self.file_controls.clear();
+        if self.rhino_units.is_some() { self.rhino_units_ui(ctx); return; }
         let Some(operation) = self.controller.file_operation() else {
             self.pending_jobbag_open = None;
             self.dropped_open = None;
@@ -815,8 +1030,8 @@ impl MatrixApp {
                     FilePhase::OpenPath | FilePhase::SavePath => {
                         let vi = self.controller.tr().lang() == om9_addons::i18n::Lang::Vi;
                         ui.label(match (phase == FilePhase::OpenPath, vi) {
-                            (true, true) => "Mở file .om9, .3dm (Rhino 1 đến 8), .obj hoặc .stl",
-                            (true, false) => "Open .om9, .3dm (Rhino 1 to 8), .obj or .stl",
+                            (true, true) => "Mở file .om9, .3dm (Rhino 1 đến 9), .obj hoặc .stl",
+                            (true, false) => "Open .om9, .3dm (Rhino 1 to 9), .obj or .stl",
                             (false, true) => "Lưu thành file OM9 (*.om9)",
                             (false, false) => "Native OM9 document (*.om9)",
                         });
@@ -918,7 +1133,12 @@ impl MatrixApp {
         };
         match crate::native_picker::pick_3dm(frame, export, current.as_deref()) {
             Ok(Some(path)) => {
-                let result = if export {
+                if !export {
+                    self.import_queue.push_back(path);
+                    ctx.request_repaint();
+                    return;
+                }
+                let result = {
                     self.controller.export_3dm(&path).map(|diagnostics| {
                         (
                             format!(
@@ -928,10 +1148,6 @@ impl MatrixApp {
                             diagnostics,
                         )
                     })
-                } else {
-                    self.import_queue.push_back(path);
-                    ctx.request_repaint();
-                    return;
                 };
                 match result {
                     Ok((message, diagnostics)) => {
@@ -965,6 +1181,23 @@ impl MatrixApp {
         }
     }
 
+    fn start_foreign_import(&mut self, ctx: &egui::Context, path: &std::path::Path) {
+        let vi = self.controller.tr().lang() == om9_addons::i18n::Lang::Vi;
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        match self.controller.start_foreign_import(path) {
+            Ok(()) => {
+                self.status.info(&if vi { format!("Đang nhập {name}… (Esc để hủy)") } else { format!("Importing {name}… (Esc to cancel)") });
+                self.importing = Some(name);
+            }
+            Err(error) => {
+                let text = format!("{name}: {}", crate::foreign_files::explain(&error, vi));
+                self.transcript.append_history(&text);
+                self.status.error(&text);
+            }
+        }
+        ctx.request_repaint();
+    }
+
     /// Import one file after the other, each as one Undo step.
     pub(super) fn service_foreign_import(&mut self, ctx: &egui::Context) {
         let vi = self.controller.tr().lang() == om9_addons::i18n::Lang::Vi;
@@ -980,19 +1213,12 @@ impl MatrixApp {
             self.focus_cmd = true;
             ctx.request_repaint();
         }
-        if !self.controller.foreign_import_pending() && self.controller.file_operation().is_none()
+        if !self.controller.foreign_import_pending() && self.rhino_units.is_none() && self.controller.file_operation().is_none()
             && let Some(path) = self.import_queue.pop_front() {
-            let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            match self.controller.start_foreign_import(&path) {
-                Ok(()) => {
-                    self.status.info(&if vi { format!("Đang nhập {name}… (Esc để hủy)") } else { format!("Importing {name}… (Esc to cancel)") });
-                    self.importing = Some(name);
-                }
-                Err(error) => {
-                    let text = format!("{name}: {}", crate::foreign_files::explain(&error, vi));
-                    self.transcript.append_history(&text);
-                    self.status.error(&text);
-                }
+            if crate::foreign_files::ForeignKind::of(&path) == Some(crate::foreign_files::ForeignKind::ThreeDm) {
+                self.run_rhino_import(ctx, path, Default::default());
+            } else {
+                self.start_foreign_import(ctx, &path);
             }
             ctx.request_repaint();
         }

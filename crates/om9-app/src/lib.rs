@@ -61,6 +61,7 @@ pub mod file_lifecycle;
 pub mod gpu_viewport;
 pub mod gpu_budget;
 pub mod headless;
+mod rhino_sections;
 pub mod icons;
 pub mod interaction_log;
 pub mod layer_command;
@@ -79,6 +80,7 @@ mod project_catalog;
 #[cfg(feature = "test-fixtures")]
 pub mod project_catalog;
 pub mod report;
+pub mod sculpt_catalog;
 pub mod session;
 pub mod solid_menu;
 pub mod space_mouse;
@@ -125,18 +127,21 @@ pub(crate) fn document_limits_with_memory_status() -> (om9_core::budget::Limits,
 }
 
 fn document_limits_for_memory(total: Option<u64>, requested_bytes: Option<u64>) -> om9_core::budget::Limits {
-    let mut limits = om9_core::budget::Limits::default();
+    let floor = om9_core::budget::Limits::default();
+    let mut limits = floor;
     if let Some(total) = total.filter(|&bytes| bytes > 0) {
         limits.max_bytes = (u128::from(total) * 3 / 5) as u64;
-        // A ring from Rhino with its pave and prongs passes the two million points of the fixed limit.
-        // A point costs its 24 bytes, its triangles and the viewport's copy, under 512 bytes in all, so a
-        // drawing the byte ceiling admits is not refused for its points.
-        let floor = om9_core::budget::Limits::default();
-        limits.max_points = (limits.max_bytes / 512).clamp(floor.max_points, 100_000_000);
-        limits.max_nodes = (limits.max_bytes / 256).clamp(floor.max_nodes, 200_000_000);
     }
     if let Some(value) = requested_bytes {
         limits.max_bytes = limits.max_bytes.min(value.clamp(1 << 20, 64 << 30));
+    }
+    if total.is_some_and(|bytes| bytes > 0) {
+        // A ring from Rhino with its pave and prongs passes the two million points of the fixed limit.
+        // A point costs its 24 bytes, its triangles and the viewport's copy, under 512 bytes in all, so a
+        // drawing the byte ceiling admits is not refused for its points. The byte and live commit checks
+        // still apply to imported meshes, editable displays and their staged scene buffers together.
+        limits.max_points = (limits.max_bytes / 512).clamp(floor.max_points, 100_000_000);
+        limits.max_nodes = (limits.max_bytes / 256).clamp(floor.max_nodes, 200_000_000);
     }
     limits
 }
@@ -158,6 +163,10 @@ mod interactive_limit_tests {
         for l in [small, fallback] {
             assert_eq!((l.max_points, l.max_nodes), (om9_core::budget::Limits::default().max_points, om9_core::budget::Limits::default().max_nodes));
         }
+        let large = document_limits_for_memory(Some(64 << 30), None);
+        assert!(large.max_points > 32_000_000 && large.max_points <= 100_000_000);
+        let limited = document_limits_for_memory(Some(64 << 30), Some(512 * MIB));
+        assert_eq!(limited.max_points, om9_core::budget::Limits::default().max_points);
         assert_eq!(document_limits_for_memory(None, None).max_bytes, 256 * MIB);
         assert_eq!(document_limits_for_memory(Some(512 * MIB), None).max_bytes, 512 * MIB * 3 / 5);
         assert_eq!(document_limits_for_memory(Some(8 * 1024 * MIB), Some(512 * MIB)).max_bytes, 512 * MIB);

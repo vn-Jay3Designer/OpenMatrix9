@@ -41,6 +41,12 @@ impl ForeignReport {
         Self { rhino_version: scene.rhino_version, units_assumed: scene.rhino_version.is_some() && !scene.units_known,
             damaged: scene.damaged, ..Self::default() }
     }
+    pub(crate) fn of_receipt(receipt: &om9_exchange::ImportReceipt) -> Self {
+        let mut skipped = std::collections::BTreeMap::new();
+        if receipt.unavailable_objects != 0 { skipped.insert("unsupported".to_owned(), receipt.unavailable_objects as u64); }
+        Self { rhino_version: Some(receipt.archive_version / 10), objects: receipt.root_objects, solids: receipt.breps_displayable,
+            mesh_only: receipt.display_meshes as u64, skipped, ..Self::default() }
+    }
     /// One line for the status bar and the command history.
     pub fn summary(&self, vi: bool) -> String {
         let count = |en: &str, vn: &str, count: u64| if vi { vn } else { en }.replace("{n}", &count.to_string());

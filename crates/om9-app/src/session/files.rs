@@ -6,6 +6,10 @@ use om9_core::budget::Usage;
 use std::path::{Path, PathBuf};
 const PATH_BYTES: usize = 32768;
 
+fn is_rhino_document(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("3dm"))
+}
+
 /// Restore missing native displays only when the selected 3DM/OCCT adapter can
 /// construct one from the retained payload. Sources remain opaque and are not
 /// rewritten or made eligible for eviction.
@@ -231,6 +235,40 @@ impl BrepArchiveCache {
     pub(super) fn holds_any(&self, bindings: &std::collections::BTreeSet<[u8; 32]>) -> bool {
         bindings.iter().any(|binding| self.bindings.binary_search(binding).is_ok())
     }
+    /// Retain a mapping hint from the same OCCT snapshot as the imported
+    /// geometry. The normal isolated save worker must still verify it.
+    pub(crate) fn from_import(coordinator: &TransactionCoordinator,
+        snapshot: &om9_kernel::brep::CapturedTopologySnapshot,
+        previous: Option<Arc<Self>>, cancel: &om9_core::transaction::Cancellation,
+    ) -> Result<Arc<Self>> {
+        use om9_core::brep::BrepSourceAccess;
+        use om9_core::budget::memory::MemoryClass;
+        let limits = coordinator.limits();
+        let physical = || om9_native_owner::physical_memory().map(|s| (s.total_bytes,s.available_bytes));
+        let mut owner = coordinator.reserve_external_memory_with_held(MemoryClass::CpuCache, 1, physical(), Usage::default())?;
+        let mut admit = |live: u64, pending: u64| {
+            if cancel.is_canceled() { return Err(Error::Canceled); }
+            let peak = live.checked_add(pending).ok_or(Error::Overflow("3DM BRep packet"))?;
+            if peak > owner.bytes() {
+                let extra = peak - owner.bytes();
+                coordinator.grow_external_memory_with_held(&mut owner, extra, physical(), Usage::default())?;
+            }
+            owner.set_allocated_bytes(live)?;
+            owner.recheck_pending()
+        };
+        let hint = om9_core::brep::topology_mapping::encode_source_hint(&snapshot.manifest(), limits, &mut admit)?;
+        let source = snapshot.brep().to_canonical();
+        let bytes = om9_archive::canonical_brep::encode_packet_with_admission(&source.canonical_record(), &hint, limits,
+            |live,pending| admit(live.checked_add(hint.capacity() as u64).ok_or(Error::Overflow("3DM BRep hint"))?,pending))?;
+        drop(hint);
+        let overhead = (std::mem::size_of::<Self>() + 2*std::mem::size_of::<usize>() + 32) as u64;
+        let retained = (bytes.capacity() as u64).checked_add(overhead).ok_or(Error::Overflow("3DM BRep cache"))?;
+        admit(bytes.capacity() as u64, overhead)?;
+        owner.set_allocated_bytes(retained)?;
+        owner.shrink_to(retained)?;
+        Ok(Arc::new(Self { bytes: BrepCacheBytes::Owned(bytes), bindings: vec![source.canonical_fingerprints().1],
+            previous, _owner: owner }))
+    }
     pub(super) fn same_shared_archive(&self, other: &Self) -> bool { self.bytes.same_shared(&other.bytes) }
 
     pub(super) fn contains_archive(&self, bytes: &[u8]) -> bool {
@@ -312,6 +350,23 @@ impl Controller {
         std::iter::successors(self.brep_archive_cache.as_deref(), |entry| entry.previous.as_deref()).count()
     }
 }
+struct PreparedRhinoOpen {
+    initial: super::PreparedInitialScene,
+    reservation: om9_core::transaction::ExternalMemoryReservation,
+    diagnostics: Vec<String>,
+    report: crate::foreign_files::ForeignReport,
+    #[cfg(feature = "occt-brep")]
+    brep_archive_cache: Option<Arc<BrepArchiveCache>>,
+}
+
+/// The strict Rhino reader asks for missing units. Every other refusal can go to
+/// the reader that skips and reports what it cannot use.
+pub(crate) fn tolerant_reader_may_retry(error: &Error) -> bool {
+    cfg!(feature = "occt-brep")
+        && !matches!(error, Error::Canceled | Error::MissingBlockUnits(_)
+            | Error::Missing("3DM model units" | "3DM page units" | "3DM model and page units"))
+}
+
 struct FileOpenOwners {
     _metadata: om9_core::transaction::ExternalMemoryReservation,
     _current_scene: om9_core::transaction::ExternalMemoryReservation,
@@ -647,7 +702,14 @@ mod file_memory_tests {
 /// exact counts without opening a window or a native dialog.
 pub fn format_import_summary(receipt: &om9_exchange::ImportReceipt) -> String {
     format!(
-        "3DM import summary: {} editable BRep, {} opaque, {} displayable, {} display unavailable, {} annotation, {} hatch, {} light, {} group, {} line pattern, {} page-space",
+        "3DM import summary: Rhino {}, {} source objects, {} roots, {} blocks, {} layers, {} mesh substitutes, {} unavailable objects, {} editable BRep, {} opaque, {} displayable, {} display unavailable, {} annotation, {} hatch, {} light, {} group, {} line pattern, {} page-space, {} editable SubD cages, {} clipping surfaces",
+        receipt.archive_version / 10,
+        receipt.source_objects,
+        receipt.root_objects,
+        receipt.definitions,
+        receipt.layers,
+        receipt.display_meshes,
+        receipt.unavailable_objects,
         receipt.breps_editable,
         receipt.breps_opaque,
         receipt.breps_displayable,
@@ -657,7 +719,9 @@ pub fn format_import_summary(receipt: &om9_exchange::ImportReceipt) -> String {
         receipt.lights,
         receipt.groups,
         receipt.line_patterns,
-        receipt.page_space_objects
+        receipt.page_space_objects,
+        receipt.subd_cages,
+        receipt.clipping_surfaces
     )
 }
 
@@ -1688,6 +1752,16 @@ impl Controller {
     }
 
     fn start_file_open_worker(&mut self, token: FileToken, path: PathBuf, name_from_path: bool) -> Result<FileOutcome> {
+        self.start_open_with_units(token, path, name_from_path, Default::default())
+    }
+
+    pub fn request_rhino_open_with_units(&mut self, token: FileToken, path: &Path, units: om9_exchange::UnitResolution) -> Result<FileOutcome> {
+        let path = self.native_file_path(path, true)?;
+        if !is_rhino_document(&path) { return Err(Error::Invalid("Rhino source path")); }
+        self.start_open_with_units(token, path, true, units)
+    }
+
+    fn start_open_with_units(&mut self, token: FileToken, path: PathBuf, name_from_path: bool, units: om9_exchange::UnitResolution) -> Result<FileOutcome> {
         use om9_core::budget::memory::MemoryClass;
         self.file_phase(token, FilePhase::OpenPath)?;
         if self.file_open_worker.is_some() || self.is_running() { return Err(Error::Busy); }
@@ -1721,7 +1795,7 @@ impl Controller {
         let owners = FileOpenOwners { _metadata: metadata, _current_scene: current_scene, _peer_metadata: peer_metadata, _source_file: None };
         std::thread::Builder::new().name("om9-open-scene".into()).spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                Self::prepare_file_open_on_worker(&peer, path, limits, held, auxiliary, &worker_cancel, owners, name_from_path)
+                Self::prepare_file_open_on_worker(&peer, path, limits, held, auxiliary, &worker_cancel, owners, name_from_path, units)
             })).unwrap_or_else(|_| Err(Error::Io("Open worker panicked".into())));
             if let Err(unsent) = sender.send(result) {
                 drop(unsent);
@@ -1735,9 +1809,61 @@ impl Controller {
         Ok(FileOutcome::Pending)
     }
 
+    /// Build the imported world of a Rhino file off-screen.
+    fn prepare_rhino_file_open(peer: &TransactionCoordinator, path: &Path, limits: Limits, held: Usage, auxiliary: Usage,
+        cancel: &Arc<std::sync::atomic::AtomicBool>, units: om9_exchange::UnitResolution) -> Result<PreparedRhinoOpen> {
+        use om9_core::budget::memory::MemoryClass;
+        use std::sync::atomic::Ordering;
+        let check = || if cancel.load(Ordering::Acquire) { Err(Error::Canceled) } else { Ok(()) };
+        let project_cancel = om9_core::transaction::Cancellation::from_shared_flag(cancel.clone());
+        let physical = || om9_native_owner::physical_memory().map(|s| (s.total_bytes, s.available_bytes));
+        // Build the entire imported world off-screen. The live session is
+        // replaced only after the normal token, cancellation and scene checks.
+        let host = crate::three_dm_host::ThreeDmHost::for_import(&limits)?;
+        let name = path.file_stem().unwrap_or_default().to_string_lossy().chars().take(240).collect::<String>();
+        let document = Document::with_template_tolerance(&name);
+        let id = document.id;
+        let mut diagnostics = Vec::new();
+        let mut report = crate::foreign_files::ForeignReport::default();
+        let mut reservation = peer.reserve_external_memory_with_held(
+            MemoryClass::CpuCache, 4096, physical(), auxiliary)?;
+        let mut initial = Self::prepare_initial_scene(document, limits, held, |coordinator, scene_held| {
+            coordinator.adopt_external_captures(peer)?;
+            let options = om9_exchange::ImportOptions {
+                mode: om9_exchange::ImportMode::Geometry,
+                brep: if cfg!(feature = "occt-brep") { om9_exchange::BrepMode::EditableBestEffort } else { om9_exchange::BrepMode::RetainOpaque },
+                max_file_bytes: if limits.max_bytes >= 6 << 30 { 128 << 20 } else { 64 << 20 },
+                units, ..Default::default()
+            };
+            let receipt = host.import_with_options(coordinator, id, path, &options, &project_cancel)?;
+            check()?;
+            let summary = format_import_summary(&receipt);
+            report = crate::foreign_files::ForeignReport::of_receipt(&receipt);
+            diagnostics = receipt.diagnostics;
+            diagnostics.push(summary);
+            // Opening establishes the baseline. Only Import adds an Undo entry.
+            coordinator.discard_oldest_undo()?;
+            let world = coordinator.world();
+            let doc = world.documents.get(&id).ok_or(Error::Missing("Rhino document"))?;
+            let representations = coordinator.representation_store();
+            let peak = Scene::candidate_scene_peak_with_representations(doc, &limits,
+                &representations.lock().unwrap_or_else(|e| e.into_inner()))?;
+            if peak > 0 {
+                peer.grow_external_memory_with_held(&mut reservation, peak, physical(), auxiliary)?;
+            }
+            Ok(scene_held)
+        })?;
+        #[cfg(feature = "occt-brep")]
+        super::topology_remesh::prepare_open_scene_wires(&mut initial, &mut reservation, auxiliary, cancel)?;
+        check()?;
+        Ok(PreparedRhinoOpen { initial, reservation, diagnostics, report,
+            #[cfg(feature = "occt-brep")]
+            brep_archive_cache: host.take_import_cache() })
+    }
+
     fn prepare_file_open_on_worker(peer: &TransactionCoordinator, path: PathBuf, limits: Limits,
         held: Usage, auxiliary: Usage, cancel: &Arc<std::sync::atomic::AtomicBool>, owners: FileOpenOwners,
-        name_from_path: bool) -> Result<PreparedFileOpen> {
+        name_from_path: bool, units: om9_exchange::UnitResolution) -> Result<PreparedFileOpen> {
         use om9_core::budget::memory::MemoryClass;
         use std::sync::atomic::Ordering;
         let check = || if cancel.load(Ordering::Acquire) { Err(Error::Canceled) } else { Ok(()) };
@@ -1745,11 +1871,25 @@ impl Controller {
         let physical = || om9_native_owner::physical_memory().map(|s| (s.total_bytes, s.available_bytes));
         check()?;
         // A batch input keeps its archive meaning whatever its name is.
+        if name_from_path && is_rhino_document(&path) {
+            let failed = match Self::prepare_rhino_file_open(peer, &path, limits, held, auxiliary, cancel, units) {
+                Ok(opened) => return Ok(PreparedFileOpen { history: super::FileHistory::default(), initial: opened.initial,
+                    reservation: opened.reservation, path, diagnostics: opened.diagnostics, foreign: Some(opened.report), _owners: owners,
+                    #[cfg(feature = "occt-brep")]
+                    _brep_owners: None,
+                    #[cfg(feature = "occt-brep")]
+                    brep_archive_cache: opened.brep_archive_cache }),
+                Err(error) => error,
+            };
+            // Missing units are asked for. Any other refusal goes to the reader that skips what it cannot use.
+            if !tolerant_reader_may_retry(&failed) { return Err(failed); }
+            check()?;
+        }
         if name_from_path && crate::foreign_files::ForeignKind::of(&path).is_some() {
             #[cfg(feature = "occt-brep")]
             return Self::prepare_foreign_file_open_on_worker(peer, path, limits, held, auxiliary, cancel, owners);
             #[cfg(not(feature = "occt-brep"))]
-            return Err(Error::Unsupported("3DM, OBJ and STL in a build without the solid kernel"));
+            return Err(Error::Unsupported("OBJ and STL in a build without the solid kernel"));
         }
         #[cfg(feature = "occt-brep")]
         if is_brep_v6(&path)? {
@@ -2182,7 +2322,7 @@ impl Controller {
     /// conversion belongs to the interactive kernel path and needs topology
     /// evidence before the resulting canonical source can be saved.
     pub fn import_3dm_for_batch(&mut self, source: &Path) -> Result<Vec<String>> {
-        self.import_3dm_with_brep_mode(source, None, om9_exchange::BrepMode::RetainOpaque)
+        self.import_3dm_with_brep_mode(source, None, om9_exchange::BrepMode::RetainOpaque, Default::default())
     }
 
     pub(super) fn import_3dm_with_clipboard_metadata(
@@ -2195,7 +2335,12 @@ impl Controller {
         } else {
             om9_exchange::BrepMode::RetainOpaque
         };
-        self.import_3dm_with_brep_mode(source, metadata, mode)
+        self.import_3dm_with_brep_mode(source, metadata, mode, Default::default())
+    }
+
+    pub fn import_3dm_with_units(&mut self, source: &Path, units: om9_exchange::UnitResolution) -> Result<Vec<String>> {
+        let mode = if cfg!(feature = "occt-brep") { om9_exchange::BrepMode::EditableBestEffort } else { om9_exchange::BrepMode::RetainOpaque };
+        self.import_3dm_with_brep_mode(source, None, mode, units)
     }
 
     fn import_3dm_with_brep_mode(
@@ -2203,8 +2348,11 @@ impl Controller {
         source: &Path,
         metadata: Option<&om9_exchange::three_dm::ThreeDmLayerSnapshot>,
         brep: om9_exchange::BrepMode,
+        units: om9_exchange::UnitResolution,
     ) -> Result<Vec<String>> {
-        let host = crate::three_dm_host::ThreeDmHost::configured()?;
+        let host = crate::three_dm_host::ThreeDmHost::for_import(self.coordinator.limits())?;
+        #[cfg(feature = "occt-brep")]
+        host.seed_import_cache(self.brep_archive_cache.clone());
         let document = self.document;
         let next_selection_revision = self.selection_revision
             .checked_add(1).ok_or(Error::Overflow("selection revision"))?;
@@ -2216,6 +2364,8 @@ impl Controller {
             &om9_exchange::ImportOptions {
                 mode: om9_exchange::ImportMode::Geometry,
                 brep,
+                max_file_bytes: if self.coordinator.limits().max_bytes >= 6 << 30 { 128 << 20 } else { 64 << 20 },
+                units,
                 ..Default::default()
             },
             metadata,
@@ -2223,6 +2373,8 @@ impl Controller {
         )?;
         held.add(prepared.held_usage(), self.coordinator.limits())?;
         self.commit_with_candidate_scene(prepared, held)?;
+        #[cfg(feature = "occt-brep")]
+        { self.brep_archive_cache = host.take_import_cache(); }
         self.selection.clear();
         self.selection_order.clear();
         self.release_removed_root_selection();

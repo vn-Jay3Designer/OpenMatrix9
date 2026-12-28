@@ -5008,6 +5008,7 @@ mod addon_dialog;
 pub use addon_dialog::{AddonDialog, DialogKind, DialogRow, humanize};
 mod addon_session;
 pub use addon_session::check_addon_geometry;
+mod rhino_subd;
 mod boolean_builder_worker;
 pub(crate) mod mesh_boolean;
 mod reduce_mesh;
@@ -5040,6 +5041,7 @@ pub use file_history::FileHistoryStatus;
 pub(crate) use file_history::FileHistory;
 #[cfg(feature = "occt-brep")]
 pub(crate) use files::{BrepArchiveCache, shared_brep_archive_cache};
+pub(crate) use files::tolerant_reader_may_retry;
 #[cfg(feature = "occt-brep")]
 pub(crate) use files::PreparedNamedBrepOpen;
 mod clipboard;
@@ -5736,6 +5738,9 @@ pub struct Controller {
     sculpt_preview: Option<sculpt::Preview>,
     sculpt_work: Option<sculpt::Working>,
     sculpt_pending: Option<sculpt::Active>,
+    sculpt_hide_mask: bool,
+    sculpt_hide_sets: bool,
+    sculpt_view_id: Option<uuid::Uuid>,
     document: DocumentId,
     /// Optional in-process proofs for attested roots. Document-changing scene
     /// publications invalidate them; verified display-only replacement retains them.
@@ -5948,8 +5953,9 @@ impl Controller {
             om9_native_owner::physical_memory().map(|s| (s.total_bytes, s.available_bytes)))?;
         Ok(controller)
     }
-    #[cfg(test)]
-    pub(crate) fn test_with_legacy_displays(document: Document, limits: Limits,
+    #[cfg(any(test, feature = "test-fixtures"))]
+    #[doc(hidden)]
+    pub fn test_with_legacy_displays(document: Document, limits: Limits,
         displays: om9_core::legacy_v4::LegacyDisplays) -> Result<Self> {
         let controller = Self::new_with_held_and_setup(document, limits, Default::default(), |coordinator, held| {
             let mut reservation = coordinator.reserve_external_memory_with_held(
@@ -6316,6 +6322,9 @@ impl Controller {
             sculpt_preview: None,
             sculpt_work: None,
             sculpt_pending: None,
+            sculpt_hide_mask: false,
+            sculpt_hide_sets: false,
+            sculpt_view_id: None,
             stl_session: stl::StlSessionOwner::new(),
             scene_buffer_owner: std::sync::Mutex::new(None),
             document: id,

@@ -104,6 +104,7 @@ fn main() {
             .include(&legacy)
             .define("ON_CMAKE_BUILD", None);
         println!("cargo:rerun-if-changed={}", legacy.display());
+        println!("cargo:rerun-if-changed={}", opennurbs_include.join("opennurbs_version.h").display());
         println!("cargo:rerun-if-env-changed=OM9_OPENNURBS_INCLUDE");
         println!("cargo:rerun-if-env-changed=OM9_OPENNURBS_LIB");
         println!("cargo:rerun-if-env-changed=OM9_OPENNURBS_ZLIB");
@@ -155,6 +156,11 @@ fn main() {
         } else {
             println!("cargo:rustc-link-lib=static=opennurbsStatic");
             println!("cargo:rustc-link-lib=static=zlib");
+        }
+        if linux || macos {
+            // openNURBS 9 draws its fonts with the FreeType it brings along.
+            println!("cargo:rustc-link-search=native={}", opennurbs_library.join("freetype263").display());
+            println!("cargo:rustc-link-lib=static=opennurbs_public_freetype");
         }
         if msvc {
             for library in ["Shlwapi", "Usp10", "shell32", "advapi32", "Gdi32", "User32"] {
