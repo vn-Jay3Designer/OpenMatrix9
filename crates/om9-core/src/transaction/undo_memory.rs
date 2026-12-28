@@ -23,12 +23,6 @@ fn entry_references_evidence(entry: &UndoEntry, evidence: &UndoEvidence) -> bool
         .any(|document| document_references_evidence(document, evidence))
 }
 
-// A document's own storage has already deduplicated its aliases. Return true
-// only on the first occurrence in this document when an earlier owner exists.
-pub(super) fn retained_before_document(index: &mut BTreeMap<usize, Option<usize>>, key: usize, document: usize) -> bool {
-    index.insert(key, Some(document)).is_some_and(|prior| prior != Some(document))
-}
-
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct UndoMemoryStats {
     pub estimated_bytes: u64,
@@ -78,21 +72,20 @@ impl TransactionCoordinator {
         let mut native = 0usize;
         let mut max_breps = 0usize;
         let mut max_native = 0usize;
-        let mut count = |document: &Document| -> Result<()> {
+        let mut count = |document: &Arc<Document>, owner: Option<&UndoEntry>| -> Result<()> {
             docs = docs.checked_add(1).ok_or(Error::Overflow("Undo inventory documents"))?;
             resources = resources.checked_add(document.resources.len()).ok_or(Error::Overflow("Undo inventory resources"))?;
-            let document_breps = retained_breps(document).count();
-            let document_native = retained_native_breps(document).count();
+            let (document_breps, document_native) = solid_ledger::solid_counts(document, owner);
             breps = breps.checked_add(document_breps).ok_or(Error::Overflow("Undo inventory BReps"))?;
             native = native.checked_add(document_native).ok_or(Error::Overflow("Undo inventory native BReps"))?;
             max_breps = max_breps.max(document_breps);
             max_native = max_native.max(document_native);
             Ok(())
         };
-        for document in self.saved_worlds().flat_map(|world| world.documents.values()) { count(document)?; }
-        for capture in reservations.capture_leases.iter().filter_map(Weak::upgrade) { count(&capture.document)?; }
-        for document in self.undo.iter().chain(&self.redo).flat_map(|entry| entry.before.values().chain(entry.after.values())) {
-            count(document)?;
+        for document in self.saved_worlds().flat_map(|world| world.documents.values()) { count(document, None)?; }
+        for capture in reservations.capture_leases.iter().filter_map(Weak::upgrade) { count(&capture.document, None)?; }
+        for entry in self.undo.iter().chain(&self.redo) {
+            for document in entry.before.values().chain(entry.after.values()) { count(document, Some(entry))?; }
         }
         let sources = reservations.brep_source_leases.len();
         let brep_source_slots = breps.checked_add(sources).ok_or(Error::Overflow("Undo inventory BRep sources"))?;
@@ -227,9 +220,7 @@ impl TransactionCoordinator {
         self.admit_undo_inventory_scratch(external, reservations, held)?;
         let mut documents = BTreeSet::new();
         let mut payloads = BTreeSet::new();
-        let mut brep_sources = BTreeMap::new();
-        let mut brep_topologies = BTreeMap::new();
-        let mut native_payloads = BTreeMap::new();
+        let mut solids = solid_ledger::SolidLedger::default();
         let mut evidence = BTreeMap::<usize, (&Arc<dyn std::any::Any + Send + Sync>, u64, usize, usize, bool)>::new();
         let mut history_sources = BTreeMap::<usize, (&Arc<CapturedBrepSourceInner>, usize, usize)>::new();
         for item in self.undo.iter().chain(&self.redo).filter_map(|entry| entry.evidence.as_ref())
@@ -250,26 +241,20 @@ impl TransactionCoordinator {
             }
             match &source.source {
                 CapturedBrepSourceData::Occt(source) => {
-                    brep_sources.insert(source.source_key(), None);
-                    brep_topologies.insert(source.topology_key(), None);
+                    solids.charge_source(source.source_key());
+                    solids.charge_topology(source.topology_key());
                 }
                 CapturedBrepSourceData::Native(source) => {
-                    native_payloads.insert(source.allocation_key(), None);
+                    solids.charge_native(source.allocation_key());
                 }
             }
         }
         for display in reservations.brep_display_leases.iter().filter_map(Weak::upgrade) {
-            brep_topologies.insert(display.topology_key, None);
+            solids.charge_topology(display.topology_key);
         }
         for document in self.saved_worlds().flat_map(|w| w.documents.values()) {
             documents.insert(Arc::as_ptr(document) as usize);
-            for brep in retained_breps(document) {
-                brep_sources.insert(brep.source_allocation_key(), None);
-                brep_topologies.insert(brep.topology_allocation_key(), None);
-            }
-            for brep in retained_native_breps(document) {
-                native_payloads.insert(brep.payload_allocation_key(), None);
-            }
+            solids.charge(document, None)?;
             for resource in document.resources.values() {
                 if let Ok(bytes) = resource.payload() {
                     payloads.insert((bytes.as_ptr() as usize, bytes.len()));
@@ -282,13 +267,7 @@ impl TransactionCoordinator {
         for capture in reservations.capture_leases.iter().filter_map(Weak::upgrade) {
             let document = &capture.document;
             documents.insert(Arc::as_ptr(document) as usize);
-            for brep in retained_breps(document) {
-                brep_sources.insert(brep.source_allocation_key(), None);
-                brep_topologies.insert(brep.topology_allocation_key(), None);
-            }
-            for brep in retained_native_breps(document) {
-                native_payloads.insert(brep.payload_allocation_key(), None);
-            }
+            solids.charge(document, None)?;
             for resource in document.resources.values() {
                 if let Ok(bytes) = resource.payload() {
                     payloads.insert((bytes.as_ptr() as usize, bytes.len()));
@@ -320,29 +299,11 @@ impl TransactionCoordinator {
                 if !documents.insert(document_key) {
                     continue;
                 }
-                let mut bytes = document.storage_usage_indexed(&self.limits, &mut local)?.bytes;
+                let mut bytes = self.owned_storage_receipt(entry, document, &self.limits,
+                    || document.storage_usage_indexed(&self.limits, &mut local))?.bytes;
                 // Document storage has already deduplicated aliases in one document.
-                for brep in retained_native_breps(document) {
-                    let key = brep.payload_allocation_key();
-                    if retained_before_document(&mut native_payloads, key, document_key) {
-                        bytes = bytes.checked_sub(brep.payload_allocation_bytes()?)
-                            .ok_or(Error::Overflow("Undo shared native BRep payload accounting"))?;
-                    }
-                }
-                for brep in retained_breps(document) {
-                    let key = brep.source_allocation_key();
-                    if retained_before_document(&mut brep_sources, key, document_key) {
-                        bytes = bytes.checked_sub(brep.source_allocation_bytes()?)
-                            .ok_or(Error::Overflow("Undo shared BRep source accounting"))?;
-                    }
-                }
-                for brep in retained_breps(document) {
-                    let key = brep.topology_allocation_key();
-                    if retained_before_document(&mut brep_topologies, key, document_key) {
-                        bytes = bytes.checked_sub(brep.topology_allocation_bytes()?)
-                            .ok_or(Error::Overflow("Undo shared BRep topology accounting"))?;
-                    }
-                }
+                bytes = bytes.checked_sub(solids.charge(document, Some(entry))?)
+                    .ok_or(Error::Overflow("Undo shared BRep accounting"))?;
                 for resource in document.resources.values() {
                     if let Ok(payload) = resource.payload()
                         && !payloads.insert((payload.as_ptr() as usize, payload.len()))
@@ -367,14 +328,8 @@ impl TransactionCoordinator {
         // and topology once unless a current/external owner already did so.
         for (lease, _, _) in history_sources.values() {
             if let CapturedBrepSourceData::Occt(source) = &lease.source {
-                if !brep_sources.contains_key(&source.source_key()) {
-                    add(source.source_bytes()?)?;
-                    brep_sources.insert(source.source_key(), None);
-                }
-                if !brep_topologies.contains_key(&source.topology_key()) {
-                    add(source.topology_bytes()?)?;
-                    brep_topologies.insert(source.topology_key(), None);
-                }
+                if solids.charge_source(source.source_key()) { add(source.source_bytes()?)?; }
+                if solids.charge_topology(source.topology_key()) { add(source.topology_bytes()?)?; }
             }
         }
         for (owner, bytes, history_count, initial_count, current) in evidence.values() {

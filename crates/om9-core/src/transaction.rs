@@ -31,12 +31,16 @@ struct RetainedValidationProof {
 #[derive(Debug, Default)]
 struct RetainedValidationCache(Mutex<[Option<RetainedValidationProof>; 2]>);
 
-/// Bounded receipts live inside an entry that owns the immutable Arc. No heap
-/// index, source payload copy or additional strong/weak owner is introduced.
+/// Bounded receipts live inside an entry that owns the immutable Arc. No
+/// source payload copy or additional strong/weak owner is introduced.
 #[derive(Debug, Clone, Copy)]
 struct RetainedStorageReceipt { address: usize, limits: Limits, usage: Usage }
 #[derive(Debug, Default)]
-struct RetainedStorageCache(Mutex<[Option<RetainedStorageReceipt>; 2]>);
+struct RetainedStorageCache {
+    receipts: Mutex<[Option<RetainedStorageReceipt>; 2]>,
+    /// How the solids of the entry's two versions differ.
+    solids: Mutex<Option<Arc<solid_ledger::SolidDelta>>>,
+}
 impl Clone for RetainedStorageCache {
     fn clone(&self) -> Self { Self::default() }
 }
@@ -114,41 +118,15 @@ impl World {
     }
     fn storage_usage(&self, l: &Limits) -> Result<Usage> {
         let mut total = Usage::btree::<DocumentId, Arc<Document>>(self.documents.len())?;
+        let mut solids = solid_ledger::SolidLedger::default();
+        let mut local = crate::model::BrepStorageIndex::default();
         for (id, d) in &self.documents {
             if *id != d.id {
                 return Err(Error::Invalid("document map key"));
             }
-            let mut document_usage = d.storage_usage(l)?;
-            // ponytail: allocation-free scan is quadratic; switch to an
-            // admitted source index if profiling shows large worlds need it.
-            for (index, brep) in retained_breps(d).enumerate() {
-                let key = brep.source_allocation_key();
-                if retained_breps(d).take(index).any(|other| other.source_allocation_key() == key) {
-                    continue;
-                }
-                if self.documents.range(..*id).any(|(_, prior)| {
-                    retained_breps(prior).any(|other| other.source_allocation_key() == key)
-                }) {
-                    document_usage.bytes = document_usage.bytes.checked_sub(brep.source_allocation_bytes()?)
-                        .ok_or(Error::Overflow("shared world BRep source accounting"))?;
-                }
-            }
-            for (index, brep) in retained_native_breps(d).enumerate() {
-                let key = brep.payload_allocation_key();
-                if retained_native_breps(d).take(index).any(|other| other.payload_allocation_key() == key) { continue; }
-                if self.documents.range(..*id).any(|(_, prior)| retained_native_breps(prior).any(|other| other.payload_allocation_key() == key)) {
-                    document_usage.bytes = document_usage.bytes.checked_sub(brep.payload_allocation_bytes()?)
-                        .ok_or(Error::Overflow("shared world native BRep payload accounting"))?;
-                }
-            }
-            for (index, brep) in retained_breps(d).enumerate() {
-                let key = brep.topology_allocation_key();
-                if retained_breps(d).take(index).any(|other| other.topology_allocation_key() == key) { continue; }
-                if self.documents.range(..*id).any(|(_, prior)| retained_breps(prior).any(|other| other.topology_allocation_key() == key)) {
-                    document_usage.bytes = document_usage.bytes.checked_sub(brep.topology_allocation_bytes()?)
-                        .ok_or(Error::Overflow("shared world BRep topology accounting"))?;
-                }
-            }
+            let mut document_usage = d.storage_usage_indexed(l, &mut local)?;
+            document_usage.bytes = document_usage.bytes.checked_sub(solids.charge(d, None)?)
+                .ok_or(Error::Overflow("shared world BRep accounting"))?;
             add_retained_document_usage(&mut total, document_usage, l)?;
             total.add(Usage::array::<usize>(2)?, l)?;
         }
@@ -1935,6 +1913,7 @@ impl Drop for ExternalMemoryReservation {
         reservations.pending_by_class[self.class.index()] -= self.pending_bytes;
     }
 }
+mod solid_ledger;
 mod undo_memory;
 mod sculpt_undo;
 mod history_timeline;
@@ -4066,6 +4045,22 @@ impl TransactionCoordinator {
                     .flat_map(|e| e.before.values().chain(e.after.values())),
             )
     }
+    /// `retained_documents` with the entry that owns each history version.
+    fn owned_retained_documents<'a>(&'a self, entry: Option<&'a UndoEntry>)
+        -> impl Iterator<Item = (&'a Arc<Document>, Option<&'a UndoEntry>)> {
+        self.saved_worlds().flat_map(|world| world.documents.values()).map(|document| (document, None))
+            .chain(self.undo.iter().chain(&self.redo).chain(entry)
+                .flat_map(|e| e.before.values().chain(e.after.values()).map(move |document| (document, Some(e)))))
+    }
+    /// `retained_storage_receipt` that searches the history only when the
+    /// caller does not know the owner.
+    fn known_storage_receipt(&self, document: &Arc<Document>, owner: Option<&UndoEntry>, entry: Option<&UndoEntry>,
+        limits: &Limits, compute: impl FnOnce() -> Result<Usage>) -> Result<Usage> {
+        match owner {
+            Some(owner) => self.owned_storage_receipt(owner, document, limits, compute),
+            None => self.retained_storage_receipt(document, entry, limits, compute),
+        }
+    }
     fn unique_retained_documents<'a>(
         &'a self,
         entry: Option<&'a UndoEntry>,
@@ -4205,8 +4200,15 @@ impl TransactionCoordinator {
             cache[0] = Some((Arc::downgrade(document), RetainedStorageReceipt { address, limits: *limits, usage }));
             return Ok(usage);
         };
+        self.owned_storage_receipt(owner, document, limits, compute)
+    }
+
+    /// `retained_storage_receipt` for a caller that knows the entry owning `document`.
+    fn owned_storage_receipt(&self, owner: &UndoEntry, document: &Arc<Document>, limits: &Limits,
+        compute: impl FnOnce() -> Result<Usage>) -> Result<Usage> {
+        let address = Arc::as_ptr(document) as usize;
         {
-            let cache = owner.storage_cache.0.lock().unwrap_or_else(|e| e.into_inner());
+            let cache = owner.storage_cache.receipts.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(receipt) = cache.iter().flatten().find(|r|
                 r.address == address && storage_limits_cover(&r.limits, limits)) {
                 receipt.usage.check(limits)?;
@@ -4218,7 +4220,7 @@ impl TransactionCoordinator {
         // Never cache a failed computation or weaken the limits used by it.
         self.storage_cache_misses.fetch_add(1, Ordering::Relaxed);
         let usage = compute()?;
-        let mut cache = owner.storage_cache.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut cache = owner.storage_cache.receipts.lock().unwrap_or_else(|e| e.into_inner());
         let slot = cache.iter().position(|r| r.is_some_and(|r| r.address == address))
             .or_else(|| cache.iter().position(Option::is_none)).unwrap_or(0);
         cache[slot] = Some(RetainedStorageReceipt { address, limits: *limits, usage });
@@ -4284,18 +4286,14 @@ impl TransactionCoordinator {
     fn indexed_retained_document_storage(
         &self,
         document: &Arc<Document>,
+        owner: Option<&UndoEntry>,
         entry: Option<&UndoEntry>,
         limits: &Limits,
         seen: &mut BTreeMap<(usize, usize), usize>,
-        brep_seen: &mut BTreeMap<usize, Option<usize>>,
-        _display_seen: &mut BTreeMap<usize, Option<usize>>,
-        topology_seen: &mut BTreeMap<usize, Option<usize>>,
-        native_seen: &mut BTreeMap<usize, Option<usize>>,
-        _native_display_seen: &mut BTreeMap<usize, Option<usize>>,
+        solids: &mut solid_ledger::SolidLedger,
         local: &mut crate::model::BrepStorageIndex,
     ) -> Result<Usage> {
-        let mut usage = self.retained_storage_receipt(document, entry, limits, || document.storage_usage_indexed(limits, local))?;
-        let document_key = Arc::as_ptr(document) as usize;
+        let mut usage = self.known_storage_receipt(document, owner, entry, limits, || document.storage_usage_indexed(limits, local))?;
         for (index, resource) in document.resources.values().enumerate() {
             let payload = resource.payload()?;
             let key = (payload.as_ptr() as usize, payload.len());
@@ -4309,46 +4307,34 @@ impl TransactionCoordinator {
                 *maximum = rank;
             }
         }
-        for brep in retained_breps(document) {
-            let key = brep.source_allocation_key();
-            if undo_memory::retained_before_document(brep_seen, key, document_key) {
-                usage.bytes = usage.bytes.checked_sub(brep.source_allocation_bytes()?)
-                    .ok_or(Error::Overflow("shared BRep source accounting"))?;
-            }
-        }
-        for brep in retained_native_breps(document) {
-            let key = brep.payload_allocation_key();
-            if undo_memory::retained_before_document(native_seen, key, document_key) {
-                usage.bytes = usage.bytes.checked_sub(brep.payload_allocation_bytes()?)
-                    .ok_or(Error::Overflow("shared native BRep payload accounting"))?;
-            }
-        }
-        for brep in retained_breps(document) {
-            let key = brep.topology_allocation_key();
-            if undo_memory::retained_before_document(topology_seen, key, document_key) {
-                usage.bytes = usage.bytes.checked_sub(brep.topology_allocation_bytes()?)
-                    .ok_or(Error::Overflow("shared BRep topology accounting"))?;
-            }
-        }
+        usage.bytes = usage.bytes.checked_sub(solids.charge(document, owner)?)
+            .ok_or(Error::Overflow("shared BRep accounting"))?;
         Ok(usage)
     }
 
     /// Reuse a successful validation only while the exact immutable Arc is
     /// still owned by an Undo/Redo entry and the current limits are no tighter.
-    fn validate_retained_document(
+    fn validate_retained_document(&self, document: &Arc<Document>, entry: Option<&UndoEntry>,
+        storage: Usage, limits: &Limits) -> Result<Usage> {
+        self.validate_owned_document(document, None, entry, storage, limits)
+    }
+
+    /// `known` is the Undo entry that owns `document`, when the caller has it.
+    fn validate_owned_document(
         &self,
         document: &Arc<Document>,
+        known: Option<&UndoEntry>,
         entry: Option<&UndoEntry>,
         storage: Usage,
         limits: &Limits,
     ) -> Result<Usage> {
-        let owner = self.undo.iter().chain(&self.redo).chain(entry).find(|owner| {
+        let owner = known.or_else(|| self.undo.iter().chain(&self.redo).chain(entry).find(|owner| {
             owner
                 .before
                 .values()
                 .chain(owner.after.values())
                 .any(|d| Arc::ptr_eq(d, document))
-        });
+        }));
         storage.check(limits)?;
         let covers = |old: &Limits| {
             limits.max_bytes >= old.max_bytes
@@ -4538,6 +4524,20 @@ impl TransactionCoordinator {
         held.add(Usage { bytes: reserved, ..Usage::default() }, limits)?;
         let weak_block = Usage { bytes: (std::mem::size_of::<Document>() + 2 * std::mem::size_of::<usize>()) as u64,
             ..Usage::default() };
+        let mut local = crate::model::BrepStorageIndex::default();
+        // Solids of every internal document, then of each external document
+        // that was passed. Only read when something external can share them.
+        let mut charged = solid_ledger::SolidLedger::default();
+        if external.iter().any(|weak| weak.strong_count() != 0)
+            || reservations.brep_sources.iter().any(|weak| weak.strong_count() != 0)
+            || reservations.brep_displays.iter().any(|weak| weak.strong_count() != 0) {
+            let mut previous: Option<&Arc<Document>> = None;
+            for (document, owner) in self.owned_retained_documents(entry) {
+                if previous.is_some_and(|previous| Arc::ptr_eq(previous, document)) { continue; }
+                charged.charge(document, owner)?;
+                previous = Some(document);
+            }
+        }
         // A Weak keeps the entire Arc allocation (but not Document's dropped
         // heap payload) until its last handle goes away. Upgrade once per
         // entry so a concurrent last strong drop cannot skip both branches.
@@ -4547,11 +4547,15 @@ impl TransactionCoordinator {
                 held.add(weak_block, limits)?;
                 continue;
             };
-            if excluded.is_some_and(|candidate| Arc::ptr_eq(candidate, &document)) { continue; }
+            if excluded.is_some_and(|candidate| Arc::ptr_eq(candidate, &document)) {
+                charged.charge(&document, None)?;
+                continue;
+            }
             if !self.retained_documents(entry).rev().any(|owned| Arc::ptr_eq(owned, &document)) {
                 // This is an already-validated immutable document version. Its
                 // bytes remain live, while structural point limits are per document.
-                let mut storage = self.retained_storage_receipt(&document, entry, limits, || document.storage_usage(limits))?;
+                let mut storage = self.retained_storage_receipt(&document, entry, limits,
+                    || document.storage_usage_indexed(limits, &mut local))?;
                 maxima = Usage { bytes: maxima.bytes.max(storage.bytes), objects: maxima.objects.max(storage.objects),
                     nodes: maxima.nodes.max(storage.nodes), points: maxima.points.max(storage.points),
                     history: maxima.history.max(storage.history), outputs: maxima.outputs.max(storage.outputs) };
@@ -4568,40 +4572,8 @@ impl TransactionCoordinator {
                             .ok_or(Error::Overflow("shared external resource accounting"))?;
                     }
                 }
-                for (brep_index, brep) in retained_breps(&document).enumerate() {
-                    let key = brep.source_allocation_key();
-                    if retained_breps(&document).take(brep_index).any(|other| other.source_allocation_key() == key) { continue; }
-                    let internal_has = self.retained_documents(entry).rev()
-                        .any(|prior| retained_breps(prior).any(|other| other.source_allocation_key() == key));
-                    let external_has = !internal_has && external.iter().take(external_index).rev().filter_map(Weak::upgrade)
-                        .any(|prior| retained_breps(&prior).any(|other| other.source_allocation_key() == key));
-                    if internal_has || external_has {
-                        storage.bytes = storage.bytes.checked_sub(brep.source_allocation_bytes()?)
-                            .ok_or(Error::Overflow("shared external BRep source accounting"))?;
-                    }
-                }
-                for (index, brep) in retained_native_breps(&document).enumerate() {
-                    let key = brep.payload_allocation_key();
-                    if retained_native_breps(&document).take(index).any(|other| other.payload_allocation_key() == key) { continue; }
-                    let internal_has = self.retained_documents(entry).rev().any(|prior| retained_native_breps(prior).any(|other| other.payload_allocation_key() == key));
-                    let external_has = !internal_has && external.iter().take(external_index).rev().filter_map(Weak::upgrade)
-                        .any(|prior| retained_native_breps(&prior).any(|other| other.payload_allocation_key() == key));
-                    if internal_has || external_has {
-                        storage.bytes = storage.bytes.checked_sub(brep.payload_allocation_bytes()?)
-                            .ok_or(Error::Overflow("shared external native BRep payload accounting"))?;
-                    }
-                }
-                for (index, brep) in retained_breps(&document).enumerate() {
-                    let key = brep.topology_allocation_key();
-                    if retained_breps(&document).take(index).any(|other| other.topology_allocation_key() == key) { continue; }
-                    let internal_has = self.retained_documents(entry).rev().any(|prior| retained_breps(prior).any(|other| other.topology_allocation_key() == key));
-                    let external_has = !internal_has && external.iter().take(external_index).rev().filter_map(Weak::upgrade)
-                        .any(|prior| retained_breps(&prior).any(|other| other.topology_allocation_key() == key));
-                    if internal_has || external_has {
-                        storage.bytes = storage.bytes.checked_sub(brep.topology_allocation_bytes()?)
-                            .ok_or(Error::Overflow("shared external BRep topology accounting"))?;
-                    }
-                }
+                storage.bytes = storage.bytes.checked_sub(charged.charge(&document, None)?)
+                    .ok_or(Error::Overflow("shared external BRep accounting"))?;
                 held.add(Usage { bytes: storage.bytes, ..Usage::default() }, limits)?;
                 held.add(Usage::array::<usize>(2)?, limits)?;
             }
@@ -4609,63 +4581,29 @@ impl TransactionCoordinator {
         // Document inventories already account for shared source/topology.
         // Detached source leases add only allocations not retained by any
         // internal document, registered external document, or earlier lease.
-        for (index, weak) in reservations.brep_sources.iter().enumerate() {
-            let Some(lease) = weak.upgrade() else { continue };
-            let CapturedBrepSourceData::Occt(source) = &lease.source else {
-                let CapturedBrepSourceData::Native(source) = &lease.source else { unreachable!() };
-                let key = source.allocation_key();
-                let previous = reservations.brep_sources.iter().take(index).rev().filter_map(Weak::upgrade)
-                    .any(|other| matches!(&other.source, CapturedBrepSourceData::Native(source) if source.allocation_key() == key));
-                let in_documents = self.retained_documents(entry).rev()
-                    .any(|doc| retained_native_breps(doc).any(|other| other.payload_allocation_key() == key))
-                    || external.iter().rev().filter_map(Weak::upgrade)
-                        .any(|doc| retained_native_breps(&doc).any(|other| other.payload_allocation_key() == key));
-                if !previous && !in_documents {
-                    let bytes = source.storage_bytes()?;
-                    held.add(Usage { bytes, ..Usage::default() }, limits)?;
+        for lease in reservations.brep_sources.iter().filter_map(Weak::upgrade) {
+            match &lease.source {
+                CapturedBrepSourceData::Native(source) => if charged.charge_native(source.allocation_key()) {
+                    held.add(Usage { bytes: source.storage_bytes()?, ..Usage::default() }, limits)?;
+                },
+                CapturedBrepSourceData::Occt(source) => {
+                    if charged.charge_source(source.source_key()) {
+                        held.add(Usage { bytes: source.source_bytes()?, ..Usage::default() }, limits)?;
+                    }
+                    if charged.charge_topology(source.topology_key()) {
+                        held.add(Usage { bytes: source.topology_bytes()?, ..Usage::default() }, limits)?;
+                    }
                 }
-                continue;
-            };
-            let source_key = source.source_key();
-            let topology_key = source.topology_key();
-            let in_documents = |predicate: &dyn Fn(&crate::brep::CanonicalBrep) -> bool| {
-                // The newest before/after snapshot usually owns all inputs
-                // after a many-input edit. Search it first; membership and
-                // allocation identity checks are unchanged, with no cache.
-                self.retained_documents(entry).rev().any(|doc| retained_breps(doc).any(predicate))
-                    || external.iter().rev().filter_map(Weak::upgrade)
-                        .any(|doc| retained_breps(&doc).any(predicate))
-            };
-            let previous_source = reservations.brep_sources.iter().take(index).rev().filter_map(Weak::upgrade)
-                .any(|other| matches!(&other.source, CapturedBrepSourceData::Occt(source) if source.source_key() == source_key));
-            if !previous_source && !in_documents(&|other| other.source_allocation_key() == source_key) {
-                held.add(Usage { bytes: source.source_bytes()?, ..Usage::default() }, limits)?;
-            }
-            let previous_topology = reservations.brep_sources.iter().take(index).rev().filter_map(Weak::upgrade)
-                .any(|other| matches!(&other.source, CapturedBrepSourceData::Occt(source) if source.topology_key() == topology_key));
-            if !previous_topology && !in_documents(&|other| other.topology_allocation_key() == topology_key) {
-                held.add(Usage { bytes: source.topology_bytes()?, ..Usage::default() }, limits)?;
             }
         }
         // A display lease can outlive the document and source lease. Count
         // its allocations once, including topology shared with source leases.
-        for (index, weak) in reservations.brep_displays.iter().enumerate() {
-            let Some(lease) = weak.upgrade() else { continue };
-            let in_documents = |predicate: &dyn Fn(&crate::brep::CanonicalBrep) -> bool| {
-                self.retained_documents(entry).rev().any(|doc| retained_breps(doc).any(predicate))
-                    || external.iter().rev().filter_map(Weak::upgrade)
-                        .any(|doc| retained_breps(&doc).any(predicate))
-            };
-            let previous_display = reservations.brep_displays.iter().take(index).rev().filter_map(Weak::upgrade)
-                .any(|other| other.display_key == lease.display_key);
-            if !previous_display {
+        let mut displays = std::collections::HashSet::new();
+        for lease in reservations.brep_displays.iter().filter_map(Weak::upgrade) {
+            if displays.insert(lease.display_key) {
                 held.add(Usage { bytes: lease.display_bytes, ..Usage::default() }, limits)?;
             }
-            let previous_topology = reservations.brep_displays.iter().take(index).rev().filter_map(Weak::upgrade)
-                .any(|other| other.topology_key == lease.topology_key)
-                || reservations.brep_sources.iter().filter_map(Weak::upgrade)
-                    .any(|other| matches!(&other.source, CapturedBrepSourceData::Occt(source) if source.topology_key() == lease.topology_key));
-            if !previous_topology && !in_documents(&|other| other.topology_allocation_key() == lease.topology_key) {
+            if charged.charge_topology(lease.topology_key) {
                 held.add(Usage { bytes: lease.topology_bytes, ..Usage::default() }, limits)?;
             }
         }
@@ -4689,23 +4627,23 @@ impl TransactionCoordinator {
         })?;
         let resource_index = if resource_slots == 0 { Usage::default() }
             else { Usage::btree::<(usize, usize), usize>(resource_slots)? };
-        let brep_slots = self.retained_documents(entry).try_fold(0usize, |n, document| {
-            n.checked_add(retained_breps(document).count()).ok_or(Error::Overflow("retained BRep source owners"))
-        })?;
+        let (mut brep_slots, mut native_slots, mut max_breps, mut max_native) = (0usize, 0usize, 0usize, 0usize);
+        for (document, owner) in self.owned_retained_documents(entry) {
+            let (breps, native) = solid_ledger::solid_counts(document, owner);
+            brep_slots = brep_slots.checked_add(breps).ok_or(Error::Overflow("retained BRep source owners"))?;
+            native_slots = native_slots.checked_add(native).ok_or(Error::Overflow("retained native BRep payload owners"))?;
+            max_breps = max_breps.max(breps);
+            max_native = max_native.max(native);
+        }
         let brep_index = if brep_slots == 0 { Usage::default() }
             else { Usage::btree::<usize, Option<usize>>(brep_slots)? };
         let display_index = if brep_slots == 0 { Usage::default() }
             else { Usage::btree::<usize, Option<usize>>(brep_slots)? };
         let topology_index = if brep_slots == 0 { Usage::default() }
             else { Usage::btree::<usize, Option<usize>>(brep_slots)? };
-        let native_slots = self.retained_documents(entry).try_fold(0usize, |n, document| {
-            n.checked_add(retained_native_breps(document).count()).ok_or(Error::Overflow("retained native BRep payload owners"))
-        })?;
         let native_index = if native_slots == 0 { Usage::default() }
             else { Usage::btree::<usize, Option<usize>>(native_slots)? };
         let native_display_index = native_index;
-        let max_breps = self.retained_documents(entry).map(|document| retained_breps(document).count()).max().unwrap_or(0);
-        let max_native = self.retained_documents(entry).map(|document| retained_native_breps(document).count()).max().unwrap_or(0);
         let local_index = crate::model::BrepStorageIndex::scratch_usage(max_breps, max_native,
             &Limits { max_bytes: u64::MAX, ..*limits })?;
         let metadata = self.retained_metadata_usage(identities, entry, recording, limits)?;
@@ -4721,8 +4659,8 @@ impl TransactionCoordinator {
             upper.add(local_index, limits)?;
             // A duplicate-inclusive bound is nonallocating and dominates the
             // exact live owner inventory. Only then may the dedup index grow.
-            for document in self.retained_documents(entry) {
-                let mut storage = self.retained_storage_receipt(document, entry, limits, || document.storage_usage(limits))?;
+            for (document, owner) in self.owned_retained_documents(entry) {
+                let mut storage = self.known_storage_receipt(document, owner, entry, limits, || document.storage_usage(limits))?;
                 // This duplicate-inclusive pass admits the index's allocation,
                 // not model objects. Before/after Arcs may name the same document;
                 // charge its real object count in the indexed pass below.
@@ -4736,27 +4674,23 @@ impl TransactionCoordinator {
             Ok(()) => {
                 let mut shared = BTreeSet::new();
                 let mut shared_payloads = BTreeMap::new();
-                let mut shared_breps = BTreeMap::new();
-                let mut shared_displays = BTreeMap::new();
-                let mut shared_topologies = BTreeMap::new();
-                let mut shared_native = BTreeMap::new();
-                let mut shared_native_displays = BTreeMap::new();
+                let mut solids = solid_ledger::SolidLedger::default();
                 let mut local = crate::model::BrepStorageIndex::default();
                 let mut usage = metadata;
-                for document in self.retained_documents(entry) {
+                for (document, owner) in self.owned_retained_documents(entry) {
                     if shared.insert(Arc::as_ptr(document) as usize) {
-                        add_retained_document_usage(&mut usage, self.indexed_retained_document_storage(document, entry, limits, &mut shared_payloads, &mut shared_breps, &mut shared_displays, &mut shared_topologies, &mut shared_native, &mut shared_native_displays, &mut local)?, limits)?;
+                        add_retained_document_usage(&mut usage, self.indexed_retained_document_storage(document, owner, entry, limits, &mut shared_payloads, &mut solids, &mut local)?, limits)?;
                         usage.add(Usage::array::<usize>(2)?, limits)?;
                     }
                 }
                 let indexed_limits = limits.remaining_after(index)?.remaining_after(resource_index)?.remaining_after(brep_index)?.remaining_after(display_index)?.remaining_after(topology_index)?.remaining_after(native_index)?.remaining_after(native_display_index)?.remaining_after(local_index)?;
                 let attempt = (|| -> Result<()> {
-                    for document in self.retained_documents(entry) {
+                    for (document, owner) in self.owned_retained_documents(entry) {
                         if shared.remove(&(Arc::as_ptr(document) as usize)) {
-                            let storage = self.retained_storage_receipt(document, entry, limits, || document.storage_usage_indexed(limits, &mut local))?;
+                            let storage = self.known_storage_receipt(document, owner, entry, limits, || document.storage_usage_indexed(limits, &mut local))?;
                             let remaining = validation_limits(&indexed_limits, usage, storage)?;
-                            let validated = self.validate_retained_document(
-                                document, entry, storage, &remaining,
+                            let validated = self.validate_owned_document(
+                                document, owner, entry, storage, &remaining,
                             )?;
                             debug_assert_eq!(validated, storage);
                         }
