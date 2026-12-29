@@ -302,6 +302,22 @@ pub fn pick_gem_report(parent: &eframe::Frame) -> Result<Option<PathBuf>> {
     { let _ = parent; Err(Error::Unsupported("native report save picker")) }
 }
 
+/// Where to write a heightfield picture.
+pub fn pick_heightfield(parent: &eframe::Frame) -> Result<Option<PathBuf>> {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let RawWindowHandle::Win32(handle) = parent.window_handle().map_err(|e| Error::Io(e.to_string()))?.as_raw()
+            else { return Err(Error::Unsupported("Win32 file picker parent")); };
+        om9_native_owner::file_dialog::choose_heightfield(handle.hwnd.get() as usize)
+            .map_err(|error| Error::Io(format!("Windows file dialog: {error}")))
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    { let _ = parent; file_dialog::choose(Kind::ViewImage, true, None, None).map_err(Error::Io) }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    { let _ = parent; Err(Error::Unsupported("native picture picker on this platform")) }
+}
+
 /// Open a picture through the OS picker. The caller decodes it.
 pub fn pick_picture(parent: &eframe::Frame) -> Result<Option<PathBuf>> {
     #[cfg(windows)]

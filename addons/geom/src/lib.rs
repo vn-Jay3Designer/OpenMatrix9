@@ -11,6 +11,7 @@ use om9_addon_abi::session::{Geo, Vec3, add, cross, dist, dot, norm, scale, sub,
 
 pub mod audit;
 pub mod blend;
+pub mod cage;
 pub mod cmd;
 pub mod csg;
 pub mod deform;

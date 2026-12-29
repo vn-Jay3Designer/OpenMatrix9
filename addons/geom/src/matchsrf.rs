@@ -16,6 +16,7 @@ use crate::nurbs::Srf;
 use om9_addon_abi::session::{Geo, Vec3, add, dist, scale, sub};
 
 pub use crate::blendsrf::{Continuity, Edge};
+use crate::blendsrf::{EdgeArc, Side, beside};
 
 fn rows_of(g: &Geo) -> Option<Rows> {
     let Geo::Surface { degree, size, points, weights, knots } = g else { return None };
@@ -78,7 +79,11 @@ fn lookup(xs: &[f64], ys: &[f64], x: f64) -> f64 {
 
 /// Rhino 5 MatchSrf: change `g` at its edge `e` to meet `target`'s edge `te`.
 pub fn match_srf(g: &Geo, e: Edge, target: &Geo, te: Edge, c: Continuity, tol: f64) -> Result<Geo, String> {
-    let ts = Srf::of(target).ok_or("the target is not a NURBS surface")?;
+    match_side(g, e, &Side::whole(target, te).map_err(|_| "the target is not a NURBS surface")?, c, tol)
+}
+
+/// [`match_srf`] to any edge, a trim edge too.
+pub fn match_side(g: &Geo, e: Edge, target: &Side, c: Continuity, tol: f64) -> Result<Geo, String> {
     let mut r = rows_of(g).ok_or("not a NURBS surface")?;
     // Edge to change at u = 0: rows along u.
     if e.dir == 1 {
@@ -141,17 +146,15 @@ pub fn match_srf(g: &Geo, e: Edge, target: &Geo, te: Edge, c: Continuity, tol: f
         }
         exact::surface(&back.rows, back.degree, back.knots.clone())
     };
-    let ms = Srf::of(&me).ok_or("not a NURBS surface")?;
-    let (mt, ml) = arc_table(&ms, e);
-    let (tt, tl) = arc_table(&ts, te);
-    // Run the target edge the same way.
-    let (a0, a1) = (inward(&ms, e, 0.0).0, inward(&ms, e, 1.0).0);
-    let (b0, b1) = (inward(&ts, te, 0.0).0, inward(&ts, te, 1.0).0);
-    let flip = dist(a0, b0) + dist(a1, b1) > dist(a0, b1) + dist(a1, b0);
+    let mine = Side::whole(&me, e)?;
+    let (arc1, arc2) = (EdgeArc::of(&mine), EdgeArc::of(target));
+    // Run the target edge the same way, a closed one from the place beside this edge's start.
+    let (flip, shift) = beside(&mine, target, &arc1, &arc2);
     let target_at = |v: f64| {
-        let s = lookup(&mt, &ml, v);
-        let s = if flip { 1.0 - s } else { s };
-        inward(&ts, te, lookup(&tl, &tt, s))
+        let u = arc1.s_of(v);
+        let s = shift + if flip { 1.0 - u } else { u };
+        let (p, d) = target.crossing_n(arc2.t_of(if shift > 0.0 { s.rem_euclid(1.0) } else { s }));
+        (p, scale(d[0], -1.0), d[1])
     };
     // Row 0: interpolate the target edge points at the Greville places (same knots along).
     let pts: Vec<Vec3> = greville.iter().map(|v| target_at(*v).0).collect();

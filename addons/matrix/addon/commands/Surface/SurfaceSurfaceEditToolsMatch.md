@@ -11,12 +11,14 @@ Sửa mặt để cạnh của nó khớp cạnh mặt đích như Rhino 5 Match
 ## Cách dùng
 
 1. Bấm gần cạnh mặt cần sửa.
-2. Bấm gần cạnh mặt đích.
+2. Bấm gần cạnh mặt đích (cạnh đã cắt hay cạnh khối đều được).
 3. Chọn Continuity khi xem trước, Enter.
 
 ## Tuỳ chọn (lệnh phụ)
 
+- AutoChain: lấy luôn các cạnh nối mượt với cạnh đích.
 - Continuity: Position / Tangency / Curvature.
+- Average: hai mặt cùng đổi để gặp nhau ở giữa.
 
 | Dòng lệnh | Ý nghĩa | Mặc định | Khoảng |
 |---|---|---|---|

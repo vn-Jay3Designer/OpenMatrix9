@@ -18,6 +18,8 @@
 ## Tuỳ chọn (lệnh phụ)
 
 - Scale, Rotation: đổi cỡ và góc xoay.
+- PromptScale, PromptRotation: bấm chuột chọn cỡ và góc sau mỗi điểm đặt.
 - Rigid: No thì uốn vật theo mặt.
 - Copy: Yes đặt nhiều bản, No dời vật gốc một lần.
 - Flip: lật sang mặt kia.
+- IgnoreTrims: No thì không đặt vào chỗ đã cắt bỏ.

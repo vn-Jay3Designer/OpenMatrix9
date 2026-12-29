@@ -3,17 +3,10 @@
 //! Rhino 5: Flow Along Curve, Flow Along Surface, Splop, Array Along Curve, Array Along
 //! Surface, Array Curve on Surface, Orient on Surface and Orient Perpendicular to Curve.
 use super::*;
+use om9_addon_geom::nurbs::Srf;
 use om9_addon_geom::flow::{Rail, Sheet, Wrap};
 
-/// `f` close to `c`, as a move that keeps shape and size.
-fn rigid_move(f: &dyn Fn(Vec3) -> Vec3, c: Vec3) -> [f64; 16] {
-    const H: f64 = 1e-4;
-    let along = |d: Vec3| sub(f(add(c, scale(d, H))), f(sub(c, scale(d, H))));
-    let (x, y) = (along([1.0, 0.0, 0.0]), along([0.0, 1.0, 0.0]));
-    let z = cross(x, y);
-    let z = if dot(z, along([0.0, 0.0, 1.0])) < 0.0 { scale(z, -1.0) } else { z };
-    frame_matrix(&Frame::new(c, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]), &Frame::new(f(c), z, x), 1.0)
-}
+use om9_addon_geom::cage::rigid_move;
 
 /// Objects put through `f`: bent with it, or (`rigid`, and stones always) moved as they are.
 pub fn carry(label: &str, objects: &[&Selected], copy: bool, rigid: bool, f: &dyn Fn(Vec3) -> Vec3) -> Result<Reply, String> {
@@ -93,8 +86,11 @@ fn sheet<'a>(e: &'a Event, c: &Collected, k: usize) -> Result<(Sheet<'a>, &'a Se
 pub fn flow_along_curve(e: &Event) -> Reply {
     const LABEL: &str = "Flow Along Curve";
     let line = option_now(e, "Line", false);
+    let local = option_now(e, "Local", false);
     let mut flow = Flow::new(LABEL).objects_first("Select objects to flow along a curve").plain()
-        .toggle("Copy", true).toggle("Rigid", false).toggle("Line", false).toggle("Stretch", false);
+        .toggle("Copy", true).toggle("Rigid", false).toggle("Line", false).toggle("Local", false).toggle("Stretch", false);
+    // The tube round the base curve inside which all flows, and the wall in which it dies out.
+    if local { flow = flow.num("TubeRadius", 5.0).num("Falloff", 2.0); }
     flow = if line { flow.point("Start of base line").point("End of base line") } else { flow.curve("Base curve - select near one end") };
     let flow = flow.curve("Target curve - select near matching end");
     let map = |c: &Collected| -> Result<Box<dyn Fn(Vec3) -> Vec3>, String> {
@@ -114,10 +110,19 @@ pub fn flow_along_curve(e: &Event) -> Reply {
             target = Rail::of(s, true, up).ok_or("the target curve")?;
         }
         let ratio = if c.yes(&flow, "Stretch") { target.length() / base.length() } else { 1.0 };
+        let tube = local.then(|| (c.num(&flow, "TubeRadius"), c.num(&flow, "Falloff")));
+        if tube.is_some_and(|(r, w)| !(r > 0.0 && w >= 0.0)) { return Err("TubeRadius must be more than 0".into()); }
         Ok(Box::new(move |p| {
             let s = base.closest(p);
-            let l = base.frame(s).local(p);
-            target.frame(s * ratio).point([0.0, l[1], l[2]])
+            let f = base.frame(s);
+            let l = f.local(p);
+            let to = target.frame(s * ratio).point([0.0, l[1], l[2]]);
+            let Some((r, wall)) = tube else { return to };
+            let d = dist(p, f.origin);
+            if d <= r { return to; }
+            if d >= r + wall { return p; }
+            let k = 1.0 - (d - r) / wall;
+            add(p, scale(sub(to, p), k * k * (3.0 - 2.0 * k)))
         }))
     };
     flow.step(e, &|_, _| Show::default(), &|c| {
@@ -257,23 +262,72 @@ pub fn splop(e: &Event) -> Reply {
 
 pub fn orient_on_surface(e: &Event) -> Reply {
     const LABEL: &str = "Orient on Surface";
-    let flow = Flow::new(LABEL).objects_first("Select objects to orient").plain()
+    // Scale and rotation can be shown with the mouse after each place, as in Rhino's dialog.
+    let ask = [option_now(e, "PromptScale", false), option_now(e, "PromptRotation", false)];
+    let each = 1 + usize::from(ask[0]) + usize::from(ask[1]);
+    let before = om9_addon_geom::cmd::load::<Collected>(e);
+    let given = before.places.len();
+    // A number typed there is the factor or the angle: the point that shows it.
+    let typed = match &e.input { Input::Text { text } if given % each > 0 => om9_addon_abi::session::parse_number(text), _ => None };
+    let shown;
+    let e = if let Some(v) = typed && let Ok((sheet, s, _)) = sheet(e, &before, 0) && let Some((base, toward)) = before.p(0).zip(before.p(1)) {
+        let p = before.places[given - given % each];
+        let place = on_surface(e, &sheet, s, p, before.place_sight(p));
+        let from = Frame::new(base, e.plane.normal(), sub(toward, base));
+        let spot = Spot::new(&sheet, place, from.x, option_now(e, "Flip", false), 0.0).frame;
+        let scales = ask[0] && given % each == 1;
+        if scales && v <= 0.0 { return Reply { state: e.state.clone(), ..Reply::default() }.refuse("the scale must be more than 0"); }
+        let (r, a) = if scales { (dist(toward, base) * v, 0.0) } else { (1.0, v.to_radians()) };
+        shown = Event { input: Input::Point { point: add(spot.origin, add(scale(spot.x, r * a.cos()), scale(spot.y, r * a.sin()))) }, ..e.clone() };
+        &shown
+    } else { e };
+    let clicked = usize::from(matches!(e.input, Input::Point { .. }));
+    let next = match (given + clicked) % each {
+        0 => "Point on surface to orient to, Enter when done",
+        1 if ask[0] => "Scale: point as far from the place as the reference point should be",
+        _ => "Rotation: point the reference point should turn toward",
+    };
+    let mut flow = Flow::new(LABEL).objects_first("Select objects to orient").plain()
         .num("Scale", 1.0).num("Rotation", 0.0)
-        .toggle("Rigid", true).toggle("Copy", true).toggle("Flip", false)
+        .toggle("PromptScale", false).toggle("PromptRotation", false)
+        .toggle("Rigid", true).toggle("Copy", true).toggle("Flip", false).toggle("IgnoreTrims", true)
         .point("Base point")
         .point("Reference point for scaling and rotation")
         .surface("Surface to orient on")
-        .places("Point on surface to orient to, Enter when done");
+        .places(next);
+    flow.each = each;
     let spots = |c: &Collected, hover: Option<Vec3>, use_it: &mut dyn FnMut(&dyn Fn(Vec3) -> Vec3)| -> Result<(), String> {
         let (sheet, s, _) = sheet(e, c, 0)?;
         let (base, toward) = c.p(0).zip(c.p(1)).ok_or("the base point")?;
         // The reference point is the design's x direction.
         let from = Frame::new(base, e.plane.normal(), sub(toward, base));
-        let k = c.num(&flow, "Scale");
-        if !(k > 0.0) { return Err("the scale must be more than 0".into()); }
-        for p in c.places.iter().copied().chain(hover) {
+        let fixed = c.num(&flow, "Scale");
+        if !(fixed > 0.0) { return Err("the scale must be more than 0".into()); }
+        let all: Vec<Vec3> = c.places.iter().copied().chain(hover).collect();
+        for set in all.chunks(each) {
+            if hover.is_none() && set.len() < each { break; }
+            let p = set[0];
             let sight = c.place_sight(p).or_else(|| e.view_ray());
-            let spot = Spot::new(&sheet, on_surface(e, &sheet, s, p, sight), from.x, c.yes(&flow, "Flip"), c.num(&flow, "Rotation"));
+            let place = on_surface(e, &sheet, s, p, sight);
+            if !c.yes(&flow, "IgnoreTrims") && let Some(m) = &s.mesh {
+                // Trimmed away: the nearest place that is left lies elsewhere.
+                let q = sheet.point(place);
+                let d = m.triangles.iter().map(|t| {
+                    let [a, b, c] = t.map(|i| m.vertices[i as usize]);
+                    dist(q, om9_addon_geom::sdf::closest_on_triangle(q, a, b, c))
+                }).fold(f64::MAX, f64::min);
+                if d > 0.05 { return Err("that place is trimmed away (IgnoreTrims=Yes allows it)".into()); }
+            }
+            let mut spot = Spot::new(&sheet, place, from.x, c.yes(&flow, "Flip"), c.num(&flow, "Rotation"));
+            let mut k = fixed;
+            if ask[0] && let Some(q) = set.get(1) {
+                let r = dist(toward, base);
+                if r > 1e-9 && dist(*q, spot.frame.origin) > 1e-9 { k = dist(*q, spot.frame.origin) / r; }
+            }
+            if ask[1] && let Some(q) = set.get(each - 1) {
+                let l = spot.frame.local(*q);
+                if l[0].hypot(l[1]) > 1e-9 { spot.frame = spot.frame.rotated(l[1].atan2(l[0])); }
+            }
             if c.yes(&flow, "Rigid") {
                 let m = frame_matrix(&from, &spot.frame, k);
                 use_it(&|q| apply(&m, q));
@@ -309,6 +363,7 @@ pub fn orient_on_surface(e: &Event) -> Reply {
             match carry(LABEL, &objects, copy, false, f) { Ok(r) => bent.push(r), Err(w) => wrong = Some(w) }
         }).map_err(|w| format!("{LABEL}: {w}"))?;
         if let Some(w) = wrong { return Err(w); }
+        if ms.is_empty() && bent.is_empty() { return Err(format!("{LABEL}: the last place still needs its scale or rotation")); }
         if rigid { return placements(LABEL, &objects, &ms, copy, "placed"); }
         let mut all = bent.remove(0);
         for r in bent {
@@ -554,14 +609,26 @@ pub fn smart_flow_break(e: &Event) -> Reply {
 
 pub fn pull_down(e: &Event) -> Reply {
     const LABEL: &str = "Smart Flow Pull Down Curves";
-    let flow = Flow::new(LABEL).no_selection().plain().surface("Select the Flow surface")
+    let flow = Flow::new(LABEL).no_selection().plain().toggle("Border", false).surface("Select the Flow surface")
         .confirm("Select curves on the Flow surface to pull down, Enter when done");
     let mut r = flow.step(e, &|_, _| Show::default(), &|c| {
         let dest = c.surface(e, 0).ok_or("Smart Flow Pull Down Curves: select the Flow surface")?.0.id.clone();
         let curves: Vec<String> = e.selection.iter().filter(|s| s.kind == "curve").map(|s| s.id.clone()).collect();
-        if curves.is_empty() { return Err(format!("{LABEL}: select curves on the Flow surface")); }
-        let mut r = Reply::finish(Vec::new()).say(format!("{LABEL}: {} curves on the Base", curves.len()));
-        r.smart_flow = Some(om9_addon_abi::session::SmartFlowOp::Pull { dest, curves });
+        let over = c.surface(e, 0).ok_or("Smart Flow Pull Down Curves: select the Flow surface")?.0;
+        // Edges picked with Ctrl+Shift, or all of them with Border.
+        let edges: Vec<Geo> = if c.yes(&flow, "Border") {
+            match &over.exact {
+                Some(Geo::Trimmed { loops, .. }) => loops.iter().flatten().cloned().collect(),
+                Some(g @ Geo::Surface { .. }) => Srf::of(g).map(|s| [(0, 0.0), (0, 1.0), (1, 0.0), (1, 1.0)].iter().map(|&(d, at)| s.isocurve(d, at)).collect()).unwrap_or_default(),
+                _ => Vec::new(),
+            }
+        } else {
+            over.sub.iter().filter(|p| p.edge.is_some()).filter_map(|p| p.exact.clone()).collect()
+        };
+        let n = curves.len() + edges.len();
+        if n == 0 { return Err(format!("{LABEL}: select curves or edges on the Flow surface (Border=Yes takes all its edges)")); }
+        let mut r = Reply::finish(Vec::new()).say(format!("{LABEL}: {n} curves on the Base"));
+        r.smart_flow = Some(om9_addon_abi::session::SmartFlowOp::Pull { dest, curves, edges });
         Ok(r)
     });
     if !r.done && r.want == Want::Nothing {

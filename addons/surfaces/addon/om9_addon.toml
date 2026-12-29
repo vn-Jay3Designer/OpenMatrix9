@@ -79,10 +79,11 @@ id = "SurfaceBlendSurface"
 label = "Blend Surface"
 handler = "om9_addon_session"
 interactive = true
+brep_data = true
 aliases = ["BlendSrf"]
-summary = "Mặt chuyển tiếp giữa hai cạnh mặt như Rhino 5 BlendSrf: Position / Tangency / Curvature mỗi đầu, độ phồng mỗi đầu."
+summary = "Mặt chuyển tiếp giữa hai cạnh bất kỳ, cả cạnh đã cắt, mép lỗ và cạnh khối: Position / Tangency / Curvature mỗi đầu, độ phồng mỗi đầu."
 steps = ["Bấm gần cạnh thứ nhất.", "Bấm gần cạnh thứ hai.", "Chỉnh liên tục và độ phồng khi xem trước, Enter."]
-options = ["Continuity1 / Continuity2: Position, Tangency, Curvature.", "Bulge1 / Bulge2: độ phồng mỗi đầu."]
+options = ["AutoChain: lấy luôn các cạnh nối mượt với cạnh đã bấm.", "Continuity1 / Continuity2: Position, Tangency, Curvature.", "Bulge1 / Bulge2: độ phồng mỗi đầu."]
 
 [[commands]]
 id = "SurfaceVariableFilletBlendChamferVariableBlendSurfaces"
@@ -300,10 +301,11 @@ id = "SurfaceSurfaceEditToolsMatch"
 label = "Match Surface"
 handler = "om9_addon_session"
 interactive = true
+brep_data = true
 aliases = ["MatchSrf"]
 summary = "Sửa mặt để cạnh của nó khớp cạnh mặt đích như Rhino 5 MatchSrf (Position / Tangency / Curvature), giữ đầu kia."
-steps = ["Bấm gần cạnh mặt cần sửa.", "Bấm gần cạnh mặt đích.", "Chọn Continuity khi xem trước, Enter."]
-options = ["Continuity: Position / Tangency / Curvature."]
+steps = ["Bấm gần cạnh mặt cần sửa.", "Bấm gần cạnh mặt đích (cạnh đã cắt hay cạnh khối đều được).", "Chọn Continuity khi xem trước, Enter."]
+options = ["AutoChain: lấy luôn các cạnh nối mượt với cạnh đích.", "Continuity: Position / Tangency / Curvature.", "Average: hai mặt cùng đổi để gặp nhau ở giữa."]
 
 [[commands]]
 id = "SurfaceDrape"
@@ -331,9 +333,22 @@ id = "EmbossClayEmboss"
 label = "Emboss"
 handler = "om9_addon_session"
 interactive = true
+mesh_data = true
 aliases = ["Emboss", "ClayEmboss"]
-summary = "Hoa văn nổi từ đường kín hoặc ảnh: mỗi lớp thêm, trừ hoặc thay lớp trước, ra khối kín."
-steps = ["Chọn đường kín, Enter.", "Chỉnh Profile, Height, Style; AddOperation để thêm lớp.", "Enter."]
+summary = "Hoa văn nổi từ đường, ảnh, vật hoặc nét cọ: mỗi lớp thêm, trừ hoặc thay lớp trước, ra khối kín, mặt cong hoặc ảnh."
+steps = ["Chọn đường kín, đường hở hoặc vật, Enter.", "Chỉnh OperationType, Profile, Height, Style; AddOperation để thêm lớp.", "Enter."]
+options = ["OperationType: ByProfile theo biên dạng, Extrude vách thẳng, Geometry từ vật, Revolve xoay đường hở, Texture và Stamp từ ảnh, CarbonCopy ảnh phủ cả hoa văn, CarbonCopyByBrush ảnh hiện theo cọ, Brush cọ, Smooth làm mượt.", "ProfileCurve: lấy đường hở làm biên dạng; SaveProfile cất vào thư viện.", "Style: Add, Subtract, Highest, Lowest, Absolute.", "Type: Core, Mesh, Thickness, Symmetry, Surface (mặt cong), Image (ảnh cao độ 16 bit).", "AutoSmooth, DeleteInsideRegion, MoveUp, MoveDown, SaveProject, LoadProject."]
+
+[[commands]]
+id = "TextureBuilder"
+label = "Texture Builder"
+handler = "om9_addon_session"
+interactive = true
+brep_data = true
+aliases = ["GVTextureBuilder", "TextureBuilder"]
+summary = "Hoa văn từ ảnh xám đặt lên mặt cong hoặc một mặt của khối: trắng nổi, đen chìm, ra lưới hoặc khối kín."
+steps = ["Bấm mặt cần hoa văn.", "Chọn ảnh (Image).", "Chỉnh TileX, TileY, Rotation, BlackHeight, WhiteHeight khi xem trước.", "Enter."]
+options = ["Resolution: Low, Medium, High.", "Solid: khối kín dày Thickness dưới mặt.", "Flip: nổi về phía kia của mặt."]
 
 [[commands]]
 id = "EmbossMatrixArt"
@@ -342,7 +357,7 @@ handler = "om9_addon_session"
 interactive = true
 aliases = ["MatrixArt"]
 summary = "Hoa văn nổi theo layer: đường kín ở layer cao nằm trên layer thấp."
-steps = ["Vẽ đường kín, xếp mỗi độ cao vào một layer.", "Chọn hết đường, Enter.", "Chọn Layer, chỉnh Profile, Height, Relationship.", "Enter."]
+steps = ["Vẽ đường kín, xếp mỗi độ cao vào một layer.", "Chọn hết đường, Enter.", "Chọn Layer, chỉnh Profile (ProfileCurve: vẽ biên dạng), Height, Relationship.", "Enter."]
 
 [[commands]]
 id = "SurfaceSurfaceEditToolsSplitatIsocurve"

@@ -4,7 +4,8 @@
 //! where each flowed object came from are kept with the objects, so they are saved with the file.
 use super::Controller;
 use super::addon_session::{exact_in_world, to_geometry, to_transform, trimmed_in_world};
-use om9_addon_abi::session::{Reply, Selected, SmartFlowLink, SmartFlowOp, Vec3, scale, sub};
+use om9_addon_geom::cage::Cage;
+use om9_addon_abi::session::{CageOp, Reply, Selected, SmartFlowLink, SmartFlowOp, Vec3, scale, sub};
 use om9_addon_geom::flow::Sheet;
 use om9_addon_geom::mesh::Frame;
 use om9_core::geometry::Geometry;
@@ -30,6 +31,36 @@ struct Tie {
     #[serde(flatten)]
     options: SmartFlowLink,
     live: bool,
+}
+
+const CAGE: &str = om9_core::model::CAGE_EDIT_SLOT;
+const MIRRORED: &str = om9_core::model::MIRRORED_SLOT;
+
+#[derive(Serialize, Deserialize, Clone)]
+struct Mirrored {
+    source: ObjectId,
+    matrix: [f64; 16],
+    made_of: String,
+    /// The image as Symmetry left it.
+    image: String,
+}
+
+/// The shape and place of an object, whatever its revision.
+fn shape_of(e: &Entity) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for v in e.placement.0.iter().flatten() { v.to_bits().hash(&mut h); }
+    format!("{:?}", e.geometry).hash(&mut h);
+    format!("{:x}", h.finish())
+}
+
+/// The vertices of a cage's polyline, in world millimetres.
+fn wire_points(e: &Entity, k: f64) -> Option<Vec<Vec3>> {
+    match exact_in_world(&e.geometry, &e.placement, k)? {
+        om9_addon_abi::session::Geo::Nurbs { degree: 1, points, .. } | om9_addon_abi::session::Geo::Polyline { points, .. } => Some(points),
+        om9_addon_abi::session::Geo::Line { start, end } => Some(vec![start, end]),
+        _ => None,
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -142,7 +173,7 @@ impl Controller {
                 put(self, dest, LINK, Some(slot(&tie)?))?;
                 "Smart Flow Break"
             }
-            SmartFlowOp::Pull { dest, curves } => {
+            SmartFlowOp::Pull { dest, curves, edges } => {
                 let k = self.document().page_unit.factor();
                 let dest = find(self, dest)?;
                 let tie: Tie = self.document().entities.get(&dest).and_then(|e| read(e, LINK))
@@ -161,6 +192,15 @@ impl Controller {
                     entity.extensions.insert(ITEM.into(), slot(&Item { dest: tie.base, source: id, made_of: String::new() })?);
                     mutations.push(Mutation::Insert { document: self.document, entity });
                 }
+                for edge in edges {
+                    let s = Selected { kind: "curve".into(), exact: Some(edge.clone()), ..Default::default() };
+                    let geo = om9_addon_geom::cmd::deformed(&s, &|p| from.point(to.local(p))).ok_or(Error::Invalid("this edge cannot be pulled down"))?;
+                    let (geometry, _, _) = to_geometry(&geo, k)?;
+                    let mut entity = Entity::new("Curve", geometry, self.document().current_layer);
+                    if entity.attributes.layer.is_some() { entity.attributes.color = None; }
+                    entity.extensions.insert(ITEM.into(), slot(&Item { dest: tie.base, source: dest, made_of: String::new() })?);
+                    mutations.push(Mutation::Insert { document: self.document, entity });
+                }
                 "Smart Flow Pull Down Curves"
             }
         };
@@ -174,6 +214,10 @@ impl Controller {
             return Ok(0);
         }
         self.smart_flow_due = false;
+        if self.update_followers()? > 0 {
+            // A Smart Flow may start from what just changed.
+            self.smart_flow_due = true;
+        }
         let ties: Vec<(ObjectId, Tie)> = self.document().entities.values()
             .filter_map(|e| read::<Tie>(e, LINK).map(|t| (e.id, t))).collect();
         if ties.is_empty() { return Ok(0); }
@@ -244,6 +288,114 @@ impl Controller {
         self.smart_flow_due = false;
         if refused > 0 { return Err(Error::Io(format!("Smart Flow: {refused} objects on the Base cannot be bent; make them rigid with Smart Flow Rigid"))); }
         Ok(n)
+    }
+
+    /// Cages whose points moved shape their objects again; mirror images follow their originals.
+    fn update_followers(&mut self) -> Result<usize> {
+        let has = |name: &str| self.document().entities.values().filter(|e| e.extensions.contains_key(name)).map(|e| e.id).collect::<Vec<_>>();
+        let (cages, images) = (has(CAGE), has(MIRRORED));
+        if cages.is_empty() && images.is_empty() { return Ok(0); }
+        let k = self.document().page_unit.factor();
+        let (mut mutations, mut freed) = (Vec::new(), 0);
+        for id in cages {
+            let entity = &self.document().entities[&id];
+            let Some(cage) = read::<Cage>(entity, CAGE) else { continue };
+            let Some(points) = wire_points(entity, k) else { continue };
+            let Some(mut now) = cage.read(&points).filter(|c| c.moved(&cage)) else { continue };
+            let held = now.captives.len();
+            let by_name: BTreeMap<String, ObjectId> = self.document().entities.keys().map(|x| (x.to_string(), *x)).collect();
+            now.captives.retain(|c| by_name.get(&c.id).and_then(|x| self.flow_object(*x, k)).is_some_and(|s| Cage::holds(c, &s)));
+            let (bent, carried, _) = now.shape();
+            freed += held - now.captives.len();
+            for (name, geo) in bent {
+                let at = by_name[&name];
+                let local = super::addon_session::geo_in_local(&geo, &self.document().entities[&at].placement, k)?;
+                mutations.push(Mutation::Geometry { source: self.document().stamp(at)?, geometry: to_geometry(&local, k)?.0 });
+            }
+            for (name, m) in carried {
+                let at = by_name[&name];
+                mutations.push(Mutation::Placement { source: self.document().stamp(at)?, placement: to_transform(&m, k)?.compose(self.document().entities[&at].placement)? });
+            }
+            let source = self.document().stamp(id)?;
+            let entity = &self.document().entities[&id];
+            let mut extensions = entity.extensions.clone();
+            extensions.insert(CAGE.into(), slot(&now)?);
+            // The lines that meet in a point go with it.
+            let local = super::addon_session::geo_in_local(&now.wire(), &entity.placement, k)?;
+            mutations.push(Mutation::Geometry { source, geometry: to_geometry(&local, k)?.0 });
+            mutations.push(Mutation::Extensions { source, extensions });
+        }
+        for id in images {
+            let entity = &self.document().entities[&id];
+            let Some(tie) = read::<Mirrored>(entity, MIRRORED) else { continue };
+            let Some(original) = self.document().entities.get(&tie.source) else { continue };
+            let now = stamp(original);
+            if now == tie.made_of { continue; }
+            let mut extensions = entity.extensions.clone();
+            let source = self.document().stamp(id)?;
+            let mut same = tie.clone();
+            same.made_of = now;
+            if tie.made_of.is_empty() || shape_of(entity) == tie.image {
+                let geometry = original.geometry.clone();
+                let placement = to_transform(&tie.matrix, k)?.compose(original.placement)?;
+                // The first time only the stamps are missing: the image is right already.
+                if !tie.made_of.is_empty() {
+                    let mut e = entity.clone();
+                    e.geometry = geometry.clone();
+                    e.placement = placement;
+                    same.image = shape_of(&e);
+                    mutations.push(Mutation::Geometry { source, geometry });
+                    mutations.push(Mutation::Placement { source, placement });
+                } else {
+                    same.image = shape_of(entity);
+                }
+                extensions.insert(MIRRORED.into(), slot(&same)?);
+            } else {
+                // The image was changed by hand: it goes its own way.
+                extensions.remove(MIRRORED);
+            }
+            mutations.push(Mutation::Extensions { source, extensions });
+        }
+        let n = mutations.len();
+        if n > 0 { self.publish_new(UPDATE, mutations)?; }
+        if freed > 0 { self.addon_messages.push(format!("Cage Edit: {freed} objects were changed another way and no longer follow the cage")); }
+        Ok(n)
+    }
+
+    /// Keep a cage's record, or let objects go: added to the command's own changes.
+    pub(super) fn cage_mutations(&self, op: &CageOp, created: Option<&mut Entity>) -> Result<Vec<Mutation>> {
+        let mut out = Vec::new();
+        let ids: BTreeMap<String, ObjectId> = self.document().entities.keys().map(|x| (x.to_string(), *x)).collect();
+        match op {
+            CageOp::Keep { id: None, record } => {
+                created.ok_or(Error::Missing("cage"))?.extensions.insert(CAGE.into(), slot(record)?);
+            }
+            CageOp::Keep { id: Some(id), record } => {
+                let id = *ids.get(id).ok_or(Error::Missing("cage"))?;
+                let mut extensions = self.document().entities[&id].extensions.clone();
+                extensions.insert(CAGE.into(), slot(record)?);
+                out.push(Mutation::Extensions { source: self.document().stamp(id)?, extensions });
+            }
+            CageOp::Release { ids: gone } => {
+                for e in self.document().entities.values() {
+                    let Some(mut cage) = read::<Cage>(e, CAGE) else { continue };
+                    let all = gone.contains(&e.id.to_string());
+                    let before = cage.captives.len();
+                    cage.captives.retain(|c| !all && !gone.contains(&c.id));
+                    if cage.captives.len() == before { continue; }
+                    let mut extensions = e.extensions.clone();
+                    extensions.insert(CAGE.into(), slot(&cage)?);
+                    out.push(Mutation::Extensions { source: self.document().stamp(e.id)?, extensions });
+                }
+                if out.is_empty() { return Err(Error::Invalid("none of these objects follows a cage")); }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The tie of a mirror image to its original.
+    pub(super) fn mirrored_slot(source: &Entity, matrix: [f64; 16]) -> Result<Extension> {
+        slot(&Mirrored { source: source.id, matrix, made_of: String::new(), image: String::new() })
     }
 
     /// An Undo step that was only the update of a Smart Flow takes the change before it along, a

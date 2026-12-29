@@ -620,8 +620,8 @@ fn act(c: &mut Controller, steps: &[Step]) -> Result<(), String> {
 }
 
 /// The commands of [`click_steps`].
-const CLICKED: [&str; 10] = ["TransformArrayAlongCurve", "TransformSmartPattern", "TransformOrientPerpendiculartoCurve",
-    "TransformArrayAlongSurface", "TransformSplop", "TransformFlowAlongSurface", "gvSmartFlow", "gvSmartFlowPullDownCurves",
+const CLICKED: [&str; 11] = ["TransformArrayAlongCurve", "TransformSmartPattern", "TransformOrientPerpendiculartoCurve",
+    "TransformArrayAlongSurface", "TransformSplop", "TransformFlowAlongCurve", "TransformFlowAlongSurface", "gvSmartFlow", "gvSmartFlowPullDownCurves",
     "SolidSphereTangenttoCurves", "OthersCuttoFingerRail"];
 
 /// Commands that ask for their objects one after the other, as the original does: the drawing
@@ -659,6 +659,13 @@ fn click_steps(c: &mut Controller, code: &str) -> Result<Vec<Step>, String> {
             let object = block(c, [2.0, 2.0, 0.0])?;
             pick(c, &object)?;
             vec![Click(base, [0.1, 0.1, 0.0]), Click(over, [20.1, 0.1, 3.0])]
+        }
+        "TransformFlowAlongCurve" => {
+            let line = make(c, "CurveLineSingleLine", &[[0.0, 0.0, 0.0], [6.0, 0.0, 0.0]])?[0];
+            let path = make(c, "CurveFreeFormInterpolatePoints", &wavy(20.0, 6.0))?[0];
+            let object = block(c, [2.0, 0.0, 0.0])?;
+            pick(c, &object)?;
+            vec![Click(line, [0.1, 0.0, 0.0]), Click(path, wavy(20.0, 6.0)[0])]
         }
         "gvSmartFlow" => {
             let (base, over) = (sheet(c, 0.0, 0.0)?, sheet(c, 20.0, 3.0)?);

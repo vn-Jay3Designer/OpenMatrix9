@@ -7463,6 +7463,19 @@ fn apply_edits(session: &GemPlacementSession, controller: &mut Controller) -> Re
             || session.flow_free_sources.len() != session.flow_free_stations.len()) {
         return Err(Error::Invalid("resolve all gem flow conflicts before applying"));
     }
+    if session.tool == GemPlacementTool::Flow {
+        // A row as long as a closed curve: its two end stones land on one place.
+        let places: Vec<_> = session.updates.iter().filter_map(|update| update.station.as_ref())
+            .chain(&session.flow_free_stations)
+            .filter_map(|station| station.transform.point([0.0; 3]).ok()).collect();
+        let near = 0.01 / controller.document().page_unit.factor();
+        let doubled = places.iter().enumerate().filter(|(i, a)| places[..*i].iter()
+            .any(|b| (0..3).all(|k| (a[k] - b[k]).abs() < near))).count();
+        if doubled > 0 {
+            controller.events.emit(crate::command_events::EventKind::Warn, FLOW,
+                &format!("{doubled} stones lie on top of another one (the first and last stone meet on a closed curve): delete the extra ones"), None);
+        }
+    }
     let mut mutations = Vec::new();
     let mut flowed_gem_ids = std::collections::BTreeMap::new();
     let mut flowed_gem_frames = std::collections::BTreeMap::new();

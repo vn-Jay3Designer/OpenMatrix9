@@ -80,7 +80,7 @@ fn polyline(id: &str, pts: Vec<Vec3>, closed: bool) -> Selected {
 }
 
 fn box_mesh(id: &str, lo: Vec3, hi: Vec3) -> Selected {
-    let m = mesh::cuboid(lo, hi);
+    let m = om9_addon_geom::mesh::cuboid(lo, hi);
     Selected {
         id: id.into(),
         kind: "mesh".into(),
@@ -190,12 +190,84 @@ fn matrices() {
         apply(&first_matrix(&r), [0.0, 2.0, 0.0]),
         [2.0, 2.0, 0.0]
     ));
-    let r = run(
-        MOVE_UVN,
-        sel.clone(),
-        vec![Input::Selection, num(1.0), num(2.0), num(3.0)],
-    );
-    assert!(close(apply(&first_matrix(&r), [0.0; 3]), [1.0, 2.0, 3.0]));
+}
+
+fn opt(name: &str, value: &str) -> Input {
+    Input::Option { name: name.into(), value: Some(value.into()) }
+}
+
+/// A flat 3 × 3 sheet of control points, 10 mm square, degree 2.
+fn sheet(id: &str) -> Selected {
+    let points = (0..9).map(|k| [(k / 3) as f64 * 5.0, (k % 3) as f64 * 5.0, 0.0]).collect();
+    Selected { id: id.into(), kind: "surface".into(), bbox: [[0.0; 3], [10.0, 10.0, 0.0]],
+        exact: Some(Geo::Surface { degree: [2, 2], size: [3, 3], points, weights: vec![], knots: [vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0], vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0]] }), ..Default::default() }
+}
+
+#[test]
+fn move_uvn_moves_control_points_along_the_surface() {
+    let points = |inputs: Vec<Input>| -> Vec<Vec3> {
+        let r = run(MOVE_UVN, vec![sheet("s")], inputs);
+        assert!(r.done, "{}", r.prompt);
+        let Geo::Surface { points, .. } = &r.replace[0].geo else { panic!() };
+        points.clone()
+    };
+    let p = points(vec![pt([10.0, 10.0, 0.0]), opt("N", "2"), opt("U", "1"), Input::Enter]);
+    assert!(close(p[8], [11.0, 10.0, 2.0]), "{p:?}");
+    assert!(close(p[7], [10.0, 5.0, 0.0]));
+    // The other side as a mirror image; then a second pick goes on from there.
+    let p = points(vec![opt("USymmetry", "Yes"), pt([10.0, 0.0, 0.0]), opt("U", "1"), opt("N", "3"), opt("USymmetry", "No"), pt([10.0, 0.0, 0.0]), opt("Pick", "VRow"), pt([5.0, 5.0, 0.0]), opt("N", "1"), Input::Enter]);
+    assert!(close(p[6], [11.0, 0.0, 3.0]) && close(p[0], [-1.0, 0.0, 3.0]), "{p:?}");
+    assert!([3, 4, 5].iter().all(|&k| (p[k][2] - 1.0).abs() < 0.05), "{p:?}");
+    let p = points(vec![pt([5.0, 5.0, 0.0]), opt("N", "4"), opt("Smooth", ""), Input::Enter]);
+    assert!((p[4][2] - 2.0).abs() < 1e-6, "{p:?}");
+}
+
+#[test]
+fn soft_move_from_a_curve_and_orient_with_prompts_and_a_tube_of_flow() {
+    let r = run(SOFT_MOVE, vec![sheet("s")], vec![]);
+    let mut e = event(SOFT_MOVE, opt("From", "Curves"), vec![sheet("s")]);
+    e.state = r.state;
+    let mut r = TransformTools::step(&e).unwrap();
+    e.selection.push(line("c", [0.0, 0.0, 0.0], [0.0, 10.0, 0.0]));
+    for i in [Input::Selection, Input::Enter, num(6.0), pt([0.0, 0.0, 3.0])] {
+        e.state = r.state.clone(); e.input = i;
+        r = TransformTools::step(&e).unwrap();
+        assert!(r.error.is_none(), "{:?} {}", r.error, r.prompt);
+    }
+    assert!(r.done, "{}", r.prompt);
+    let z = |x: f64, y: f64| om9_addon_geom::nurbs::Srf::of(&r.replace[0].geo).unwrap().at_st(x, y)[2];
+    assert!((z(0.0, 0.1) - 3.0).abs() < 0.02 && (z(0.0, 0.9) - 3.0).abs() < 0.02 && z(0.9, 0.5).abs() < 0.02, "{} {}", z(0.0, 0.1), z(0.9, 0.5));
+
+    let target = Selected { mesh: Some(SelectedMesh { vertices: vec![[0.0; 3], [10.0, 0.0, 0.0], [10.0, 10.0, 0.0], [0.0, 10.0, 0.0]], triangles: vec![[0, 1, 2], [0, 2, 3]] }), ..sheet("t") };
+    // Shown with clicks, or typed as numbers.
+    let typed = |t: &str| Input::Text { text: t.into() };
+    for shown in [(pt([5.0, 9.0, 0.0]), pt([5.0, 6.0, 0.0])), (typed("2"), typed("90"))] {
+        let mut e = event(ORIENT_SURFACE, Input::Start, vec![line("l", [20.0, 0.0, 0.0], [22.0, 0.0, 0.0])]);
+        let mut r = TransformTools::step(&e).unwrap();
+        for i in [opt("PromptScale", "Yes"), opt("PromptRotation", "Yes"), opt("Copy", "No"), pt([20.0, 0.0, 0.0]), pt([22.0, 0.0, 0.0]), Input::Selection, pt([5.0, 5.0, 0.0]), shown.0, shown.1] {
+            if matches!(i, Input::Selection) { e.selection.push(target.clone()); }
+            e.state = r.state.clone(); e.input = i;
+            r = TransformTools::step(&e).unwrap();
+            assert!(r.error.is_none(), "{:?} {}", r.error, r.prompt);
+        }
+        assert!(r.done, "{}", r.prompt);
+        let m = r.transform.unwrap().per_object[0].matrix;
+        assert!(close(apply(&m, [22.0, 0.0, 0.0]), [5.0, 9.0, 0.0]), "{:?}", apply(&m, [22.0, 0.0, 0.0]));
+    }
+
+    let long = line("o", [0.0, -20.0, 0.0], [0.0, 20.0, 0.0]);
+    let mut e = event(FLOW_CURVE, Input::Start, vec![long]);
+    let mut r = TransformTools::step(&e).unwrap();
+    let (a, b) = (line("a", [-10.0, 0.0, 0.0], [10.0, 0.0, 0.0]), line("b", [-10.0, 0.0, 5.0], [10.0, 0.0, 5.0]));
+    for i in [Some(opt("Local", "Yes")), None, None] {
+        let step = i.unwrap_or_else(|| { let c = if e.selection.len() == 1 { a.clone() } else { b.clone() }; e.selection.push(c); Input::Selection });
+        e.state = r.state.clone(); e.input = step;
+        r = TransformTools::step(&e).unwrap();
+        assert!(r.error.is_none(), "{:?} {}", r.error, r.prompt);
+    }
+    assert!(r.done, "{}", r.prompt);
+    let at = |t| om9_addon_geom::eval_geo(&r.copies[0].geo, t).unwrap();
+    assert!(close(at(0.0), [0.0, -20.0, 0.0]) && (at(0.5)[2] - 5.0).abs() < 0.02, "{:?} {:?}", at(0.0), at(0.5));
 }
 
 #[test]
@@ -274,10 +346,6 @@ fn taper_twist_maelstrom_soft_move() {
         maelstrom_point([3.0, 0.0, 0.0], [0.0; 3], [0.0, 0.0, 1.0], 0.0, 2.0, 90.0),
         [3.0, 0.0, 0.0]
     );
-    let p = soft_move_point([0.0; 3], [0.0; 3], [0.0, 0.0, 2.0], 5.0);
-    assert!(close(p, [0.0, 0.0, 2.0]));
-    let far = soft_move_point([6.0, 0.0, 0.0], [0.0; 3], [0.0, 0.0, 2.0], 5.0);
-    assert_eq!(far, [6.0, 0.0, 0.0]);
     // Meshes deform through their triangles.
     let r = run(
         TAPER,
@@ -504,41 +572,36 @@ fn smart_flow_ties_two_surfaces() {
 }
 
 #[test]
-fn cage_edit_follows_moved_corners() {
+fn cage_edit_moves_points_and_keeps_what_it_holds() {
+    use om9_addon_abi::session::{CAGE_EDIT_KEY, CageOp};
     let obj = box_mesh("o", [0.0; 3], [2.0, 2.0, 2.0]);
-    let r = TransformTools::step(&event(CREATE_CAGE, Input::Enter, vec![obj.clone()])).unwrap();
-    let Geo::Mesh {
-        vertices,
-        triangles,
-        meta,
-        ..
-    } = &r.create[0]
-    else {
-        panic!()
-    };
-    // Lift the top four cage points by 1.
-    let mut moved = vertices.clone();
-    for v in moved.iter_mut().skip(4) {
-        v[2] += 1.0;
-    }
-    let cage = Selected {
-        id: "cage".into(),
-        kind: "mesh".into(),
-        bbox: [[0.0; 3], [2.0, 2.0, 3.0]],
-        gem: meta.clone(),
-        mesh: Some(SelectedMesh {
-            vertices: moved,
-            triangles: triangles.clone(),
-        }),
-        ..Default::default()
-    };
-    let r = TransformTools::step(&event(CAGE_EDIT, Input::Enter, vec![obj, cage])).unwrap();
-    assert!(r.done, "{:?}", r.error);
-    let Geo::Mesh { vertices, .. } = &r.replace[0].geo else {
-        panic!()
-    };
-    let top = vertices.iter().map(|v| v[2]).fold(f64::MIN, f64::max);
-    assert!(top > 2.5, "the top of the object rose with the cage: {top}");
+    // A bounding box of 4 × 4 × 2 points, its top layer lifted by 1.
+    let r = run(CAGE_EDIT, vec![obj.clone()], vec![opt("ZPointCount", "2"), Input::Enter, opt("Pick", "XYLayer"),
+        pt([0.0, 0.0, 2.0]), pt([0.0, 0.0, 3.0]), Input::Enter]);
+    assert!(r.done, "{}", r.prompt);
+    let top = |r: &Reply| { let Geo::Mesh { vertices, .. } = &r.replace[0].geo else { panic!() }; vertices.iter().map(|v| v[2]).fold(f64::MIN, f64::max) };
+    // The first layer near the click is the bottom one or the top: seen from above they coincide.
+    let moved = top(&r);
+    assert!((moved - 3.0).abs() < 1e-9 || (moved - 2.0).abs() < 1e-9, "{moved}");
+    let Some(CageOp::Keep { id: None, record }) = &r.cage else { panic!() };
+    // Its points dragged later: the object starts again from what it was.
+    let Geo::Polyline { points, .. } = &r.create[0] else { panic!() };
+    let up: Vec<Vec3> = points.iter().map(|p| if p[2] > 1.5 { [p[0], p[1], 5.0] } else { [p[0], p[1], 0.0] }).collect();
+    let cage = Selected { gem: Some(json!({ CAGE_EDIT_KEY: record })), exact: Some(Geo::Polyline { points: up.clone(), closed: false }), ..polyline("cage", up, false) };
+    let Geo::Mesh { vertices, triangles, .. } = &r.replace[0].geo else { panic!() };
+    let shaped = Selected { mesh: Some(SelectedMesh { vertices: vertices.clone(), triangles: triangles.clone() }), ..obj };
+    let r = run(CAGE_EDIT, vec![shaped, cage.clone()], vec![Input::Enter]);
+    assert!(r.done && (top(&r) - 5.0).abs() < 1e-9, "{} {}", r.prompt, top(&r));
+    let r = run(RELEASE_CAGE, vec![cage], vec![Input::Enter]);
+    assert!(matches!(&r.cage, Some(CageOp::Release { ids }) if ids == &["cage"]) || !r.done);
+}
+
+#[test]
+fn cages_are_drawn_or_put_round_what_is_selected() {
+    let r = run(CREATE_CAGE, vec![], vec![opt("XPointCount", "5"), pt([0.0; 3]), pt([4.0, 6.0, 0.0]), num(3.0)]);
+    assert!(r.done && r.messages[0].contains("80 points"), "{:?}", r.messages);
+    let r = run(CREATE_CAGE, vec![box_mesh("o", [0.0; 3], [2.0, 2.0, 2.0])], vec![Input::Enter]);
+    assert!(r.done && r.messages[0].contains("64 points"), "{} {:?}", r.prompt, r.messages);
 }
 
 /// A planar quad face as a degree-1 NURBS surface.

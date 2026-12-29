@@ -1061,3 +1061,29 @@ fn knife_across_corners_keeps_quads_and_triangles() {
     assert!(q.faces.iter().all(|f| (3..=4).contains(&f.len())), "{:?}", q.faces);
     assert!(q.to_mesh().is_closed());
 }
+
+#[test]
+fn rebuild_reads_bands_and_tori() {
+    let ring = |nu: usize, nv: usize, closed_v: bool| -> Vec<Vec<Vec3>> {
+        (0..nu).map(|i| {
+            let a = i as f64 / nu as f64 * std::f64::consts::TAU;
+            (0..nv).map(|j| {
+                let (r, z) = if closed_v { let b = j as f64 / nv as f64 * std::f64::consts::TAU; (9.0 + b.cos(), b.sin()) } else { (9.0, j as f64) };
+                [r * a.cos(), r * a.sin(), z]
+            }).collect()
+        }).collect()
+    };
+    for (closed_v, faces) in [(false, 12 * 3), (true, 12 * 5)] {
+        let p = subd::grid(&ring(8, 4, closed_v), true, closed_v);
+        let (rows, closed) = any_grid(&p).unwrap();
+        // The band may be read across first.
+        assert_eq!(closed.iter().filter(|c| **c).count(), 1 + usize::from(closed_v));
+        let round = if closed_v { usize::from(rows.len() != 8) } else { usize::from(closed[1]) };
+        let across = if closed_v { 5 } else { 4 };
+        let (u, v) = if round == 0 { (12, across) } else { (across, 12) };
+        let q = rebuilt_grid(&rows, closed, u, v);
+        assert_eq!(q.faces.len(), faces);
+        assert_eq!(q.naked_edges().is_empty(), closed_v);
+        assert!(q.verts.iter().all(|v| v[0].hypot(v[1]) > 6.5));
+    }
+}

@@ -6563,6 +6563,34 @@ fn every_menu_command_leaves_a_drawing_that_saves_and_reopens() {
     }
 }
 
+/// Text Block, Clay Emboss Resources, ZBuffer and Texture Builder open their windows.
+/// OM9_SHOT_DIR=<dir> keeps a picture of each.
+#[cfg(feature = "occt-brep")]
+#[test]
+fn window_commands_open_their_windows() {
+    std::thread::Builder::new().stack_size(64 << 20).spawn(|| {
+        let tmp = std::env::temp_dir().join(format!("om9-windows-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let config = om9_app::startup::AppConfig { layout_path: Some(tmp.join("layout.json")), ..Default::default() };
+        let mut app = om9_app::ui::MatrixApp::start(&config).unwrap();
+        let features = features();
+        let names: Vec<_> = features.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
+        app.controller.attach_addons(host(&tmp), &names);
+        for line in ["Sphere", "0,0,0", "5"] { app.controller.submit(line).unwrap(); }
+        for (name, lines) in [("ShowZBuffer", &["ShowZBuffer"][..]), ("ClayEmbossResources", &["ClayEmbossResources"]), ("TextBlock", &["TextBlock", "0,0,0"])] {
+            // The command line first: a typed command needs its focus.
+            let steps: Vec<_> = std::iter::once(serde_json::json!({"click": [700, 98]})).chain(lines.iter().flat_map(|line| [serde_json::json!({"text": line}), serde_json::json!({"key": "Enter"})])).chain([serde_json::json!({"wait": 2})]).collect();
+            om9_app::ui_replay::replay_app(&mut app, [1280., 800.], 1.0, &steps).unwrap();
+            if let Some(dir) = std::env::var_os("OM9_SHOT_DIR") {
+                om9_app::ui_replay::screenshot(&mut app, [1280., 800.], 1.0, 40, &Path::new(&dir).join(format!("{name}.png"))).unwrap();
+            }
+            if name == "TextBlock" { assert!(app.controller.annotation_text_block().is_some()); }
+            app.controller.cancel();
+        }
+        let _ = fs::remove_dir_all(&tmp);
+    }).unwrap().join().unwrap();
+}
+
 /// A drawing with an ExtrudeCrv body gets its auto save copy, and the copy holds it.
 #[cfg(feature = "occt-brep")]
 #[test]

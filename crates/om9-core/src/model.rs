@@ -246,6 +246,10 @@ pub const DISPLAY_WIRES_SLOT: &str = "om9.display.wires";
 /// made from, and on an object on the Base that it is carried over without being bent.
 pub const SMART_FLOW_SLOT: &str = "om9.smart_flow";
 pub const SMART_FLOW_ITEM_SLOT: &str = "om9.smart_flow_item";
+/// The control object of Cage Edit: its points and the objects it holds, as they were before.
+pub const CAGE_EDIT_SLOT: &str = "om9.cage_edit";
+/// A mirror image made by Symmetry: it follows its original.
+pub const MIRRORED_SLOT: &str = "om9.mirrored";
 pub const SMART_FLOW_RIGID_SLOT: &str = "om9.smart_flow_rigid";
 pub fn extension_slot_known(slot: &str) -> bool {
     matches!(
@@ -272,6 +276,8 @@ pub fn extension_slot_known(slot: &str) -> bool {
             | SMART_FLOW_SLOT
             | SMART_FLOW_ITEM_SLOT
             | SMART_FLOW_RIGID_SLOT
+            | CAGE_EDIT_SLOT
+            | MIRRORED_SLOT
             | IMPORTED_PRONG_STYLE_SLOT
             | TSPLINE_BOX_CAGE_SLOT
             | "om9.rhino.clipping_plane"
@@ -368,7 +374,7 @@ impl Extension {
             self.storage_usage(&Limits { max_name_bytes: gem_splop_morph_payload_limit(l), ..*l })
         } else if slot == TRIM_SURFACE_EXTENSION_SLOT {
             self.storage_usage(&Limits { max_name_bytes: trim_surface_payload_limit(l), ..*l })
-        } else if matches!(slot, TSPLINE_FROM_LINES_SLOT | crate::sculpt_levels::SLOT | crate::sculpt_mask::SLOT | crate::sculpt_face_sets::SLOT | crate::sculpt_face_sets::materials::SLOT | crate::sculpt_face_sets::edges::SLOT) {
+        } else if matches!(slot, TSPLINE_FROM_LINES_SLOT | CAGE_EDIT_SLOT | crate::sculpt_levels::SLOT | crate::sculpt_mask::SLOT | crate::sculpt_face_sets::SLOT | crate::sculpt_face_sets::materials::SLOT | crate::sculpt_face_sets::edges::SLOT) {
             self.storage_usage(&Limits { max_name_bytes: usize::try_from(l.max_bytes).unwrap_or(usize::MAX), ..*l })
         } else { self.storage_usage(l) }
     }

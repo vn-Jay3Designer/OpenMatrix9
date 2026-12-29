@@ -250,7 +250,7 @@ impl MatrixApp {
                 };
                 let button = ui.add_enabled(enabled, egui::Button::new(text).min_size(egui::vec2(220.0, 0.0)));
                 self.session_dialog.rects.insert(format!("Dialog:{}", row.name), button.rect);
-                if button.clicked() {
+                if button.clicked() && !self.picks_picture(&dialog.code, &row.name) {
                     acts.push(Act::Set(row.name.clone(), String::new()));
                 }
             }

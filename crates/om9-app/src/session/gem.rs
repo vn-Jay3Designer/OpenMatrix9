@@ -914,6 +914,12 @@ impl Controller {
                 attributes.layer = layer;
                 mutations.push(Mutation::Attributes { source, attributes });
             }
+            // The stone is named after its cut unless the user gave it a name.
+            let label = format!("{} {}", spec.shape.label(), spec.cut.label());
+            let named = gem_record(entity).is_none_or(|old| entity.label == format!("{} {}", old.spec.shape.label(), old.spec.cut.label()));
+            if named && entity.label != label {
+                mutations.push(Mutation::Label { source, label });
+            }
             self.commit_gem_with_guard("Gem reload", mutations, reservation.as_mut())?;
             #[cfg(feature = "occt-brep")]
             if let Some((proof, storage)) = proof {

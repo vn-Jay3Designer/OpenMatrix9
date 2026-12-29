@@ -100,6 +100,8 @@ impl Pending {
                     _ => false,
                 })
     }
+    /// A text of several lines may be typed (Text Block).
+    fn text_block(&self) -> bool { self.text_stage() && self.record.kind == Kind::Text }
     fn leader_ended(&self) -> bool {
         !self.record.points.is_empty()
     }
@@ -281,6 +283,10 @@ impl Controller {
                 }
             }
         }
+        if source.is_none() {
+            let unit = self.document().page_unit;
+            record.style.model = (unit != om9_core::geometry::Unit::Millimeter).then_some(unit);
+        }
         self.annotation_pending = Some(Pending {
             feature,
             record,
@@ -430,9 +436,11 @@ impl Controller {
         let mut mutations = Vec::new();
         for entity in document.entities.values().filter(|entity| entity.extensions.contains_key(SLOT)) {
             let mut record = Annotation::read(entity)?;
-            if matches!(record.kind, Kind::Text | Kind::Leader) || record.style == *style
+            if matches!(record.kind, Kind::Text | Kind::Leader) || (om9_core::annotation::Style { model: style.model, ..record.style.clone() }) == *style
                 || !document.permissions(entity.id, false)?.editable { continue; }
+            let model = record.style.model;
             record.style = style.clone();
+            record.style.model = model;
             let source = document.stamp(entity.id)?;
             let mut extensions = entity.extensions.clone();
             extensions.insert(SLOT.into(), record.extension(limits)?);
@@ -448,7 +456,7 @@ impl Controller {
             return self.commit_annotation_edit(p.feature, source, record);
         }
         if p.feature == FEATURES[11] {
-            self.set_annotation_style(record.style)?;
+            self.set_annotation_style(om9_core::annotation::Style { model: None, ..record.style })?;
             self.events.emit(
                 crate::command_events::EventKind::Finished,
                 p.feature,
@@ -584,6 +592,17 @@ impl Controller {
                             .parse()
                             .map_err(|_| Error::Invalid("dimension precision 0..8"))?
                     }
+                    "units" => {
+                        use om9_core::geometry::Unit;
+                        r.style.unit = match value.to_ascii_lowercase().as_str() {
+                            "drawing" | "document" => None,
+                            "mm" | "millimeters" => Some(Unit::Millimeter),
+                            "cm" | "centimeters" => Some(Unit::Centimeter),
+                            "in" | "inch" | "inches" => Some(Unit::Inch),
+                            _ => return Err(Error::Invalid("dimension units: Drawing, mm, cm or in")),
+                        }
+                    }
+                    "showunits" => r.style.hide_unit = !matches!(value.to_ascii_lowercase().as_str(), "yes" | "y" | "true" | "on"),
                     "angle" => { r.rotation_degrees = super::transform::parse_number(value)?; p.turning = false; }
                     "text" => {
                         r.text = if value.eq_ignore_ascii_case("auto") {
@@ -647,6 +666,19 @@ impl Controller {
             }
         }
     }
+    /// The text and its height while Text Block or Edit Text asks for them.
+    pub fn annotation_text_block(&self) -> Option<(String, f64)> {
+        let p = self.annotation_pending.as_ref().filter(|p| p.text_block())?;
+        Some((p.record.text.clone().unwrap_or_default(), p.record.style.height_mm))
+    }
+    pub fn finish_annotation_text(&mut self, text: &str, height_mm: f64) -> Result<()> {
+        let p = self.annotation_pending.as_mut().ok_or(Error::Missing("annotation"))?;
+        let mut style = p.record.style.clone();
+        style.height_mm = height_mm;
+        style.validate()?;
+        p.record.style = style;
+        self.submit_annotation_text(text).unwrap_or(Ok(()))
+    }
     pub fn annotation_option_tokens(&self) -> Vec<(&'static str, &'static str)> {
         let Some(p) = &self.annotation_pending else {
             return vec![];
@@ -666,6 +698,16 @@ impl Controller {
             ("Precision=", "Precision="),
             ("Scale=", "Scale="),
         ]);
+        if !matches!(p.record.kind, Kind::Text | Kind::Leader) || p.feature == FEATURES[11] {
+            use om9_core::geometry::Unit;
+            result.push(match p.record.style.unit {
+                None => ("Units=Drawing", "Units=mm"),
+                Some(Unit::Millimeter) => ("Units=mm", "Units=cm"),
+                Some(Unit::Centimeter) => ("Units=cm", "Units=in"),
+                Some(_) => ("Units=in", "Units=Drawing"),
+            });
+            result.push(if p.record.style.hide_unit { ("ShowUnits=No", "ShowUnits=Yes") } else { ("ShowUnits=Yes", "ShowUnits=No") });
+        }
         if p.record.kind == Kind::Rotated {
             result.push(("Angle=", "Angle="));
         }

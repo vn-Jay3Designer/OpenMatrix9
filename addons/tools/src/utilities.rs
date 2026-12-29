@@ -70,7 +70,7 @@ pub fn bad_objects(_: &Event) -> Reply {
 pub fn make_2d(e: &Event) -> Reply {
     let flow = Flow::new("Make 2-D Drawing").objects_first("Select objects for drawing").plain()
         .choice("Layout", &["View", "CPlane", "4ViewUSA", "4ViewEurope"], "View")
-        .toggle("TangentEdges", false).toggle("HiddenLines", true).toggle("SourceLayers", false)
+        .toggle("TangentEdges", false).toggle("HiddenLines", true).toggle("SourceLayers", false).toggle("ViewportRectangle", false)
         .confirm("Press Enter to draw, or change an option");
     flow.step(e, &|_, _| Show::default(), &|c| {
         let layout = match c.opt(&flow, "Layout") {
@@ -81,6 +81,7 @@ pub fn make_2d(e: &Event) -> Reply {
         };
         Ok(done(HostOp::Make2D { ids: ids(c, e), with: Make2D {
             layout, tangents: c.yes(&flow, "TangentEdges"), hidden: c.yes(&flow, "HiddenLines"), source_layers: c.yes(&flow, "SourceLayers"),
+            frame: c.yes(&flow, "ViewportRectangle"),
         } }))
     })
 }
@@ -251,7 +252,7 @@ pub fn join_edges(e: &Event) -> Reply {
         if a.edges[i].uses.len() != 1 || b.edges[j].uses.len() != 1 { return Err("both edges must be naked; Show Edges marks them".into()); }
         if a.s.id == b.s.id && i == j { return Err("select two different edges".into()); }
         let gap = edges::gap(&a.edges[i].curve, &b.edges[j].curve).ok_or("unable to find overlapping intervals: the edges do not run beside each other")?;
-        if gap > 1.0 { return Err(format!("the edges are {} mm apart; bring them closer than 1 mm first (Match Surface)", fmt(gap))); }
+        if gap > 1.0 { return Err(format!("the edges are {} mm apart; a join that wide would leave a visible gap: close it first with Match Surface, Blend Surface or Move", fmt(gap))); }
         Ok((a, i, b, j, gap))
     };
     let mut r = flow.step(e, &|c, _| Show { geo: pair(c).map(|(a, i, b, j, _)| vec![a.edges[i].curve.to_geo(), b.edges[j].curve.to_geo()]).unwrap_or_default(), ..Default::default() }, &|c| {

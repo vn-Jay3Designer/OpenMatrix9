@@ -2009,6 +2009,7 @@ dependencies = [
 name = "om9-addon-tools"
 version = "0.1.0"
 dependencies = [
+ "image",
  "om9-addon-abi",
  "om9-addon-curve-tools",
  "om9-addon-geom",

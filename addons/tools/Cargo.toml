@@ -18,3 +18,4 @@ om9-addon-curve-tools = { path = "../curve_tools" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 png = "0.18"
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "tiff"] }

@@ -977,9 +977,53 @@ pub struct Grey {
     pub px: Vec<f64>,
 }
 
-/// Read PNG, BMP (24/32-bit) or PGM/PPM (binary) files.
+/// Write heights (0..1, rows from the top) as a 16-bit grey picture: TIFF, or PNG by its name.
+pub fn write_heightfield(path: &std::path::Path, size: [usize; 2], light: &[f64]) -> Result<(), String> {
+    let grey = |v: &f64| (v.clamp(0.0, 1.0) * 65535.0).round() as u16;
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+        let mut out = Vec::new();
+        let mut png = png::Encoder::new(&mut out, size[0] as u32, size[1] as u32);
+        png.set_color(png::ColorType::Grayscale);
+        png.set_depth(png::BitDepth::Sixteen);
+        let data: Vec<u8> = light.iter().flat_map(|v| grey(v).to_be_bytes()).collect();
+        png.write_header().and_then(|mut w| w.write_image_data(&data)).map_err(|e| e.to_string())?;
+        return std::fs::write(path, out).map_err(failed);
+    }
+    let data: Vec<u8> = light.iter().flat_map(|v| grey(v).to_le_bytes()).collect();
+    let tags: [(u16, u16, u32); 9] = [
+        (256, 4, size[0] as u32), (257, 4, size[1] as u32), (258, 3, 16), (259, 3, 1), (262, 3, 1),
+        (273, 4, 8), (277, 3, 1), (278, 4, size[1] as u32), (279, 4, data.len() as u32),
+    ];
+    let mut out = b"II*\0".to_vec();
+    out.extend((8 + data.len() as u32).to_le_bytes());
+    out.extend(&data);
+    out.extend((tags.len() as u16).to_le_bytes());
+    for (tag, kind, value) in tags {
+        out.extend(tag.to_le_bytes());
+        out.extend(kind.to_le_bytes());
+        out.extend(1u32.to_le_bytes());
+        out.extend(value.to_le_bytes());
+    }
+    out.extend([0; 4]);
+    std::fs::write(path, out).map_err(failed)
+}
+
+/// Read PNG, JPG, TIFF, BMP (24/32-bit) or PGM/PPM (binary) files.
 pub fn read_image(path: &std::path::Path) -> Result<Grey, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let tiff = bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*");
+    if tiff || bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        let form = if tiff { image::ImageFormat::Tiff } else { image::ImageFormat::Jpeg };
+        let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), form);
+        let mut limits = image::Limits::default();
+        (limits.max_image_width, limits.max_image_height) = (Some(16_384), Some(16_384));
+        reader.limits(limits);
+        let grey = reader.decode().map_err(|e| format!("{}: {e}", path.display()))?.into_luma16();
+        let (w, h) = (grey.width() as usize, grey.height() as usize);
+        if w * h > 16_777_216 || w * h == 0 { return Err("the picture has more than 16 million pixels".into()); }
+        return Ok(Grey { w, h, px: grey.into_raw().into_iter().map(|v| f64::from(v) / 65535.0).collect() });
+    }
     if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
         let mut dec = png::Decoder::new(std::io::Cursor::new(&bytes));
         dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);

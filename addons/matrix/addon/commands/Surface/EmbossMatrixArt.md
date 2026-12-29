@@ -12,5 +12,5 @@ Hoa văn nổi theo layer: đường kín ở layer cao nằm trên layer thấp
 
 1. Vẽ đường kín, xếp mỗi độ cao vào một layer.
 2. Chọn hết đường, Enter.
-3. Chọn Layer, chỉnh Profile, Height, Relationship.
+3. Chọn Layer, chỉnh Profile (ProfileCurve: vẽ biên dạng), Height, Relationship.
 4. Enter.

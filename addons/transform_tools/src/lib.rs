@@ -12,6 +12,8 @@
 //!
 //! Every command follows the Matrix / Rhino flow (select objects, pick points, type values,
 //! preview, Enter); results are one transaction.
+mod cage;
+mod uvn;
 mod place;
 mod shape;
 pub use shape::*;
@@ -23,8 +25,8 @@ use om9_addon_abi::session::{
 };
 use om9_addon_geom::cmd::{Collected, Flow, Show, deform_selection, deformed_preview};
 use om9_addon_geom::gems::PlacedGem;
-use om9_addon_geom::mesh::{self, Frame};
-use om9_addon_geom::path::{Path, Target, frame_matrix};
+use om9_addon_geom::mesh::Frame;
+use om9_addon_geom::path::{Target, frame_matrix};
 use serde_json::json;
 use std::f64::consts::PI;
 
@@ -54,6 +56,7 @@ pub const SMART_FLOW_PULL: &str = "gvSmartFlowPullDownCurves";
 pub const SMART_PATTERN: &str = "TransformSmartPattern";
 pub const SPLOP: &str = "TransformSplop";
 pub const CREATE_CAGE: &str = "TransformCageEditingCreateCage";
+pub const RELEASE_CAGE: &str = "TransformCageEditingReleaseFromCage";
 pub const CAGE_EDIT: &str = "TransformCageEditingCageEdit";
 pub const ARRAY_CURVE: &str = "TransformArrayAlongCurve";
 pub const ARRAY_SURFACE: &str = "TransformArrayAlongSurface";
@@ -93,6 +96,7 @@ impl Interactive for TransformTools {
         SPLOP,
         CREATE_CAGE,
         CAGE_EDIT,
+        RELEASE_CAGE,
         ARRAY_CURVE,
         ARRAY_SURFACE,
         ARRAY_CURVE_SURFACE,
@@ -109,7 +113,7 @@ impl Interactive for TransformTools {
             SHEAR => shear(e),
             SYMMETRY => symmetry(e),
             REMAP => remap(e),
-            MOVE_UVN => move_uvn(e),
+            MOVE_UVN => uvn::move_uvn(e),
             DOWN_FACING => down_facing(e),
             BEND => bend(e),
             TAPER => taper(e),
@@ -130,8 +134,9 @@ impl Interactive for TransformTools {
             ARRAY_CURVE => array_along_curve(e, "Array Along Curve"),
             ARRAY_CURVE_SURFACE => array_curve_on_surface(e),
             ARRAY_SURFACE => array_along_surface(e),
-            CREATE_CAGE => create_cage(e),
-            CAGE_EDIT => cage_edit(e),
+            CREATE_CAGE => cage::create(e),
+            CAGE_EDIT => cage::edit(e),
+            RELEASE_CAGE => cage::release(e),
             ORIENT_SURFACE => orient_on_surface(e),
             ORIENT_PERP => orient_perpendicular(e),
             SOLID_POINTS => solid_points(e),
@@ -232,13 +237,6 @@ fn show_deform(e: &Event, f: &dyn Fn(Vec3) -> Vec3) -> Show {
 
 fn copy_flow(label: &str) -> Flow {
     Flow::new(label).toggle("Copy", false)
-}
-
-/// An event that sees only some of the selected objects.
-fn only(e: &Event, keep: &[&Selected]) -> Event {
-    let mut e2 = e.clone();
-    e2.selection = keep.iter().map(|s| (*s).clone()).collect();
-    e2
 }
 
 // ---- matrices --------------------------------------------------------------------------------
@@ -425,35 +423,6 @@ fn shear(e: &Event) -> Reply {
     })
 }
 
-fn move_uvn(e: &Event) -> Reply {
-    let flow = copy_flow("Move UVN")
-        .number("Distance along U (CPlane x)", 0.0)
-        .number("Distance along V (CPlane y)", 0.0)
-        .number("Distance along N (CPlane normal)", 0.0);
-    let m = |c: &Collected| {
-        let d = add(
-            add(
-                scale(e.plane.x, c.n(0)?),
-                scale(e.plane.y, c.n(1).unwrap_or(0.0)),
-            ),
-            scale(e.plane.normal(), c.n(2).unwrap_or(0.0)),
-        );
-        Some(translation(d))
-    };
-    flow.step(e, &|c, _| show_matrix(m(c)), &|c| {
-        finish_matrix(
-            m(c).unwrap(),
-            c.yes(&flow, "Copy"),
-            format!(
-                "Move UVN: {}, {}, {}",
-                fmt(c.n(0).unwrap()),
-                fmt(c.n(1).unwrap()),
-                fmt(c.n(2).unwrap())
-            ),
-        )
-    })
-}
-
 // ---- deformations ----------------------------------------------------------------------------
 
 fn project_cplane(e: &Event) -> Reply {
@@ -508,160 +477,6 @@ fn moved_preview(o: &Selected, m: &[f64; 16]) -> Option<Geo> {
         points: o.points.iter().map(t).collect(),
         closed: o.closed,
     })
-}
-
-// ---- cages -----------------------------------------------------------------------------------
-
-/// The 8 corners of a box in CPlane coordinates (bottom 4 counter-clockwise, then top 4).
-fn box_corners(e: &Event, lo: Vec3, hi: Vec3) -> [Vec3; 8] {
-    let p = |x: f64, y: f64, z: f64| e.plane.at(x, y, z);
-    [
-        p(lo[0], lo[1], lo[2]),
-        p(hi[0], lo[1], lo[2]),
-        p(hi[0], hi[1], lo[2]),
-        p(lo[0], hi[1], lo[2]),
-        p(lo[0], lo[1], hi[2]),
-        p(hi[0], lo[1], hi[2]),
-        p(hi[0], hi[1], hi[2]),
-        p(lo[0], hi[1], hi[2]),
-    ]
-}
-
-fn create_cage(e: &Event) -> Reply {
-    if e.selection.is_empty() || !matches!(e.input, Input::Enter) {
-        let r = Reply::ask(
-            format!(
-                "Create Cage: {} objects. Enter creates a box cage around them",
-                e.selection.len()
-            ),
-            json!({}),
-        )
-        .want(Want::Objects);
-        return if e.selection.is_empty() && matches!(e.input, Input::Enter) {
-            r.refuse("Create Cage: select the objects to cage")
-        } else {
-            r
-        };
-    }
-    let objs: Vec<&Selected> = e.selection.iter().collect();
-    // The box in CPlane coordinates, a little larger than the objects.
-    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
-    for s in &objs {
-        for x in [s.bbox[0][0], s.bbox[1][0]] {
-            for y in [s.bbox[0][1], s.bbox[1][1]] {
-                for z in [s.bbox[0][2], s.bbox[1][2]] {
-                    let l = e.plane.local([x, y, z]);
-                    for i in 0..3 {
-                        lo[i] = lo[i].min(l[i]);
-                        hi[i] = hi[i].max(l[i]);
-                    }
-                }
-            }
-        }
-    }
-    let pad = 0.02 * dist(lo, hi).max(1.0);
-    for i in 0..3 {
-        lo[i] -= pad;
-        hi[i] += pad;
-    }
-    let c = box_corners(e, lo, hi);
-    let local = mesh::cuboid([0.0; 3], [1.0; 3]);
-    // Same vertex order as `box_corners` (cuboid: bottom 0..3, top 4..7).
-    let vertices: Vec<Vec3> = (0..8).map(|i| c[i]).collect();
-    let record = json!({"om9_cage": {"corners": vertices}});
-    let geo = Geo::Mesh {
-        name: "Cage".into(),
-        vertices,
-        triangles: local.triangles,
-        meta: Some(record),
-        layer: None,
-    };
-    Reply::finish(vec![geo]).say(
-        "Create Cage: move the cage's points (Edit Points), then run Cage Edit with the cage and the objects selected",
-    )
-}
-
-/// Trilinear map from the original cage corners to the current ones.
-pub fn cage_map(p: Vec3, original: &[Vec3; 8], current: &[Vec3; 8]) -> Vec3 {
-    let o = original;
-    let ex = sub(o[1], o[0]);
-    let ey = sub(o[3], o[0]);
-    let ez = sub(o[4], o[0]);
-    let q = sub(p, o[0]);
-    let (u, v, w) = (
-        dot(q, ex) / dot(ex, ex),
-        dot(q, ey) / dot(ey, ey),
-        dot(q, ez) / dot(ez, ez),
-    );
-    let c = current;
-    let lerp = |a: Vec3, b: Vec3, t: f64| add(a, scale(sub(b, a), t));
-    let bottom = lerp(lerp(c[0], c[1], u), lerp(c[3], c[2], u), v);
-    let top = lerp(lerp(c[4], c[5], u), lerp(c[7], c[6], u), v);
-    lerp(bottom, top, w)
-}
-
-fn cage_edit(e: &Event) -> Reply {
-    let find = || -> Result<([Vec3; 8], [Vec3; 8], &Selected, Vec<&Selected>), String> {
-        let cage = e
-            .selection
-            .iter()
-            .find(|s| s.gem.as_ref().is_some_and(|g| g.get("om9_cage").is_some()))
-            .ok_or("Cage Edit: select a cage (from Create Cage) and the objects")?;
-        let rec = &cage.gem.as_ref().unwrap()["om9_cage"]["corners"];
-        let original: Vec<Vec3> = serde_json::from_value(rec.clone())
-            .map_err(|_| "Cage Edit: the cage record is damaged")?;
-        let current = cage
-            .mesh
-            .as_ref()
-            .ok_or("Cage Edit: the cage has no points")?;
-        if original.len() != 8 || current.vertices.len() != 8 {
-            return Err("Cage Edit: the cage must keep its 8 points".into());
-        }
-        let objects: Vec<&Selected> = e.selection.iter().filter(|s| s.id != cage.id).collect();
-        if objects.is_empty() {
-            return Err("Cage Edit: select the objects as well as the cage".into());
-        }
-        Ok((
-            std::array::from_fn(|i| original[i]),
-            std::array::from_fn(|i| current.vertices[i]),
-            cage,
-            objects,
-        ))
-    };
-    if !matches!(e.input, Input::Enter) {
-        let prompt = match find() {
-            Ok((_, _, _, objs)) => format!(
-                "Cage Edit: {} objects follow the cage. Enter to apply",
-                objs.len()
-            ),
-            Err(w) => w,
-        };
-        let mut r = Reply::ask(prompt, json!({})).want(Want::Objects);
-        if let Ok((o, c, _, objs)) = find() {
-            r.preview = show_deform(&only(e, &objs), &|p| cage_map(p, &o, &c)).geo;
-        }
-        return r;
-    }
-    match find() {
-        Ok((o, c, _, objs)) => {
-            finish_deform(&only(e, &objs), "Cage Edit", &|p| cage_map(p, &o, &c)).unwrap_or_else(
-                |w| {
-                    Reply::ask(
-                        "Cage Edit: select the cage and the objects, Enter",
-                        json!({}),
-                    )
-                    .want(Want::Objects)
-                    .refuse(w)
-                },
-            )
-        }
-        Err(w) => Reply::ask(
-            "Cage Edit: select the cage and the objects, Enter",
-            json!({}),
-        )
-        .want(Want::Objects)
-        .refuse(w),
-    }
 }
 
 fn solid_points(e: &Event) -> Reply {

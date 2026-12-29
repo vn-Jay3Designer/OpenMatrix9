@@ -289,6 +289,8 @@ pub struct Flow {
     pub select_prompt: Option<String>,
     /// Prompts without the `Label: ` prefix, as on the Matrix command line.
     pub plain: bool,
+    /// How many points one place takes at a [`Need::Places`] step (2: the place and its scale).
+    pub each: usize,
 }
 
 /// What a flow shows while it runs.
@@ -307,6 +309,7 @@ impl Flow {
             needs: Vec::new(),
             options: Vec::new(),
             select_prompt: None,
+            each: 1,
             plain: false,
         }
     }
@@ -711,7 +714,7 @@ impl Flow {
     }
 
     fn only_one(&self, c: &Collected) -> bool {
-        self.options.iter().any(|o| o.0 == "Copy") && !c.yes(self, "Copy")
+        self.options.iter().any(|o| o.0 == "Copy") && !c.yes(self, "Copy") && c.places.len() % self.each == 0
     }
 
     /// Set a number (or pair) option from typed text.
@@ -821,6 +824,9 @@ impl Flow {
 /// trimmed surfaces and solids too, each face fitted within the tolerance), like Rhino 5.
 /// Only objects with no exact form (meshes) move vertex by vertex.
 pub fn deformed(sel: &Selected, f: &dyn Fn(Vec3) -> Vec3) -> Option<Geo> {
+    if let Some(Geo::Point { point }) = &sel.exact {
+        return Some(Geo::Point { point: f(*point) });
+    }
     if let Some(g) = &sel.exact
         && let Some(d) = crate::deform::geo(g, f, crate::deform::TOL)
     {

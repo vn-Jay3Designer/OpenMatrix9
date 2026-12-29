@@ -19,4 +19,5 @@ Uốn vật từ đường cong gốc sang đường cong đích.
 - Copy: giữ bản gốc.
 - Rigid: chỉ dời và xoay từng vật, không uốn.
 - Line: bấm hai điểm làm đường gốc.
+- Local: chỉ uốn phần nằm trong ống quanh đường gốc (TubeRadius), qua thành ống (Falloff) thì hết dần.
 - Stretch: kéo giãn vừa hết đường đích.

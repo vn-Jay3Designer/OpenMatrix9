@@ -1,6 +1,6 @@
 # Blend Surface
 
-Mặt chuyển tiếp giữa hai cạnh mặt như Rhino 5 BlendSrf: Position / Tangency / Curvature mỗi đầu, độ phồng mỗi đầu.
+Mặt chuyển tiếp giữa hai cạnh bất kỳ, cả cạnh đã cắt, mép lỗ và cạnh khối: Position / Tangency / Curvature mỗi đầu, độ phồng mỗi đầu.
 
 - **Mã lệnh:** `SurfaceBlendSurface`
 - **Vị trí:** menu Surface, ô số 7
@@ -16,6 +16,7 @@ Mặt chuyển tiếp giữa hai cạnh mặt như Rhino 5 BlendSrf: Position / 
 
 ## Tuỳ chọn (lệnh phụ)
 
+- AutoChain: lấy luôn các cạnh nối mượt với cạnh đã bấm.
 - Continuity1 / Continuity2: Position, Tangency, Curvature.
 - Bulge1 / Bulge2: độ phồng mỗi đầu.
 

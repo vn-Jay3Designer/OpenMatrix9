@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
+<title>Release from cage</title>
+<desc>Free an object from its cage. OpenMatrix9 authored vector geometry.</desc>
+<path d="M3 13 L8 8 L19 11 L21 16 L18 27 L7 29 L3 23 Z" fill="#FF5B05" fill-opacity="0.06" stroke="#FF5B05" stroke-width="1.8" stroke-dasharray="3 2.6" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 20 Q16 15 22 19 L20 26 Q16 22 12 25 Z" fill="#FFFFFF" fill-opacity="0.2" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/><path d="M21 12 L28 5 M22 4 L28.5 4 L28.5 10.5" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

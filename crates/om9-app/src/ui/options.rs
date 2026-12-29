@@ -45,6 +45,10 @@ struct DimensionDefaults {
     arrow_mm: f64,
     precision: usize,
     scale: f64,
+    #[serde(default)]
+    unit: Option<om9_core::geometry::Unit>,
+    #[serde(default)]
+    hide_unit: bool,
 }
 
 impl Default for DimensionDefaults {
@@ -53,12 +57,16 @@ impl Default for DimensionDefaults {
     }
 }
 
+fn unit_name(unit: Option<om9_core::geometry::Unit>) -> &'static str {
+    unit.map_or("Same as the drawing", |u| om9_core::annotation::unit_suffix(u).trim())
+}
+
 impl DimensionDefaults {
     fn of(style: &om9_core::annotation::Style) -> Self {
-        Self { height_mm: style.height_mm, arrow_mm: style.arrow_mm, precision: style.precision, scale: style.scale }
+        Self { height_mm: style.height_mm, arrow_mm: style.arrow_mm, precision: style.precision, scale: style.scale, unit: style.unit, hide_unit: style.hide_unit }
     }
     fn style(self) -> om9_core::annotation::Style {
-        om9_core::annotation::Style { height_mm: self.height_mm, arrow_mm: self.arrow_mm, precision: self.precision, scale: self.scale }
+        om9_core::annotation::Style { height_mm: self.height_mm, arrow_mm: self.arrow_mm, precision: self.precision, scale: self.scale, unit: self.unit, hide_unit: self.hide_unit, model: None }
     }
 }
 
@@ -412,6 +420,19 @@ impl MatrixApp {
                     ui.end_row();
                     ui.label("Display precision");
                     ui.add(egui::DragValue::new(&mut style.precision).range(0..=8));
+                    ui.end_row();
+                    ui.label("Units");
+                    egui::ComboBox::from_id_salt("dimension-units").selected_text(unit_name(style.unit)).show_ui(ui, |ui| {
+                        use om9_core::geometry::Unit;
+                        for unit in [None, Some(Unit::Millimeter), Some(Unit::Centimeter), Some(Unit::Inch)] {
+                            ui.selectable_value(&mut style.unit, unit, unit_name(unit));
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Show the unit after the number");
+                    let mut show = !style.hide_unit;
+                    ui.checkbox(&mut show, "");
+                    style.hide_unit = !show;
                     ui.end_row();
                     ui.label("Model space scale");
                     ui.add(egui::DragValue::new(&mut style.scale).range(0.001..=1e6));

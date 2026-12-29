@@ -5017,6 +5017,7 @@ mod addon_dialog;
 pub use addon_dialog::{AddonDialog, DialogKind, DialogRow, humanize};
 mod addon_session;
 pub use addon_session::check_addon_geometry;
+pub(crate) use addon_session::emboss_resources;
 mod rhino_subd;
 mod boolean_builder_worker;
 pub(crate) mod mesh_boolean;
@@ -5818,6 +5819,8 @@ pub struct Controller {
     addon_names: std::collections::BTreeMap<String, String>,
     /// Messages add-on commands produced, drained into the CMD history by the UI.
     addon_messages: Vec<String>,
+    /// Width over height of every viewport on screen.
+    pub(crate) view_aspects: std::collections::BTreeMap<om9_scene::workspace::ViewId, f64>,
     /// catalog code → typed Matrix command name.
     addon_typed: std::collections::BTreeMap<String, String>,
     /// Names an enabled add-on's commands are typed by (code and aliases, catalog menu codes
@@ -6381,6 +6384,7 @@ impl Controller {
             addons: None,
             addon_names: std::collections::BTreeMap::new(),
             addon_messages: Vec::new(),
+            view_aspects: Default::default(),
             addon_typed: Default::default(),
             addon_typeable: Vec::new(),
             addon_menu: Vec::new(),

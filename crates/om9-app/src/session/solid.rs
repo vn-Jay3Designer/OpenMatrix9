@@ -1961,7 +1961,9 @@ impl Controller {
             self.clear_subselection();
             let mut pending = SolidPending::start("OM9-SOLID-011").expect("Pipe session");
             pending.pipe_multiple = true;
-            pending.pipe_multiple_selecting = true;
+            // Curves selected before the command: straight on to the radius.
+            pending.pipe_multiple_selecting = self.selection.is_empty() || !self.selection.iter()
+                .all(|id| matches!(self.document().entities.get(id).map(|e| &e.geometry), Some(Geometry::Curve(_))));
             self.solid_pending = Some(pending);
             return Ok(());
         }

@@ -180,6 +180,8 @@ pub fn symmetry(e: &Event) -> Reply {
         let mut r = Reply::finish(Vec::new()).say(format!("{LABEL}: mirrored, {}", if mode == "Smooth" { "smooth across the plane" } else { "meeting on the plane" }));
         r.replace.push(Replacement { id: s.id.clone(), geo });
         r.copies.push(Replacement { id: s.id.clone(), geo: image });
+        // The image follows the original from now on, as with Rhino's history.
+        r.mirrored = Some(flipped);
         Ok(r)
     };
     flow.step(e, &|c, h| match plan(c, h) {
@@ -394,32 +396,102 @@ pub fn maelstrom(e: &Event) -> Reply {
     })
 }
 
-pub fn soft_move_point(p: Vec3, from: Vec3, to: Vec3, radius: f64) -> Vec3 {
-    let d = dist(p, from);
-    if d >= radius || radius <= 0.0 {
-        return p;
+/// What the soft move spreads from: how far a point is from it.
+type Reach = Box<dyn Fn(Vec3) -> f64>;
+
+fn reach_of(s: &Selected) -> Option<Reach> {
+    if let Some(m) = s.mesh.clone().filter(|m| !m.triangles.is_empty()) {
+        return Some(Box::new(move |p| m.triangles.iter().map(|t| {
+            let [a, b, c] = t.map(|i| m.vertices[i as usize]);
+            dist(p, om9_addon_geom::sdf::closest_on_triangle(p, a, b, c))
+        }).fold(f64::MAX, f64::min)));
     }
-    let k = (1.0 - (d / radius).powi(2)).powi(2);
-    add(p, scale(sub(to, from), k))
+    if s.kind == "point" || s.points.len() < 2 {
+        let q = match &s.exact { Some(Geo::Point { point }) => *point, _ => center(s.bbox) };
+        return Some(Box::new(move |p| dist(p, q)));
+    }
+    let mut pts = s.points.clone();
+    if s.closed { pts.push(pts[0]); }
+    Some(Box::new(move |p| pts.windows(2).map(|w| {
+        let d = sub(w[1], w[0]);
+        let t = (dot(sub(p, w[0]), d) / dot(d, d).max(1e-300)).clamp(0.0, 1.0);
+        dist(p, add(w[0], scale(d, t)))
+    }).fold(f64::MAX, f64::min)))
+}
+
+/// How much of the move is left at distance `d`: all within `inner`, none from `radius` on.
+fn soft_share(d: f64, inner: f64, radius: f64) -> f64 {
+    if d >= radius { return 0.0; }
+    if d <= inner { return 1.0; }
+    let t = (d - inner) / (radius - inner);
+    (1.0 - t * t).powi(2)
 }
 
 pub fn soft_move(e: &Event) -> Reply {
     const LABEL: &str = "Soft Move";
+    const FROM: [&str; 4] = ["Point", "Points", "Curves", "Surfaces"];
     let n = e.plane.normal();
+    let mut start = e.clone();
+    let mut held: Collected = om9_addon_geom::cmd::load(e);
+    // Points, curves or surfaces to move from are picked one after another: each click adds one.
+    let from = match &e.input {
+        Input::Option { name, value } if name.eq_ignore_ascii_case("From") => {
+            let now = FROM.iter().position(|x| held.options.get("From").is_some_and(|v| v == x)).unwrap_or(0);
+            match value { Some(v) => FROM.iter().position(|x| x.eq_ignore_ascii_case(v)).unwrap_or(now), None => (now + 1) % FROM.len() }
+        }
+        _ => FROM.iter().position(|x| held.options.get("From").is_some_and(|v| v == x)).unwrap_or(0),
+    };
+    if from > 0 && held.selected && held.answers.is_empty() && !matches!(e.input, Input::Option { .. } | Input::Hover { .. }) {
+        let ids: Vec<&str> = e.selection.iter().filter(|s| !held.objects.contains(&s.id))
+            .filter(|s| match from { 1 => s.kind == "point", 2 => s.kind == "curve", _ => s.mesh.is_some() || matches!(s.exact, Some(Geo::Surface { .. } | Geo::Trimmed { .. })) })
+            .map(|s| s.id.as_str()).collect();
+        let mut all: Vec<String> = held.options.get("_from").map(|s| s.split(' ').map(str::to_owned).collect()).unwrap_or_default();
+        for id in ids { if !all.iter().any(|x| x == id) { all.push(id.into()); } }
+        if !all.is_empty() { held.options.insert("_from".into(), all.join(" ")); }
+        // Enter goes on, with the base point taken as answered.
+        if matches!(e.input, Input::Enter) && !all.is_empty() {
+            let at = e.selection.iter().find(|s| s.id == all[0]).map_or([0.0; 3], |s| s.points.first().copied().unwrap_or(center(s.bbox)));
+            start.input = Input::Point { point: at };
+            start.settings.retain(|k, _| k != om9_addon_abi::session::VIEW_RAY_ORIGIN);
+        } else if !matches!(e.input, Input::Enter) {
+            start.input = Input::Hover { point: [0.0; 3] };
+        }
+        start.state = om9_addon_geom::cmd::save(&held);
+    }
+    let first = ["Point to move from", "Select points to move from. Press Enter when done", "Select curves to move from. Press Enter when done", "Select surfaces to move from. Press Enter when done"][from];
     let flow = Flow::new(LABEL).objects_first("Select objects to soft move").plain()
-        .toggle("Vertical", false).toggle("Copy", false)
-        .point("Point to move from").value("Radius", 5.0).point("Offset point");
+        .choice("From", &FROM, "Point").num("InnerRadius", 0.0)
+        .toggle("Vertical", false).toggle("Copy", false).toggle("LinkAll", false)
+        .point(first).value("Radius", 5.0).point("Offset point");
     let map = |c: &Collected, h: Option<Vec3>| -> Option<Shaping<'static>> {
         let a = c.p(0)?;
         let r = match given(c, 1, None)? { Answer::Number(v) => v, Answer::Point(p) => dist(p, a), _ => return None };
         let Answer::Point(to) = given(c, 2, h)? else { return None };
-        let to = if c.yes(&flow, "Vertical") { add(a, scale(n, dot(sub(to, a), n))) } else { to };
-        (r > 1e-9).then(|| -> Shaping<'static> { Box::new(move |p| soft_move_point(p, a, to, r)) })
+        let by = sub(to, a);
+        let by = if c.yes(&flow, "Vertical") { scale(n, dot(by, n)) } else { by };
+        // Linked, the radius grows and shrinks with the offset (Radius is for an offset of 1).
+        let r = if c.yes(&flow, "LinkAll") { r * norm(by) } else { r };
+        if !(r > 1e-9) { return None; }
+        let inner = c.num(&flow, "InnerRadius").clamp(0.0, r * 0.999);
+        let reach: Vec<Reach> = if from == 0 { vec![Box::new(move |p| dist(p, a))] } else {
+            let ids: Vec<&str> = c.options.get("_from")?.split(' ').collect();
+            e.selection.iter().filter(|s| ids.contains(&s.id.as_str())).filter_map(reach_of).collect()
+        };
+        Some(Box::new(move |p| {
+            let d = reach.iter().map(|f| f(p)).fold(f64::MAX, f64::min);
+            add(p, scale(by, soft_share(d, inner, r)))
+        }))
     };
-    flow.step(e, &|c, h| map(c, h).map_or_else(Show::default, |f| show_deform(e, &f)), &|c| {
+    let mut r = flow.step(&start, &|c, h| map(c, h).map_or_else(Show::default, |f| Show {
+        geo: c.objects(e).iter().take(50).filter_map(|s| deformed_preview(s, &f)).collect(), ..Default::default() }), &|c| {
         let f = map(c, None).ok_or("Soft Move: the radius must be more than 0")?;
         carry(LABEL, &c.objects(e), c.yes(&flow, "Copy"), false, &f)
-    })
+    });
+    if !r.done && from > 0 && held.selected && held.answers.is_empty() && r.state["answers"].as_array().is_some_and(Vec::is_empty) {
+        r = r.want(Want::Objects).pick(&[["point", "point", "curve", "surface"][from]]);
+        if matches!(e.input, Input::Enter) { r = r.refuse(format!("{LABEL}: {}", first)); }
+    }
+    r
 }
 
 pub fn set_points(e: &Event) -> Reply {

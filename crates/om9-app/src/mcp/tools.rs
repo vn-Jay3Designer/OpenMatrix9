@@ -99,6 +99,18 @@ pub(super) fn schema() -> Value {
                     "clear": {"type": "boolean"},
                     "clear_subobjects": {"type": "boolean"},
                     "append_subobjects": {"type": "boolean", "default": false},
+                    "control_points": {
+                        "type": "array",
+                        "description": "Pick control points that PointsOn or EditPoints shows, by index or nearest to a world point. Transform commands and Delete then act on them.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "id": {"type": "string"},
+                                "index": {"type": "integer", "minimum": 0},
+                                "at": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}
+                            }
+                        }
+                    },
                     "subobjects": {
                         "type": "array",
                         "items": {

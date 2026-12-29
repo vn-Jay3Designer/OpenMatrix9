@@ -8,6 +8,7 @@
 //! tangent, rebuild, refit, shrink and untrim.
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
 mod relief;
+mod texture;
 
 use om9_addon_abi::session::{
     Event, Geo, Input, Interactive, OptionToken, Replacement, Reply, Selected, SelectedMesh, Vec3, Want, add,
@@ -101,6 +102,7 @@ impl Interactive for Surfaces {
         DRAPE,
         HEIGHTFIELD,
         relief::EMBOSS,
+        texture::TEXTURE,
         relief::MATRIX_ART,
         SPLIT_ISO,
         EXTEND,
@@ -2653,31 +2655,138 @@ fn edge_rows(s: &Srf, dir: usize, at: f64, n: usize) -> (Vec<Vec3>, Vec<Vec3>) {
         .unzip()
 }
 
+/// An edge picked for Blend Surface or Match Surface.
+#[derive(Serialize, Deserialize, Default, Clone, PartialEq, Debug)]
+struct PickedEdge {
+    id: String,
+    /// A whole edge of an untrimmed surface: the direction that ends there, at its far end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    whole: Option<(usize, bool)>,
+    /// Trim edges in the order they run: face, outline and curve in it, turned round.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    parts: Vec<([usize; 3], bool)>,
+    /// The same edge on the face behind it, when the click lies on both faces alike.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    other: Vec<([usize; 3], bool)>,
+}
+
+/// The faces of an object with the outlines the picked edges are named by.
+fn faces_of(s: &Selected) -> Option<Vec<Geo>> {
+    om9_addon_geom::edges::faces(s.exact.as_ref()?)
+}
+
+impl PickedEdge {
+    fn side<'a>(&self, s: &'a Selected, faces: &'a [Geo]) -> Result<om9_addon_geom::blendsrf::Side<'a>, String> {
+        use om9_addon_geom::blendsrf::{Edge, Side, Trim};
+        use om9_addon_geom::exact::Nc;
+        if let Some((dir, at_end)) = self.whole {
+            return Side::whole(s.exact.as_ref().ok_or("not a NURBS surface")?, Edge { dir, at_end });
+        }
+        let parts = self.parts.iter().map(|([i, j, k], back)| {
+            let face = faces.get(*i)?;
+            let Geo::Trimmed { loops, .. } = face else { return None };
+            let c = Nc::from_geo(loops.get(*j)?.get(*k)?)?;
+            Some((face, if *back { c.reversed() } else { c }))
+        }).collect::<Option<Vec<_>>>().ok_or("the edge is gone")?;
+        Ok(Side::Trim(Trim::new(&parts)?))
+    }
+}
+
+/// The trim edge a click means, with the edges it runs on into smoothly when `chain`.
+fn trim_edge(s: &Selected, at: Vec3, chain: bool) -> Option<(f64, PickedEdge)> {
+    use om9_addon_geom::edges;
+    use om9_addon_geom::exact::Nc;
+    let faces = faces_of(s)?;
+    let mut all = edges::edges(&faces);
+    // The seam of a round face is no edge.
+    all.retain(|x| !(x.uses.len() == 2 && x.uses[0][0] == x.uses[1][0]));
+    // An open edge before a joined one that lies as near.
+    let far = |i: usize| { let c = &all[i].curve; dist(c.eval(c.closest(at)), at) + if all[i].uses.len() > 1 { 0.05 } else { 0.0 } };
+    let first = (0..all.len()).min_by(|a, b| far(*a).total_cmp(&far(*b)))?;
+    // A joined edge belongs to two faces: the one that was clicked.
+    let off = |u: &[usize; 3]| match &faces[u[0]] {
+        Geo::Trimmed { surface, .. } => Srf::of(surface).map_or(f64::MAX, |f| { let q = f.closest_st(at); dist(f.at_st(q.0, q.1), at) }),
+        _ => f64::MAX,
+    };
+    let mut uses = all[first].uses.clone();
+    uses.sort_by(|a, b| off(a).total_cmp(&off(b)));
+    let mut run = vec![(first, false)];
+    if chain {
+        let ends = |(i, back): (usize, bool), end: bool| -> (Vec3, Vec3) {
+            let c: Nc = if back { all[i].curve.reversed() } else { all[i].curve.clone() };
+            let (lo, hi) = edges::domain(&c);
+            let h = (hi - lo) * 1e-4;
+            if end { (c.end(), unit(sub(c.end(), c.eval(hi - h)))) } else { (c.start(), unit(sub(c.eval(lo + h), c.start()))) }
+        };
+        for forward in [true, false] {
+            loop {
+                let at = ends(if forward { run[run.len() - 1] } else { run[0] }, forward);
+                let next = (0..all.len()).filter(|i| run.iter().all(|r| r.0 != *i) && all[*i].uses.len() == all[first].uses.len())
+                    .flat_map(|i| [(i, false), (i, true)])
+                    .find(|&x| { let e = ends(x, !forward); dist(e.0, at.0) < 5e-3 && dot(e.1, at.1) > 0.9995 });
+                match next { Some(x) if forward => run.push(x), Some(x) => run.insert(0, x), None => break }
+            }
+        }
+    }
+    let parts = |use_: usize| run.iter().map(|&(i, back)| {
+        // The outline may write the shared edge the other way round.
+        let u = if i == first { uses[use_] } else { all[i].uses[0] };
+        let Geo::Trimmed { loops, .. } = &faces[u[0]] else { return None };
+        let c = Nc::from_geo(&loops[u[1]][u[2]])?;
+        let turned = dist(c.start(), all[i].curve.start()) + dist(c.end(), all[i].curve.end()) > dist(c.start(), all[i].curve.end()) + dist(c.end(), all[i].curve.start()) + 1e-9;
+        Some((u, back != turned))
+    }).collect::<Option<Vec<_>>>();
+    let other = if run.len() == 1 && uses.len() == 2 && (off(&uses[1]) - off(&uses[0])).abs() < 1e-3 { parts(1).unwrap_or_default() } else { Vec::new() };
+    Some((far(first), PickedEdge { id: s.id.clone(), whole: None, parts: parts(0)?, other }))
+}
+
+/// An edge clicked right on it lies on two faces: take the one that runs on toward the other
+/// edge.
+fn settle_faces(e: &Event, edges: &mut [PickedEdge]) {
+    let [a, b] = edges else { return };
+    if a.other.is_empty() && b.other.is_empty() { return; }
+    let look = |x: &PickedEdge| -> Option<(Vec3, Vec3)> {
+        let s = e.selection.iter().find(|s| s.id == x.id)?;
+        let faces = faces_of(s).unwrap_or_default();
+        let (p, d) = x.side(s, &faces).ok()?.crossing_n(0.5);
+        Some((p, unit(d[0])))
+    };
+    let turn = |x: &mut PickedEdge, to: Vec3| {
+        let behind = PickedEdge { parts: std::mem::take(&mut x.other), other: Vec::new(), ..x.clone() };
+        if behind.parts.is_empty() { return; }
+        let toward = |x: &PickedEdge| look(x).map_or(-2.0, |(p, d)| dot(d, unit(sub(to, p))));
+        if toward(&behind) > toward(x) + 1e-6 { *x = behind; }
+    };
+    let (Some(pa), Some(pb)) = (look(a), look(b)) else { return };
+    turn(a, pb.0);
+    turn(b, pa.0);
+}
+
 /// Two surface edges picked by clicks near them (Rhino's edge picks): surfaces picked before
 /// the command give their facing edges. `Err` is the prompt to show; `Ok(true)` when the
-/// second edge was picked by this very input.
-fn pick_two_edges(e: &Event, edges: &mut Vec<(String, usize, bool)>, prompts: [&str; 2]) -> Result<bool, (String, Want)> {
-    let surfaces: Vec<&Selected> = e.selection.iter().filter(|s| matches!(s.exact, Some(Geo::Surface { .. }))).collect();
+/// second edge was picked by this very input. `untrimmed`: the first must be a whole edge.
+fn pick_two_edges(e: &Event, edges: &mut Vec<PickedEdge>, prompts: [&str; 2], chain: bool, untrimmed: bool) -> Result<bool, (String, Want)> {
+    let whole = |s: &Selected| matches!(s.exact, Some(Geo::Surface { .. }));
+    let surfaces: Vec<&Selected> = e.selection.iter().filter(|s| matches!(s.exact, Some(Geo::Surface { .. } | Geo::Trimmed { .. } | Geo::Brep { .. }))).collect();
     let mut entering = false;
     // Two surfaces picked before the command: their facing edges (nearest edge middles).
     if (matches!(e.input, Input::Start) || e.state.is_null()) && surfaces.len() == 2 {
-        let fa = Srf::of(surfaces[0].exact.as_ref().unwrap());
-        let fb = Srf::of(surfaces[1].exact.as_ref().unwrap());
-        if let (Some(fa), Some(fb)) = (fa, fb) {
-            let mid = |f: &Srf, dir: usize, at: f64| if dir == 0 { f.at_st(at, 0.5) } else { f.at_st(0.5, at) };
-            let mut best = (f64::MAX, (0, 0.0), (0, 0.0));
-            for ea in [(0, 0.0), (0, 1.0), (1, 0.0), (1, 1.0)] {
-                for eb in [(0, 0.0), (0, 1.0), (1, 0.0), (1, 1.0)] {
-                    let d = dist(mid(&fa, ea.0, ea.1), mid(&fb, eb.0, eb.1));
-                    if d < best.0 {
-                        best = (d, ea, eb);
-                    }
-                }
+        let places = |s: &Selected| -> Vec<(Vec3, PickedEdge)> {
+            if let (true, Some(f)) = (whole(s), s.exact.as_ref().and_then(Srf::of)) {
+                return [(0, 0.0), (0, 1.0), (1, 0.0), (1, 1.0)].into_iter().map(|(dir, at)| (if dir == 0 { f.at_st(at, 0.5) } else { f.at_st(0.5, at) },
+                    PickedEdge { id: s.id.clone(), whole: Some((dir, at > 0.5)), parts: Vec::new(), other: Vec::new() })).collect();
             }
-            *edges = vec![
-                (surfaces[0].id.clone(), best.1.0, best.1.1 > 0.5),
-                (surfaces[1].id.clone(), best.2.0, best.2.1 > 0.5),
-            ];
+            let all = faces_of(s).map(|f| om9_addon_geom::edges::edges(&f)).unwrap_or_default();
+            all.iter().filter(|x| x.uses.len() == 1).take(400).filter_map(|x| {
+                let (lo, hi) = om9_addon_geom::edges::domain(&x.curve);
+                let m = x.curve.eval((lo + hi) / 2.0);
+                Some((m, trim_edge(s, m, chain)?.1))
+            }).collect()
+        };
+        let (pa, pb) = (places(surfaces[0]), places(surfaces[1]));
+        let best = pa.iter().flat_map(|a| pb.iter().map(move |b| (dist(a.0, b.0), a, b))).min_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some((_, a, b)) = best.filter(|_| !untrimmed || whole(surfaces[0])) {
+            *edges = vec![a.1.clone(), b.1.clone()];
         }
     }
     if edges.len() < 2 {
@@ -2688,33 +2797,37 @@ fn pick_two_edges(e: &Event, edges: &mut Vec<(String, usize, bool)>, prompts: [&
             _ => None,
         };
         if let Some(p) = at {
-            let mut best: Option<(f64, String, usize, bool)> = None;
+            let mut best: Option<(f64, PickedEdge)> = None;
             for s in &surfaces {
-                let Some(f) = Srf::of(s.exact.as_ref().unwrap()) else { continue };
-                let (dir, at) = nearest_edge(&f, p);
-                let q = f.closest_st(p);
-                let edge = f.at_st(if dir == 0 { at } else { q.0 }, if dir == 0 { q.1 } else { at });
+                let used = if edges.iter().any(|x| x.id == s.id) { 1e3 } else { 0.0 };
                 // Off by the display mesh at most, a click names its surface; on two at once
                 // (a shared edge) the one not picked yet.
-                let miss = dist(p, f.at_st(q.0, q.1));
-                let used = edges.iter().any(|x| x.0 == s.id);
-                let d = (miss * 20.0).round() * 1e6 + if used { 1e3 } else { 0.0 } + dist(p, edge);
+                let (d, edge) = if let (true, Some(f)) = (whole(s), s.exact.as_ref().and_then(Srf::of)) {
+                    let (dir, at) = nearest_edge(&f, p);
+                    let q = f.closest_st(p);
+                    let edge = f.at_st(if dir == 0 { at } else { q.0 }, if dir == 0 { q.1 } else { at });
+                    let miss = dist(p, f.at_st(q.0, q.1));
+                    ((miss * 20.0).round() * 1e6 + used + dist(p, edge), PickedEdge { id: s.id.clone(), whole: Some((dir, at > 0.5)), parts: Vec::new(), other: Vec::new() })
+                } else {
+                    if untrimmed && edges.is_empty() { continue; }
+                    let Some((near, edge)) = trim_edge(s, p, chain) else { continue };
+                    let miss = faces_of(s).unwrap_or_default().iter().filter_map(|f| match f { Geo::Trimmed { surface, .. } => Srf::of(surface).map(|f| { let q = f.closest_st(p); dist(p, f.at_st(q.0, q.1)) }), _ => None }).fold(f64::MAX, f64::min);
+                    ((miss * 20.0).round() * 1e6 + used + near, edge)
+                };
                 if best.as_ref().is_none_or(|b| d < b.0) {
-                    best = Some((d, s.id.clone(), dir, at > 0.5));
+                    best = Some((d, edge));
                 }
             }
-            if let Some((_, id, dir, end)) = best {
-                let edge = (id, dir, end);
-                if !edges.contains(&edge) {
-                    edges.push(edge);
-                    entering = edges.len() == 2;
-                }
+            if let Some((_, edge)) = best && !edges.contains(&edge) {
+                edges.push(edge);
+                entering = edges.len() == 2;
+                settle_faces(e, edges);
             }
         }
         if edges.len() < 2 {
             let prompt = if edges.is_empty() { prompts[0] } else { prompts[1] };
             // A surface chosen without a place on it: which of its edges is still to be said.
-            let loose = surfaces.iter().any(|s| edges.iter().all(|x| x.0 != s.id));
+            let loose = surfaces.iter().any(|s| edges.iter().all(|x| x.id != s.id));
             return Err((prompt.to_owned(), if loose { Want::Point } else { Want::Objects }));
         }
     }
@@ -3133,8 +3246,10 @@ fn fillet_profile(handles: &[(f64, f64, f64)], place: f64, which: usize) -> f64 
 /// BlendSrf command state.
 #[derive(Serialize, Deserialize, Default, Clone)]
 struct BlendState {
-    /// Surface id, edge direction, at the far end.
-    edges: Vec<(String, usize, bool)>,
+    edges: Vec<PickedEdge>,
+    /// Follow the picked edge on into the edges it meets smoothly.
+    #[serde(default)]
+    chain: bool,
     flow: Value,
 }
 
@@ -3142,20 +3257,23 @@ struct BlendState {
 /// near each), then the continuity at each end (Position / Tangency / Curvature) and the
 /// bulges with a preview; Enter creates.
 fn blend_srf(e: &Event) -> Reply {
-    use om9_addon_geom::blendsrf::{self, Continuity, Edge};
+    use om9_addon_geom::blendsrf::{self, Continuity};
     let label = "Blend Surface";
     let mut st: BlendState = serde_json::from_value(e.state.clone()).unwrap_or_default();
     if matches!(e.input, Input::Start) {
         st = BlendState::default();
     }
     let save = |st: &BlendState| serde_json::to_value(st).unwrap_or(Value::Null);
-    let surfaces: Vec<&Selected> = e.selection.iter().filter(|s| matches!(s.exact, Some(Geo::Surface { .. }))).collect();
-    let entering = match pick_two_edges(e, &mut st.edges, ["Select segment for first edge", "Select segment for second edge"]) {
+    if let Input::Option { name, value } = &e.input && name.eq_ignore_ascii_case("AutoChain") && st.edges.len() < 2 {
+        st.chain = value.as_ref().map_or(!st.chain, |v| v.eq_ignore_ascii_case("yes"));
+    }
+    let chain = OptionToken::toggle("AutoChain", st.chain);
+    let entering = match pick_two_edges(e, &mut st.edges, ["Select segment for first edge", "Select segment for second edge"], st.chain, false) {
         Ok(entering) => entering,
-        Err((prompt, want)) => return Reply::ask(prompt, save(&st)).want(want),
+        Err((prompt, want)) => return Reply::ask(prompt, save(&st)).want(want).with_options(vec![chain]),
     };
-    let find = |id: &str| surfaces.iter().find(|s| s.id == id).copied();
-    let (Some(a), Some(b)) = (find(&st.edges[0].0), find(&st.edges[1].0)) else {
+    let find = |id: &str| e.selection.iter().find(|s| s.id == id);
+    let (Some(a), Some(b)) = (find(&st.edges[0].id), find(&st.edges[1].id)) else {
         return Reply::ask("Select segment for first edge", save(&BlendState::default())).want(Want::Objects);
     };
     let cont = |k: &str| match e.text(k, "curvature") {
@@ -3181,16 +3299,16 @@ fn blend_srf(e: &Event) -> Reply {
         "G4" => Continuity::G4,
         _ => Continuity::Curvature,
     };
-    let (ea, eb) = (&st.edges[0], &st.edges[1]);
+    let (ea, eb) = (st.edges[0].clone(), st.edges[1].clone());
+    let (fa, fb) = (faces_of(a).unwrap_or_default(), faces_of(b).unwrap_or_default());
     let tol = e.number("sw_tolerance", 0.001).max(1e-6);
     let make = |c: &Collected| -> Result<Geo, String> {
-        Ok(blendsrf::blend(
-            a.exact.as_ref().unwrap(),
-            Edge { dir: ea.1, at_end: ea.2 },
+        let (one, two) = (ea.side(a, &fa)?, eb.side(b, &fb)?);
+        Ok(blendsrf::blend_sides(
+            &one,
             to_c(c.opt(&flow, "Continuity1")),
             c.num(&flow, "Bulge1").max(0.01),
-            b.exact.as_ref().unwrap(),
-            Edge { dir: eb.1, at_end: eb.2 },
+            &two,
             to_c(c.opt(&flow, "Continuity2")),
             c.num(&flow, "Bulge2").max(0.01),
             tol,
@@ -4047,13 +4165,16 @@ fn match_srf(e: &Event) -> Reply {
         st = BlendState::default();
     }
     let save = |st: &BlendState| serde_json::to_value(st).unwrap_or(Value::Null);
-    let entering = match pick_two_edges(e, &mut st.edges, ["Select untrimmed surface edge to change", "Select target surface edge"]) {
+    if let Input::Option { name, value } = &e.input && name.eq_ignore_ascii_case("AutoChain") && st.edges.len() < 2 {
+        st.chain = value.as_ref().map_or(!st.chain, |v| v.eq_ignore_ascii_case("yes"));
+    }
+    let chain = OptionToken::toggle("AutoChain", st.chain);
+    let entering = match pick_two_edges(e, &mut st.edges, ["Select untrimmed surface edge to change", "Select target surface edge"], st.chain, true) {
         Ok(entering) => entering,
-        Err((prompt, want)) => return Reply::ask(prompt, save(&st)).want(want),
+        Err((prompt, want)) => return Reply::ask(prompt, save(&st)).want(want).with_options(vec![chain]),
     };
-    let surfaces: Vec<&Selected> = e.selection.iter().filter(|s| matches!(s.exact, Some(Geo::Surface { .. }))).collect();
-    let find = |id: &str| surfaces.iter().find(|s| s.id == id).copied();
-    let (Some(a), Some(b)) = (find(&st.edges[0].0), find(&st.edges[1].0)) else {
+    let find = |id: &str| e.selection.iter().find(|s| s.id == id);
+    let (Some(a), Some(b)) = (find(&st.edges[0].id), find(&st.edges[1].id)) else {
         return Reply::ask("Select untrimmed surface edge to change", save(&BlendState::default())).want(Want::Objects);
     };
     let flow = Flow::new(label)
@@ -4071,6 +4192,7 @@ fn match_srf(e: &Event) -> Reply {
         )
         .toggle("Average", e.flag("sm_average", false));
     let (ea, eb) = (st.edges[0].clone(), st.edges[1].clone());
+    let fb = faces_of(b).unwrap_or_default();
     let tol = e.number("sw_tolerance", 0.001).max(1e-6);
     // The changed surface, and with Average=Yes the changed target too.
     let make = |c: &Collected| -> Result<(Geo, Option<Geo>), String> {
@@ -4079,12 +4201,14 @@ fn match_srf(e: &Event) -> Reply {
             "Curvature" => Continuity::Curvature,
             _ => Continuity::Tangency,
         };
-        let (ga, gb) = (a.exact.as_ref().unwrap(), b.exact.as_ref().unwrap());
-        let (e1, e2) = (Edge { dir: ea.1, at_end: ea.2 }, Edge { dir: eb.1, at_end: eb.2 });
+        let ga = a.exact.as_ref().unwrap();
+        let edge = |x: &PickedEdge| x.whole.map(|(dir, at_end)| Edge { dir, at_end });
+        let e1 = edge(&ea).ok_or("the surface to change must be untrimmed")?;
         if c.yes(&flow, "Average") {
-            matchsrf::match_average(ga, e1, gb, e2, cont, tol).map(|(x, y)| (x, Some(y)))
+            let e2 = edge(&eb).ok_or("Average needs two untrimmed surfaces")?;
+            matchsrf::match_average(ga, e1, b.exact.as_ref().unwrap(), e2, cont, tol).map(|(x, y)| (x, Some(y)))
         } else {
-            matchsrf::match_srf(ga, e1, gb, e2, cont, tol).map(|x| (x, None))
+            matchsrf::match_side(ga, e1, &eb.side(b, &fb)?, cont, tol).map(|x| (x, None))
         }
     };
     let mut sub = e.clone();
@@ -5455,6 +5579,7 @@ fn dispatch(e: &Event) -> Result<Reply, String> {
         DRAPE => drape(e),
         HEIGHTFIELD => heightfield(e),
         relief::EMBOSS | relief::MATRIX_ART => relief::step(e),
+        texture::TEXTURE => texture::step(e),
         SPLIT_ISO => split(e),
         EXTEND => extend(e),
         EXTRUDE_NORMAL => {

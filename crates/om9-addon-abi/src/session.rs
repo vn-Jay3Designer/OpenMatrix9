@@ -236,6 +236,8 @@ pub const HOST_CAGES: &str = "_om9_host_cages";
 /// The layers of the selected objects, for a command that goes by them (Matrix Art): by object
 /// id `[place, name]`, the place counted from the lowest layer (Creation) up.
 pub const HOST_LAYERS: &str = "_om9_layers";
+/// The key of a Cage Edit record in [`Selected::gem`].
+pub const CAGE_EDIT_KEY: &str = "om9_cage_edit";
 /// World-space displacement for one face extrusion, supplied only on the final drag event.
 pub const CAGE_DRAG_MM: &str = "_om9_cage_drag_mm";
 
@@ -533,6 +535,12 @@ pub struct Reply {
     /// With `done`: a Smart Flow tie to make or change; the host keeps and follows it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub smart_flow: Option<SmartFlowOp>,
+    /// With `done`: a cage to keep with the objects it holds, or objects it lets go.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cage: Option<CageOp>,
+    /// With `done`: `copies` are mirror images under this matrix that follow their originals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirrored: Option<[f64; 16]>,
     /// With `done`: something the host does with objects of the document (groups, checks).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<HostOp>,
@@ -588,6 +596,9 @@ pub struct Make2D {
     pub hidden: bool,
     /// On the layers of the objects instead of the drawing's own.
     pub source_layers: bool,
+    /// The border of the viewport round the drawing of a view.
+    #[serde(default)]
+    pub frame: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -614,7 +625,18 @@ pub enum SmartFlowOp {
     /// Stop following changes on this Destination surface.
     Break { dest: String },
     /// Copies of curves on the Destination laid on its Base.
-    Pull { dest: String, curves: Vec<String> },
+    /// `edges` of the Destination too, exactly.
+    Pull { dest: String, curves: Vec<String>, #[serde(default, skip_serializing_if = "Vec::is_empty")] edges: Vec<Geo> },
+}
+
+/// What a cage command changes (objects by [`Selected::id`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CageOp {
+    /// Keep `record` with the cage `id`, or with the first object of [`Reply::create`].
+    Keep { id: Option<String>, record: Value },
+    /// These objects no longer follow any cage; a cage named here lets all its objects go.
+    Release { ids: Vec<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

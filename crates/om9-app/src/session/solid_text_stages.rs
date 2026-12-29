@@ -2570,6 +2570,10 @@ impl Controller {
                 }
             }
             self.sphere_points_revision = self.sphere_points_revision.wrapping_add(1);
+            // Enter takes what is selected and fits it at once; "Selection" only adds it.
+            if text.trim().is_empty() && pending.points.len() >= 4 {
+                return self.submit_solid_sphere_text(pending, "");
+            }
             self.solid_pending = Some(pending);
             return Some(Ok(()));
         }

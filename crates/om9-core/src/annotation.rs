@@ -28,6 +28,15 @@ pub struct Style {
     pub arrow_mm: f64,
     pub precision: usize,
     pub scale: f64,
+    /// The unit lengths are written in; the drawing's unit when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<crate::geometry::Unit>,
+    /// The unit of the drawing the points are in, when it is not mm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<crate::geometry::Unit>,
+    /// Leave the unit's name out of the text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hide_unit: bool,
 }
 impl Default for Style {
     fn default() -> Self {
@@ -36,7 +45,22 @@ impl Default for Style {
             arrow_mm: 1.,
             precision: 2,
             scale: 1.,
+            unit: None,
+            model: None,
+            hide_unit: false,
         }
+    }
+}
+/// How a dimension text ends for this unit.
+pub fn unit_suffix(unit: crate::geometry::Unit) -> &'static str {
+    use crate::geometry::Unit::*;
+    match unit {
+        Millimeter => " mm",
+        Centimeter => " cm",
+        Meter => " m",
+        Inch => " in",
+        Foot => " ft",
+        Micrometer => " µm",
     }
 }
 impl Style {
@@ -340,15 +364,19 @@ impl Annotation {
                 Kind::Radius => "R",
                 _ => "",
             };
+            let model = self.style.model.unwrap_or(crate::geometry::Unit::Millimeter);
+            let shown = self.style.unit.unwrap_or(model);
             let suffix = if self.kind == Kind::Angular {
                 "°"
+            } else if self.style.hide_unit {
+                ""
             } else {
-                " mm"
+                unit_suffix(shown)
             };
             let v = if self.kind == Kind::Angular {
                 v
             } else {
-                v * self.style.scale
+                v * self.style.scale * (model.factor() / shown.factor())
             };
             if !v.is_finite() {
                 return Err(Error::Invalid("scaled dimension value"));

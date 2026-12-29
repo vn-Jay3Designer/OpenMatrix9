@@ -2752,11 +2752,15 @@ mod tests {
             assert_eq!(app.controller.document(), &before);
             assert_eq!(app.controller.coordinator().redo_len(), 1);
             assert_eq!(app.retry_after_undo_recovery().unwrap(), 1);
-            assert_eq!(app.controller.solid_preview_markers().len(), 8);
-            assert_eq!(app.controller.document(), &before);
-            assert_eq!(app.controller.coordinator().redo_len(), 1);
+            // Enter fits the sphere to the selection at once; "Selection" only takes its points.
+            if !input.is_empty() {
+                assert_eq!(app.controller.solid_preview_markers().len(), 8);
+                assert_eq!(app.controller.document(), &before);
+                assert_eq!(app.controller.coordinator().redo_len(), 1);
+            }
             drop(pressure);
-            app.controller.submit("").unwrap();
+            if !input.is_empty() { app.controller.submit("").unwrap(); }
+            assert_ne!(app.controller.document(), &before);
             let after = app.controller.document().clone();
             app.controller.undo().unwrap(); assert_eq!(app.controller.document(), &before);
             app.controller.redo().unwrap(); assert_eq!(app.controller.document(), &after);

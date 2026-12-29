@@ -217,7 +217,17 @@ impl Controller {
                         .map(|curve| Stroke { curve, tangent: false, object: *object }));
                 }
             }
-            let drawn = drawing::draw(&strokes, &faces, sight, coarse, with.hidden, &limits)?;
+            let mut drawn = drawing::draw(&strokes, &faces, sight, coarse, with.hidden, &limits)?;
+            if with.frame && with.layout == DrawingLayout::View && let Some(view) = self.workspace.views.get(&self.workspace.active) {
+                // The view looks at the origin of its sight, which is the middle of the frame.
+                let half = match view.camera.projection {
+                    om9_scene::camera::Projection::Orthographic { vertical_span_mm } => vertical_span_mm / 2.0,
+                    om9_scene::camera::Projection::Perspective { vertical_fov_rad } => sight.eye.unwrap_or(reach) * (vertical_fov_rad / 2.0).tan(),
+                };
+                let wide = half * self.view_aspects.get(&self.workspace.active).copied().unwrap_or(1.6);
+                let corners = [[-wide, -half, 0.0], [wide, -half, 0.0], [wide, half, 0.0], [-wide, half, 0.0], [-wide, -half, 0.0]];
+                drawn.push(drawing::Drawn { curve: om9_core::curve_build::polyline(&corners)?, hidden: false, tangent: false, object: 0 });
+            }
             let (mut a, mut b) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
             for d in &drawn {
                 for p in om9_core::curve_ops::sample_curve(&d.curve, 33, &limits)? {

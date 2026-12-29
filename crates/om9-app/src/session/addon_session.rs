@@ -187,6 +187,9 @@ pub struct AddonSession {
     /// Where the last selecting click landed (document units): Fillet, Extend, Match … read
     /// which part of a curve was picked.
     pick: Option<Point3>,
+    /// The control points picked when a transform command started: it moves them and not the
+    /// objects they belong to.
+    grips: Vec<om9_core::top11::GripHandle>,
 }
 
 impl AddonSession {
@@ -767,6 +770,22 @@ fn brep_geometry(
 /// Most triangles a shaded preview draws (the painter sorts them every frame).
 const PREVIEW_TRIANGLES: usize = 40_000;
 
+/// Where the Emboss commands keep profiles, textures, stamps and projects.
+pub(crate) fn emboss_resources() -> Option<std::path::PathBuf> {
+    Some(crate::project_catalog::default_path()?.with_file_name("EmbossResources"))
+}
+
+/// The transform commands that move picked control points, as in Rhino.
+fn moves_control_points(code: &str) -> bool {
+    matches!(code, "TopIconMove" | "TopIconRotate" | "TopIconMirror" )
+        || code.starts_with("Transform")
+            && !["TransformArray", "TransformCage", "TransformMoveUVN", "TransformOrientOnSurface"].iter().any(|c| code.starts_with(c))
+}
+
+fn grip_id(g: &om9_core::top11::GripHandle) -> String {
+    format!("{}#{}", g.object, g.index)
+}
+
 /// Triangles (document units) that shade a reply's preview: meshes and display meshes, and
 /// cages only when the reply has no smooth mesh of its own.
 pub(super) fn preview_tris(preview: &[Geo], k: f64) -> Vec<[Point3; 3]> {
@@ -1045,7 +1064,7 @@ fn inverse(placement: &Transform) -> Result<[[f64; 4]; 3]> {
 }
 
 /// World add-on geometry (mm) in an object's local frame (still mm).
-fn geo_in_local(g: &Geo, placement: &Transform, k: f64) -> Result<Geo> {
+pub(super) fn geo_in_local(g: &Geo, placement: &Transform, k: f64) -> Result<Geo> {
     let inv = inverse(placement)?;
     let p = |v: s::Vec3| -> s::Vec3 {
         let d = doc(v, k);
@@ -1763,6 +1782,18 @@ impl Controller {
         om9_addon_geom::join::join(&parts, 1e-6)
     }
     fn session_selection(&self, k: f64, session: &AddonSession) -> Result<Vec<Selected>> {
+        if !session.grips.is_empty() {
+            return Ok(session.grips.iter().map(|g| {
+                let point = mm(g.point, k);
+                Selected {
+                    id: grip_id(g),
+                    kind: "point".into(),
+                    bbox: [point, point],
+                    exact: Some(Geo::Point { point }),
+                    ..Default::default()
+                }
+            }).collect());
+        }
         use om9_scene::scene::RenderBuffers;
         let boolean_source = session.code == "BuilderBooleanBuilder";
         let object_checker = session.code == "BuilderObjectChecker";
@@ -1818,7 +1849,11 @@ impl Controller {
                     let gem = entity
                         .extension(GEM_EXTENSION_SLOT)
                         .and_then(|x| serde_json::from_str::<Value>(&x.payload).ok())
-                        .map(|g| gem_in_world(g, &entity.placement, k));
+                        .map(|g| gem_in_world(g, &entity.placement, k))
+                        .or_else(|| {
+                            let cage = entity.extension(om9_core::model::CAGE_EDIT_SLOT)?;
+                            Some(serde_json::json!({ s::CAGE_EDIT_KEY: serde_json::from_str::<Value>(&cage.payload).ok()? }))
+                        });
                     let mut exact = if let Some(cage) = cage_in_world(entity, k) {
                         Some(cage)
                     } else if brep_data {
@@ -2142,6 +2177,14 @@ impl Controller {
         if matrices.is_empty() {
             return lines;
         }
+        if let Some(grips) = self.addon_session.as_ref().map(|s| &s.grips).filter(|g| !g.is_empty()) {
+            let Some(t) = matrices.first().and_then(|m| to_transform(m, k).ok()) else { return lines };
+            let moves: Vec<_> = grips.iter().filter_map(|g| Some((*g, t.point(g.point).ok()?))).collect();
+            for curve in self.grip_edit_preview(&moves) {
+                lines.extend(curve.windows(2).map(|w| [w[0], w[1]]));
+            }
+            return lines;
+        }
         let Some(scene) = self.scene.as_ref() else {
             return lines;
         };
@@ -2263,7 +2306,15 @@ impl Controller {
     }
 
     pub(super) fn start_interactive_session(&mut self, code: &str, label: &str, owner: String, mesh_data: bool, brep_data: bool) -> Result<()> {
+        let grips = if moves_control_points(code) { self.selected_grips() } else { Vec::new() };
+        // Esc turns control points off; a command that moves them keeps them on.
+        let shown = (!grips.is_empty()).then(|| (self.grip_owners.clone(), self.grip_selection.clone()));
         self.cancel();
+        if let Some((owners, picked)) = shown {
+            self.grip_owners = owners;
+            self.grip_selection = picked;
+            self.grip_revision = self.grip_revision.wrapping_add(1);
+        }
         if let Some(result) = self.exact_object_curves(code) { return result; }
         if code == "BuilderOutsideRingRail" {self.outside_rail_shape=None;}
         self.addon_session = Some(AddonSession {
@@ -2294,6 +2345,7 @@ impl Controller {
             boolean_source_tolerance: None,
             boolean_preview_tolerance: None,
             pick: None,
+            grips,
         });
         self.events.emit(
             crate::command_events::EventKind::Started,
@@ -2470,6 +2522,9 @@ impl Controller {
         }
         // This OM9 stores [`Geo::Cage`] as its own T-Spline cage: an add-on may send cages.
         settings.insert(s::HOST_CAGES.into(), Value::Bool(true));
+        if (session.code.starts_with("Emboss") || session.code == "TextureBuilder") && let Some(folder) = emboss_resources() {
+            settings.insert("_om9_emboss_resources".into(), Value::String(folder.to_string_lossy().into_owned()));
+        }
         if session.code == "EmbossMatrixArt" {
             settings.insert(s::HOST_LAYERS.into(), self.selected_layers());
         }
@@ -2671,6 +2726,7 @@ impl Controller {
             let replacing_ring = canonical_ring && self.ring_rail_replacing();
             let before_revision = self.document().revision;
             let setting_records = self.addon_session.as_ref().is_some_and(AddonSession::uses_setting_gems);
+            let grips = self.addon_session.as_ref().map(|s| s.grips.clone()).unwrap_or_default();
             if !canonical_ring && outside_source.is_none() { self.addon_session = None; }
             self.addon_last = Some(code.clone());
             let created = if extrude_point || extrude_lines { reply.state.as_u64().unwrap_or_default() as usize } else if from_lines { 1 } else if split_curves { 0 } else if let Some(extract) = center_edges {
@@ -2695,6 +2751,8 @@ impl Controller {
                     self.commit_smart_blend(&event)?
                 } else if let Some(id)=outside_source {
                     self.commit_outside_rail(id,&event,&reply)?
+                } else if !grips.is_empty() {
+                    self.commit_control_points(&grips, &reply, k)?
                 } else {
                     self.commit_session_result(&code, &label, &reply, &seen, setting_records)?
                 }
@@ -3509,6 +3567,33 @@ impl Controller {
         Err(Error::Unsupported("exact solid edits need the B-Rep kernel"))
     }
 
+    /// A transform command that ran on picked control points: each goes where the command puts it.
+    fn commit_control_points(&mut self, grips: &[om9_core::top11::GripHandle], reply: &Reply, k: f64) -> Result<usize> {
+        let op = reply.transform.as_ref();
+        let whole = op.filter(|op| op.per_object.is_empty()).map(|op| match op.matrices.as_slice() {
+            [one] => to_transform(one, k),
+            _ => Err(Error::Invalid("control points cannot be copied")),
+        }).transpose()?;
+        let mut moves = Vec::with_capacity(grips.len());
+        for g in grips {
+            let id = grip_id(g);
+            let point = if let Some(r) = reply.replace.iter().find(|r| r.id == id) {
+                let Geo::Point { point } = &r.geo else { return Err(Error::Invalid("control point result")) };
+                doc(*point, k)
+            } else if let Some(item) = op.and_then(|op| op.per_object.iter().find(|m| m.id == id)) {
+                to_transform(&item.matrix, k)?.point(g.point)?
+            } else if let Some(t) = &whole {
+                t.point(g.point)?
+            } else {
+                continue;
+            };
+            if point != g.point { moves.push((*g, point)); }
+        }
+        if moves.is_empty() { return Err(Error::Invalid("the control points did not move")); }
+        self.top11_move_grips(&moves)?;
+        Ok(1)
+    }
+
     pub(super) fn commit_session_result(
         &mut self,
         code: &str,
@@ -3565,8 +3650,6 @@ impl Controller {
                 Some(body) => Geometry::Brep(new_brep(body)),
                 None => geometry,
             };
-            #[cfg(not(feature = "occt-brep"))]
-            let _ = index;
             let layer = layer_of(g)
                 .and_then(|wanted| {
                     self.document()
@@ -3603,6 +3686,10 @@ impl Controller {
             // Jewellery roles (Object Summary, styles): heads and cutters, as Matrix tags them.
             for (slot, payload) in jewellery_roles(code, g, head_id) {
                 entity.extensions.insert(slot.to_owned(), Extension::new(1, payload.to_string())?);
+            }
+            if index == 0 && let Some(op @ s::CageOp::Keep { id: None, .. }) = &reply.cage {
+                entity.label = "Cage".into();
+                self.cage_mutations(op, Some(&mut entity))?;
             }
             created_ids.push(entity.id);
             if layer_of(g).is_some() { explicit_layers.insert(entity.id); }
@@ -3700,6 +3787,9 @@ impl Controller {
             let (geometry, _, _) = to_geometry(&r.geo, k)?;
             let mut copy = Entity::new(&source.label, geometry, source.attributes.layer);
             copy.attributes = source.attributes.clone();
+            if let Some(m) = reply.mirrored {
+                copy.extensions.insert(om9_core::model::MIRRORED_SLOT.into(), Self::mirrored_slot(source, m)?);
+            }
             created_ids.push(copy.id);
             mutations.push(Mutation::Insert { document: self.document, entity: copy });
         }
@@ -3758,6 +3848,9 @@ impl Controller {
                 source: self.document().stamp(id)?,
                 extensions,
             });
+        }
+        if let Some(op) = reply.cage.as_ref().filter(|op| !matches!(op, s::CageOp::Keep { id: None, .. })) {
+            mutations.extend(self.cage_mutations(op, None)?);
         }
         for id in &reply.delete {
             let id = selected(id)?;

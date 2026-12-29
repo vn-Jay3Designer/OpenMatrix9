@@ -1257,43 +1257,127 @@ pub fn rebuild_rows(rows: &[Vec<Vec3>], u: usize, v: usize) -> Vec<Vec<Vec3>> {
         .collect()
 }
 
-/// TSClay Rebuild (Rhino Rebuild for the cage): the selected TSClay object's point grid is
-/// rebuilt to U × V points. Works on cages that are one grid of quads (from a surface, a
-/// plane, a loft …).
+/// A cage that is one grid of quads, open or running round in either direction (a band, a
+/// tube, a torus): its points and where it closes.
+pub fn any_grid(p: &Poly) -> Option<(Vec<Vec<Vec3>>, [bool; 2])> {
+    if let Some(rows) = grid_rows(p) { return Some((rows, [false; 2])); }
+    if p.faces.is_empty() || p.faces.iter().any(|f| f.len() != 4) { return None; }
+    let ef = p.edge_faces();
+    // A quad seen as [origin, +u, +u+v, +v]; the next one over an edge, seen the same way.
+    type Quad = [u32; 4];
+    let over = |face: usize, a: u32, b: u32| -> Option<(usize, u32, u32)> {
+        let next = ef.get(&edge(a, b))?.iter().copied().find(|f| *f != face)?;
+        let c = &p.faces[next];
+        let i = c.iter().position(|x| *x == a)?;
+        let (ahead, behind) = (c[(i + 1) % 4], c[(i + 3) % 4]);
+        let from_a = if ahead == b { behind } else { ahead };
+        Some((next, from_a, *c.iter().find(|x| **x != a && **x != b && **x != from_a)?))
+    };
+    let step = |(f, q): (usize, Quad), along: usize, back: bool| -> Option<(usize, Quad)> {
+        Some(match (along, back) {
+            (0, false) => { let (n, b, c) = over(f, q[1], q[2])?; (n, [q[1], b, c, q[2]]) }
+            (0, true) => { let (n, a, d) = over(f, q[0], q[3])?; (n, [a, q[0], q[3], d]) }
+            (_, false) => { let (n, d, c) = over(f, q[3], q[2])?; (n, [q[3], q[2], c, d]) }
+            (_, true) => { let (n, a, b) = over(f, q[0], q[1])?; (n, [a, b, q[1], q[0]]) }
+        })
+    };
+    let mut start = (0, [p.faces[0][0], p.faces[0][1], p.faces[0][2], p.faces[0][3]]);
+    let mut closed = [false; 2];
+    let mut count = [1; 2];
+    for along in 0..2 {
+        let first = start;
+        let mut left = p.faces.len();
+        while let Some(before) = step(start, along, true) {
+            if before == first { closed[along] = true; break; }
+            left = left.checked_sub(1)?;
+            start = before;
+        }
+        let from = start;
+        let mut at = start;
+        while let Some(next) = step(at, along, false) {
+            if next == from { break; }
+            count[along] += 1;
+            if count[along] > p.faces.len() { return None; }
+            at = next;
+        }
+    }
+    if count[0] * count[1] != p.faces.len() { return None; }
+    let size = [0, 1].map(|k| count[k] + usize::from(!closed[k]));
+    if size[0] * size[1] != p.verts.len() { return None; }
+    let mut points = vec![vec![[0.0; 3]; size[1]]; size[0]];
+    let mut used = BTreeSet::new();
+    let mut row = start;
+    for i in 0..count[0] {
+        let mut at = row;
+        for j in 0..count[1] {
+            if !used.insert(at.0) { return None; }
+            for (k, (di, dj)) in [(0, 0), (1, 0), (1, 1), (0, 1)].into_iter().enumerate() {
+                points[(i + di) % size[0]][(j + dj) % size[1]] = p.verts[at.1[k] as usize];
+            }
+            if j + 1 < count[1] { at = step(at, 1, false)?; }
+        }
+        if i + 1 < count[0] { row = step(row, 0, false)?; }
+    }
+    Some((points, closed))
+}
+
+/// The grid rebuilt to `u` × `v` points; a closed direction stays closed.
+fn rebuilt_grid(rows: &[Vec<Vec3>], closed: [bool; 2], u: usize, v: usize) -> Poly {
+    let mut open: Vec<Vec<Vec3>> = rows.to_vec();
+    if closed[1] { for r in &mut open { r.push(r[0]); } }
+    if closed[0] { open.push(open[0].clone()); }
+    let (u, v) = (if closed[0] { u.max(3) + 1 } else { u }, if closed[1] { v.max(3) + 1 } else { v });
+    let mut new = rebuild_rows(&open, u, v);
+    if closed[0] { new.pop(); }
+    if closed[1] { for r in &mut new { r.pop(); } }
+    subd::grid(&new, closed[0], closed[1])
+}
+
+/// TSClay Rebuild (Rhino Rebuild for the cage): the point grid of every selected TSClay object
+/// is rebuilt to U × V points. Works on cages that are one grid of quads, open (from a surface,
+/// a plane, a loft …) or closed round (a band, a tube, a torus).
 fn rebuild(e: &Event) -> Reply {
     let label = "Rebuild";
-    let Some((s, p)) = target(e) else {
+    let cages: Vec<(&Selected, Poly)> = e.selection.iter().filter(|s| s.gem.is_none() && s.kind != "curve")
+        .filter_map(|s| poly_of(s).map(|p| (s, p))).collect();
+    if cages.is_empty() {
         let r = ask_target(label);
         return if matches!(e.input, Input::Enter) { r.refuse("Rebuild: select a TSClay object") } else { r };
-    };
-    let Some(rows) = grid_rows(&p) else {
-        return Reply::ask(label, json!({})).refuse(
-            "Rebuild: this TSClay object is not one open grid of points (use Subdivide / Insert Point on it)",
-        );
-    };
-    let (u0, v0) = (rows.len(), rows[0].len());
-    let flow = Flow::new(label)
-        .num("U", u0 as f64)
-        .num("V", v0 as f64)
-        .number("Enter to rebuild (type U= / V= for the point counts)", 1.0);
-    let counts = |c: &Collected| -> (usize, usize) {
-        let k = |name: &str, d: usize| {
-            let x = c.num(&flow, name);
-            if x.is_finite() && x >= 2.0 { (x.round() as usize).min(200) } else { d }
+    }
+    let mut grids = Vec::with_capacity(cages.len());
+    for (_, p) in &cages {
+        let Some(grid) = any_grid(p) else {
+            return Reply::ask(label, json!({})).refuse(
+                "Rebuild: this TSClay object is not one grid of points (use Subdivide / Insert Point on it)",
+            );
         };
-        (k("U", u0), k("V", v0))
-    };
-    let make = |c: &Collected| -> Poly {
-        let (u, v) = counts(c);
-        subd::grid(&rebuild_rows(&rows, u, v), false, false)
+        grids.push(grid);
+    }
+    let first = (grids[0].0.len(), grids[0].0[0].len());
+    let flow = Flow::new(label)
+        .num("U", first.0 as f64)
+        .num("V", first.1 as f64)
+        .number("Enter to rebuild (type U= / V= for the point counts)", 1.0);
+    // A count that was not changed leaves each object with its own.
+    let make = |c: &Collected| -> Vec<Poly> {
+        let typed = |name: &str, shown: usize, own: usize| {
+            let x = c.num(&flow, name);
+            if x.is_finite() && x >= 2.0 && x.round() as usize != shown { (x.round() as usize).min(200) } else { own }
+        };
+        grids.iter().map(|(rows, closed)| rebuilt_grid(rows, *closed, typed("U", first.0, rows.len()), typed("V", first.1, rows[0].len()))).collect()
     };
     flow.step(
         e,
-        &|c, _| Show { geo: wire(&make(c)), ..Default::default() },
+        &|c, _| Show { geo: make(c).iter().flat_map(wire).collect(), ..Default::default() },
         &|c| {
-            let q = make(c);
-            let (u, v) = counts(c);
-            Ok(commit(&s.id, &p, &q, Carry::Position, None, label, format!("{u} × {v} points")))
+            let mut all: Option<Reply> = None;
+            let new = make(c);
+            let points: usize = new.iter().map(|q| q.verts.len()).sum();
+            for ((s, p), q) in cages.iter().zip(&new) {
+                let one = commit(&s.id, p, q, Carry::Position, None, label, format!("{points} points"));
+                match &mut all { Some(r) => r.replace.extend(one.replace), None => all = Some(one) }
+            }
+            all.ok_or_else(|| "select a TSClay object".into())
         },
     )
 }

@@ -4,7 +4,9 @@
 //! joins what the operations before it made. The mesh follows the curves exactly: its nodes near
 //! a curve lie on it, a step in height is an upright wall, and a capped relief is watertight.
 use crate::mesh::Mesh;
+use om9_addon_abi::session::{Geo, Vec3};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 type P2 = [f64; 2];
 
@@ -24,13 +26,15 @@ pub enum Join {
 }
 
 /// The rise from the curve (0) to the middle (1).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Profile {
     Round,
     Flat,
     Peak,
     Soft,
     Cove,
+    /// A drawn profile: heights (0..1) at equal steps from the curve to the middle.
+    Drawn(Vec<f64>),
 }
 
 pub const PROFILES: [&str; 5] = ["Round", "Flat", "Peak", "Soft", "Cove"];
@@ -46,13 +50,20 @@ impl Profile {
             _ => Profile::Round,
         }
     }
-    fn at(self, t: f64) -> f64 {
+    pub fn rise(&self, t: f64) -> f64 { self.at(t) }
+    fn at(&self, t: f64) -> f64 {
         let t = t.clamp(0.0, 1.0);
         match self {
             Profile::Round => (1.0 - (1.0 - t) * (1.0 - t)).max(0.0).sqrt(),
             Profile::Flat => 1.0,
             Profile::Peak => t,
             Profile::Soft => t * t * (3.0 - 2.0 * t),
+            Profile::Drawn(v) => {
+                let x = t * v.len().saturating_sub(1) as f64;
+                let i = x.floor() as usize;
+                let at = |i: usize| v.get(i.min(v.len().max(1) - 1)).copied().unwrap_or(0.0);
+                at(i) + (at(i + 1) - at(i)) * (x - i as f64)
+            }
             Profile::Cove => 1.0 - (1.0 - t * t).max(0.0).sqrt(),
         }
     }
@@ -79,16 +90,20 @@ pub struct Picture {
     pub tiles: f64,
     lo: P2,
     span: P2,
+    /// Turned about the middle of the shape, in radians.
+    pub turn: f64,
+    middle: P2,
 }
 
 impl Picture {
     pub fn new(size: [usize; 2], light: Vec<f64>, tiles: f64) -> Option<Picture> {
         (size[0] > 0 && size[1] > 0 && light.len() == size[0] * size[1])
-            .then_some(Picture { size, light, tiles: tiles.max(0.01), lo: [0.0; 2], span: [1.0; 2] })
+            .then_some(Picture { size, light, tiles: tiles.max(0.01), lo: [0.0; 2], span: [1.0; 2], turn: 0.0, middle: [0.0; 2] })
     }
     /// Laid over the box of the shape, keeping its own proportions when it is tiled.
-    fn over(mut self, lo: P2, hi: P2) -> Picture {
+    pub fn over(mut self, lo: P2, hi: P2) -> Picture {
         self.lo = lo;
+        self.middle = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
         self.span = [(hi[0] - lo[0]).max(1e-9), (hi[1] - lo[1]).max(1e-9)];
         if (self.tiles - 1.0).abs() > 1e-9 {
             self.span[0] /= self.tiles;
@@ -96,7 +111,11 @@ impl Picture {
         }
         self
     }
-    fn at(&self, p: P2) -> f64 {
+    pub fn at(&self, p: P2) -> f64 {
+        let p = if self.turn == 0.0 { p } else {
+            let ((sin, cos), q) = ((-self.turn).sin_cos(), [p[0] - self.middle[0], p[1] - self.middle[1]]);
+            [self.middle[0] + q[0] * cos - q[1] * sin, self.middle[1] + q[0] * sin + q[1] * cos]
+        };
         let uv = [0, 1].map(|k| {
             let t = (p[k] - self.lo[k]) / self.span[k];
             if (self.tiles - 1.0).abs() > 1e-9 { t.rem_euclid(1.0) } else { t.clamp(0.0, 1.0) }
@@ -108,6 +127,26 @@ impl Picture {
         let px = |i: usize, j: usize| self.light[j.min(h - 1) * w + i.min(w - 1)];
         (px(i, j) * (1.0 - a) + px(i + 1, j) * a) * (1.0 - b) + (px(i, j + 1) * (1.0 - a) + px(i + 1, j + 1) * a) * b
     }
+}
+
+/// The height an operation has at each place, in mm, instead of a profile rising from its curves.
+#[derive(Clone)]
+pub struct Given(pub Arc<dyn Fn(P2) -> f64>);
+
+impl std::fmt::Debug for Given {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { f.write_str("Given") }
+}
+impl PartialEq for Given {
+    fn eq(&self, other: &Given) -> bool { Arc::ptr_eq(&self.0, &other.0) }
+}
+
+/// Evens out the relief made by the operations before it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Smooth {
+    /// How far the heights are evened out, in mm.
+    pub radius: f64,
+    /// How much of it applies at a place, 0 to 1.
+    pub weight: Option<Given>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -124,6 +163,9 @@ pub struct Op {
     /// Only where an operation before it is.
     pub trim: bool,
     pub picture: Option<Picture>,
+    pub given: Option<Given>,
+    /// No loops: over the whole relief below.
+    pub smooth: Option<Smooth>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -221,6 +263,275 @@ fn bounds(points: impl Iterator<Item = P2>) -> Option<(P2, P2)> {
     out
 }
 
+/// Heights on a regular grid.
+struct Raster { lo: P2, cell: f64, size: [usize; 2], z: Vec<f64> }
+
+impl Raster {
+    /// The top of a mesh seen from above, NaN beside it.
+    fn of(vertices: &[Vec3], triangles: &[[u32; 3]], cells: usize, up: bool) -> Option<Raster> {
+        let (lo, hi) = bounds(triangles.iter().flatten().map(|i| { let v = vertices[*i as usize]; [v[0], v[1]] }))?;
+        let long = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+        if !(long > 1e-9) { return None; }
+        let cell = long / cells.max(8) as f64;
+        let size = [0, 1].map(|k| ((hi[k] - lo[k]) / cell).ceil() as usize + 1);
+        let mut z = vec![f64::NAN; size[0] * size[1]];
+        for t in triangles {
+            let [a, b, c] = t.map(|i| vertices[i as usize]);
+            let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            if area.abs() < 1e-14 { continue; }
+            let range = |k: usize| {
+                let (l, h) = (a[k].min(b[k]).min(c[k]), a[k].max(b[k]).max(c[k]));
+                (((l - lo[k]) / cell - 1e-6).ceil().max(0.0) as usize, (((h - lo[k]) / cell + 1e-6).floor().max(0.0) as usize).min(size[k] - 1))
+            };
+            let ((x0, x1), (y0, y1)) = (range(0), range(1));
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let p = [lo[0] + x as f64 * cell, lo[1] + y as f64 * cell];
+                    let u = ((p[0] - a[0]) * (c[1] - a[1]) - (p[1] - a[1]) * (c[0] - a[0])) / area;
+                    let v = ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / area;
+                    if u < -1e-6 || v < -1e-6 || u + v > 1.0 + 1e-6 { continue; }
+                    let h = a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]);
+                    let slot = &mut z[y * size[0] + x];
+                    if slot.is_nan() || (h > *slot) == up { *slot = h; }
+                }
+            }
+        }
+        Some(Raster { lo, cell, size, z })
+    }
+    /// Between the grid places that have a height; `None` where none of the four has.
+    fn at(&self, p: P2) -> Option<f64> {
+        let [x, y] = [0, 1].map(|k| ((p[k] - self.lo[k]) / self.cell).clamp(0.0, (self.size[k] - 1) as f64));
+        let (i, j) = ((x as usize).min(self.size[0].max(2) - 2), (y as usize).min(self.size[1].max(2) - 2));
+        let (a, b) = (x - i as f64, y - j as f64);
+        let (mut sum, mut all) = (0.0, 0.0);
+        for (di, dj, w) in [(0, 0, (1.0 - a) * (1.0 - b)), (1, 0, a * (1.0 - b)), (0, 1, (1.0 - a) * b), (1, 1, a * b)] {
+            let Some(z) = self.z.get((j + dj).min(self.size[1] - 1) * self.size[0] + (i + di).min(self.size[0] - 1)) else { continue };
+            if z.is_finite() { sum += z * w; all += w; }
+        }
+        (all > 1e-9).then(|| sum / all)
+    }
+    /// Evened out over `radius`, only among places that have a height.
+    fn blurred(&self, radius: f64) -> Raster {
+        // Three running means are close to a bell curve.
+        let half = ((radius / self.cell) * 0.6).round().max(1.0) as usize;
+        let mut z: Vec<f64> = self.z.iter().map(|z| if z.is_finite() { *z } else { 0.0 }).collect();
+        let mut w: Vec<f64> = self.z.iter().map(|z| f64::from(u8::from(z.is_finite()))).collect();
+        let [nx, ny] = self.size;
+        for _ in 0..3 {
+            for (count, length, step, stride) in [(ny, nx, nx, 1), (nx, ny, 1, nx)] {
+                for field in [&mut z, &mut w] {
+                    let mut line = vec![0.0; length + 1];
+                    for row in 0..count {
+                        for i in 0..length { line[i + 1] = line[i] + field[row * step + i * stride]; }
+                        for i in 0..length {
+                            let (a, b) = (i.saturating_sub(half), (i + half + 1).min(length));
+                            field[row * step + i * stride] = (line[b] - line[a]) / (2 * half + 1) as f64;
+                        }
+                    }
+                }
+            }
+        }
+        let z = z.iter().zip(&w).map(|(z, w)| if *w > 1e-12 { z / w } else { f64::NAN }).collect();
+        Raster { z, ..*self }
+    }
+}
+
+fn smoothed(op: &Op, smooth: &Smooth, below: &Mesh, cells: usize) -> Result<Op, String> {
+    let raster = Raster::of(&below.vertices, &below.triangles, cells.clamp(8, MAX_CELLS), true).ok_or("there is no relief to smooth")?;
+    let (lo, hi) = bounds(below.vertices.iter().map(|v| [v[0], v[1]])).ok_or("there is no relief to smooth")?;
+    let even = raster.blurred(smooth.radius.max(0.0));
+    let weight = smooth.weight.clone();
+    let height = move |p: P2| {
+        let w = weight.as_ref().map_or(1.0, |w| w.0(p).clamp(0.0, 1.0));
+        let z = raster.at(p).unwrap_or(0.0);
+        z + (even.at(p).unwrap_or(z) - z) * w
+    };
+    let loops = if op.loops.is_empty() { vec![vec![lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]]] } else { op.loops.clone() };
+    Ok(Op { loops, start: 0.0, height: 1.0, join: Join::Absolute, trim: true, picture: None, smooth: None, given: Some(Given(Arc::new(height))), ..op.clone() })
+}
+
+/// The outlines of the region where `inside` is above 0, seen on a grid between `lo` and `hi`
+/// (which must hold all of it) and made exact along the grid lines.
+pub fn outlines(inside: &dyn Fn(P2) -> f64, lo: P2, hi: P2, cells: usize) -> Vec<Vec<P2>> {
+    let long = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+    let cell = long / cells.max(8) as f64;
+    if !(cell > 0.0) { return Vec::new(); }
+    let lo = [lo[0] - cell * 1.37, lo[1] - cell * 1.37];
+    let size = [0, 1].map(|k| ((hi[k] - lo[k]) / cell).ceil() as usize + 2);
+    let place = |i: usize, j: usize| [lo[0] + i as f64 * cell, lo[1] + j as f64 * cell];
+    let value: Vec<f64> = (0..size[0] * size[1]).map(|n| {
+        let (i, j) = (n % size[0], n / size[0]);
+        if i == 0 || j == 0 || i + 1 == size[0] || j + 1 == size[1] { -1.0 } else { inside(place(i, j)) }
+    }).collect();
+    let at = |i: usize, j: usize| value[j * size[0] + i] > 0.0;
+    // Where the outline crosses a grid line, keyed by the line's lower end and direction.
+    let cross = |(i, j, d): (usize, usize, usize)| -> P2 {
+        let (mut a, mut b) = (place(i, j), if d == 0 { place(i + 1, j) } else { place(i, j + 1) });
+        let first = at(i, j);
+        for _ in 0..24 {
+            let m = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+            if (inside(m) > 0.0) == first { a = m } else { b = m }
+        }
+        [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]
+    };
+    let mut next: BTreeMap<(usize, usize, usize), (usize, usize, usize)> = BTreeMap::new();
+    for j in 0..size[1] - 1 {
+        for i in 0..size[0] - 1 {
+            // Corners and sides round the cell; the region stays on the left.
+            let corner = [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+            let side = [(i, j, 0), (i + 1, j, 1), (i, j + 1, 0), (i, j, 1)];
+            let leaves: Vec<usize> = (0..4).filter(|k| corner[*k] && !corner[(k + 1) % 4]).collect();
+            for k in leaves {
+                // The outline comes in where the region begins again behind this corner.
+                let mut m = k;
+                while corner[m] { m = (m + 3) % 4; if m == k { break; } }
+                next.insert(side[k], side[m]);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    while let Some((&start, _)) = next.iter().next() {
+        let (mut path, mut now) = (Vec::new(), start);
+        while let Some(to) = next.remove(&now) {
+            path.push(cross(now));
+            now = to;
+        }
+        if path.len() > 2 { out.push(path); }
+    }
+    out
+}
+
+/// The top (`up`) or underside of an object above the plane, with its outline.
+pub fn geometry(vertices: &[Vec3], triangles: &[[u32; 3]], up: bool, cells: usize) -> Option<(Vec<Vec<P2>>, Given)> {
+    let (lo, hi) = bounds(triangles.iter().flatten().map(|i| { let v = vertices[*i as usize]; [v[0], v[1]] }))?;
+    // Triangles by cell, for exact answers at any place.
+    let n = 128usize;
+    let span = [0, 1].map(|k| ((hi[k] - lo[k]) / n as f64).max(1e-9));
+    let slot = move |v: f64, k: usize| (((v - lo[k]) / span[k]).max(0.0) as usize).min(n - 1);
+    let mut bins: Vec<Vec<u32>> = vec![Vec::new(); n * n];
+    let tris: Vec<[Vec3; 3]> = triangles.iter().map(|t| t.map(|i| vertices[i as usize])).collect();
+    for (m, t) in tris.iter().enumerate() {
+        let r = |k: usize| (slot(t.iter().map(|v| v[k]).fold(f64::MAX, f64::min), k), slot(t.iter().map(|v| v[k]).fold(f64::MIN, f64::max), k));
+        let ((x0, x1), (y0, y1)) = (r(0), r(1));
+        for y in y0..=y1 { for x in x0..=x1 { bins[y * n + x].push(m as u32); } }
+    }
+    let hit = move |p: P2| -> Option<f64> {
+        if (0..2).any(|k| p[k] < lo[k] - 1e-9 || p[k] > hi[k] + 1e-9) { return None; }
+        let mut best: Option<f64> = None;
+        for m in &bins[slot(p[1], 1) * n + slot(p[0], 0)] {
+            let [a, b, c] = tris[*m as usize];
+            let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+            if area.abs() < 1e-14 { continue; }
+            let u = ((p[0] - a[0]) * (c[1] - a[1]) - (p[1] - a[1]) * (c[0] - a[0])) / area;
+            let v = ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])) / area;
+            if u < -1e-7 || v < -1e-7 || u + v > 1.0 + 1e-7 { continue; }
+            let h = a[2] + u * (b[2] - a[2]) + v * (c[2] - a[2]);
+            if best.is_none_or(|z| (h > z) == up) { best = Some(h); }
+        }
+        best
+    };
+    let hit = Arc::new(hit);
+    let loops = { let hit = hit.clone(); outlines(&move |p| if hit(p).is_some() { 1.0 } else { -1.0 }, lo, hi, cells) };
+    // On the outline itself the height is the one just inside.
+    let long = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+    let given = move |p: P2| {
+        for off in [0.0, 1e-6, 1e-4, 1e-2] {
+            for k in 0..8 {
+                let a = k as f64 * std::f64::consts::FRAC_PI_4;
+                if let Some(z) = hit([p[0] + a.cos() * off * long, p[1] + a.sin() * off * long]) { return z; }
+            }
+        }
+        0.0
+    };
+    (!loops.is_empty()).then(|| (loops, Given(Arc::new(given))))
+}
+
+/// An open flat curve turned about the line through its ends: a half of it lies above the plane.
+pub fn revolved(curve: &[P2]) -> Option<(Vec<Vec<P2>>, Given)> {
+    let (a, b) = (*curve.first()?, *curve.last()?);
+    let long = d2(a, b).sqrt();
+    if long < 1e-6 { return None; }
+    let x = [(b[0] - a[0]) / long, (b[1] - a[1]) / long];
+    let local: Vec<P2> = curve.iter().map(|p| {
+        let v = [p[0] - a[0], p[1] - a[1]];
+        [v[0] * x[0] + v[1] * x[1], (v[1] * x[0] - v[0] * x[1]).abs()]
+    }).collect();
+    let most = local.iter().map(|p| p[1]).fold(0.0, f64::max);
+    if most < 1e-6 { return None; }
+    let radius = {
+        let local = local.clone();
+        move |s: f64| local.windows(2).filter_map(|w| {
+            let (l, h) = (w[0][0].min(w[1][0]), w[0][0].max(w[1][0]));
+            (s >= l && s <= h).then(|| if h - l < 1e-12 { w[0][1].max(w[1][1]) } else { w[0][1] + (w[1][1] - w[0][1]) * (s - w[0][0]) / (w[1][0] - w[0][0]) })
+        }).fold(-1.0, f64::max)
+    };
+    let to = move |p: P2| { let v = [p[0] - a[0], p[1] - a[1]]; [v[0] * x[0] + v[1] * x[1], v[1] * x[0] - v[0] * x[1]] };
+    let world = |q: P2| [a[0] + q[0] * x[0] - q[1] * x[1], a[1] + q[0] * x[1] + q[1] * x[0]];
+    // A curve that never turns back is its own outline; any other is traced.
+    let loops = if local.windows(2).all(|w| w[1][0] >= w[0][0] - 1e-9) {
+        vec![local.iter().map(|q| world([q[0], -q[1]])).chain(local.iter().rev().skip(1).take(local.len().saturating_sub(2)).map(|q| world(*q))).collect()]
+    } else {
+        let r = radius.clone();
+        let (lo, hi) = bounds(local.iter().flat_map(|q| [world([q[0], -q[1]]), world(*q)]))?;
+        outlines(&move |p| { let q = to(p); r(q[0]) - q[1].abs() }, lo, hi, 300)
+    };
+    let given = move |p: P2| { let q = to(p); let r = radius(q[0].clamp(0.0, long)).max(0.0); (r * r - q[1] * q[1]).max(0.0).sqrt() };
+    Some((loops, Given(Arc::new(given))))
+}
+
+/// How near a place is to lines drawn with a round brush: 1 on the line, 0 at `radius` and beyond.
+pub fn nearness(lines: Vec<Vec<P2>>, radius: f64) -> Given {
+    let r2 = radius * radius;
+    let boxes: Vec<(P2, P2)> = lines.iter().map(|l| bounds(l.iter().copied()).unwrap_or(([f64::MAX; 2], [f64::MIN; 2]))).collect();
+    Given(Arc::new(move |p| {
+        let mut best = r2;
+        for (line, (lo, hi)) in lines.iter().zip(&boxes) {
+            if (0..2).any(|k| p[k] < lo[k] - radius || p[k] > hi[k] + radius) { continue; }
+            if let [only] = line.as_slice() { best = best.min(d2(*only, p)); }
+            for w in line.windows(2) { best = best.min(d2(foot((w[0], w[1]), p), p)); }
+        }
+        1.0 - (best / r2).sqrt()
+    }))
+}
+
+/// The band of a round brush along `lines`: its outline and [`nearness`].
+pub fn band(lines: Vec<Vec<P2>>, radius: f64) -> Option<(Vec<Vec<P2>>, Given)> {
+    let (lo, hi) = bounds(lines.iter().flatten().copied())?;
+    let near = nearness(lines, radius);
+    let f = near.clone();
+    let loops = outlines(&move |p| f.0(p), [lo[0] - radius, lo[1] - radius], [hi[0] + radius, hi[1] + radius],
+        ((((hi[0] - lo[0]).max(hi[1] - lo[1]) + 2.0 * radius) / radius * 12.0) as usize).clamp(120, 900));
+    (!loops.is_empty()).then_some((loops, near))
+}
+
+/// The relief as heights (0..1 of `low`..`high`) by rows from the top, for a picture.
+pub fn heightfield(m: &Mesh, cells: usize) -> Option<([usize; 2], Vec<f64>, [f64; 2])> {
+    let r = Raster::of(&m.vertices, &m.triangles, cells, true)?;
+    let (lo, hi) = r.z.iter().filter(|z| z.is_finite()).fold((f64::MAX, f64::MIN), |(l, h), z| (l.min(*z), h.max(*z)));
+    let span = (hi - lo).max(1e-9);
+    let rows = (0..r.size[1]).rev().flat_map(|j| (0..r.size[0]).map(move |i| (i, j)))
+        .map(|(i, j)| { let z = r.z[j * r.size[0] + i]; if z.is_finite() { (z - lo) / span } else { 0.0 } }).collect();
+    Some((r.size, rows, [lo, hi]))
+}
+
+/// One smooth surface over the rectangle of the relief, through its heights.
+pub fn surface(m: &Mesh, cells: usize) -> Option<Geo> {
+    let r = Raster::of(&m.vertices, &m.triangles, cells.clamp(8, 250), true)?;
+    let [nx, ny] = r.size;
+    if nx < 4 || ny < 4 { return None; }
+    let knots = [nx, ny].map(|n| crate::clamped_uniform(n, 3));
+    let place = |k: &[f64], i: usize| (k[i + 1] + k[i + 2] + k[i + 3]) / 3.0 / k[k.len() - 1];
+    let spot = |i: usize, j: usize| [r.lo[0] + place(&knots[0], i) * (nx - 1) as f64 * r.cell, r.lo[1] + place(&knots[1], j) * (ny - 1) as f64 * r.cell];
+    let z: Vec<f64> = (0..nx * ny).map(|n| r.at(spot(n % nx, n / nx)).unwrap_or(0.0)).collect();
+    // Control heights so that the cubic surface passes through the heights and not below their tops.
+    let even = |i: usize, n: usize| i >= 3 && i + 4 <= n;
+    let fix = |a: f64, b: f64, c: f64| b - (a - 2.0 * b + c) / 6.0;
+    let u: Vec<f64> = (0..nx * ny).map(|n| if even(n % nx, nx) { fix(z[n - 1], z[n], z[n + 1]) } else { z[n] }).collect();
+    let v = |n: usize| if even(n / nx, ny) { fix(u[n - nx], u[n], u[n + nx]) } else { u[n] };
+    let points = (0..nx).flat_map(|i| (0..ny).map(move |j| (i, j))).map(|(i, j)| { let p = spot(i, j); [p[0], p[1], v(j * nx + i)] }).collect();
+    Some(Geo::Surface { degree: [3, 3], size: [nx, ny], points, weights: Vec::new(), knots })
+}
+
 /// What one operation knows at the nodes of the triangulation.
 struct Reach {
     /// Distance to the curve, positive inside, 0 on it.
@@ -240,6 +551,17 @@ struct Net {
 }
 
 pub fn build(plan: &Plan) -> Result<Mesh, String> {
+    if plan.ops.iter().any(|op| op.smooth.is_some()) {
+        // Each smoothing is worked out from the relief of the operations before it.
+        let mut ops: Vec<Op> = Vec::with_capacity(plan.ops.len());
+        for op in &plan.ops {
+            let Some(smooth) = &op.smooth else { ops.push(op.clone()); continue };
+            if ops.is_empty() { return Err("smoothing needs an operation before it".into()); }
+            let below = build(&Plan { ops: ops.clone(), back: Back::Open, ..plan.clone() })?;
+            ops.push(smoothed(op, smooth, &below, plan.cells)?);
+        }
+        return build(&Plan { ops, ..plan.clone() });
+    }
     if plan.ops.is_empty() || plan.ops.iter().all(|op| op.loops.is_empty()) {
         return Err("choose at least one closed curve".into());
     }
@@ -606,7 +928,10 @@ impl Heights<'_> {
             if let Some(picture) = &field.picture {
                 rise *= picture.at(points[n as usize]);
             }
-            let h = op.start + op.height * rise;
+            let h = op.start + match &op.given {
+                Some(given) => op.height * given.0(points[n as usize]),
+                None => op.height * rise,
+            };
             z = Some(match (op.join, z) {
                 (Join::Add, below) => below.unwrap_or(0.0) + h,
                 (Join::Subtract, below) => below.unwrap_or(0.0) - h,
@@ -870,7 +1195,7 @@ mod tests {
         vec![lo, [hi[0], lo[1]], hi, [lo[0], hi[1]]]
     }
     fn op(loops: Vec<Vec<P2>>, profile: Profile, height: f64) -> Op {
-        Op { loops, profile, height, start: 0.0, width: None, join: Join::Add, trim: false, picture: None }
+        Op { loops, profile, height, start: 0.0, width: None, join: Join::Add, trim: false, picture: None, given: None, smooth: None }
     }
     fn plan(ops: Vec<Op>, back: Back) -> Plan {
         Plan { ops, base: None, cells: 120, back }
@@ -917,6 +1242,41 @@ mod tests {
         let mut pit = op(vec![circle([3.0, 3.0], 1.5)], Profile::Flat, 0.4);
         pit.join = Join::Subtract;
         closed(&build(&plan(vec![op(vec![a], Profile::Flat, 1.0), pit], Back::Core(0.0))).unwrap(), 36.0 - PI * 2.25 * 0.4, 1e-2);
+    }
+
+    #[test]
+    fn a_band_a_turned_curve_and_an_object_have_their_true_volume() {
+        let line = vec![vec![[0.0, 0.0], [10.0, 0.0]]];
+        let (loops, near) = band(line, 1.0).unwrap();
+        let mut stroke = op(loops, Profile::Flat, 2.0);
+        stroke.given = Some(near);
+        // A roof along the line: half of 2 × 2 × 10 and a cone of radius 1 at its ends.
+        closed(&build(&plan(vec![stroke], Back::Core(0.0))).unwrap(), 20.0 + PI * 2.0 / 3.0, 0.15);
+        let half: Vec<P2> = (0..=64).map(|i| { let a = PI * (1.0 - i as f64 / 64.0); [3.0 * a.cos(), 3.0 * a.sin()] }).collect();
+        let (loops, given) = revolved(&half).unwrap();
+        let mut ball = op(loops, Profile::Flat, 1.0);
+        ball.given = Some(given);
+        closed(&build(&plan(vec![ball], Back::Core(0.0))).unwrap(), 2.0 / 3.0 * PI * 27.0, 0.5);
+        let cube = crate::mesh::cuboid([0.0, 0.0, -1.0], [4.0, 3.0, 2.0]);
+        let (loops, given) = geometry(&cube.vertices, &cube.triangles, true, 200).unwrap();
+        let mut top = op(loops, Profile::Flat, 1.0);
+        top.given = Some(given);
+        closed(&build(&plan(vec![top], Back::Core(0.0))).unwrap(), 24.0, 0.05);
+    }
+
+    #[test]
+    fn smoothing_rounds_a_step_and_keeps_the_volume() {
+        let base = op(vec![square([0.0; 2], [20.0, 20.0])], Profile::Flat, 1.0);
+        let step = op(vec![square([5.0, 5.0], [15.0, 15.0])], Profile::Flat, 2.0);
+        let mut soft = op(vec![], Profile::Flat, 1.0);
+        soft.smooth = Some(Smooth { radius: 1.0, weight: None });
+        let m = build(&plan(vec![base.clone(), step.clone(), soft.clone()], Back::Core(1.0))).unwrap();
+        closed(&m, 400.0 * 2.0 + 200.0, 12.0);
+        // Halfway up where the step was, and no wall there.
+        let near = m.vertices.iter().filter(|v| (v[0] - 5.0).abs() < 0.05 && (v[1] - 10.0).abs() < 0.2 && v[2] > 0.0).map(|v| v[2]).collect::<Vec<_>>();
+        assert!(!near.is_empty() && near.iter().all(|z| (z - 2.0).abs() < 0.2), "{near:?}");
+        soft.smooth = Some(Smooth { radius: 1.0, weight: Some(nearness(vec![vec![[5.0, 10.0]]], 2.0)) });
+        closed(&build(&plan(vec![base, step, soft], Back::Core(1.0))).unwrap(), 1000.0, 12.0);
     }
 
     /// Two domes whose heights cross along the edge of the second, over a base, in every closing.

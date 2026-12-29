@@ -34,6 +34,7 @@ pub enum DialogFilter {
     ThreeDm,
     Stl,
     ViewImage,
+    Heightfield,
     MatrixStyle,
     Picture,
     Om9Style,
@@ -194,6 +195,9 @@ pub fn choose_stl(
 pub fn choose_picture(parent: usize) -> Result<Option<PathBuf>, DialogError> {
     choose_impl(parent, Mode::Open, None, DialogFilter::Picture, false)
 }
+pub fn choose_heightfield(parent: usize) -> Result<Option<PathBuf>, DialogError> {
+    choose_impl(parent, Mode::Save, None, DialogFilter::Heightfield, false)
+}
 /// Open-only dialog for a Matrix style archive.
 pub fn choose_matrix_style(parent: usize, current: Option<&Path>) -> Result<Option<PathBuf>, DialogError> {
     choose_impl(parent, Mode::Open, current, DialogFilter::MatrixStyle, false)
@@ -329,7 +333,7 @@ fn choose_custom(
                 w!("stl"),
                 "Untitled.stl",
             ),
-            DialogFilter::Picture => (w!("Open picture"), w!("Pictures"), w!("*.png;*.jpg;*.jpeg;*.bmp"), w!("png"), "Picture.png"),
+            DialogFilter::Picture => (w!("Open picture"), w!("Pictures"), w!("*.png;*.jpg;*.jpeg;*.bmp;*.tif;*.tiff"), w!("png"), "Picture.png"),
             DialogFilter::MatrixStyle => (w!("Open style"), w!("OM9 and Matrix styles"), w!("*.om9s;*.mss;*.json"), w!("om9s"), "Style.om9s"),
             DialogFilter::Om9Style => (w!("Save OM9 style"), w!("OM9 style"), w!("*.om9s"), w!("om9s"), "Style.om9s"),
             DialogFilter::GemReport => (w!("Save Gem Report"), w!("Text report"), w!("*.txt"), w!("txt"), "Gem Report.txt"),
@@ -342,6 +346,7 @@ fn choose_custom(
                 w!("Command aliases"), w!("*.txt"), w!("txt"), "OM9 Aliases.txt",
             ),
             DialogFilter::ViewImage => (w!("Save Viewport Image"),w!("PNG image"),w!("*.png"),w!("png"),"Viewport.png"),
+            DialogFilter::Heightfield => (w!("Save heightfield picture"), w!("16-bit picture (TIF, PNG)"), w!("*.tif;*.png"), w!("tif"), "Heightfield.tif"),
             DialogFilter::AddonZip => (
                 w!("Install OM9 add-on"),
                 w!("OM9 add-on package"),
@@ -392,6 +397,7 @@ fn choose_custom(
                 DialogFilter::ThreeDm => "3dm",
                 DialogFilter::Stl => "stl",
                 DialogFilter::ViewImage => "png",
+                DialogFilter::Heightfield => "tif",
                 DialogFilter::Picture => "png",
                 DialogFilter::MatrixStyle => "om9s",
                 DialogFilter::Om9Style => "om9s",

@@ -795,10 +795,11 @@ id = "SurfaceBlendSurface"
 label = "Blend Surface"
 handler = "om9_addon_session"
 interactive = true
+brep_data = true
 aliases = ["BlendSrf"]
-summary = "Mặt chuyển tiếp giữa hai cạnh mặt như Rhino 5 BlendSrf: Position / Tangency / Curvature mỗi đầu, độ phồng mỗi đầu."
+summary = "Mặt chuyển tiếp giữa hai cạnh bất kỳ, cả cạnh đã cắt, mép lỗ và cạnh khối: Position / Tangency / Curvature mỗi đầu, độ phồng mỗi đầu."
 steps = ["Bấm gần cạnh thứ nhất.", "Bấm gần cạnh thứ hai.", "Chỉnh liên tục và độ phồng khi xem trước, Enter."]
-options = ["Continuity1 / Continuity2: Position, Tangency, Curvature.", "Bulge1 / Bulge2: độ phồng mỗi đầu."]
+options = ["AutoChain: lấy luôn các cạnh nối mượt với cạnh đã bấm.", "Continuity1 / Continuity2: Position, Tangency, Curvature.", "Bulge1 / Bulge2: độ phồng mỗi đầu."]
 
 [[commands]]
 id = "SurfaceVariableFilletBlendChamferVariableBlendSurfaces"
@@ -1016,10 +1017,11 @@ id = "SurfaceSurfaceEditToolsMatch"
 label = "Match Surface"
 handler = "om9_addon_session"
 interactive = true
+brep_data = true
 aliases = ["MatchSrf"]
 summary = "Sửa mặt để cạnh của nó khớp cạnh mặt đích như Rhino 5 MatchSrf (Position / Tangency / Curvature), giữ đầu kia."
-steps = ["Bấm gần cạnh mặt cần sửa.", "Bấm gần cạnh mặt đích.", "Chọn Continuity khi xem trước, Enter."]
-options = ["Continuity: Position / Tangency / Curvature."]
+steps = ["Bấm gần cạnh mặt cần sửa.", "Bấm gần cạnh mặt đích (cạnh đã cắt hay cạnh khối đều được).", "Chọn Continuity khi xem trước, Enter."]
+options = ["AutoChain: lấy luôn các cạnh nối mượt với cạnh đích.", "Continuity: Position / Tangency / Curvature.", "Average: hai mặt cùng đổi để gặp nhau ở giữa."]
 
 [[commands]]
 id = "SurfaceDrape"
@@ -1047,9 +1049,22 @@ id = "EmbossClayEmboss"
 label = "Emboss"
 handler = "om9_addon_session"
 interactive = true
+mesh_data = true
 aliases = ["Emboss", "ClayEmboss"]
-summary = "Hoa văn nổi từ đường kín hoặc ảnh: mỗi lớp thêm, trừ hoặc thay lớp trước, ra khối kín."
-steps = ["Chọn đường kín, Enter.", "Chỉnh Profile, Height, Style; AddOperation để thêm lớp.", "Enter."]
+summary = "Hoa văn nổi từ đường, ảnh, vật hoặc nét cọ: mỗi lớp thêm, trừ hoặc thay lớp trước, ra khối kín, mặt cong hoặc ảnh."
+steps = ["Chọn đường kín, đường hở hoặc vật, Enter.", "Chỉnh OperationType, Profile, Height, Style; AddOperation để thêm lớp.", "Enter."]
+options = ["OperationType: ByProfile theo biên dạng, Extrude vách thẳng, Geometry từ vật, Revolve xoay đường hở, Texture và Stamp từ ảnh, CarbonCopy ảnh phủ cả hoa văn, CarbonCopyByBrush ảnh hiện theo cọ, Brush cọ, Smooth làm mượt.", "ProfileCurve: lấy đường hở làm biên dạng; SaveProfile cất vào thư viện.", "Style: Add, Subtract, Highest, Lowest, Absolute.", "Type: Core, Mesh, Thickness, Symmetry, Surface (mặt cong), Image (ảnh cao độ 16 bit).", "AutoSmooth, DeleteInsideRegion, MoveUp, MoveDown, SaveProject, LoadProject."]
+
+[[commands]]
+id = "TextureBuilder"
+label = "Texture Builder"
+handler = "om9_addon_session"
+interactive = true
+brep_data = true
+aliases = ["GVTextureBuilder", "TextureBuilder"]
+summary = "Hoa văn từ ảnh xám đặt lên mặt cong hoặc một mặt của khối: trắng nổi, đen chìm, ra lưới hoặc khối kín."
+steps = ["Bấm mặt cần hoa văn.", "Chọn ảnh (Image).", "Chỉnh TileX, TileY, Rotation, BlackHeight, WhiteHeight khi xem trước.", "Enter."]
+options = ["Resolution: Low, Medium, High.", "Solid: khối kín dày Thickness dưới mặt.", "Flip: nổi về phía kia của mặt."]
 
 [[commands]]
 id = "EmbossMatrixArt"
@@ -1058,7 +1073,7 @@ handler = "om9_addon_session"
 interactive = true
 aliases = ["MatrixArt"]
 summary = "Hoa văn nổi theo layer: đường kín ở layer cao nằm trên layer thấp."
-steps = ["Vẽ đường kín, xếp mỗi độ cao vào một layer.", "Chọn hết đường, Enter.", "Chọn Layer, chỉnh Profile, Height, Relationship.", "Enter."]
+steps = ["Vẽ đường kín, xếp mỗi độ cao vào một layer.", "Chọn hết đường, Enter.", "Chọn Layer, chỉnh Profile (ProfileCurve: vẽ biên dạng), Height, Relationship.", "Enter."]
 
 [[commands]]
 id = "SurfaceSurfaceEditToolsSplitatIsocurve"
@@ -2509,10 +2524,11 @@ id = "TransformMoveUVN"
 label = "Move UVN"
 handler = "om9_addon_session"
 interactive = true
+brep_data = true
 aliases = ["MoveUVN"]
-summary = "Dời vật theo U, V (trục CPlane) và N (pháp tuyến) bằng giá trị gõ."
-steps = ["Chọn vật cần biến đổi (hoặc chọn sau khi gọi lệnh, Enter).", "Gõ khoảng dời U, V, N."]
-options = ["Copy: giữ bản gốc."]
+summary = "Dời điểm điều khiển của mặt theo hướng U, V và pháp tuyến N."
+steps = ["Chọn mặt.", "Bấm các điểm điều khiển cần dời.", "Đặt U, V hoặc N (mm). Chọn điểm khác thì đi tiếp từ vị trí mới.", "Enter khi xong."]
+options = ["Mode: AlongTangent theo mặt, AlongControlPolygon theo lưới điểm, AlongExtensions theo đường kéo dài của lưới.", "Pick: lấy từng điểm, cả hàng U, cả hàng V hoặc tất cả.", "USymmetry, VSymmetry: bên kia dời đối xứng.", "Smooth: làm đều các điểm đang chọn."]
 
 [[commands]]
 id = "BuilderMakeDownFacing"
@@ -2593,9 +2609,9 @@ interactive = true
 brep_data = true
 mesh_data = true
 aliases = ["SoftMove"]
-summary = "Dời mềm: điểm gốc dời hết, càng xa dời càng ít, ngoài bán kính đứng yên."
-steps = ["Chọn vật, Enter.", "Bấm điểm gốc.", "Gõ hoặc bấm bán kính ảnh hưởng.", "Bấm điểm dời tới."]
-options = ["Vertical: chỉ dời vuông góc mặt phẳng vẽ.", "Copy: giữ bản gốc."]
+summary = "Dời mềm: chỗ gốc dời hết, càng xa dời càng ít, ngoài bán kính đứng yên."
+steps = ["Chọn vật, Enter.", "Bấm điểm gốc, hoặc chọn From rồi bấm điểm, đường hay mặt làm gốc, Enter.", "Gõ hoặc bấm bán kính ảnh hưởng.", "Bấm điểm dời tới."]
+options = ["From: dời từ một điểm, nhiều điểm, đường cong hoặc mặt.", "InnerRadius: trong bán kính này dời hết.", "Vertical: chỉ dời vuông góc mặt phẳng vẽ.", "Copy: giữ bản gốc.", "LinkAll: bán kính lớn theo khoảng dời."]
 
 [[commands]]
 id = "TransformSetPoints"
@@ -2630,7 +2646,7 @@ mesh_data = true
 aliases = ["Flow", "FlowAlongCurve"]
 summary = "Uốn vật từ đường cong gốc sang đường cong đích."
 steps = ["Chọn vật, Enter.", "Bấm đường gốc gần một đầu.", "Bấm đường đích gần đầu tương ứng."]
-options = ["Copy: giữ bản gốc.", "Rigid: chỉ dời và xoay từng vật, không uốn.", "Line: bấm hai điểm làm đường gốc.", "Stretch: kéo giãn vừa hết đường đích."]
+options = ["Copy: giữ bản gốc.", "Rigid: chỉ dời và xoay từng vật, không uốn.", "Line: bấm hai điểm làm đường gốc.", "Local: chỉ uốn phần nằm trong ống quanh đường gốc (TubeRadius), qua thành ống (Falloff) thì hết dần.", "Stretch: kéo giãn vừa hết đường đích."]
 
 [[commands]]
 id = "TransformFlowAlongSurface"
@@ -2717,9 +2733,11 @@ id = "TransformCageEditingCreateCage"
 label = "Create Cage"
 handler = "om9_addon_session"
 interactive = true
-aliases = ["CreateCage"]
-summary = "Tạo khung lồng (cage) bao quanh vật để biến dạng."
-steps = ["Chọn vật.", "Enter: tạo cage.", "Dời các điểm của cage (Edit Points) rồi dùng Cage Edit."]
+mesh_data = true
+aliases = ["CreateCage", "Cage"]
+summary = "Tạo lồng điểm điều khiển để biến dạng vật bằng Cage Edit."
+steps = ["Bấm hai góc đáy và chiều cao; hoặc chọn vật trước rồi Enter để lồng bao quanh vật.", "Đặt số điểm và bậc mỗi hướng trước khi bấm."]
+options = ["XPointCount, YPointCount, ZPointCount: số điểm mỗi hướng.", "XDegree, YDegree, ZDegree: bậc mỗi hướng."]
 
 [[commands]]
 id = "TransformCageEditingCageEdit"
@@ -2729,8 +2747,21 @@ interactive = true
 brep_data = true
 mesh_data = true
 aliases = ["CageEdit"]
-summary = "Biến dạng vật theo các điểm cage đã dời."
-steps = ["Chọn cage và vật.", "Enter."]
+summary = "Biến dạng vật bằng điểm của đường, hình chữ nhật hoặc hộp điều khiển. Dời điểm sau lệnh, vật vẫn đổi theo."
+steps = ["Chọn vật, Enter.", "Chọn vật điều khiển, số điểm và bậc, Enter.", "Bấm điểm của lồng, bấm chỗ dời tới, lặp lại.", "Enter khi xong. Lồng ở lại: bật điểm của nó và kéo thì vật đổi theo."]
+options = ["ControlObject: hộp bao vật, đường thẳng, hình chữ nhật, hộp vẽ tay hoặc lồng có sẵn.", "CoordinateSystem: hướng của hộp bao.", "Region: Global đổi mọi chỗ, Local chỉ đổi trong vùng lồng rồi hết dần theo Falloff.", "Pick: lấy từng điểm, cả hàng hoặc cả lớp điểm."]
+
+[[commands]]
+id = "TransformCageEditingReleaseFromCage"
+label = "Release From Cage"
+icon = "icons/TransformCageEditingReleaseFromCage.svg"
+handler = "om9_addon_session"
+interactive = true
+new = true
+group = "Transform"
+aliases = ["ReleaseFromCage"]
+summary = "Nhả vật khỏi lồng: vật giữ hình hiện tại, không đổi theo lồng nữa."
+steps = ["Chọn vật cần nhả, hoặc chọn lồng để nhả hết.", "Enter."]
 
 [[commands]]
 id = "TransformArrayAlongCurve"
@@ -2777,7 +2808,7 @@ mesh_data = true
 aliases = ["OrientOnSrf"]
 summary = "Đặt vật đứng vuông góc lên mặt tại điểm bấm."
 steps = ["Chọn vật, Enter.", "Bấm điểm gốc và điểm chỉ hướng của vật.", "Bấm mặt.", "Bấm từng điểm trên mặt, Enter khi xong."]
-options = ["Scale, Rotation: đổi cỡ và góc xoay.", "Rigid: No thì uốn vật theo mặt.", "Copy: Yes đặt nhiều bản, No dời vật gốc một lần.", "Flip: lật sang mặt kia."]
+options = ["Scale, Rotation: đổi cỡ và góc xoay.", "PromptScale, PromptRotation: bấm chuột chọn cỡ và góc sau mỗi điểm đặt.", "Rigid: No thì uốn vật theo mặt.", "Copy: Yes đặt nhiều bản, No dời vật gốc một lần.", "Flip: lật sang mặt kia.", "IgnoreTrims: No thì không đặt vào chỗ đã cắt bỏ."]
 
 [[commands]]
 id = "TransformOrientPerpendiculartoCurve"

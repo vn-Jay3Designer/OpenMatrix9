@@ -7,7 +7,7 @@ gọi được từ icon trên menu, từ dòng lệnh (tên lệnh hoặc tên 
 
 Mỗi lệnh có một trang trong `commands/<Menu>/`.
 
-Tổng cộng: 373 lệnh.
+Tổng cộng: 375 lệnh.
 
 ## Builder (16 lệnh)
 
@@ -276,7 +276,7 @@ Tổng cộng: 373 lệnh.
 | `TSClaySmoothToggle` | [Smooth Toggle](commands/SubD/TSClaySmoothToggle.md) | — |
 | `TSClayHub` | [TSClay Hub](commands/SubD/TSClayHub.md) | — |
 
-## Surface (42 lệnh)
+## Surface (43 lệnh)
 
 | Mã lệnh | Lệnh | Vị trí menu |
 |---|---|---|
@@ -311,6 +311,7 @@ Tổng cộng: 373 lệnh.
 | `SurfaceDrape` | [Drape](commands/Surface/SurfaceDrape.md) | Surface #29 |
 | `SurfaceHeightfieldfromImage` | [Heightfield from Image](commands/Surface/SurfaceHeightfieldfromImage.md) | Surface #30 |
 | `EmbossClayEmboss` | [Emboss](commands/Surface/EmbossClayEmboss.md) | Emboss #4 |
+| `TextureBuilder` | [Texture Builder](commands/Surface/TextureBuilder.md) | Emboss #3 |
 | `EmbossMatrixArt` | [Matrix Art](commands/Surface/EmbossMatrixArt.md) | Emboss #1 |
 | `SurfaceSurfaceEditToolsSplitatIsocurve` | [Split at Isocurve](commands/Surface/SurfaceSurfaceEditToolsSplitatIsocurve.md) | Surface #31 |
 | `SurfaceExtendSurface` | [Extend Surface](commands/Surface/SurfaceExtendSurface.md) | Surface #32 |
@@ -388,7 +389,7 @@ Tổng cộng: 373 lệnh.
 | `TopIconTrim` | [Trim](commands/Top11/TopIconTrim.md) | Top 11 #10 |
 | `TopIconRingRail` | [Ring Rail](commands/Top11/TopIconRingRail.md) | Top 11 #11 |
 
-## Transform (44 lệnh)
+## Transform (45 lệnh)
 
 | Mã lệnh | Lệnh | Vị trí menu |
 |---|---|---|
@@ -430,6 +431,7 @@ Tổng cộng: 373 lệnh.
 | `TransformSmartPattern` | [Smart Pattern](commands/Transform/TransformSmartPattern.md) | Transform #15 |
 | `TransformCageEditingCreateCage` | [Create Cage](commands/Transform/TransformCageEditingCreateCage.md) | Transform #40 |
 | `TransformCageEditingCageEdit` | [Cage Edit](commands/Transform/TransformCageEditingCageEdit.md) | Transform #20 |
+| `TransformCageEditingReleaseFromCage` | [Release From Cage](commands/Transform/TransformCageEditingReleaseFromCage.md) | — |
 | `TransformArrayAlongCurve` | [Array Along Curve](commands/Transform/TransformArrayAlongCurve.md) | Transform #21 |
 | `TransformArrayAlongSurface` | [Array Along Surface](commands/Transform/TransformArrayAlongSurface.md) | Transform #23 |
 | `TransformArrayAlongCurveonSurface` | [Array Along Curve on Surface](commands/Transform/TransformArrayAlongCurveonSurface.md) | Transform #24 |

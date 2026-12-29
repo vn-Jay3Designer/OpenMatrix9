@@ -13,8 +13,8 @@ fn window_only(feature: &str) -> Option<&'static str> {
         "FileSave" | "FileSaveAs" | "FileSaveSmall" | "FileSaveSmallAs" => "use om9_save with the path",
         "" => "this command opens a file dialog; use om9_new, om9_open, om9_save or om9_export_stl with a path",
         "FileImport" => "Import asks for a file in the OM9 window; om9_open opens a file by its path",
-        "FileUserLibrary" | "FileUserLibraryAdd" | "FileNotes" | "FilePrint" | "ViewBackgroundBitmapPictureFrame" | "ClayooCreationBlueprint"
-        | "ViewManager" => "this command works in the OM9 window only; it changes no geometry",
+        "FileUserLibrary" | "FileUserLibraryAdd" | "EmbossClayEmbossResources" | "FileNotes" | "FilePrint" | "ViewBackgroundBitmapPictureFrame" | "ClayooCreationBlueprint"
+        | "ViewManager" | "ViewShowZBuffer" => "this command works in the OM9 window only; it changes no geometry",
         _ => return None,
     })
 }
@@ -135,6 +135,9 @@ impl Server {
             || args.get("labels").is_some()
             || args.get("all").and_then(Value::as_bool).unwrap_or(false);
         let subobjects = args.get("subobjects").and_then(Value::as_array);
+        if let Some(items) = args.get("control_points").and_then(Value::as_array) {
+            return self.select_control_points(items, args);
+        }
         if clear {
             let controller = self.controller()?;
             controller.clear_selection();
@@ -214,6 +217,40 @@ impl Server {
             Ok(()) => state["events"] = json!(events),
             Err(error) => return Err(format!("{error}")),
         }
+        Ok(state)
+    }
+
+    /// Pick shown control points (turned on by PointsOn or EditPoints), as a click on them does.
+    fn select_control_points(&mut self, items: &[Value], args: &Value) -> Result<Value, String> {
+        use crate::session::GripPick;
+        let flag = |key: &str| args.get(key).and_then(Value::as_bool).unwrap_or(false);
+        let controller = self.controller()?;
+        let shown = controller.top11_grip_handles().map_err(message)?;
+        if shown.is_empty() {
+            return Err("no control points are shown: select the object and run PointsOn first".into());
+        }
+        let mut picked = Vec::with_capacity(items.len());
+        for item in items {
+            let owner = match item.get("id").and_then(Value::as_str) {
+                Some(id) => Some(parse_id(id)?),
+                None => None,
+            };
+            let mut of = shown.iter().filter(|h| owner.is_none_or(|id| h.object == id));
+            let handle = if let Some(index) = item.get("index").and_then(Value::as_u64) {
+                of.find(|h| h.index as u64 == index)
+            } else {
+                let at = item.get("at").and_then(point3).ok_or("a control point needs `index` or `at`")?;
+                let off = |p: [f64; 3]| (0..3).map(|i| (p[i] - at[i]).powi(2)).sum::<f64>();
+                of.min_by(|a, b| off(a.point).total_cmp(&off(b.point)))
+            };
+            picked.push(*handle.ok_or("there is no such control point")?);
+        }
+        let change = if flag("remove") { GripPick::Remove } else if flag("append_subobjects") { GripPick::Add } else { GripPick::Replace };
+        controller.select_grips(&picked, change);
+        let count = controller.selected_grips().len();
+        controller.refresh_addon_session();
+        let mut state = self.snapshot(50);
+        state["control_points_selected"] = json!(count);
         Ok(state)
     }
 

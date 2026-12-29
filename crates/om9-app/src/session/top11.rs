@@ -520,6 +520,16 @@ fn mirror_plane(points: &[Point3], point: Point3, three_point: bool, plane: CPla
     Ok((origin, unit(cross(unit_direction(first)?, unit_direction(second)?))?))
 }
 
+fn reflection(origin: Point3, normal: Point3) -> Result<Transform> {
+    let mut transform = Transform::identity();
+    for row in 0..3 {
+        for column in 0..3 { transform.0[row][column] -= 2. * normal[row] * normal[column]; }
+        transform.0[row][3] = 2. * normal[row] * dot(origin, normal);
+    }
+    transform.validate()?;
+    Ok(transform)
+}
+
 impl Controller {
     /// Preview using the transform and plane calculations used by point acceptance.
     pub(super) fn top11_transform_preview(&self, point: Point3, draft: &str) -> Result<Vec<[Point3; 2]>> {
@@ -542,16 +552,16 @@ impl Controller {
             }
             Top11Pending::Mirror { ids, points, three_point, .. } if points.len() == if *three_point { 2 } else { 1 } => {
                 let (origin, normal) = mirror_plane(points, point, *three_point, plane)?;
-                let mut transform = Transform::identity();
-                for row in 0..3 {
-                    for column in 0..3 { transform.0[row][column] -= 2. * normal[row] * normal[column]; }
-                    transform.0[row][3] = 2. * normal[row] * dot(origin, normal);
-                }
-                transform.validate()?;
+                let transform = reflection(origin, normal)?;
                 (ids, transform)
             }
             _ => return Ok(Vec::new()),
         };
+        let grips = self.selected_grips();
+        if !grips.is_empty() {
+            let moves = grips.into_iter().map(|g| Ok((g, transform.point(g.point)?))).collect::<Result<Vec<_>>>()?;
+            return Ok(self.grip_edit_preview(&moves).iter().flat_map(|curve| curve.windows(2).map(|w| [w[0], w[1]]).collect::<Vec<_>>()).collect());
+        }
         let scene=self.scene().ok_or(Error::Missing("preview scene"))?;let limits=self.coordinator.limits();
         let max=limits.max_points.min(limits.max_bytes/(std::mem::size_of::<[Point3;2]>() as u64));
         let mut count=0usize;
@@ -4015,7 +4025,8 @@ impl Controller {
         let result = (|| {
             let plane = self.input_plane();
             let axis = unit(cross(plane.x, plane.y))?;
-            self.commit_top11_rotation(&ids, center, axis, degrees, copy)?;
+            if let Some(done) = self.transform_picked_grips(Top11Action::Rotate, &top11::rotation(center, axis, degrees)?) { return done; }
+                self.commit_top11_rotation(&ids, center, axis, degrees, copy)?;
             if self.join_history_worker_pending() {
                 return Ok(Top11Result::Awaiting { label: Top11Action::Rotate.label(), prompt: "updating History" });
             }
@@ -4025,6 +4036,19 @@ impl Controller {
             self.top11_pending = Some(Top11Pending::Rotate { ids, center: Some(center), reference: None, copy });
         }
         Some(result)
+    }
+
+    /// Move, Rotate and Mirror act on the picked control points when there are any, as in
+    /// Rhino. `None` when no control point is picked.
+    fn transform_picked_grips(&mut self, action: Top11Action, transform: &Transform) -> Option<Result<Top11Result>> {
+        let grips = self.selected_grips();
+        if grips.is_empty() { return None; }
+        let objects = grips.len();
+        Some((|| {
+            let moves = grips.into_iter().map(|g| Ok((g, transform.point(g.point)?))).collect::<Result<Vec<_>>>()?;
+            self.top11_move_grips(&moves)?;
+            Ok(Top11Result::Completed { label: action.label(), objects })
+        })())
     }
 
     /// Feed one world point to the pending Top 11 command.
@@ -4371,6 +4395,7 @@ impl Controller {
                 vertical: _,
             } => {
                 let (delta,_,_)=translation.ok_or(Error::Invalid("move candidate"))?;
+                if let Some(done) = self.transform_picked_grips(Top11Action::Move, &Transform::translation(delta)) { return done; }
                 let moves = top11::translate_placements(self.document(), &ids, delta)?;
                 let mutations = self.placement_mutations(moves)?;
                 if self.source_mutations_update_join_history(&mutations) {
@@ -4433,6 +4458,7 @@ impl Controller {
                 };
                 let degrees =
                     signed_degrees(axis, vector(center, reference), vector(center, point))?;
+                if let Some(done) = self.transform_picked_grips(Top11Action::Rotate, &top11::rotation(center, axis, degrees)?) { return done; }
                 self.commit_top11_rotation(&ids, center, axis, degrees, copy)?;
                 if self.join_history_worker_pending() {
                     return Ok(Top11Result::Awaiting { label: Top11Action::Rotate.label(), prompt: "updating History" });
@@ -4469,6 +4495,7 @@ impl Controller {
                     });
                 }
                 let (origin, normal) = mirror_plane(&points[..points.len()-1], point, three_point, self.input_plane())?;
+                if let Some(done) = self.transform_picked_grips(Top11Action::Mirror, &reflection(origin, normal)?) { return done; }
                 self.commit_top11_mirror_axis(&ids, origin, normal, copy, history)?;
                 if self.join_history_worker_pending() {
                     return Ok(Top11Result::Awaiting { label: Top11Action::Mirror.label(), prompt: "updating History" });

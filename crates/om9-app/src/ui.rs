@@ -5834,6 +5834,7 @@ impl MatrixApp {
                                 Vec2::new(slot.rect.width, slot.rect.height),
                             );
                             self.view_rects.insert(slot.view, rect);
+                            self.controller.view_aspects.insert(slot.view, f64::from(rect.width() / rect.height().max(1.0)));
                             let canvas = Rect::from_min_max(
                                 egui::pos2(rect.min.x, rect.min.y + 18.),
                                 rect.max,
