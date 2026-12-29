@@ -32,6 +32,41 @@ fn diameter(e: &Event, p: &str) -> f64 {
     .clamp(5.0, 40.0)
 }
 
+/// The narrowest inside diameter of the smooth (limit) surface of a ring cage around the
+/// world Y axis through the origin: what a ring gauge measures.
+pub fn smooth_inner_diameter(p: &Poly, s: &Sharpness) -> f64 {
+    inner_diameter_at(p, s, 3)
+}
+
+/// [`smooth_inner_diameter`] sampled at `levels` Catmull–Clark steps.
+fn inner_diameter_at(p: &Poly, s: &Sharpness, levels: usize) -> f64 {
+    let (fine, fs) = sharpen::refine(p, levels, s);
+    let pts = om9_addon_geom::subd::limit::limit_points(&fine, &fs);
+    2.0 * pts.iter().map(|q| q[0].hypot(q[2])).fold(f64::INFINITY, f64::min)
+}
+
+/// The cage `build(r)` makes, with `r` chosen so that the smooth surface's inside is the
+/// finger diameter `d`. Clayoo puts the inner cage points on the finger circle, and the smooth
+/// surface then runs 0.4-1.3 mm (half a size to more than a size) inside it; the user chose
+/// (2026-12-29) a ring that comes out at the size picked. The ring keeps Clayoo's shape and
+/// thicknesses: only its finger circle grows.
+fn true_size(d: f64, build: impl Fn(f64) -> Poly, sharp: impl Fn(&Poly) -> Sharpness) -> Poly {
+    // Solved on a coarser sampling (the panel previews every change), then checked finely.
+    let mut r = d / 2.0;
+    let mut p = build(r);
+    for levels in [2, 3] {
+        for _ in 0..12 {
+            let gap = d - inner_diameter_at(&p, &sharp(&p), levels);
+            if gap.abs() < 1e-5 {
+                break;
+            }
+            r += gap / 2.0;
+            p = build(r);
+        }
+    }
+    p
+}
+
 fn count(e: &Event, key: &str, default: f64, lo: f64, hi: f64) -> usize {
     e.number(key, default).round().clamp(lo, hi) as usize
 }
@@ -303,7 +338,7 @@ pub fn clay_ring(e: &Event) -> Reply {
     let h = |k: &str| e.number(&format!("clr_{k}_height"), 1.7);
     let width = [w("top"), w("middle"), w("bottom")];
     let height = [h("top"), h("middle"), h("bottom")];
-    let mut p = ring_cage(d / 2.0, segments, n, width, height);
+    let mut p = true_size(d, |r| ring_cage(r, segments, n, width, height), |_| Sharpness::default());
     for point in &mut p.verts { *point = add(*point, center); }
     run(
         e,
@@ -334,7 +369,7 @@ pub fn clay_signet(e: &Event) -> Reply {
         bottom_width: n("bottom_width", 4.0),
         bottom_thickness: n("bottom_thickness", 2.0),
     };
-    let mut p = signet_cage(&g);
+    let mut p = true_size(d, |r| signet_cage(&Signet { r, ..g }), signet_sharpness);
     for point in &mut p.verts { *point = add(*point, center); }
     let sharp = signet_sharpness(&p);
     run_sharp(

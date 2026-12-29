@@ -764,3 +764,51 @@ fn clay_create_isocurves_lie_on_the_smooth_surface() {
         let _ = fs::remove_dir_all(&tmp);
     }
 }
+
+// 2026-12-29: the user chose rings that come out at the size picked. Clayoo puts the inner cage
+// points on the finger circle and its smooth inside comes out 0.4-1.3 mm smaller.
+fn inside_diameter(c: &Controller, id: ObjectId) -> f64 {
+    let limit = limit_of(c, id);
+    2.0 * limit.mesh.vertices.iter().map(|p| p[0].hypot(p[2])).fold(f64::INFINITY, f64::min)
+}
+
+/// TSClay Ring and Signet Ring through the panel (values set as the panel does) and through
+/// typed options (the command line, which OM9's MCP om9_command also types into): the smooth
+/// inside is the size picked.
+#[test]
+fn tsclay_rings_come_out_at_the_size_picked() {
+    use om9_addons::settings::SettingValue as V;
+    for (code, p) in [("TSClayRing", "clr"), ("TSClaySignetRing", "cls")] {
+        for (size, extra) in [("4", vec![]), ("7", vec![("top_width", 6.0), ("top_height", 2.5)]), ("12", vec![("bottom_thickness", 1.2)])] {
+            let (mut c, cube, tmp) = with_tsclay_box(&format!("{code}-{size}"));
+            c.submit(code).unwrap();
+            assert!(c.addon_builder().is_some(), "{code}: {}", c.prompt_text());
+            c.set_builder_value(&format!("{p}_size"), V::Str(size.into())).unwrap();
+            for (k, v) in &extra {
+                let _ = c.set_builder_value(&format!("{p}_{k}"), V::Float(*v));
+            }
+            c.refresh_builder_preview();
+            c.refresh_addon_session();
+            c.accept_addon_builder().unwrap();
+            let id = *c.document().entities.keys().find(|id| **id != cube && om9_core::model::is_tspline_box_cage(&c.document().entities[id])).expect("the ring");
+            let d = 17.35 + (size.parse::<f64>().unwrap() - 7.0) * 0.8128;
+            let got = inside_diameter(&c, id);
+            println!("{code} size {size} {extra:?}: inside {got:.4} mm, size {d:.4} mm");
+            assert!((got - d).abs() < 0.01, "{code} size {size}: inside {got} mm, wanted {d} mm");
+            let _ = fs::remove_dir_all(&tmp);
+        }
+        // Typed: the command, then Diameter=19 and Enter.
+        let (mut c, cube, tmp) = with_tsclay_box(&format!("{code}-typed"));
+        c.submit(code).unwrap();
+        c.submit("Diameter=19").unwrap();
+        c.submit("").unwrap();
+        if c.addon_builder().is_some() {
+            c.accept_addon_builder().unwrap();
+        }
+        let id = *c.document().entities.keys().find(|id| **id != cube && om9_core::model::is_tspline_box_cage(&c.document().entities[id])).expect("the typed ring");
+        let got = inside_diameter(&c, id);
+        println!("{code} typed Diameter=19: inside {got:.4} mm");
+        assert!((got - 19.0).abs() < 0.01, "{code} typed Diameter=19: inside {got} mm");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+}

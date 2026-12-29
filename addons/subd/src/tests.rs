@@ -958,10 +958,16 @@ fn on_an_om9_that_keeps_cages_the_cage_stays_quads_with_its_creases() {
 #[test]
 fn clayoo_ring_cage_has_clayoos_points() {
     let clayoo: &[[f64; 3]] = &[[0.000,2.000,8.675],[0.000,2.000,9.525],[3.645,2.000,8.800],[3.320,2.000,8.015],[0.000,2.000,10.375],[3.970,2.000,9.585],[0.000,0.667,10.375],[3.970,0.667,9.585],[0.000,-0.667,10.375],[3.970,-0.667,9.585],[0.000,-2.000,10.375],[3.970,-2.000,9.585],[0.000,-2.000,9.525],[3.645,-2.000,8.800],[0.000,-2.000,8.675],[3.320,-2.000,8.015],[0.000,-0.667,8.675],[3.320,-0.667,8.015],[0.000,0.667,8.675],[3.320,0.667,8.015],[6.735,2.000,6.735],[6.134,2.000,6.134],[7.336,2.000,7.336],[7.336,0.667,7.336],[7.336,-0.667,7.336],[7.336,-2.000,7.336],[6.735,-2.000,6.735],[6.134,-2.000,6.134],[6.134,-0.667,6.134],[6.134,0.667,6.134],[8.800,2.000,3.645],[8.015,2.000,3.320],[9.585,2.000,3.970],[9.585,0.667,3.970],[9.585,-0.667,3.970],[9.585,-2.000,3.970],[8.800,-2.000,3.645],[8.015,-2.000,3.320],[8.015,-0.667,3.320],[8.015,0.667,3.320],[9.525,2.000,0.000],[8.675,2.000,0.000],[10.375,2.000,0.000],[10.375,0.667,0.000],[10.375,-0.667,0.000],[10.375,-2.000,0.000],[9.525,-2.000,0.000],[8.675,-2.000,0.000],[8.675,-0.667,0.000],[8.675,0.667,0.000],[8.800,2.000,-3.645],[8.015,2.000,-3.320],[9.585,2.000,-3.970],[9.585,0.667,-3.970],[9.585,-0.667,-3.970],[9.585,-2.000,-3.970],[8.800,-2.000,-3.645],[8.015,-2.000,-3.320],[8.015,-0.667,-3.320],[8.015,0.667,-3.320],[6.735,2.000,-6.735],[6.134,2.000,-6.134],[7.336,2.000,-7.336],[7.336,0.667,-7.336],[7.336,-0.667,-7.336],[7.336,-2.000,-7.336],[6.735,-2.000,-6.735],[6.134,-2.000,-6.134],[6.134,-0.667,-6.134],[6.134,0.667,-6.134],[3.645,2.000,-8.800],[3.320,2.000,-8.015],[3.970,2.000,-9.585],[3.970,0.667,-9.585],[3.970,-0.667,-9.585],[3.970,-2.000,-9.585],[3.645,-2.000,-8.800],[3.320,-2.000,-8.015],[3.320,-0.667,-8.015],[3.320,0.667,-8.015],[0.000,2.000,-9.525],[0.000,2.000,-8.675],[0.000,2.000,-10.375],[0.000,0.667,-10.375],[0.000,-0.667,-10.375],[0.000,-2.000,-10.375],[0.000,-2.000,-9.525],[0.000,-2.000,-8.675],[0.000,-0.667,-8.675],[0.000,0.667,-8.675],[-3.645,2.000,-8.800],[-3.320,2.000,-8.015],[-3.970,2.000,-9.585],[-3.970,0.667,-9.585],[-3.970,-0.667,-9.585],[-3.970,-2.000,-9.585],[-3.645,-2.000,-8.800],[-3.320,-2.000,-8.015],[-3.320,-0.667,-8.015],[-3.320,0.667,-8.015],[-6.735,2.000,-6.735],[-6.134,2.000,-6.134],[-7.336,2.000,-7.336],[-7.336,0.667,-7.336],[-7.336,-0.667,-7.336],[-7.336,-2.000,-7.336],[-6.735,-2.000,-6.735],[-6.134,-2.000,-6.134],[-6.134,-0.667,-6.134],[-6.134,0.667,-6.134],[-8.800,2.000,-3.645],[-8.015,2.000,-3.320],[-9.585,2.000,-3.970],[-9.585,0.667,-3.970],[-9.585,-0.667,-3.970],[-9.585,-2.000,-3.970],[-8.800,-2.000,-3.645],[-8.015,-2.000,-3.320],[-8.015,-0.667,-3.320],[-8.015,0.667,-3.320],[-9.525,2.000,0.000],[-8.675,2.000,0.000],[-10.375,2.000,0.000],[-10.375,0.667,0.000],[-10.375,-0.667,0.000],[-10.375,-2.000,0.000],[-9.525,-2.000,0.000],[-8.675,-2.000,0.000],[-8.675,-0.667,0.000],[-8.675,0.667,0.000],[-8.800,2.000,3.645],[-8.015,2.000,3.320],[-9.585,2.000,3.970],[-9.585,0.667,3.970],[-9.585,-0.667,3.970],[-9.585,-2.000,3.970],[-8.800,-2.000,3.645],[-8.015,-2.000,3.320],[-8.015,-0.667,3.320],[-8.015,0.667,3.320],[-6.735,2.000,6.735],[-6.134,2.000,6.134],[-7.336,2.000,7.336],[-7.336,0.667,7.336],[-7.336,-0.667,7.336],[-7.336,-2.000,7.336],[-6.735,-2.000,6.735],[-6.134,-2.000,6.134],[-6.134,-0.667,6.134],[-6.134,0.667,6.134],[-3.645,2.000,8.800],[-3.320,2.000,8.015],[-3.970,2.000,9.585],[-3.970,0.667,9.585],[-3.970,-0.667,9.585],[-3.970,-2.000,9.585],[-3.645,-2.000,8.800],[-3.320,-2.000,8.015],[-3.320,-0.667,8.015],[-3.320,0.667,8.015],];
+    // Clayoo's cage for the finger radius (the command then widens the finger circle so the
+    // smooth inside comes out at the size: see clayoo_rings_come_out_at_the_size_picked).
+    let segs = clay_rings::Segs { inner: 3, right: 2, outer: 3, left: 2 };
+    let cage = clay_rings::ring_cage(17.35 / 2.0, 16, segs, [4.0; 3], [1.7; 3]);
+    let (vertices, faces) = (&cage.verts, &cage.faces);
     let host = json!({ om9_addon_abi::session::HOST_CAGES: true });
     let r = run(clay_rings::CLAY_RING, vec![], host, vec![Input::Enter]);
-    let Geo::Cage { vertices, faces, smooth, .. } = &r.create[0] else { panic!("{:?}", r.create[0]) };
+    let Geo::Cage { vertices: made, faces: made_faces, smooth, .. } = &r.create[0] else { panic!("{:?}", r.create[0]) };
     assert!(*smooth, "shown smooth, the cage stays editable");
+    assert_eq!((made.len(), made_faces), (vertices.len(), faces), "the command keeps Clayoo's cage layout");
     assert_eq!(vertices.len(), 160);
     assert_eq!(faces.len(), 160);
     assert!(faces.iter().all(|f| f.len() == 4));
@@ -981,16 +987,19 @@ fn clayoo_signet_ring_is_a_closed_quad_cage_with_a_flat_seal() {
     assert_eq!(faces.len(), 16 * 12);
     let p = Poly { verts: vertices.clone(), faces: faces.clone() };
     assert!(p.is_closed());
-    // Seal face flat at shoulder thickness above the finger top, 15 × 15 mm.
+    // Seal face flat at shoulder thickness above the cage's finger circle (widened so the
+    // smooth inside is the size), 15 × 15 mm.
+    let ring = vertices.iter().map(|v| v[0].hypot(v[2])).fold(f64::MAX, f64::min);
+    assert!(ring > 17.35 / 2.0, "{ring}");
     let z = vertices.iter().map(|v| v[2]).fold(f64::MIN, f64::max);
-    assert!((z - (17.35 / 2.0 + 3.0)).abs() < 1e-9, "{z}");
+    assert!((z - (ring + 3.0)).abs() < 1e-9, "{z}");
     let top: Vec<_> = vertices.iter().filter(|v| (v[2] - z).abs() < 1e-9).collect();
     let span = |k: usize| top.iter().map(|v| v[k]).fold(f64::MIN, f64::max) - top.iter().map(|v| v[k]).fold(f64::MAX, f64::min);
     assert!((span(0) - 15.0).abs() < 1e-9 && (span(1) - 15.0).abs() < 1e-9);
     // The smooth surface keeps the finger free: nothing inside the finger circle.
     let m = finalize(&sharpen::subdivide(&p, 3, &Sharpness::default()));
     let inner = m.verts.iter().map(|v| (v[0] * v[0] + v[2] * v[2]).sqrt()).fold(f64::MAX, f64::min);
-    assert!(inner > 17.35 / 2.0 - 0.6, "{inner}");
+    assert!(inner > 17.35 / 2.0 - 1e-3, "{inner}");
     // While the panel is open: a preview, nothing created.
     let e = event(clay_rings::CLAY_SIGNET, Input::Start, vec![], json!({}));
     let r = SubD::step(&e).unwrap();
@@ -1039,9 +1048,12 @@ fn tsclay_ring_commands_take_the_explicit_rail_in_world_mm() {
     for code in [clay_rings::CLAY_RING, clay_rings::CLAY_SIGNET] {
         let settings = json!({ "_om9_host_cages": true });
         let result = run(code, vec![rail.clone()], settings.clone(), vec![Input::Enter]);
-        let Geo::Cage { vertices, .. } = &result.create[0] else { panic!("expected a cage") };
-        let inner = vertices.iter().map(|p| (p[0]-center[0]).hypot(p[2]-center[2])).fold(f64::INFINITY, f64::min);
-        assert!((inner-10.).abs() < 1e-6, "{code} inner radius {inner}");
+        let Geo::Cage { vertices, faces, sharpness, .. } = &result.create[0] else { panic!("expected a cage") };
+        // The smooth inside is the rail's circle, around the rail's centre.
+        let at_origin = Poly { verts: vertices.iter().map(|p| sub(*p, center)).collect(), faces: faces.clone() };
+        let sh = sharpness.as_ref().map(|v| sharp_from_json(v, &at_origin)).unwrap_or_default();
+        let inner = clay_rings::smooth_inner_diameter(&at_origin, &sh) / 2.0;
+        assert!((inner-10.).abs() < 1e-4, "{code} inner radius {inner}");
         let mut second = rail.clone();
         second.id = "rail-2".into();
         let bad = event(code, Input::Enter, vec![rail.clone(), second], settings);
@@ -1086,4 +1098,58 @@ fn rebuild_reads_bands_and_tori() {
         assert_eq!(q.naked_edges().is_empty(), closed_v);
         assert!(q.verts.iter().all(|v| v[0].hypot(v[1]) > 6.5));
     }
+}
+
+/// The ring a jeweller gets measures the size picked: the narrowest inside diameter of the
+/// smooth surface equals the finger diameter, over sizes, widths and thicknesses, for Clayoo
+/// Ring and Signet Ring, and the ring keeps its thickness.
+#[test]
+fn clayoo_rings_come_out_at_the_size_picked() {
+    use om9_addon_geom::subd::sharp::Sharpness;
+    let host = || json!({ om9_addon_abi::session::HOST_CAGES: true });
+    let cage = |r: &Reply| match &r.create[0] {
+        Geo::Cage { vertices, faces, sharpness, .. } => {
+            let p = Poly { verts: vertices.clone(), faces: faces.clone() };
+            let s = sharpness.as_ref().map(|v| sharp_from_json(v, &p)).unwrap_or_default();
+            (p, s)
+        }
+        g => panic!("{g:?}"),
+    };
+    let mut worst: f64 = 0.0;
+    for size in ["3", "5", "7", "9", "11", "13"] {
+        let d = clay_rings::us_diameter(size.parse().unwrap());
+        for (w, h) in [(2.0, 1.2), (4.0, 1.7), (6.0, 2.5), (8.0, 3.5)] {
+            let mut set = host();
+            set["clr_size"] = json!(size);
+            for k in ["top", "middle", "bottom"] {
+                set[format!("clr_{k}_width")] = json!(w);
+                set[format!("clr_{k}_height")] = json!(h);
+            }
+            let (p, s) = cage(&run(clay_rings::CLAY_RING, vec![], set, vec![Input::Enter]));
+            let got = clay_rings::smooth_inner_diameter(&p, &s);
+            worst = worst.max((got - d).abs());
+            assert!((got - d).abs() < 1e-3, "Ring size {size} {w}x{h}: inside {got:.4}, wanted {d:.4}");
+            // Thickness of the smooth surface at the bottom stays Clayoo's for this cage.
+            let clayoo = clay_rings::ring_cage(d / 2.0, 16, clay_rings::Segs { inner: 3, right: 2, outer: 3, left: 2 }, [w; 3], [h; 3]);
+            let thick = |p: &Poly| {
+                let (fine, fs) = om9_addon_geom::subd::sharp::refine(p, 3, &Sharpness::default());
+                let pts = om9_addon_geom::subd::limit::limit_points(&fine, &fs);
+                let r = pts.iter().map(|q| q[0].hypot(q[2]));
+                r.clone().fold(f64::MIN, f64::max) - r.fold(f64::MAX, f64::min)
+            };
+            assert!((thick(&p) - thick(&clayoo)).abs() < 0.02, "Ring {size} {w}x{h}: thickness {} vs Clayoo {}", thick(&p), thick(&clayoo));
+        }
+        for (shoulder, middle, bottom) in [(2.0, 1.2, 1.2), (3.0, 2.0, 2.0), (4.0, 3.0, 2.5)] {
+            let mut set = host();
+            set["cls_size"] = json!(size);
+            set["cls_shoulder_thickness"] = json!(shoulder);
+            set["cls_middle_thickness"] = json!(middle);
+            set["cls_bottom_thickness"] = json!(bottom);
+            let (p, s) = cage(&run(clay_rings::CLAY_SIGNET, vec![], set, vec![Input::Enter]));
+            let got = clay_rings::smooth_inner_diameter(&p, &s);
+            worst = worst.max((got - d).abs());
+            assert!((got - d).abs() < 1e-3, "Signet size {size} {shoulder}/{middle}/{bottom}: inside {got:.4}, wanted {d:.4}");
+        }
+    }
+    println!("worst inside error {worst:.6} mm");
 }
