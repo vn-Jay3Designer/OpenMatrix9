@@ -227,6 +227,8 @@ pub struct MetalCommand {
     pub prices_from: Option<String>,
     /// `accept_prices`: use the rows read (the panel's "Use these prices").
     pub accept_prices: bool,
+    /// `quote=<file.png>`: write the quote sheet (phiếu báo giá) of the result, without a picture.
+    pub quote: Option<String>,
 }
 
 pub fn handles_command(feature: &str) -> bool {
@@ -254,6 +256,7 @@ pub fn parse_command(text: &str) -> Result<Option<MetalCommand>> {
     let mut price = None;
     let mut prices_from = None;
     let mut accept_prices = false;
+    let mut quote = None;
     // `prices_from="C:\\Giá vàng\\bảng giá.xlsx"`: a quoted value may hold spaces.
     let mut tokens: Vec<String> = Vec::new();
     let mut quoted: Option<String> = None;
@@ -272,6 +275,11 @@ pub fn parse_command(text: &str) -> Result<Option<MetalCommand>> {
             continue;
         }
         if token.eq_ignore_ascii_case("accept_prices") { accept_prices = true; continue; }
+        if let Some((key, value)) = token.split_once('=') && key.eq_ignore_ascii_case("quote") {
+            if value.trim().is_empty() { return Err(Error::Missing("quote sheet file")); }
+            if quote.replace(value.trim().to_owned()).is_some() { return Err(Error::Invalid("duplicate quote option")); }
+            continue;
+        }
         if let Some((key, value)) = token.split_once('=') && key.eq_ignore_ascii_case("source") {
             let wanted = value.trim().to_ascii_lowercase().replace(['-', ' ', '_'], "");
             let found = om9_core::metal_price::PriceSource::ALL.into_iter().find(|s| {
@@ -310,10 +318,36 @@ pub fn parse_command(text: &str) -> Result<Option<MetalCommand>> {
         }
     }
     if all && material.is_some() { return Err(Error::Invalid("conflicting metal material options")); }
-    Ok(Some(MetalCommand { material, all, calculate, source, price, prices_from, accept_prices }))
+    Ok(Some(MetalCommand { material, all, calculate, source, price, prices_from, accept_prices, quote }))
 }
 
 impl Controller {
+    /// Run a parsed `MetalWeights` command once its price options are applied.
+    pub(super) fn run_metal_command(&mut self, command: &MetalCommand) -> Result<super::DispatchOutcome> {
+        #[cfg(feature = "occt-brep")]
+        // A quote sheet needs the result now, so `quote=` weighs in the foreground.
+        if self.background_metal && command.quote.is_none() && (command.all || command.material.is_some()) {
+            self.dispatch_metal_tool("MetalWeights")?;
+            self.set_metal_panel_object_materials(false);
+            if command.all {
+                self.set_metal_panel_material(None)?;
+                self.set_metal_panel_filters(true, true);
+            } else {
+                self.set_metal_panel_material(command.material.as_deref())?;
+            }
+            return self.calculate_metal_panel().map(|_| super::DispatchOutcome::Command);
+        }
+        if command.all {
+            return self.calculate_metal_weights_catalog().map(|_| super::DispatchOutcome::Command);
+        }
+        if command.material.is_none() {
+            self.dispatch_metal_tool("MetalWeights")?;
+            if command.calculate { self.calculate_metal_panel()?; }
+            return Ok(super::DispatchOutcome::Command);
+        }
+        self.calculate_metal_weights(command.material.as_deref()).map(|_| super::DispatchOutcome::Command)
+    }
+
     /// Insert fixture definitions through the same admitted transaction and scene path.
     #[cfg(feature = "test-fixtures")]
     #[doc(hidden)]

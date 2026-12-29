@@ -63,37 +63,7 @@ fn row_name(id: &str, fallback: &str, vi: bool) -> String {
     }
 }
 
-fn shape_name(tag: &str, vi: bool) -> String {
-    if !vi { return tag.to_owned(); }
-    match tag {
-        "round" => "Tròn",
-        "oval" => "Oval",
-        "princess" | "square" => "Vuông",
-        "cushion" | "cushion_square" => "Gối",
-        "emerald" | "emerald_square" => "Emerald",
-        "pear" => "Giọt nước",
-        "marquise" => "Hạt gạo",
-        "heart" => "Trái tim",
-        "baguette" => "Baguette",
-        "trillion" | "triangle" => "Tam giác",
-        other => other,
-    }
-    .to_owned()
-}
-
-fn material_name(material: &str, vi: bool) -> String {
-    if !vi { return material.to_owned(); }
-    match material {
-        "diamond" => "Kim cương",
-        "moissanite" => "Moissanite",
-        "cz" | "cubic zirconia" => "CZ",
-        "ruby" => "Ruby",
-        "sapphire" => "Sapphire",
-        "emerald" => "Ngọc lục bảo",
-        other => other,
-    }
-    .to_owned()
-}
+use crate::quote_sheet::{stone_material as material_name, stone_shape as shape_name};
 
 fn group_key(group: MetalGroup) -> &'static str {
     match group {
@@ -1190,6 +1160,7 @@ impl MatrixApp {
         let price = self.controller.metal_pricing().price(&id);
         let amount = price.map(|p| p.per_chi * chi(grams));
         let tint = spec(&id).map_or(theme::ACCENT, |s| group_tint(group_key(s.group)));
+        let mut export_quote = false;
         egui::Frame::new().fill(theme::TOOL_FIELD).stroke(egui::Stroke::new(1.5, tint)).corner_radius(6).inner_margin(8).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
@@ -1245,7 +1216,20 @@ impl MatrixApp {
             });
             let status = self.controller.metal_pricing().status_line(vi);
             if !status.is_empty() { ui.label(RichText::new(status).small().color(theme::MUTED)); }
+            ui.add_space(2.);
+            let waiting = self.builder_ui.metal_quote.is_some();
+            if ui.add_enabled(!waiting, egui::Button::new(if vi { "Xuất phiếu báo giá (hình)" } else { "Export price quote (picture)" }))
+                .on_hover_text(if vi { "Hình món + kim loại, trọng lượng, đá, giá/chỉ và tiền vàng — gửi khách qua Zalo hoặc in ra" }
+                    else { "Item picture + metal, weight, stones, price per chỉ and metal amount, to send or print" })
+                .clicked()
+            {
+                export_quote = true;
+            }
         });
+        if export_quote {
+            let sheet = self.controller.metal_quote_sheet_of(&id, name.clone(), grams, vi);
+            self.start_quote_sheet(sheet);
+        }
         if add_order {
             let label = format!("{} · {}", self.controller.document().name, name);
             let item = OrderItem { label, material_id: id.clone(), metal_grams: grams, stone_grams: stones.0,
@@ -1253,6 +1237,57 @@ impl MatrixApp {
             let result = self.controller.metal_pricing_mut().add_to_order(item);
             if result.is_ok() { self.status.info(if vi { "Đã thêm vào đơn" } else { "Added to order" }); }
             self.feedback(result);
+        }
+    }
+
+    /// Where a quote sheet goes: next to the saved model, else in the user's Pictures folder.
+    fn quote_sheet_path(&self, sheet: &crate::quote_sheet::QuoteSheet) -> std::path::PathBuf {
+        let stamp: String = crate::quote_sheet::vn_date(sheet.at).chars().filter(char::is_ascii_digit).collect();
+        // ddmmyyyyHHMM → yyyymmdd-HHMM, so the files sort by date.
+        let stamp = format!("{}{}{}-{}", &stamp[4..8], &stamp[2..4], &stamp[0..2], &stamp[8..12]);
+        let (folder, stem) = match self.controller.active_file_path() {
+            Some(file) => (file.parent().map(std::path::Path::to_path_buf).unwrap_or_default(),
+                file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()),
+            None => {
+                let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(std::path::PathBuf::from);
+                let pictures = home.map(|h| h.join("Pictures")).filter(|p| p.is_dir()).unwrap_or_else(std::env::temp_dir);
+                (pictures, sheet.item.chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')).collect())
+            }
+        };
+        let stem = if stem.trim().is_empty() { "OM9".to_owned() } else { stem.trim().to_owned() };
+        folder.join(format!("{stem} - {} {stamp}.png", if sheet.vi { "bao gia" } else { "quote" }))
+    }
+
+    /// Start the quote sheet: capture the item's picture, then `quote_sheet_finished` draws the
+    /// sheet. Without a picture (no view, nothing to frame) the sheet is drawn at once.
+    pub(super) fn start_quote_sheet(&mut self, sheet: crate::quote_sheet::QuoteSheet) {
+        let out = self.quote_sheet_path(&sheet);
+        self.start_quote_sheet_to(sheet, out);
+    }
+
+    /// The same, into a chosen file (sample pictures in tests).
+    #[doc(hidden)]
+    pub fn start_quote_sheet_to(&mut self, sheet: crate::quote_sheet::QuoteSheet, out: std::path::PathBuf) {
+        let picture = std::env::temp_dir().join(format!("om9-quote-picture-{}.png", uuid::Uuid::new_v4()));
+        match self.controller.start_quote_picture(picture.clone()) {
+            Ok(()) => self.builder_ui.metal_quote = Some((sheet, picture, out)),
+            Err(error) => {
+                self.status.warning(&error.to_string());
+                self.quote_sheet_finished(&sheet, None, &out);
+            }
+        }
+    }
+
+    pub(super) fn quote_sheet_finished(&mut self, sheet: &crate::quote_sheet::QuoteSheet, picture: Option<&[u8]>, out: &std::path::Path) {
+        let vi = sheet.vi;
+        match crate::quote_sheet::write_png(sheet, picture, out) {
+            Ok(()) => {
+                let message = if vi { format!("Đã lưu phiếu báo giá: {}", out.display()) } else { format!("Price quote saved: {}", out.display()) };
+                self.transcript.append_history(&message);
+                self.status.info(&message);
+                if let Err(error) = super::autosave::show_in_folder(out) { self.status.warning(&error.to_string()); }
+            }
+            Err(error) => { self.status.error(&error.to_string()); }
         }
     }
 

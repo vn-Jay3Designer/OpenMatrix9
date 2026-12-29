@@ -800,6 +800,52 @@ fn age(at: SystemTime) -> u64 { SystemTime::now().duration_since(at).map_or(0, |
 impl Controller {
     pub fn metal_pricing(&self) -> &MetalPricing { &self.metal_pricing }
     pub fn metal_pricing_mut(&mut self) -> &mut MetalPricing { &mut self.metal_pricing }
+
+    /// The quote sheet (phiếu báo giá) of an item: metal, weight, the stones of the last stone
+    /// report, the price per chỉ and the metal amount. No labour or margin is added.
+    pub fn metal_quote_sheet_of(&self, material_id: &str, metal: String, grams: f64, vi: bool) -> crate::quote_sheet::QuoteSheet {
+        use crate::quote_sheet::{stone_material, stone_shape};
+        let (stones, stone_grams, stone_carat) = self.stone_report().map_or((Vec::new(), 0.0, 0.0), |report| {
+            let rows = report.rows.iter().map(|row| {
+                let size = if (row.length_mm - row.width_mm).abs() < 0.005 { format!("{:.2} mm", row.length_mm) }
+                    else { format!("{:.2}×{:.2} mm", row.length_mm, row.width_mm) };
+                let size = if vi { size.replace('.', ",") } else { size };
+                (format!("{} {} {size}", stone_material(&row.material, vi), stone_shape(row.shape.tag(), vi)), row.count, row.carat)
+            }).collect();
+            (rows, report.total_grams, report.total_carat)
+        });
+        crate::quote_sheet::QuoteSheet {
+            vi,
+            item: self.document().name.clone(),
+            metal,
+            grams,
+            price_per_chi: self.metal_pricing.price(material_id).map(|p| p.per_chi),
+            stones,
+            stone_grams,
+            stone_carat,
+            price_note: self.metal_pricing.status_line(vi),
+            at: SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
+            tint: crate::quote_sheet::metal_tint(material_id),
+        }
+    }
+
+    /// The quote sheet of `material` (or the last single result, else the default metal) from the
+    /// last Metal Weights result; MCP's `quote=<file.png>`.
+    pub fn metal_quote_sheet(&self, material: Option<&str>, vi: bool) -> Result<crate::quote_sheet::QuoteSheet> {
+        let wanted = material.unwrap_or(om9_core::metal_weight::DEFAULT_MATERIAL_ID);
+        let single = self.metal_report().filter(|r| material.is_none_or(|m| r.material_id == m));
+        let found = match single {
+            Some(report) => Some((report.material_id.clone(), report.grams)),
+            None => self.metal_catalog_report().and_then(|catalog| catalog.estimates.iter().find_map(|(_, b)| {
+                let entry = b.entries.first()?;
+                (entry.material_id == wanted).then(|| (entry.material_id.clone(), b.total_grams))
+            })),
+        };
+        let (id, grams) = found.ok_or(Error::Missing("Metal Weights result for the quote (calculate first)"))?;
+        let name = om9_core::metal_table::spec(&id).map(|s| s.name(vi).to_owned())
+            .or_else(|| self.metal_registry().get(&id).ok().map(|m| m.name.clone())).unwrap_or_else(|| id.clone());
+        Ok(self.metal_quote_sheet_of(&id, name, grams, vi))
+    }
 }
 
 #[cfg(test)]

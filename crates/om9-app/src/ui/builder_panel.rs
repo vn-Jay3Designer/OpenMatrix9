@@ -64,6 +64,8 @@ pub(crate) struct BuilderUi {
     /// Casting and polishing loss (%), reference only.
     pub metal_loss: Option<(f64, f64)>,
     pub metal_order_open: bool,
+    /// The quote sheet waiting for its picture: (sheet, picture being captured, sheet file).
+    pub metal_quote: Option<(crate::quote_sheet::QuoteSheet, std::path::PathBuf, std::path::PathBuf)>,
     /// Quick-add stone size text for Eternity Band Gem List.
     pub et_add_size: String,
     /// Quick-add stone shape for Eternity Band Gem List.

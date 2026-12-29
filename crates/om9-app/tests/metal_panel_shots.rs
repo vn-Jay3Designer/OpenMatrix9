@@ -50,3 +50,27 @@ fn metal_panel_pictures() {
         }
     }
 }
+
+/// A sample quote sheet (phiếu báo giá) with the item's picture: OM9_SHOT_NAME=quote.
+#[test]
+fn quote_sheet_picture() {
+    let Some(dir) = std::env::var_os("OM9_SHOT_DIR") else { return };
+    if std::env::var("OM9_SHOT_NAME").ok().as_deref() != Some("quote") { return; }
+    let mut app = MatrixApp::new(Document::with_template_tolerance("Nhẫn trơn 18K")).unwrap();
+    app.controller.set_translator(Tr::parse("", Lang::Vi).unwrap());
+    for step in ["Torus", "0,0,0", "9.6", "1.3"] { app.controller.submit(step).unwrap(); }
+    let ids: Vec<_> = app.controller.document().entities.keys().copied().collect();
+    app.controller.select_objects(&ids).unwrap();
+    // The same line an MCP client sends; `quote=` weighs at once, even in the app.
+    let plain = std::path::Path::new(&dir).join("phieu-bao-gia-mcp.png");
+    app.controller.submit(&format!("MetalWeights material=gold_18k_yellow source=Manual price=9.146.000 quote=\"{}\"", plain.display())).unwrap();
+    assert!(plain.exists());
+    let sheet = app.controller.metal_quote_sheet(Some("gold_18k_yellow"), true).unwrap();
+    let out = std::path::Path::new(&dir).join("phieu-bao-gia-vi.png");
+    let _ = std::fs::remove_file(&out);
+    // The viewports are laid out once, as in the running app before the button is clicked.
+    om9_app::ui_replay::screenshot(&mut app, [1280., 900.], 1.0, 3, &std::path::Path::new(&dir).join("quote-app.png")).unwrap();
+    app.start_quote_sheet_to(sheet, out.clone());
+    om9_app::ui_replay::screenshot(&mut app, [1280., 900.], 1.0, 60, &std::path::Path::new(&dir).join("quote-app.png")).unwrap();
+    assert!(out.exists(), "the sheet was written after the picture");
+}

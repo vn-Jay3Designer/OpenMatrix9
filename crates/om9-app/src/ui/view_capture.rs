@@ -35,6 +35,9 @@ impl Drop for CaptureJob {
         self.cancel.cancel();
     }
 }
+/// The selection a customer picture shows: none.
+static NONE_SELECTED: std::collections::BTreeSet<om9_core::identity::ObjectId> = std::collections::BTreeSet::new();
+
 impl CaptureJob {
     fn new(app: &MatrixApp, capture: &Session, dpi: f32) -> Result<Self> {
         let gpu = app
@@ -167,8 +170,8 @@ impl CaptureJob {
                     camera,
                     c.scene(),
                     capture.view.cplane,
-                    c.selected(),
-                    c.selection_state().revision,
+                    if capture.clean { &NONE_SELECTED } else { c.selected() },
+                    if capture.clean { u64::MAX } else { c.selection_state().revision },
                     c.preview_revision(),
                     c.display_hidden_sources(),
                     false,
@@ -367,6 +370,16 @@ impl MatrixApp {
             return;
         };
         self.capture_job = None;
+        if let Some((sheet, picture, out)) = self.builder_ui.metal_quote.take() {
+            if session.path.as_ref() == Some(&picture) {
+                let bytes = result.as_ref().ok().and_then(|()| std::fs::read(&picture).ok());
+                let _ = std::fs::remove_file(&picture);
+                self.quote_sheet_finished(&sheet, bytes.as_deref(), &out);
+                self.transcript.set_prompt(&self.live_command_prompt());
+                return;
+            }
+            self.builder_ui.metal_quote = Some((sheet, picture, out));
+        }
         match result {
             Ok(()) => {
                 if !session.print && !session.own { self.controller.capture_settings = session.settings; }

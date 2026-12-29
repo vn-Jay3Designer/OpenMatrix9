@@ -108,6 +108,8 @@ pub(crate) struct Session {
     pub sheet: Option<PrintSheet>,
     /// A picture OM9 takes for itself: it leaves the user's capture settings alone.
     pub own: bool,
+    /// A picture of the item for a customer (quote sheet): no selection highlight.
+    pub clean: bool,
 }
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct PrintSheet {
@@ -287,6 +289,31 @@ impl crate::session::Controller {
         Ok(())
     }
 
+    /// The item's picture for the quote sheet: the active view fitted to the whole model, without
+    /// grid or axes, into `path`.
+    pub(crate) fn start_quote_picture(&mut self, path: PathBuf) -> Result<()> {
+        self.start_capture(true, false)?;
+        let started = (|| {
+            let capture = self.view_capture.as_ref().expect("capture just started");
+            let mut view = capture.view.clone();
+            view.mode = om9_scene::workspace::DisplayMode::Shaded;
+            let (center, radius) = self.world_bounds(false)?;
+            view.camera.fit_bounds(center, radius, 4.0 / 3.0, 1.08)?;
+            Ok::<_, Error>(view)
+        })();
+        let view = match started { Ok(view) => view, Err(error) => { self.view_capture = None; return Err(error) } };
+        let capture = self.view_capture.as_mut().expect("capture just started");
+        capture.view = view;
+        capture.path = Some(path);
+        capture.own = true;
+        capture.clean = true;
+        // Transparent, so the sheet lays the item on its own light background.
+        capture.settings = Settings { width: Some(1200), height: Some(900), grid: false, world_axes: false, cplane_axes: false,
+            transparent: true, ..Settings::default() };
+        capture.stage = Stage::Render;
+        Ok(())
+    }
+
     fn start_capture(&mut self, scripted: bool, gem_map: bool) -> Result<()> {
         if self.view_capture.is_some() || (self.is_running() && !gem_map) {
             return Err(Error::Busy);
@@ -313,6 +340,7 @@ impl crate::session::Controller {
             print: false,
             sheet: None,
             own: false,
+            clean: false,
         });
         Ok(())
     }

@@ -75,6 +75,7 @@ pub mod panel_ops;
 pub mod pictureframe;
 pub mod polyline_options;
 pub mod project_manager;
+pub mod quote_sheet;
 #[cfg(not(feature = "test-fixtures"))]
 mod project_catalog;
 #[cfg(feature = "test-fixtures")]

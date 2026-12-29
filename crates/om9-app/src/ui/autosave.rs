@@ -77,7 +77,7 @@ fn file_name(name: &str) -> String {
 
 /// Open the system's file window: at a file with the file selected, or in a
 /// folder, which is made first if nothing was written there yet.
-fn show_in_folder(place: &std::path::Path) -> Result<()> {
+pub(super) fn show_in_folder(place: &std::path::Path) -> Result<()> {
     let io = |error: std::io::Error| Error::Io(format!("open folder: {error}"));
     let file = place.is_file();
     if !file { std::fs::create_dir_all(place).map_err(io)?; }

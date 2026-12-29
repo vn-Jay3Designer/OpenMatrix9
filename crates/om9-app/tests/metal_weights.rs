@@ -823,3 +823,22 @@ fn a_price_sheet_from_a_file_prices_the_metals_through_the_command_line() {
     assert!(controller.submit("MetalWeights accept_prices").is_err(), "nothing waits to be accepted");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_quote_sheet_is_written_through_the_command_line_without_labour_or_margin() {
+    let dir = std::env::temp_dir().join(format!("om9-quote-sheet-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("phiếu báo giá.png");
+    let mut controller = controller_with(vec![box_entity("ring", [10.0, 10.0, 10.0])]);
+    let ids: Vec<_> = controller.document().entities.keys().copied().collect();
+    controller.select_objects(&ids).unwrap();
+    assert!(controller.submit(&format!("MetalWeights quote=\"{}\"", out.display())).is_err(), "nothing weighed yet");
+    controller.submit(&format!("MetalWeights material=gold_18k_yellow price=9300000 quote=\"{}\"", out.display())).unwrap();
+    let sheet = controller.metal_quote_sheet(Some("gold_18k_yellow"), true).unwrap();
+    assert_eq!(sheet.price_per_chi, Some(9_300_000.0));
+    let amount = sheet.amount().unwrap();
+    assert!((amount - 9_300_000.0 * sheet.grams / 3.75).abs() < 1.0, "amount is chỉ × price, nothing added");
+    let png = std::fs::read(&out).unwrap();
+    assert_eq!(&png[1..4], b"PNG");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -8312,29 +8312,13 @@ impl Controller {
                 let material = command.material.clone().unwrap_or_else(|| om9_core::metal_weight::DEFAULT_MATERIAL_ID.to_owned());
                 self.metal_pricing.set_typed(&material, price)?;
             }
-            #[cfg(feature = "occt-brep")]
-            if self.background_metal && (command.all || command.material.is_some()) {
-                self.dispatch_metal_tool("MetalWeights")?;
-                self.set_metal_panel_object_materials(false);
-                if command.all {
-                    self.set_metal_panel_material(None)?;
-                    self.set_metal_panel_filters(true, true);
-                } else {
-                    self.set_metal_panel_material(command.material.as_deref())?;
-                }
-                return self.calculate_metal_panel().map(|_| DispatchOutcome::Command);
+            let outcome = self.run_metal_command(&command)?;
+            if let Some(path) = &command.quote {
+                let vi = self.tr().lang() == om9_addons::i18n::Lang::Vi;
+                let sheet = self.metal_quote_sheet(command.material.as_deref(), vi)?;
+                crate::quote_sheet::write_png(&sheet, None, std::path::Path::new(path))?;
             }
-            if command.all {
-                return self.calculate_metal_weights_catalog().map(|_| DispatchOutcome::Command);
-            }
-            if command.material.is_none() {
-                self.dispatch_metal_tool("MetalWeights")?;
-                if command.calculate { self.calculate_metal_panel()?; }
-                return Ok(DispatchOutcome::Command);
-            }
-            return self
-                .calculate_metal_weights(command.material.as_deref())
-                .map(|_| DispatchOutcome::Command);
+            return Ok(outcome);
         }
         if let Some(material) = self::settings_commands::parse_mass_command(text)? {
             return self
