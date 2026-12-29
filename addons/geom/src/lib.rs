@@ -15,6 +15,7 @@ pub mod cage;
 pub mod cmd;
 pub mod csg;
 pub mod deform;
+pub mod fonts;
 pub mod moveface;
 pub mod pocket;
 pub mod solids;

@@ -1918,6 +1918,7 @@ dependencies = [
  "om9-core",
  "serde",
  "serde_json",
+ "ttf-parser",
 ]
 
 [[package]]
@@ -2095,7 +2096,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "skrifa",
- "ttf-parser",
  "uuid",
 ]
 
