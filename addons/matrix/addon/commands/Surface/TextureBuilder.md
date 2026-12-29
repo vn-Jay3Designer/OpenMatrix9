@@ -6,7 +6,7 @@ Hoa văn từ ảnh xám đặt lên mặt cong hoặc một mặt của khối:
 - **Vị trí:** menu Emboss, ô số 3
 - **Icon:** `Resources/icons/emboss-minimal/TextureBuilder.svg`
 - **Gọi bằng dòng lệnh:** `TextureBuilder`, `GVTextureBuilder`, `TextureBuilder`
-- **Cách chạy:** từng bước trên dòng lệnh; Enter để tạo, Esc để huỷ
+- **Cách chạy:** nhấn Enter hoặc nhấp phải trong vùng vẽ để gửi giá trị hay xác nhận bước hiện tại. Esc để huỷ. [Chuột và phím tắt](../../surface-input.md)
 
 ## Cách dùng
 

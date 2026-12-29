@@ -6,12 +6,12 @@ Xoay profile quanh trục (mặt tròn xoay chính xác), như Rhino 5 Revolve.
 - **Vị trí:** menu Surface, ô số 16
 - **Icon:** `Resources/icons/surface-minimal/SurfaceRevolve.svg`
 - **Gọi bằng dòng lệnh:** `SurfaceRevolve`, `Revolve`
-- **Cách chạy:** từng bước trên dòng lệnh; Enter để tạo, Esc để huỷ
+- **Cách chạy:** nhấn Enter hoặc nhấp phải trong vùng vẽ để gửi giá trị hay xác nhận bước hiện tại. Esc để huỷ. [Chuột và phím tắt](../../surface-input.md)
 
 ## Cách dùng
 
 1. Chọn đường cong để xoay, Enter.
-2. Bấm điểm đầu và điểm cuối trục.
+2. Bấm điểm đầu trục, rồi bấm điểm cuối (Enter = hướng Z của CPlane).
 3. Gõ hoặc bấm góc xoay (Enter = 360).
 
 ## Tuỳ chọn (lệnh phụ)

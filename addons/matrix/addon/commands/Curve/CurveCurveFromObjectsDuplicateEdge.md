@@ -6,7 +6,7 @@ Sao chép cạnh của mặt/khối/lưới thành đường cong (Rhino DupEdge
 - **Vị trí:** menu Curve, ô số 39
 - **Icon:** `Resources/icons/curve-minimal/CurveCurveFromObjectsDuplicateEdge.svg`
 - **Gọi bằng dòng lệnh:** `CurveCurveFromObjectsDuplicateEdge`, `DupEdge`
-- **Cách chạy:** lệnh có sẵn của OM9 (khối chính xác bằng lõi B-Rep); bản không có lõi dùng lệnh của add-on
+- **Cách chạy:** làm theo lời nhắc. Khi chờ xác nhận, nhấn Enter hoặc nhấp chuột phải trong vùng vẽ để gửi cả giá trị đang gõ. Nhấn Esc để huỷ. [Chuột và phím tắt](../../curve-input.md)
 
 ## Cách dùng
 

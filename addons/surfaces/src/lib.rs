@@ -67,6 +67,7 @@ pub const SEAM: &str = "SurfaceSurfaceEditToolsAdjustClosedSurfaceSeam";
 pub const SET_TANGENT: &str = "SurfaceSurfaceEditToolsSetSurfaceTangent";
 pub const REFIT: &str = "SurfaceSurfaceEditToolsRefittoTolerance";
 
+mod interaction;
 pub struct Surfaces;
 
 impl Interactive for Surfaces {
@@ -118,7 +119,7 @@ impl Interactive for Surfaces {
     fn step(e: &Event) -> Result<Reply, String> {
         // Pointer moves of commands whose preview does not follow the pointer reuse the
         // previous move's reply when nothing else changed (see `om9_addon_geom::memo`).
-        if STEADY_PREVIEW.contains(&e.command.as_str()) {
+        if !e.settings.contains_key("_surface_grip") && STEADY_PREVIEW.contains(&e.command.as_str()) {
             return om9_addon_geom::memo::steady_hover(e, dispatch);
         }
         dispatch(e)
@@ -209,6 +210,9 @@ fn with_surface_edges(e: &Event, inner: fn(&Event) -> Reply) -> Reply {
     if !r.done {
         st.inner = r.state.clone();
         r.state = serde_json::to_value(&st).unwrap_or(Value::Null);
+        if let Some(grips) = st.inner.get("_handles") {
+            r.state["_handles"] = grips.clone();
+        }
     }
     r
 }
@@ -643,6 +647,8 @@ fn sweep_style(name: &str) -> sweep::Style {
 /// order).
 #[derive(Serialize, Deserialize, Default, Clone)]
 struct SweepState {
+    #[serde(default)]
+    seams: interaction::Seams,
     /// 0: select the rail(s); 1: select the sections; 2: options and preview.
     stage: u8,
     rails: Vec<String>,
@@ -673,6 +679,7 @@ struct SweepState {
 /// Sweep1 from a rail and sections (point sections first or last).
 fn sweep1_surface(
     e: &Event,
+    manual: bool,
     rail: &Selected,
     sections: &[Nc],
     style: &str,
@@ -698,7 +705,7 @@ fn sweep1_surface(
         tol: e.number("sw_tolerance", 0.001).max(1e-6),
         ..Default::default()
     };
-    let s = sweep::sweep1(&rail_nc, &secs, &o)?;
+    let s = sweep::sweep1_with_seams(&rail_nc, &secs, &o, manual)?;
     let how = if s.exact {
         "exact".to_owned()
     } else {
@@ -710,6 +717,7 @@ fn sweep1_surface(
 /// Sweep2 between two rails.
 fn sweep2_surface(
     e: &Event,
+    manual: bool,
     rails: [&Selected; 2],
     sections: &[Nc],
     closed: bool,
@@ -738,7 +746,7 @@ fn sweep2_surface(
         slashes: slashes.to_vec(),
         ..Default::default()
     };
-    let s = sweep::sweep2(&ra, &rb, &secs, &o)?;
+    let s = sweep::sweep2_with_seams(&ra, &rb, &secs, &o, manual)?;
     let size = format!("{} × {} control points", s.rows.len(), s.rows.first().map_or(0, Vec::len));
     Ok((s.geo(), format!("{size}, within {} mm", fmt(o.tol))))
 }
@@ -973,6 +981,8 @@ fn sweep_command(e: &Event, two: bool) -> Reply {
             }
         }
     }
+    let interactive = e.flag("_surface_interactive", false);
+    if interactive && st.seams.update(e, &mut picked) { refresh = true; }
     let slashes = st.slashes.clone();
     let rails_closed = rails.iter().all(|r| r.closed);
     let simplify_key = if two { "sw2" } else { "sw1" };
@@ -1039,9 +1049,9 @@ fn sweep_command(e: &Event, two: bool) -> Reply {
         let closed = rails_closed && picked.len() >= 2 && c.yes(&flow, "Closed");
         if two {
             let rebuild = c.yes(&flow, "RebuildRails").then(|| c.num(&flow, "RailPoints").round().max(4.0) as usize);
-            sweep2_surface(e, [&rails[0], &rails[1]], &picked, closed, c.yes(&flow, "MaintainHeight"), simplify, rebuild, &slashes)
+            sweep2_surface(e, st.seams.manual(), [&rails[0], &rails[1]], &picked, closed, c.yes(&flow, "MaintainHeight"), simplify, rebuild, &slashes)
         } else {
-            sweep1_surface(e, &rails[0], &picked, c.opt(&flow, "Style"), closed, c.yes(&flow, "GlobalBlend"), simplify)
+            sweep1_surface(e, st.seams.manual(), &rails[0], &picked, c.opt(&flow, "Style"), closed, c.yes(&flow, "GlobalBlend"), simplify)
         }
     };
     let mut sub = e.clone();
@@ -1102,6 +1112,7 @@ fn sweep_command(e: &Event, two: bool) -> Reply {
         }
         st.flow = r.state.clone();
         r.state = save(&st);
+        if interactive { st.seams.show(&mut r, &picked); }
         let why = failed.borrow_mut().take();
         if let (None, Some(why)) = (&r.error, why) {
             r = r.refuse(format!("{label}: {why}"));
@@ -1128,6 +1139,7 @@ fn profile_sweep(e: &Event) -> Reply {
         }
         let (g, what) = sweep1_surface(
             e,
+            false,
             rail,
             &secs,
             e.text("sw1_style", "freeform"),
@@ -2837,6 +2849,8 @@ fn pick_two_edges(e: &Event, edges: &mut Vec<PickedEdge>, prompts: [&str; 2], ch
 /// VariableOffsetSrf command state.
 #[derive(Serialize, Deserialize, Default, Clone)]
 struct VarOffsetState {
+    #[serde(default)]
+    link: bool,
     /// Handles: place on the surface (normalised u, v) and distance.
     handles: Vec<((f64, f64), f64)>,
     mode: Option<String>,
@@ -2868,7 +2882,29 @@ fn variable_offset(e: &Event) -> Reply {
     }
     let flip = st.flip.unwrap_or_else(|| e.flag("os_flip", false));
     let mut error = None;
+    let grip = interaction::grip(e, 2 * st.handles.len());
+    let finish = matches!(e.input,Input::Enter) && !matches!(st.mode.as_deref(),Some("SetAll" | "CopyHandle" | "CopyTo" | "AddHandle" | "RemoveHandle"));
     match &e.input {
+        Input::Option { name, .. } if name == "UnlinkHandles" => st.link = false,
+        Input::Option { name, value } if name == "LinkHandles" =>
+            st.link = value.as_deref().is_none_or(|v| v.eq_ignore_ascii_case("yes")),
+        Input::Option { name, .. } if matches!(name.as_str(), "CopyHandle" | "RemoveHandle") => st.mode = Some(name.clone()),
+        Input::Hover { point } | Input::Point { point } if grip.is_some() => {
+            let k = grip.unwrap();
+            let i = k / 2;
+            let ((u,v), old) = st.handles[i];
+            if e.flag("_surface_click", false) {
+                st.editing = i;
+                st.mode = Some("Edit".into());
+            } else if k % 2 == 0 && i >= 4 {
+                st.handles[i].0 = f.closest_st(*point);
+            } else {
+                let d = dot(sub(*point, f.at_st(u,v)), f.normal_st(u,v)) * if flip { -1. } else { 1. };
+                if st.link {
+                    for h in &mut st.handles { h.1 += d-old; }
+                } else { st.handles[i].1 = d; }
+            }
+        }
         Input::Option { name, value } if name.eq_ignore_ascii_case("Flip") => {
             st.flip = Some(match value.as_deref() {
                 Some(v) => v.eq_ignore_ascii_case("yes"),
@@ -2879,7 +2915,12 @@ fn variable_offset(e: &Event) -> Reply {
         Input::Option { name, .. } if name.eq_ignore_ascii_case("AddHandle") => st.mode = Some("AddHandle".into()),
         Input::Point { point } => {
             let (a, b) = f.closest_st(*point);
-            if st.mode.as_deref() == Some("AddHandle") {
+            if st.mode.as_deref() == Some("CopyTo") {
+                let d = st.handles[st.editing].1;
+                st.handles.push(((a,b),d));
+                st.mode = None;
+            } else if st.mode.as_deref() == Some("AddHandle") {
+                st.mode = Some("Edit".into());
                 let now = st.handles.iter().map(|h| h.1).sum::<f64>() / st.handles.len() as f64;
                 st.handles.push(((a, b), now));
                 st.editing = st.handles.len() - 1;
@@ -2890,12 +2931,21 @@ fn variable_offset(e: &Event) -> Reply {
                         d(*x).total_cmp(&d(*y))
                     })
                     .unwrap_or(0);
+                match st.mode.as_deref() {
+                    Some("CopyHandle") => st.mode = Some("CopyTo".into()),
+                    Some("RemoveHandle") => {
+                        if st.editing < 4 { error = Some("corner handles cannot be removed".into()); }
+                        else { st.handles.remove(st.editing); }
+                        st.editing = 0;
+                        st.mode = None;
+                    }
+                    _ => st.mode = Some("Edit".into()),
+                }
             }
-            st.mode = Some("Edit".into());
         }
         Input::Text { text } if st.mode.is_some() => match text.trim().replace(',', ".").parse::<f64>() {
             Ok(v) => {
-                if st.mode.as_deref() == Some("SetAll") {
+                if st.mode.as_deref() == Some("SetAll") || st.link {
                     st.handles.iter_mut().for_each(|h| h.1 = v);
                 } else {
                     let i = st.editing.min(st.handles.len() - 1);
@@ -2917,7 +2967,7 @@ fn variable_offset(e: &Event) -> Reply {
         let h: Vec<((f64, f64), f64)> = st.handles.iter().map(|(p, d)| (*p, if flip { -d } else { *d })).collect();
         om9_addon_geom::offset::variable_offset(sel.exact.as_ref().unwrap(), &h, tol)
     };
-    if matches!(e.input, Input::Enter) && st.mode.is_none() {
+    if finish && st.mode.is_none() {
         return match make() {
             Ok(o) => Reply::finish(vec![o.geo]).say(format!("{label}: {} handles, within {} mm", st.handles.len(), fmt(tol))),
             Err(why) => Reply::ask("Select edge point to adjust. Press Enter when done", save(&st)).want(Want::Point).refuse(format!("{label}: {why}")),
@@ -2926,6 +2976,9 @@ fn variable_offset(e: &Event) -> Reply {
     let prompt = match st.mode.as_deref() {
         Some("SetAll") => "Distance for all handles".to_owned(),
         Some("AddHandle") => "Point on the surface for the new handle".to_owned(),
+        Some("CopyHandle") => "Select handle to copy".into(),
+        Some("CopyTo") => "Point on the surface for the copy".into(),
+        Some("RemoveHandle") => "Select handle to remove".into(),
         Some(_) => format!("Distance <{}>", fmt(st.handles[st.editing.min(st.handles.len() - 1)].1)),
         None => "Select edge point to adjust. Press Enter when done".to_owned(),
     };
@@ -2934,7 +2987,17 @@ fn variable_offset(e: &Event) -> Reply {
         OptionToken::action("SetAll"),
         OptionToken::action("AddHandle"),
         OptionToken::toggle("Flip", flip),
+        OptionToken::action("CopyHandle"),
+        OptionToken::action(if st.link { "UnlinkHandles" } else { "LinkHandles" }),
     ]);
+    if st.handles.len() > 4 { r.options.push(OptionToken::action("RemoveHandle")); }
+    if e.flag("_surface_interactive", false) && st.mode.is_none() {
+        for &((u,v),d) in &st.handles {
+            let start = f.at_st(u,v);
+            let end = add(start, scale(f.normal_st(u,v), if flip { -d } else { d }));
+            interaction::pair(&mut r, start, end);
+        }
+    }
     match make() {
         Ok(o) => r = r.preview(vec![o.geo]),
         Err(why) => error = error.or(Some(why)),
@@ -3008,7 +3071,28 @@ fn variable_fillet(e: &Event) -> Reply {
         }
         if st.second.is_none() {
             let prompt = if st.first.is_none() { format!("Select first surface to {noun}") } else { format!("Select second surface to {noun}") };
-            return Reply::ask(prompt, save(&st)).want(Want::Objects);
+            let key = if chamfer { "Distance" } else { "Radius" };
+            let mut error = None;
+            match &e.input {
+                Input::Option {name, value: None} if name == key => st.mode = Some("Initial".into()),
+                Input::Option {value:Some(text), ..} | Input::Text{text} => {
+                    match om9_addon_abi::session::parse_number(text).filter(|d| *d>0. && d.is_finite()) {
+                        Some(d) => {
+                            st.handles = vec![(0.,d,d),(1.,d,d)];
+                            st.mode=None;
+                        }
+                        None=>error=Some("Enter a positive value".to_owned()),
+                    }
+                }
+                Input::Enter if st.mode.as_deref()==Some("Initial") => st.mode=None,
+                _=>{}
+            }
+            let pending=st.mode.as_deref()==Some("Initial");
+            let d=st.handles.first().map(|h|h.1).unwrap_or_else(|| e.number(if chamfer {"cs_distance"} else {"fs_radius"},1.));
+            let mut r=Reply::ask(if pending {format!("{key} <{}>",fmt(d))} else {prompt},save(&st))
+                .want(if pending {Want::Number} else {Want::Objects}).with_options(vec![OptionToken::number(key,Some(d))]);
+            r.error=error;
+            return r;
         }
     }
     let find = |id: &str| surfaces.iter().find(|s| s.id == id).copied();
@@ -3051,7 +3135,25 @@ fn variable_fillet(e: &Event) -> Reply {
     let nearest = |st: &VarFilletState, place: f64| {
         (0..st.handles.len()).min_by(|x, y| (st.handles[*x].0 - place).abs().total_cmp(&(st.handles[*y].0 - place).abs())).unwrap_or(0)
     };
+    let finish = matches!(e.input,Input::Enter) && st.from_two.is_none() && matches!(st.mode.as_deref(),None | Some("Edit"));
+    let grip = interaction::grip(e, 2 * st.handles.len());
+    let origins = |s: &VarFilletState| fillet::handle_origins(g1,g2,&s.handles.iter().map(|h| h.0).collect::<Vec<_>>());
     match &e.input {
+        Input::Hover { point } | Input::Point { point } if grip.is_some() => {
+            let k = grip.unwrap();
+            st.editing = k/2;
+            if e.flag("_surface_click", false) {
+                st.mode = Some("Edit".into());
+            } else if k % 2 == 0 && st.editing >= 2 {
+                match fillet::place_on_intersection(g1,g2,*point) {
+                    Ok(t) => st.handles[st.editing].0 = t.clamp(1e-6,1.-1e-6),
+                    Err(why) => error = Some(why),
+                }
+            } else if let Ok(pts) = origins(&st) {
+                let radius = dist(pts[st.editing],*point);
+                if radius > 1e-8 { apply(&mut st, radius, radius); }
+            }
+        }
         Input::Option { name, value } if name.eq_ignore_ascii_case("RailType") && !chamfer && !blending => {
             st.rail = Some(value.clone().unwrap_or_else(|| {
                 let all = ["RollingBall", "DistFromEdge", "DistBetweenRails"];
@@ -3067,6 +3169,16 @@ fn variable_fillet(e: &Event) -> Reply {
         }
         Input::Option { name, .. } if name.eq_ignore_ascii_case("CopyHandle") => st.mode = Some("CopyHandle".into()),
         Input::Option { name, .. } if name.eq_ignore_ascii_case("RemoveHandle") => st.mode = Some("RemoveHandle".into()),
+        Input::Option { name, .. } if name=="FromCurve" => {
+            st.mode=Some(if st.mode.as_deref()==Some("SetAll") {"CurveAll"} else {"Curve"}.into());
+        }
+        Input::Selection if matches!(st.mode.as_deref(),Some("Curve" | "CurveAll")) => {
+            let radius = curves(e).last().and_then(|c| interaction::radius_at(c, e.pick));
+            if let Some(d) = radius {
+                if st.mode.as_deref()==Some("CurveAll") { st.mode=Some("SetAll".into()); }
+                apply(&mut st,d,d);
+            } else {error=Some("Pick a curved segment".into());}
+        }
         Input::Option { name, .. } if name.eq_ignore_ascii_case("FromTwoPoints") && matches!(st.mode.as_deref(), Some("SetAll") | Some("Edit")) => {
             st.from_two = Some(Vec::new());
         }
@@ -3161,7 +3273,7 @@ fn variable_fillet(e: &Event) -> Reply {
         }
     };
     let show = |v: &(f64, f64, f64)| if chamfer { format!("{},{}", fmt(v.1), fmt(v.2)) } else { fmt(v.1) };
-    if matches!(e.input, Input::Enter) && st.mode.is_none() && error.is_none() && !matches!(e.input, Input::Start) {
+    if finish && st.mode.is_none() && error.is_none() {
         return match make() {
             Ok(f) => {
                 let mut r = Reply::finish(vec![f.geo()]).say(format!("{label}: {} handles", st.handles.len()));
@@ -3197,6 +3309,7 @@ fn variable_fillet(e: &Event) -> Reply {
     let prompt = match (st.mode.as_deref(), &st.from_two) {
         (_, Some(p)) if p.is_empty() => "First point".to_owned(),
         (_, Some(_)) => "Second point".to_owned(),
+        (Some("Curve" | "CurveAll"), _) => "Pick a curve for the radius".into(),
         (Some("SetAll"), _) => format!("{what} for all handles"),
         (Some("AddHandle"), _) => "Point on the edge for the new handle".to_owned(),
         (Some("CopyHandle"), _) => "Select handle to copy".to_owned(),
@@ -3206,9 +3319,11 @@ fn variable_fillet(e: &Event) -> Reply {
         (None, _) => "Select handle to edit. Press Enter when done".to_owned(),
     };
     let setting = matches!(st.mode.as_deref(), Some("SetAll") | Some("Edit")) && st.from_two.is_none();
-    let want = if setting { Want::Number } else { Want::Point };
+    let want = if matches!(st.mode.as_deref(),Some("Curve" | "CurveAll")) {Want::Objects}
+        else if setting { Want::Number } else { Want::Point };
     let mut options = Vec::new();
     if setting {
+        options.push(OptionToken::action("FromCurve"));
         options.push(OptionToken::action("FromTwoPoints"));
     }
     options.extend([OptionToken::action("SetAll"), OptionToken::action("AddHandle"), OptionToken::action("CopyHandle")]);
@@ -3227,6 +3342,14 @@ fn variable_fillet(e: &Event) -> Reply {
     options.push(OptionToken::toggle("Trim", trim));
     let mut r = Reply::ask(prompt, save(&st)).want(want).with_options(options);
     r.rubber_from = st.from_two.as_ref().and_then(|p| p.first().copied());
+    if e.flag("_surface_interactive", false) && st.mode.is_none() && st.from_two.is_none()
+        && let Ok(pts) = origins(&st) {
+        for (p,h) in pts.into_iter().zip(&st.handles) {
+            let dir = add(unit(sub(k1,p)),unit(sub(k2,p)));
+            let dir = if norm(dir) < 1e-9 { e.plane.normal() } else { unit(dir) };
+            interaction::pair(&mut r,p,add(p,scale(dir,h.1)));
+        }
+    }
     match make() {
         Ok(f) => r = r.preview(vec![f.geo()]),
         Err(why) => error = error.or(Some(why)),
@@ -3246,6 +3369,8 @@ fn fillet_profile(handles: &[(f64, f64, f64)], place: f64, which: usize) -> f64 
 /// BlendSrf command state.
 #[derive(Serialize, Deserialize, Default, Clone)]
 struct BlendState {
+    #[serde(default)]
+    skew: [f64;2],
     edges: Vec<PickedEdge>,
     /// Follow the picked edge on into the edges it meets smoothly.
     #[serde(default)]
@@ -3302,6 +3427,32 @@ fn blend_srf(e: &Event) -> Reply {
     let (ea, eb) = (st.edges[0].clone(), st.edges[1].clone());
     let (fa, fb) = (faces_of(a).unwrap_or_default(), faces_of(b).unwrap_or_default());
     let tol = e.number("sw_tolerance", 0.001).max(1e-6);
+    let frames = [(a, &ea, &fa), (b, &eb, &fb)].into_iter()
+        .filter_map(|(s, edge, faces)| Some(edge.side(s, faces).ok()?.grip_frame(0.5)))
+        .collect::<Vec<_>>();
+    let interactive = e.flag("_surface_interactive", false) && frames.len() == 2;
+    let arms = ["Bulge1", "Bulge2"];
+    let span = if interactive { (dist(frames[0].0,frames[1].0)/3.).max(1e-9) } else { 1. };
+    if interactive && let Some(i) = interaction::grip(e,2)
+        && let Input::Point { point } | Input::Hover { point } = e.input {
+        let (anchor,out,tan) = frames[i];
+        let delta = sub(point,anchor);
+        let mut c: Collected = serde_json::from_value(st.flow.clone()).unwrap_or_default();
+        if e.flag("_surface_click", false) {
+            c.pending = Some(arms[i].into());
+        } else if e.flag("_curve_alt", false) {
+            let along = dot(delta,tan);
+            let normal = dot(delta,out);
+            let d = dot(out,tan);
+            st.skew[i] = ((along-d*normal)/(normal-d*along).max(1e-8)).clamp(-10.,10.);
+            if e.flag("_curve_shift", false) { st.skew[1-i] = st.skew[i]; }
+        } else {
+            let bulge = (norm(delta)/span).clamp(0.01,100.).to_string();
+            c.options.insert(arms[i].into(),bulge.clone());
+            if e.flag("_curve_shift",false) { c.options.insert(arms[1-i].into(),bulge); }
+        }
+        st.flow = json!(c);
+    }
     let make = |c: &Collected| -> Result<Geo, String> {
         let (one, two) = (ea.side(a, &fa)?, eb.side(b, &fb)?);
         Ok(blendsrf::blend_sides(
@@ -3311,7 +3462,7 @@ fn blend_srf(e: &Event) -> Reply {
             &two,
             to_c(c.opt(&flow, "Continuity2")),
             c.num(&flow, "Bulge2").max(0.01),
-            tol,
+            tol, st.skew,
         )?
         .geo())
     };
@@ -3338,6 +3489,15 @@ fn blend_srf(e: &Event) -> Reply {
     if !r.done {
         st.flow = r.state.clone();
         r.state = save(&st);
+        if interactive && r.want == Want::Nothing {
+            let c: Collected = serde_json::from_value(st.flow.clone()).unwrap_or_default();
+            for (i, &(anchor,out,tan)) in frames.iter().enumerate() {
+                let dir = unit(add(out,scale(tan,st.skew[i])));
+                interaction::pair(&mut r,anchor,add(anchor,scale(dir,span*c.num(&flow,arms[i]))));
+            }
+            r.state["_handles"] = json!([r.state["_handles"][1],r.state["_handles"][3]]);
+            r.want = Want::Point;
+        }
         let why = failed.borrow_mut().take();
         if let (None, Some(why)) = (&r.error, why) {
             r = r.refuse(format!("{label}: {why}"));
@@ -3775,6 +3935,20 @@ fn fillet(e: &Event) -> Reply {
 /// Tolerance BothSides DeleteInput). Planes, spheres and open cylinders offset exactly;
 /// free-form surfaces within the tolerance; meshes vertex by vertex.
 fn offset_srf(e: &Event) -> Reply {
+    let interactive = e.flag("_surface_interactive",false);
+    let mut input=e.clone();
+    let mut flips: std::collections::BTreeSet<String>=serde_json::from_value(e.state["flips"].clone()).unwrap_or_default();
+    let prior: Collected=serde_json::from_value(e.state.clone()).unwrap_or_default();
+    if interactive && prior.selected && prior.pending.is_none() && let Input::Point{point}=e.input {
+        let hit=nurbs_surfaces(e).into_iter().map(|(s,f)|{
+            let (u,v)=f.closest_st(point);
+            (dist(point,f.at_st(u,v)),s.id.clone())
+        }).min_by(|a,b|a.0.total_cmp(&b.0));
+        if let Some((_,id))=hit {
+            if !flips.remove(&id) {flips.insert(id);}
+            input.input=Input::Hover{point};
+        }
+    }
     let flow = Flow::new("Offset Surface")
         .select_prompt("Select surfaces to offset")
         .number("Offset distance", e.number("os_distance", 1.0))
@@ -3784,8 +3958,12 @@ fn offset_srf(e: &Event) -> Reply {
         .num("Tolerance", e.number("os_tolerance", 0.0))
         .toggle("BothSides", e.flag("os_both_sides", false))
         .toggle("DeleteInput", false);
+    let flow=if interactive {flow.num("Distance",e.number("os_distance",1.))} else {flow};
+    if interactive && prior.selected && prior.pending.is_none() && matches!(input.input,Input::Enter) {
+        input.input=Input::Text{text:prior.num(&flow,"Distance").to_string()};
+    }
     let make = |c: &Collected| -> Result<(Vec<Geo>, Vec<String>, String), String> {
-        let d = c.n(0).unwrap_or(flow_default(&flow, "Offset distance", 1.0));
+        let d = c.n(0).unwrap_or_else(|| if interactive {c.num(&flow,"Distance")} else {flow_default(&flow,"Offset distance",1.)});
         let d = if c.yes(&flow, "FlipAll") { -d } else { d };
         let tol = match c.num(&flow, "Tolerance") {
             t if t > 0.0 => t,
@@ -3800,7 +3978,7 @@ fn offset_srf(e: &Event) -> Reply {
         for s in e.selection.iter().filter(|s| matches!(s.exact, Some(Geo::Surface { .. }))) {
             let mut made = Vec::new();
             for dd in &sides {
-                let o = om9_addon_geom::offset::offset(s.exact.as_ref().unwrap(), *dd, tol, loose)?;
+                let o = om9_addon_geom::offset::offset(s.exact.as_ref().unwrap(), if flips.contains(&s.id) {-*dd} else {*dd}, tol, loose)?;
                 exact_n += usize::from(o.exact);
                 worst = worst.max(o.deviation);
                 made.push(o.geo);
@@ -3888,8 +4066,8 @@ fn offset_srf(e: &Event) -> Reply {
         let what = format!("{} offsets {} mm, {how}", sides.len() * used.len(), fmt(d.abs()));
         Ok((out, used, what))
     };
-    flow.step(
-        e,
+    let mut r=flow.step(
+        &input,
         &|c, _| Show { geo: make(c).map(|m| m.0).unwrap_or_default(), ..Default::default() },
         &|c| {
             let (out, used, what) = make(c)?;
@@ -3899,7 +4077,27 @@ fn offset_srf(e: &Event) -> Reply {
             }
             Ok(r)
         },
-    )
+    );
+    if interactive && !r.done {
+        let c:Collected=serde_json::from_value(r.state.clone()).unwrap_or_default();
+        r.state["flips"]=json!(flips);
+        if c.selected && c.pending.is_none() {
+            r.prompt=format!("Click surface to flip or enter offset distance <{}>",fmt(c.num(&flow,"Distance")));
+            for (obj,f) in nurbs_surfaces(e) {
+                let p=f.at_st(0.5,0.5);
+                let d=c.num(&flow,"Distance");
+                let d=if c.yes(&flow,"FlipAll") ^ flips.contains(&obj.id) {-d} else {d};
+                let arm=scale(f.normal_st(0.5,0.5),d);
+                let tip=add(p,arm);
+                let side=unit(sub(f.at_st(0.51,0.5),p));
+                r.preview.push(Geo::Line{start:p,end:tip});
+                for sign in [-1.,1.] {
+                    r.preview.push(Geo::Line{start:tip,end:add(sub(tip,scale(arm,0.25)),scale(side,sign*d*0.12))});
+                }
+            }
+        }
+    }
+    r
 }
 
 /// Trim curve `c` on surface `base`, carried onto `moved` (its offset, same parameters): each
@@ -4305,6 +4503,9 @@ fn heightfield(e: &Event) -> Reply {
     let flow = Flow::new("Heightfield from Image")
         .no_selection()
         .point("Lower left corner");
+    let flow = if e.flag("_surface_interactive", false) {
+        flow.value("Opposite corner or length", width)
+    } else { flow };
     flow.step(e, &|_, _| Show::default(), &|c| {
         if file.trim().is_empty() {
             return Err("choose the image file in the builder (File=…)".into());
@@ -4312,7 +4513,16 @@ fn heightfield(e: &Event) -> Reply {
         let img = om9_tools::read_image(std::path::Path::new(&file))?;
         let l = e.plane.local(c.p(0).unwrap());
         let aspect = img.h as f64 / img.w.max(1) as f64;
-        let (nu, nv) = (density, ((density as f64 * aspect).round() as usize).max(2));
+        let (width, depth) = if let Some(p) = c.p(1) {
+            let q = e.plane.local(p);
+            let (x, y) = (q[0]-l[0], q[1]-l[1]);
+            (x, if e.flag("_curve_shift", false) { (x.abs()*aspect).copysign(y) } else { y })
+        } else {
+            let w = c.n(0).unwrap_or(width);
+            (w, w * aspect)
+        };
+        if width.abs() < 1e-9 || depth.abs() < 1e-9 { return Err("choose a non-empty rectangle".into()); }
+        let (nu, nv) = (density, (density as f64 * aspect).round().clamp(2.,300.) as usize);
         let rows: Vec<Vec<Vec3>> = (0..nu)
             .map(|i| {
                 let x = i as f64 / (nu - 1) as f64;
@@ -4326,7 +4536,7 @@ fn heightfield(e: &Event) -> Reply {
                         let g = img.px[py * img.w + px];
                         let z = if invert { 1.0 - g } else { g } * height;
                         e.plane
-                            .at(l[0] + x * width, l[1] + y * width * aspect, l[2] + z)
+                            .at(l[0] + x * width, l[1] + y * depth, l[2] + z)
                     })
                     .collect()
             })
@@ -4335,7 +4545,7 @@ fn heightfield(e: &Event) -> Reply {
             Reply::finish(vec![surface_on_grid(&rows, [3, 3]).ok_or("heightfield")?]).say(format!(
                 "Heightfield: {} × {} mm, {} mm high",
                 fmt(width),
-                fmt(width * aspect),
+                fmt(depth),
                 fmt(height)
             )),
         )
@@ -5245,14 +5455,22 @@ fn unroll(e: &Event) -> Reply {
 /// VDistance, FixEdges, Copy); the control points around move with a smooth fall-off and
 /// the base point lands exactly; the surface follows the pointer.
 fn soft_edit(e: &Event) -> Reply {
+    let interactive = e.flag("_surface_interactive", false);
+    if interactive && matches!(e.input,Input::Selection) && e.selection.len()==1 {
+        let mut sub=e.clone();
+        sub.input=Input::Start;
+        return soft_edit(&sub);
+    }
     let flow = Flow::new("Soft Edit Surface")
         .select_prompt("Select surface to edit")
         .point("Base point")
         .point("Point to move to")
+        .choice("DirConstraint", &["None", "SrfNormal", "UTangent", "VTangent"], "None")
         .num("UDistance", e.number("se_u_distance", 5.0))
         .num("VDistance", e.number("se_v_distance", 5.0))
         .toggle("FixEdges", e.flag("se_fix_edges", false))
         .toggle("Copy", false);
+    let flow = if interactive { flow.confirm("Press Enter to apply the surface edit") } else { flow };
     let make = |c: &Collected, to: Option<Vec3>| -> Result<(Selected, Geo), String> {
         let ss = nurbs_surfaces(e);
         let (sel, f) = ss.first().ok_or("select a NURBS surface")?;
@@ -5271,7 +5489,19 @@ fn soft_edit(e: &Event) -> Reply {
                 .max(1e-9)
         };
         let reach = [c.num(&flow, "UDistance") / length(0), c.num(&flow, "VDistance") / length(1)];
-        let g = om9_addon_geom::surfedit::soft_edit(sel.exact.as_ref().unwrap(), a, b, sub(to, base), reach, c.yes(&flow, "FixEdges"))?;
+        let delta = sub(to, base);
+        let tangent = |u: f64, v: f64| sub(f.at_st((a+u).min(1.), (b+v).min(1.)), f.at_st((a-u).max(0.), (b-v).max(0.)));
+        let axis = match c.opt(&flow, "DirConstraint") {
+            "SrfNormal" => Some(f.normal_st(a,b)),
+            "UTangent" => Some(tangent(1e-5,0.)),
+            "VTangent" => Some(tangent(0.,1e-5)),
+            _ => None,
+        };
+        let delta = if let Some(dir) = axis {
+            if norm(dir) < 1e-12 { return Err("undefined surface direction".into()); }
+            scale(unit(dir), dot(delta, unit(dir)))
+        } else { delta };
+        let g = om9_addon_geom::surfedit::soft_edit(sel.exact.as_ref().unwrap(), a, b, delta, reach, c.yes(&flow, "FixEdges"))?;
         Ok(((*sel).clone(), g))
     };
     flow.step(
@@ -5475,6 +5705,11 @@ fn seam(e: &Event) -> Reply {
     let closed_dir = target().map_or(0, |(_, f)| {
         if dist(f.at_st(0.0, 0.5), f.at_st(1.0, 0.5)) < 1e-6 { 0 } else { 1 }
     });
+    if e.flag("_surface_interactive",false) && matches!(e.input,Input::Selection) && e.selection.len()==1 {
+        let mut sub=e.clone();
+        sub.input=Input::Start;
+        return seam(&sub);
+    }
     let flow = Flow::new("Adjust Closed Surface Seam")
         .select_prompt("Select closed surface to adjust seam")
         .point("New seam location")
@@ -5509,6 +5744,18 @@ fn seam(e: &Event) -> Reply {
 /// point for the tangent direction, the second direction point (the surface follows the
 /// pointer); the edge stays, the surface leaves it along that direction.
 fn set_tangent(e: &Event) -> Reply {
+    if e.flag("_surface_interactive",false) && matches!(e.input,Input::Selection)
+        && e.selection.len()==1 && let Some(point)=e.pick {
+        let mut sub=e.clone();
+        // A face pick selects only the surface. A boundary pick also supplies
+        // the edge, leaving just the base point and direction to specify.
+        let on_edge = nurbs_surfaces(e).first().is_some_and(|(_,f)| {
+            let (u,v) = f.closest_st(point);
+            u.min(1.-u).min(v).min(1.-v) <= 0.02
+        });
+        sub.input=if on_edge {Input::Point { point }} else {Input::Start};
+        return set_tangent(&sub);
+    }
     let flow = Flow::new("Set Surface Tangent")
         .select_prompt("Select surface")
         .point("Select untrimmed surface edge")
@@ -5554,12 +5801,14 @@ fn dispatch(e: &Event) -> Result<Reply, String> {
     Ok(match e.command.as_str() {
         SWEEP1 | PROFILE_SWEEP | FOUR_PROFILE_SWEEP => with_surface_edges(e, sweep1),
         SWEEP2 => with_surface_edges(e, sweep2),
+        MULTI_RAIL if e.flag("_surface_interactive",false) => interaction::multi_input(e),
         MULTI_RAIL => multi_rail(e),
         PLANAR => planar(e),
         PLANE => plane(e),
         REBUILD => rebuild(e),
         BLEND => blend_srf(e),
         VAR_BLEND => variable_fillet(e),
+        LOFT if e.flag("_surface_interactive", false) => with_surface_edges(e, interaction::loft_input),
         LOFT => with_surface_edges(e, loft),
         NETWORK => with_surface_edges(e, network),
         SHRINK => shrink(e),
@@ -5567,8 +5816,10 @@ fn dispatch(e: &Event) -> Result<Reply, String> {
         PATCH => patch(e),
         UNTRIM => untrim(e),
         EXTRUDE_ALL => extrude_all(e),
+        REVOLVE if e.flag("_surface_interactive",false) => interaction::revolve_input(e),
         REVOLVE => revolve(e),
         RAIL_REVOLVE => rail_revolve(e),
+        TWEEN if e.flag("_surface_interactive", false) => interaction::tween_input(e),
         TWEEN => tween(e),
         FILLET | CHAMFER => fillet_srf(e),
         VAR_FILLET | VAR_CHAMFER => variable_fillet(e),
@@ -5580,6 +5831,7 @@ fn dispatch(e: &Event) -> Result<Reply, String> {
         HEIGHTFIELD => heightfield(e),
         relief::EMBOSS | relief::MATRIX_ART => relief::step(e),
         texture::TEXTURE => texture::step(e),
+        SPLIT_ISO if e.flag("_surface_interactive", false) => interaction::split_input(e),
         SPLIT_ISO => split(e),
         EXTEND => extend(e),
         EXTRUDE_NORMAL => {

@@ -487,6 +487,8 @@ fn drive(c: &mut Controller, points: &[[f64; 3]]) -> (f64, f64, Option<String>) 
         used_before = used;
         let t = Instant::now();
         let step = match want {
+            // One more place is only an offer: the command has what it needs.
+            Some(Want::Point) if c.prompt_text().contains("Pick another") => c.submit("").map(|_| ()),
             Some(Want::Point) if used < points.len() => {
                 used += 1;
                 c.session_typed_point(points[used - 1])

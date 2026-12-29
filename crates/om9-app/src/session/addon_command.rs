@@ -380,7 +380,7 @@ impl Controller {
             // Started with nothing to join, the add-on's own command asks for the curves; its
             // Enter comes back to the same associative join.
             if curves >= 2 || self.addon_code("gvJoinHistory").is_none() {
-                return self.create_join_history();
+                return self.begin_join_history();
             }
         }
         if self.is_running() {

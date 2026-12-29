@@ -261,6 +261,12 @@ impl<'a> Side<'a> {
             }
         }
     }
+    /// Position, unit outward derivative, unit edge tangent.
+    pub fn grip_frame(&self, t: f64) -> (Vec3, Vec3, Vec3) {
+        use om9_addon_abi::session::unit;
+        let (p, d) = self.crossing_n(t);
+        (p, unit(d[0]), unit(sub(self.point((t + 1e-5).min(1.0)), self.point((t - 1e-5).max(0.0)))))
+    }
     /// Where one segment ends and the next begins.
     fn joints(&self) -> Vec<f64> {
         match self { Side::Trim(c) => (1..c.parts.len()).map(|i| i as f64 / c.parts.len() as f64).collect(), _ => Vec::new() }
@@ -315,7 +321,7 @@ pub fn blend(
     bulge2: f64,
     tol: f64,
 ) -> Result<Swept, String> {
-    blend_sides(&Side::whole(g1, e1)?, c1, bulge1, &Side::whole(g2, e2)?, c2, bulge2, tol)
+    blend_sides(&Side::whole(g1, e1)?, c1, bulge1, &Side::whole(g2, e2)?, c2, bulge2, tol, [0.0; 2])
 }
 
 /// How the second edge runs beside the first: turned round, and for closed ones where along it
@@ -335,8 +341,9 @@ pub fn beside(one: &Side, two: &Side, arc1: &EdgeArc, arc2: &EdgeArc) -> (bool, 
         .min_by(|a, b| far(a.0, a.1).total_cmp(&far(b.0, b.1))).unwrap_or((false, 0.0))
 }
 
-/// [`blend`] between any two sides, trimmed or not.
-pub fn blend_sides(one: &Side, c1: Continuity, bulge1: f64, two: &Side, c2: Continuity, bulge2: f64, tol: f64) -> Result<Swept, String> {
+/// [`blend`] between any two sides, trimmed or not. `skew` turns the crossing directions along the
+/// edge while keeping them in its tangent plane.
+pub fn blend_sides(one: &Side, c1: Continuity, bulge1: f64, two: &Side, c2: Continuity, bulge2: f64, tol: f64, skew: [f64; 2]) -> Result<Swept, String> {
     // Run the second edge the way the first runs (shorter cross connections).
     let (arc1, arc2) = (EdgeArc::of(one), EdgeArc::of(two));
     let (flip, shift) = beside(one, two, &arc1, &arc2);
@@ -350,8 +357,14 @@ pub fn blend_sides(one: &Side, c1: Continuity, bulge1: f64, two: &Side, c2: Cont
     let placed = |u: f64| -> Vec<H> {
         let t1 = arc1.t_of(u);
         let t2 = arc2.t_of(over(u));
-        let (p, dp) = one.crossing_n(t1);
-        let (q, dq) = two.crossing_n(t2);
+        let (p, mut dp) = one.crossing_n(t1);
+        let (q, mut dq) = two.crossing_n(t2);
+        for (side, t, d, k) in [(one, t1, &mut dp, skew[0]), (two, t2, &mut dq, skew[1])] {
+            if k != 0.0 {
+                let (_, _, tangent) = side.grip_frame(t);
+                d[0] = add(d[0], scale(tangent, k * om9_addon_abi::session::norm(d[0])));
+            }
+        }
         let gap = dist(p, q).max(1e-9);
         // Speed: the crossing curve sped up to λ = bulge·gap/|d1| (its length scale the gap);
         // the k-th derivative along the section is λᵏ d_k, from each end inwards.
@@ -438,7 +451,7 @@ mod tests {
         let b = Side::Trim(Trim::new(&[(&disc, edge(&circle([0.0, 0.0, 4.0], 2.0)).reversed())]).unwrap());
         // Away from the material: into the hole, and out from the disc.
         assert!(a.crossing_n(0.0).1[0][0] < 0.0 && b.crossing_n(0.0).1[0][0] > 0.0, "{:?} {:?}", a.crossing_n(0.0), b.crossing_n(0.0));
-        let sw = blend_sides(&a, Continuity::Curvature, 1.0, &b, Continuity::Tangency, 1.0, 1e-3).unwrap();
+        let sw = blend_sides(&a, Continuity::Curvature, 1.0, &b, Continuity::Tangency, 1.0, 1e-3, [0.0; 2]).unwrap();
         for i in 0..=24 {
             let u = sw.knots[0][0] + (sw.knots[0][sw.knots[0].len() - 1] - sw.knots[0][0]) * i as f64 / 24.0;
             let (p, q) = (eval(&sw, u, 0.0), eval(&sw, u, 1.0));

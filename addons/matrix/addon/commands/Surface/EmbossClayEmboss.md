@@ -6,7 +6,7 @@ Hoa văn nổi từ đường, ảnh, vật hoặc nét cọ: mỗi lớp thêm,
 - **Vị trí:** menu Emboss, ô số 4
 - **Icon:** `Resources/icons/emboss-minimal/EmbossClayEmboss.svg`
 - **Gọi bằng dòng lệnh:** `EmbossClayEmboss`, `Emboss`, `ClayEmboss`
-- **Cách chạy:** từng bước trên dòng lệnh; Enter để tạo, Esc để huỷ
+- **Cách chạy:** nhấn Enter hoặc nhấp phải trong vùng vẽ để gửi giá trị hay xác nhận bước hiện tại. Esc để huỷ. [Chuột và phím tắt](../../surface-input.md)
 
 ## Cách dùng
 

@@ -1247,7 +1247,7 @@ fn commands_share_keyboard_pointer_and_typed_activation() {
         ("Helix", "Turns", Some("2"), "Turns=2"),
         ("Spiral", "Height", Some("5"), "Height=5"),
         ("Curve", "Degree", Some("2"), "Degree=2"),
-        ("InterpCrv", "Degree", Some("5"), "Degree=5"),
+        // InterpCrv runs as an interactive session: see addon_session.
         // Box names its modes as plain words inside the prompt (see chrome_actions),
         // so the active mode shows in the prompt text, not in an `=Yes` label.
         ("Box", "Center", None, "Center"),

@@ -6,7 +6,7 @@ Quét theo 2 đến 4 ray qua từ hai profile trở lên; mọi ray đều kéo
 - **Vị trí:** menu Surface, ô số 19
 - **Icon:** `Resources/icons/surface-minimal/SurfaceSweepSweepMultiRail.svg`
 - **Gọi bằng dòng lệnh:** `SurfaceSweepSweepMultiRail`, `SweepMultiRail`, `SweepMulti`
-- **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
+- **Cách chạy:** nhấn Enter hoặc nhấp phải trong vùng vẽ để gửi giá trị hay xác nhận bước hiện tại. Esc để huỷ. [Chuột và phím tắt](../../surface-input.md)
 
 ## Cách dùng
 
