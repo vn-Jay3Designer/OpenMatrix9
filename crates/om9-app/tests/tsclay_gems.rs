@@ -187,8 +187,8 @@ fn gem_on_surface_typed_with_a_tsclay_object_selected_runs_on_it() {
 }
 
 #[test]
-fn pave_builder_auto_pave_and_springs_take_a_tsclay_surface() {
-    for code in ["BuilderPaveBuilder", "BuilderPaveDialog", "BuilderGemSprings"] {
+fn pave_builder_and_springs_take_a_tsclay_surface() {
+    for code in ["BuilderPaveBuilder", "BuilderGemSprings"] {
         let (mut c, cube, tmp) = with_tsclay_box(code);
         c.dispatch(code, InvocationOrigin::Menu).unwrap();
         assert!(c.gem_pave_session().is_some(), "{code}: OM9's own tool opens first");
@@ -434,11 +434,57 @@ fn plain_box() -> om9_core::model::Entity {
 }
 
 #[test]
+fn auto_pave_azure_and_prongs_work_from_what_is_selected_before_or_after() {
+    let solid = plain_box();
+    let box_id = solid.id;
+    let ring = om9_core::geometry::Curve::Circle {
+        center: [0.0, 0.0, 4.0], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], radius: 3.0,
+        domain: [0.0, std::f64::consts::TAU], angle_domain: None,
+    };
+    let ring = om9_core::model::Entity::new("ring", Geometry::Curve(ring), None);
+    let ring_id = ring.id;
+    // Selected first, or clicked one after the other in the command; with and without a border.
+    for before in [true, false] {
+        for picks in [vec![box_id], vec![ring_id, box_id]] {
+            let (mut c, _cube, tmp) = with_tsclay_box_and("auto-pave", vec![solid.clone(), ring.clone()]);
+            if before { c.select_objects(&picks).unwrap(); }
+            c.dispatch("BuilderPaveDialog", InvocationOrigin::Menu).unwrap();
+            assert!(c.gem_pave_session().is_none(), "one panel from start to end");
+            if !before {
+                for id in &picks {
+                    c.select_root(Some(*id), c.addon_collects_objects()).unwrap();
+                    c.refresh_addon_session();
+                }
+            }
+            c.submit("").unwrap();
+            let stones = gems(&c);
+            assert!(stones.len() > 6, "{} {}", stones.len(), c.prompt_text());
+            assert!(stones.iter().all(|(_, p)| (p[2] - 4.0).abs() < 1e-6));
+            assert!(picks.len() == 1 || stones.iter().all(|(_, p)| p[0].hypot(p[1]) < 3.0));
+            let ids: Vec<ObjectId> = stones.iter().map(|(id, _)| *id).collect();
+            for code in ["BuilderPaveProngBuilder", "BuilderPaveAzureBuilder"] {
+                let count = c.document().entities.len();
+                c.select_objects(if before { &ids } else { &[] }).unwrap();
+                c.dispatch(code, InvocationOrigin::Menu).unwrap();
+                assert_eq!(active(&c), code);
+                if !before {
+                    c.select_objects(&ids).unwrap();
+                    c.refresh_addon_session();
+                }
+                c.submit("").unwrap();
+                assert!(c.document().entities.len() >= count + ids.len(), "{code}: {}", c.prompt_text());
+            }
+            fs::remove_dir_all(&tmp).unwrap();
+        }
+    }
+}
+
+#[test]
 fn pave_builder_and_springs_take_a_solid_and_pave_across_its_faces() {
     // Before, they took only loose surfaces: a solid's face was refused at the surface step.
     let solid = plain_box();
     let box_id = solid.id;
-    for code in ["BuilderPaveBuilder", "BuilderGemSprings", "BuilderPaveDialog"] {
+    for code in ["BuilderPaveBuilder", "BuilderGemSprings"] {
         let (mut c, _cube, tmp) = with_tsclay_box_and("pave-solid", vec![solid.clone()]);
         c.dispatch(code, InvocationOrigin::Menu).unwrap();
         assert!(c.gem_pave_session().is_some(), "{code}: OM9's own tool opens first");

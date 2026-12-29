@@ -1210,6 +1210,80 @@ pub fn pave_fill(
     out
 }
 
+/// The outline, in the CPlane, of the side of a surface or solid that faces it: the highest
+/// connected piece that leans at most 60 degrees, with its holes. Pavé without a curve fills it.
+fn facing_outline(m: &SelectedMesh, plane: &om9_addon_abi::session::Plane) -> Vec<Vec<[f64; 2]>> {
+    use std::collections::{HashMap, HashSet};
+    let mut index: HashMap<[i64; 3], usize> = HashMap::new();
+    let mut at: Vec<Vec3> = Vec::new();
+    let ids: Vec<usize> = m
+        .vertices
+        .iter()
+        .map(|&p| {
+            *index.entry(p.map(|x| (x * 1e5).round() as i64)).or_insert_with(|| {
+                at.push(plane.local(p));
+                at.len() - 1
+            })
+        })
+        .collect();
+    let faces = |side: f64| -> Vec<[usize; 3]> {
+        m.triangles
+            .iter()
+            .map(|t| t.map(|i| ids[i as usize]))
+            .filter(|t| {
+                let n = cross(sub(at[t[1]], at[t[0]]), sub(at[t[2]], at[t[0]]));
+                let l = norm(n);
+                l > 1e-12 && side * n[2] / l > 0.5
+            })
+            .collect()
+    };
+    let up = faces(1.0);
+    // An open surface may be turned away from the CPlane.
+    let all = if up.is_empty() { faces(-1.0) } else { up };
+    let mut group: Vec<usize> = (0..at.len()).collect();
+    fn root(group: &mut [usize], mut i: usize) -> usize {
+        while group[i] != i {
+            group[i] = group[group[i]];
+            i = group[i];
+        }
+        i
+    }
+    for t in &all {
+        for k in 1..3 {
+            let (a, b) = (root(&mut group, t[0]), root(&mut group, t[k]));
+            group[a] = b;
+        }
+    }
+    let Some(top) = all.iter().flatten().copied().max_by(|&a, &b| at[a][2].total_cmp(&at[b][2])) else {
+        return Vec::new();
+    };
+    let top = root(&mut group, top);
+    let edges: HashSet<(usize, usize)> = all
+        .iter()
+        .filter(|t| root(&mut group, t[0]) == top)
+        .flat_map(|t| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])])
+        .collect();
+    let mut next: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut rim: Vec<(usize, usize)> = edges.iter().copied().filter(|&(a, b)| !edges.contains(&(b, a))).collect();
+    rim.sort_unstable();
+    for &(a, b) in &rim {
+        next.entry(a).or_default().push(b);
+    }
+    let mut loops = Vec::new();
+    for &(start, _) in &rim {
+        let mut ring = Vec::new();
+        let mut i = start;
+        while let Some(j) = next.get_mut(&i).and_then(Vec::pop) {
+            ring.push([at[i][0], at[i][1]]);
+            i = j;
+        }
+        if ring.len() > 2 {
+            loops.push(ring);
+        }
+    }
+    loops
+}
+
 fn auto_pave(e: &Event) -> Reply {
     let d = e.number("ap_size", 1.2);
     let min = e.number("ap_min_size", 0.8);
@@ -1221,13 +1295,15 @@ fn auto_pave(e: &Event) -> Reply {
     built(
         e,
         "Auto Pavé",
-        "select closed curves (and the surface to pavé), Enter",
+        "select the surface to pavé, or closed curves on it, Enter",
         || {
             let cs: Vec<&Selected> = curves(e).into_iter().filter(|c| c.closed).collect();
-            if cs.is_empty() {
-                return Err("select a closed curve".into());
+            let n = e.plane.normal();
+            let ms = surfaces(e);
+            if cs.is_empty() && ms.is_empty() {
+                return Err("select a surface or a closed curve".into());
             }
-            let outlines: Vec<Vec<[f64; 2]>> = cs
+            let mut outlines: Vec<Vec<[f64; 2]>> = cs
                 .iter()
                 .map(|c| {
                     c.points
@@ -1239,14 +1315,12 @@ fn auto_pave(e: &Event) -> Reply {
                         .collect()
                 })
                 .collect();
-            let z0 = cs[0]
-                .points
-                .iter()
-                .map(|&p| e.plane.local(p)[2])
-                .sum::<f64>()
-                / cs[0].points.len() as f64;
-            let n = e.plane.normal();
-            let ms = surfaces(e);
+            if cs.is_empty() {
+                outlines = facing_outline(ms[0].mesh(), &e.plane);
+            }
+            let z0 = cs.first().map_or(0.0, |c| {
+                c.points.iter().map(|&p| e.plane.local(p)[2]).sum::<f64>() / c.points.len() as f64
+            });
             let target = ms.first().and_then(|m| m.target(n));
             let mut out = Vec::new();
             for (p, size) in pave_fill(&outlines, d, min, gap, margin, angle) {

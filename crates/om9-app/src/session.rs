@@ -5016,7 +5016,7 @@ pub use subobjects::SelectedSubobject;
 mod addon_builder;
 mod addon_dialog;
 pub use addon_dialog::{AddonDialog, DialogKind, DialogRow, humanize};
-mod addon_session;
+pub(crate) mod addon_session;
 pub use addon_session::check_addon_geometry;
 pub(crate) use addon_session::emboss_resources;
 mod curve_input;

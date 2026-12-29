@@ -119,6 +119,21 @@ impl AsyncCache {
     }
 }
 
+/// The world size of the smooth surface of a TSClay cage.
+fn smooth_cage_size(mesh: &om9_core::geometry::Mesh, payload: &str, placement: &Transform) -> Option<[f64; 3]> {
+    let fine = crate::session::addon_session::cage_export_mesh(mesh, payload, 0.005, 0.2)?;
+    let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for vertex in &fine.vertices {
+        let point = placement.point(*vertex).ok()?;
+        for axis in 0..3 {
+            low[axis] = low[axis].min(point[axis]);
+            high[axis] = high[axis].max(point[axis]);
+        }
+    }
+    let size: [f64; 3] = std::array::from_fn(|axis| high[axis] - low[axis]);
+    size.iter().all(|value| value.is_finite()).then_some(size)
+}
+
 #[derive(Default)]
 pub(super) struct Cache(Option<(Key, ObjectInfo)>);
 
@@ -134,7 +149,8 @@ impl Cache {
             .entities
             .get(&id)
             .ok_or(om9_core::Error::Missing("object info"))?;
-        if !matches!(entity.geometry, Geometry::Brep(_)) {
+        let cage = crate::session::addon_session::smooth_cage_payload(entity);
+        if cage.is_none() && !matches!(entity.geometry, Geometry::Brep(_)) {
             return document.object_info(id, limits);
         }
         let key = Key {
@@ -155,6 +171,14 @@ impl Cache {
             return Ok(info.clone());
         }
         let mut info = document.object_info(id, limits)?;
+        // A TSClay object is as large as its smooth surface; its cage reaches further out.
+        if let (Some(payload), Geometry::Mesh(mesh)) = (cage, &entity.geometry) {
+            if let Some(size) = smooth_cage_size(mesh, payload, &entity.placement) {
+                info.dimensions = om9_core::object_info::Measurement::Size(size);
+            }
+            self.0 = Some((key, info.clone()));
+            return Ok(info);
+        }
         // Portable validation checks source/display binding, not OCCT topology.
         info.valid = None;
         #[cfg(feature = "occt-brep")]

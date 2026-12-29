@@ -1543,9 +1543,9 @@ fn a_hole_is_filled_facing_out() {
 fn near_vertices_come_together() {
     let mut m = open_box();
     let mesh = m.mesh.as_mut().unwrap();
-    // The last side stands 0.005 mm off its neighbours.
+    // The last side stands 0.0005 mm off its neighbours.
     let n = mesh.vertices.len() as u32;
-    let side: Vec<Vec3> = [2, 0, 4, 6].iter().map(|i| { let p = mesh.vertices[*i]; [p[0] - 0.005, p[1], p[2]] }).collect();
+    let side: Vec<Vec3> = [2, 0, 4, 6].iter().map(|i| { let p = mesh.vertices[*i]; [p[0] - 0.0005, p[1], p[2]] }).collect();
     mesh.vertices.extend(side);
     let k = mesh.triangles.len();
     mesh.triangles[k - 2] = [n, n + 1, n + 2];

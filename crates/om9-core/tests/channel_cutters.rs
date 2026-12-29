@@ -2,7 +2,7 @@
 //! Channel, micro prong and bright cutters on straight, curved and closed rows of stones.
 use om9_core::{
     cutters::{
-        brightcut::{self, BrightParams},
+        brightcut::{self, BrightMode, BrightParams},
         channel::{self, ChannelEnd, ChannelExtType, ChannelParams},
         microprong::{self, MicroProngMode, MicroProngParams},
         row::RowStone,
@@ -60,7 +60,8 @@ fn bounds(mesh: &Mesh) -> ([f64; 3], [f64; 3]) {
 #[test]
 fn a_straight_channel_leaves_a_ledge_of_five_percent() {
     let spec = stone(2.0);
-    let built = channel::build_row(&row(4, 2.2), &ChannelParams::default()).unwrap();
+    let params = ChannelParams { cap_a: ChannelEnd::Flat, extension_a_mm: 0.1, ..Default::default() };
+    let built = channel::build_row(&row(4, 2.2), &params).unwrap();
     let (low, high) = bounds(&built.mesh);
     assert!((high[1] - 0.9).abs() < 1e-9 && (low[1] + 0.9).abs() < 1e-9);
     assert!((low[2] + spec.pavilion_depth_mm + spec.girdle_mm * 0.5).abs() < 1e-9);
@@ -90,7 +91,7 @@ fn a_channel_round_the_finger_follows_the_stones() {
 #[test]
 fn channel_ends_mirror_flip_and_carry_their_caps() {
     let stones = row(3, 2.2);
-    let mut params = ChannelParams { cap_a: ChannelEnd::Round, extension_a_mm: 0.5, ..Default::default() };
+    let mut params = ChannelParams { extension_a_mm: 0.5, cap_length_a_mm: 0.0, ..Default::default() };
     let both = bounds(&channel::build_row(&stones, &params).unwrap().mesh);
     // Stone edge, extension, and a half round of half the width.
     assert!((both.0[0] + 1.0 + 0.5 + 0.9).abs() < 1e-9);
@@ -155,7 +156,7 @@ fn a_channel_refuses_values_that_make_no_cutter() {
 #[test]
 fn micro_prongs_keep_their_width_between_the_cutters() {
     let stones = row(5, 2.2);
-    let params = MicroProngParams { width_adjustment_mm: 0.4, height_mm: 0.7, ..Default::default() };
+    let params = MicroProngParams { width_adjustment_mm: 0.4, height_mm: 0.7, middle_width_mm: 0.0, ..Default::default() };
     let built = microprong::build_row(&stones, &params).unwrap();
     assert_eq!(built.cutters.len(), 5);
     for pair in built.cutters.windows(2) {
@@ -198,7 +199,7 @@ fn standard_micro_prongs_fit_a_bent_row() {
 
 #[test]
 fn the_bright_channel_is_a_trough_with_a_floor_at_the_girdle() {
-    let params = BrightParams { taper_mm: 2.0, outside_mm: 0.1, height_mm: 0.2, ..Default::default() };
+    let params = BrightParams { taper_mm: 2.0, outside_mm: 0.1, height_mm: 0.2, spacing_mm: 0.0, ..Default::default() };
     let built = brightcut::build_channel(&row(4, 2.2), &params).unwrap();
     assert_eq!(built.bodies.len(), 1);
     let (low, high) = bounds(&built.bodies[0]);
@@ -229,6 +230,37 @@ fn the_bright_cutter_is_one_block_square_to_its_stone() {
     assert!(brightcut::build_single(&spec, &Transform::identity(), "G", &BrightParams { depth_mm: 1.5, ..params }).is_err());
 }
 
+/// The numbers read from Matrix 9 on 2 mm stones.
+#[test]
+fn the_cutters_start_with_the_values_of_matrix() {
+    let c = ChannelParams::default();
+    assert_eq!((c.width_percent, c.height_percent, c.extension_a_mm, c.cap_length_a_mm), (90.0, 100.0, 0.0, 1.1));
+    let built = bounds(&channel::build_row(&row(4, 2.2), &c).unwrap().mesh);
+    assert!((built.0[0] + 1.0 + 1.1).abs() < 1e-9, "the round cap begins at the edge of the stone");
+    let m = MicroProngParams::for_row(&[stone(2.0)]).unwrap();
+    assert_eq!((m.middle_width_mm, m.width_adjustment_mm, m.height_mm, m.length_mm), (1.0, 0.5, 1.0, 0.5));
+    for d in [0.8, 1.0, 1.5, 3.4, 6.0] {
+        let stones: Vec<RowStone> = (0..4)
+            .map(|i| (format!("G{i}"), stone(d), Transform::translation([f64::from(i) * d * 1.05, 0.0, 0.0])))
+            .collect();
+        let m = MicroProngParams::for_row(&[stone(d)]).unwrap();
+        for mode in MicroProngMode::ALL {
+            microprong::build_row(&stones, &MicroProngParams { mode, ..m }).unwrap().cutters.iter().for_each(|m| { volume(m); });
+        }
+        volume(&channel::build_row(&stones, &c).unwrap().mesh);
+        if d > 2.0 { assert_eq!((m.middle_width_mm, m.width_adjustment_mm, m.height_mm), (1.0, 0.5, 1.0)); }
+        let b = BrightParams::for_gem(&stone(d), BrightMode::Channel).unwrap();
+        assert_eq!((b.cut_angle_deg, b.taper_mm, b.height_mm, b.outside_mm, b.spacing_mm), (72.5, 3.5, 0.7, 0.4, 0.1));
+        brightcut::build_channel(&stones, &b).unwrap().bodies.iter().for_each(|m| { volume(m); });
+        let b = BrightParams::for_gem(&stone(d), BrightMode::Single).unwrap();
+        assert!(b.height_mm == 1.5 && (b.length_mm - 0.6 * d).abs() < 0.006);
+        volume(&brightcut::build_single(&stone(d), &Transform::identity(), "G", &b).unwrap().bodies[0]);
+    }
+    // The depth, length and scale seen in Matrix only fit walls measured from the girdle plane.
+    let deep = BrightParams { depth_mm: 1.6, height_mm: 1.5, length_mm: 1.2, scale_2d_percent: 120.0, ..Default::default() };
+    volume(&brightcut::build_single(&stone(2.0), &Transform::identity(), "G", &deep).unwrap().bodies[0]);
+}
+
 #[test]
 fn the_sweep_helper_refuses_a_degenerate_section() {
     assert!(sweep(&[vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], vec![[0.0, 0.0, 1.0], [1.0, 0.0, 1.0]]]).is_err());
@@ -241,8 +273,8 @@ fn the_cutters_have_a_smooth_exact_form() {
     let bent = finger(9, 13.0, 9.0);
     for params in [
         MicroProngParams::default(),
-        MicroProngParams { middle_width_mm: 0.8, ..Default::default() },
-        MicroProngParams { bend_mm: 0.2, ..Default::default() },
+        MicroProngParams { middle_width_mm: 0.0, ..Default::default() },
+        MicroProngParams { middle_width_mm: 0.0, bend_mm: 0.2, ..Default::default() },
         MicroProngParams { middle_width_mm: 0.8, bend_mm: 0.2, mode: MicroProngMode::Basic, ..Default::default() },
         MicroProngParams { mode: MicroProngMode::Middle, middle_width_mm: 0.8, bend_mm: 0.2, ..Default::default() },
     ] {

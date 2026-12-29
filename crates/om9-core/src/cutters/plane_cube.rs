@@ -185,7 +185,7 @@ impl Default for PlaneCubeParams {
     fn default() -> Self {
         Self {
             kind: PlaneCubeKind::HalfCubePosX,
-            size_mm: 40.0,
+            size_mm: 30.0,
             plane_thickness_mm: 0.05,
             offset_mm: [0.0; 3],
         }

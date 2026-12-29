@@ -140,7 +140,8 @@ fn one_row_drives_every_setting_part() {
     let beads = bead_on_curve(
         &centreline,
         &BeadOnCurveParams {
-            spacing_mm: 1.0,
+            spacing_mm: 0.5,
+            start_size_mm: 0.6,
             direction: BeadDirection::Down,
             ..BeadOnCurveParams::default()
         },
@@ -325,6 +326,8 @@ fn six_prongs_0_builds_on_a_tight_row_and_merges_only_a_shared_point() {
         &tight,
         &ProngParams {
             mode: ProngMode::SixProngsAt(0.0),
+            large_diameter_mm: 1.0,
+            small_diameter_mm: 0.8,
             ..ProngParams::default()
         },
     )
@@ -338,6 +341,8 @@ fn six_prongs_0_builds_on_a_tight_row_and_merges_only_a_shared_point() {
         &coincident,
         &ProngParams {
             mode: ProngMode::SixProngsAt(0.0),
+            large_diameter_mm: 1.0,
+            small_diameter_mm: 0.8,
             ..ProngParams::default()
         },
     )
@@ -498,6 +503,8 @@ fn bead_count_and_spacing_are_alternatives_on_the_same_run() {
         domain: [0.0, 1.0],
     };
     let mut params = BeadOnCurveParams {
+        start_fraction: 0.0,
+        end_fraction: 1.0,
         start_size_mm: 0.4,
         end_size_mm: 0.4,
         ..BeadOnCurveParams::default()

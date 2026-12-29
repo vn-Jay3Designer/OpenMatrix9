@@ -711,7 +711,7 @@ pub struct HeadParams {
 
 impl Default for HeadParams {
     fn default() -> Self {
-        Self::sized(6.0, 1.0, 2.6)
+        Self::sized(6.0, 2.6)
     }
 }
 
@@ -725,18 +725,19 @@ impl HeadParams {
         }
     }
 
-    /// The head a stone of this size starts with: the upper rail under the girdle, the lower one
-    /// under the culet, and prongs that grow with the stone.
+    /// The head a stone of this size starts with: prongs, rails and lean grow with the stone.
     pub fn for_gem(girdle: &GemGirdle, prongs: u8) -> Self {
         Self {
             prongs,
-            ..Self::sized(girdle.radius_mm() * 2.0, girdle.crown_height_mm, girdle.pavilion_depth_mm)
+            ..Self::sized(girdle.radius_mm() * 2.0, girdle.pavilion_depth_mm)
         }
     }
 
-    fn sized(diameter: f64, crown: f64, pavilion: f64) -> Self {
-        let round = |value: f64| (value * 20.0).round() / 20.0;
-        let size = round((0.35 + 0.1 * diameter).clamp(0.3, 1.6));
+    fn sized(diameter: f64, pavilion: f64) -> Self {
+        let neat = |value: f64| (value * 100.0).round() / 100.0;
+        // Straight lines through the start values of round stones from 1.4 to 10 mm.
+        let size = neat((0.292 + 0.1244 * diameter).max(0.3));
+        let drop = neat((0.898 + 0.5232 * diameter).max(pavilion + 0.15 + size * 0.5));
         Self {
             mode: HeadMode::Basket,
             prongs: 4,
@@ -745,22 +746,22 @@ impl HeadParams {
             rail_dims: Default::default(),
             rail_profile: "Round".to_string(),
             rail_count: 2,
-            height_above_girdle_mm: round(crown + 0.05 + 0.03 * diameter).max(MIN_HEAD_HEIGHT_MM),
-            head_drop_mm: round(pavilion + 0.15 + size),
-            head_angle_x_deg: 18.0,
-            top_angle_deg: 5.0,
+            height_above_girdle_mm: neat(0.41 + 0.0907 * diameter).max(MIN_HEAD_HEIGHT_MM),
+            head_drop_mm: drop,
+            head_angle_x_deg: ((5.0 + 0.75 * diameter) * 2.0 + 0.01).round().min(40.0) / 2.0,
+            top_angle_deg: 0.0,
             prong_size_mm: size,
-            prong_nudge: DEFAULT_HEAD_NUDGE,
+            prong_nudge: neat((0.036 + 0.0094 * diameter) / size),
             prong_angle_deg: 0.0,
             dome: true,
-            rail_drop_mm: round(size * 0.5 + 0.1 + 0.02 * diameter),
+            rail_drop_mm: neat(drop * 0.42),
             rail_x_offset_mm: 0.0,
             rail_size_mm: size,
             half_bezel: HalfBezelParams::default(),
             profile_section: None,
             rail_profile_section: None,
             shear_rails: true,
-            dome_ratio: None,
+            dome_ratio: Some(0.8),
             prong_x_size_mm: None,
             prong_y_size_mm: None,
             rail_y_size_mm: None,
@@ -1910,20 +1911,49 @@ mod tests {
             let radius = |z: f64| prong.mesh.vertices.iter().filter(|p| (p[2] - z).abs() < 0.21)
                 .map(|p| p[0].hypot(p[1])).fold([f64::INFINITY, 0.0_f64], |[a, b], r| [a.min(r), b.max(r)]);
             let girdle_ring = radius(0.0);
-            assert!((girdle_ring[0] - (3.0 - 0.1 * size)).abs() < 0.08, "laps over the stone: {girdle_ring:?}");
+            assert!((girdle_ring[0] - (3.0 - params.prong_nudge * size)).abs() < 0.08, "laps over the stone: {girdle_ring:?}");
             let foot = radius(-params.head_drop_mm);
-            assert!(foot[1] < 2.7 && foot[0] > 0.8, "{foot:?}");
+            assert!(foot[1] < girdle_ring[1] - 0.3 && foot[0] > 0.8, "{foot:?}");
             assert!((prong.tip[2] - params.height_above_girdle_mm).abs() < 1.0e-9);
         }
         let heights = |mesh: &Mesh| mesh.vertices.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], p| [a.min(p[2]), b.max(p[2])]);
         let (upper, lower) = (heights(&head.rails[0].mesh), heights(&head.rails[1].mesh));
-        assert!(upper[1] < 0.0 && upper[1] > -0.4 && lower[1] < upper[0]);
+        assert!((upper[0] + upper[1] + 2.0 * params.rail_drop_mm).abs() < 0.02, "the rail hangs by its middle: {upper:?}");
+        assert!(upper[1] < 0.0 && lower[1] < upper[0]);
         assert!((lower[0] + params.head_drop_mm).abs() < 0.01);
         assert!(-lower[1] > girdle.pavilion_depth_mm, "the culet is free");
         // Every rail runs through every prong.
         for rail in &head.rails {
             let ring = rail.mesh.vertices.iter().map(|p| p[0].hypot(p[1])).fold([f64::INFINITY, 0.0_f64], |[a, b], r| [a.min(r), b.max(r)]);
             assert!((ring[1] - ring[0] - params.rail_size_mm).abs() < 0.25);
+        }
+    }
+
+    /// The numbers read from Matrix 9 on round stones.
+    #[test]
+    fn a_head_starts_with_the_values_of_matrix() {
+        for (d, wanted) in [
+            (1.4, [6.0, 0.47, 1.63, 0.68, 0.54, 0.05]),
+            (1.7, [6.5, 0.50, 1.79, 0.75, 0.57, 0.05]),
+            (2.4, [7.0, 0.59, 2.16, 0.90, 0.63, 0.06]),
+            (3.0, [7.5, 0.66, 2.47, 1.03, 0.68, 0.07]),
+            (5.0, [9.0, 0.91, 3.52, 1.47, 0.86, 0.09]),
+            (6.5, [10.0, 1.10, 4.30, 1.80, 1.00, 0.10]),
+            (8.0, [11.0, 1.29, 5.08, 2.13, 1.14, 0.11]),
+            (10.0, [12.5, 1.54, 6.13, 2.57, 1.32, 0.13]),
+        ] {
+            let gem = GemGirdle::round("gem:m", [0.0; 3], d, [0.0, 0.0, 1.0]).expect("gem");
+            let p = HeadParams::for_gem(&gem, 4);
+            assert!(checked_closed(&build(&gem, &p).expect("head")), "{d}");
+            assert_eq!((p.top_angle_deg, p.dome_ratio, p.rail_count), (0.0, Some(0.8), 2));
+            let start = [p.head_angle_x_deg, p.prong_size_mm, p.head_drop_mm, p.rail_drop_mm, p.height_above_girdle_mm, p.prong_nudge * p.prong_size_mm];
+            for (a, b) in start.iter().zip(wanted) {
+                assert!((a - b).abs() < 0.0151, "{d} mm: {a} is not {b}");
+            }
+        }
+        for d in [0.8, 1.0, 15.0] {
+            let gem = GemGirdle::round("gem:m", [0.0; 3], d, [0.0, 0.0, 1.0]).expect("gem");
+            assert!(checked_closed(&build(&gem, &HeadParams::for_gem(&gem, 4)).expect("head")), "{d}");
         }
     }
 

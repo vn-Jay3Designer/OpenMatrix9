@@ -21,10 +21,10 @@ Bấm lên mặt để đặt từng chấu theo pháp tuyến mặt.
 | Dòng lệnh | Ý nghĩa | Mặc định | Khoảng |
 |---|---|---|---|
 | `Size=` | Đường kính chấu | 0.6 | 0.1 … 5 |
-| `Height=` | Cao trên mặt | 1 | 0.1 … 10 |
-| `Drop=` | Sâu dưới mặt | 0.8 | 0 … 10 |
-| `Taper=` | Vát | 0 | -50 … 100 |
-| `Fillet=` | Bo đầu | 100 | 0 … 100 |
+| `Height=` | Cao trên mặt | 0.85 | 0.1 … 10 |
+| `Drop=` | Sâu dưới mặt | 0 | 0 … 10 |
+| `Taper=` | Vát | 12.9 | -50 … 100 |
+| `Fillet=` | Bo đầu | 50 | 0 … 100 |
 | `Rotate=` | Nghiêng | 0 | -60 … 60 |
 | `VerticalOffset=` | Lệch theo pháp tuyến | 0 | -5 … 5 |
 | `Copy=` | Đặt liên tục | Yes |  |

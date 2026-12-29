@@ -81,12 +81,12 @@ pub struct BeadOnCurveParams {
 impl Default for BeadOnCurveParams {
     fn default() -> Self {
         Self {
-            start_fraction: 0.0,
-            end_fraction: 1.0,
-            spacing_mm: 0.05,
+            start_fraction: 0.2,
+            end_fraction: 0.8,
+            spacing_mm: -0.1,
             count: None,
-            start_size_mm: 0.6,
-            end_size_mm: 0.6,
+            start_size_mm: 1.0,
+            end_size_mm: 1.0,
             taper_gems: false,
             roll_deg: 0.0,
             z_offset_mm: 0.0,
@@ -448,11 +448,29 @@ mod tests {
         .unwrap()
     }
 
+    /// 0.6 mm beads 0.05 mm apart from end to end.
+    fn whole_curve() -> BeadOnCurveParams {
+        BeadOnCurveParams {
+            start_fraction: 0.0, end_fraction: 1.0, spacing_mm: 0.05, start_size_mm: 0.6, end_size_mm: 0.6,
+            ..BeadOnCurveParams::default()
+        }
+    }
+
+    #[test]
+    fn beads_start_with_the_values_of_matrix() {
+        let limits = Limits::default();
+        let row = bead_on_curve(&line_curve(&limits), &BeadOnCurveParams::default(), &limits).unwrap();
+        assert!((row.beads[0].center[0] - 2.0).abs() < 1.0e-6 && (row.beads.last().unwrap().center[0] - 8.0).abs() < 1.0e-6);
+        assert!(row.beads.iter().all(|bead| bead.diameter_mm == 1.0));
+        // 1 mm beads that run 0.1 mm into each other; what is left over is shared out.
+        assert!((row.spacing_mm - 1.0).abs() < 0.11, "{}", row.spacing_mm);
+    }
+
     #[test]
     fn beads_are_spaced_by_the_requested_pitch() {
         let limits = Limits::default();
         let curve = line_curve(&limits);
-        let pitch = BeadOnCurveParams { gap_spacing: false, spacing_mm: 0.5, ..BeadOnCurveParams::default() };
+        let pitch = BeadOnCurveParams { gap_spacing: false, spacing_mm: 0.5, ..whole_curve() };
         let row = bead_on_curve(&curve, &pitch, &limits).unwrap();
         // 10 mm at 0.5 mm, inclusive of both ends.
         assert_eq!(row.beads.len(), 21);
@@ -538,7 +556,7 @@ mod tests {
     fn a_mirrored_taper_has_its_end_size_in_the_middle() {
         let limits = Limits::default();
         let curve = line_curve(&limits);
-        let params = BeadOnCurveParams { mirror: true, taper_gems: true, start_size_mm: 0.4, end_size_mm: 1.0, ..Default::default() };
+        let params = BeadOnCurveParams { mirror: true, taper_gems: true, start_size_mm: 0.4, end_size_mm: 1.0, ..whole_curve() };
         let row = bead_on_curve(&curve, &params, &limits).unwrap();
         let sizes: Vec<f64> = row.beads.iter().map(|bead| bead.diameter_mm).collect();
         assert!((sizes[0] - 0.4).abs() < 1.0e-9 && (sizes[sizes.len() - 1] - 0.4).abs() < 1.0e-9);
@@ -552,7 +570,7 @@ mod tests {
     #[test]
     fn beads_fill_a_line_from_end_to_end_and_a_loop_without_a_double_bead() {
         let limits = Limits::default();
-        let row = bead_on_curve(&line_curve(&limits), &BeadOnCurveParams::default(), &limits).unwrap();
+        let row = bead_on_curve(&line_curve(&limits), &whole_curve(), &limits).unwrap();
         // 0.65 mm fits 15 times into 10 mm; what is left over is shared out.
         assert_eq!(row.beads.len(), 16);
         assert!((row.beads[15].center[0] - 10.0).abs() < 1.0e-6);
@@ -561,7 +579,7 @@ mod tests {
             center: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], radius: 9.0,
             domain: [0.0, std::f64::consts::TAU], angle_domain: None,
         };
-        let ring = bead_on_curve(&circle, &BeadOnCurveParams::default(), &limits).unwrap();
+        let ring = bead_on_curve(&circle, &whole_curve(), &limits).unwrap();
         assert_eq!(ring.beads.len(), 86);
         let gap = |a: usize, b: usize| norm(sub(ring.beads[a].center, ring.beads[b].center));
         assert!((gap(0, 85) - gap(0, 1)).abs() < 1.0e-6);
@@ -571,7 +589,7 @@ mod tests {
     fn a_negative_spacing_is_refused() {
         assert_eq!(
             BeadOnCurveParams {
-                spacing_mm: -0.4,
+                spacing_mm: -0.6,
                 ..BeadOnCurveParams::default()
             }
             .validate()

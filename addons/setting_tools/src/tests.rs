@@ -261,7 +261,7 @@ fn prongs_and_beads_on_a_surface() {
     assert_eq!(r.create.len(), 2);
     let b = mesh_of(&r.create[0]).bbox();
     assert!(
-        (b[1][2] - 3.0).abs() < 1e-6 && (b[0][2] - 1.2).abs() < 1e-6,
+        (b[1][2] - 2.85).abs() < 1e-6 && (b[0][2] - 2.0).abs() < 1e-6 && (b[1][0] - b[0][0] - 0.6).abs() < 1e-2,
         "{b:?}"
     );
     let mut e = event(

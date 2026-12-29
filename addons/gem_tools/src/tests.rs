@@ -290,6 +290,22 @@ fn pave_fills_inside_the_margin() {
 }
 
 #[test]
+fn pave_fills_the_face_of_a_solid_without_a_curve() {
+    let r = run_with(
+        AUTO_PAVE,
+        vec![surface("s", cuboid([-5.0, -3.0, 0.0], [5.0, 3.0, 2.0]))],
+        json!({"ap_size": 1.0, "ap_min_size": 1.0, "ap_spacing": 0.1, "ap_margin": 0.2}),
+        vec![Input::Enter],
+    );
+    let c = centers(&r);
+    assert!(c.len() > 35, "{}", c.len());
+    assert!(min_gap(&c) > 0.1 - 1e-6);
+    for (p, _) in &c {
+        assert!(p[0].abs() <= 4.3 + 1e-6 && p[1].abs() <= 2.3 + 1e-6 && (p[2] - 2.0).abs() < 1e-6, "{p:?}");
+    }
+}
+
+#[test]
 fn pave_prongs_sit_between_three_stones() {
     let gems: Vec<PlacedGem> = [[0.0, 0.0, 0.0], [1.2, 0.0, 0.0], [0.6, 1.0392, 0.0]]
         .iter()

@@ -151,9 +151,9 @@ impl Default for MetalPieceParams {
             end_edits: Default::default(),
             gem_offset_mm: 0.0,
             gem_end_offset_mm: 0.0,
-            wall_mm: 0.8,
+            wall_mm: 1.2,
             height_mm: 1.0,
-            depth_mm: 1.2,
+            depth_mm: 1.5,
             floor_mm: 0.6,
             profile_end_width_mm: 0.0,
             mirror: true,
@@ -986,7 +986,7 @@ mod tests {
     }
 
     fn piece(row: &GemRow, mode: MetalPieceMode) -> MetalPiece {
-        build(row, &MetalPieceParams { mode, ..MetalPieceParams::default() }).unwrap()
+        build(row, &MetalPieceParams { mode, wall_mm: 0.8, depth_mm: 1.2, ..MetalPieceParams::default() }).unwrap()
     }
 
     fn span(mesh: &Mesh, axis: usize) -> [f64; 2] {
@@ -1024,7 +1024,7 @@ mod tests {
         assert!((0.999..1.001).contains(&near), "{near}");
         let waist = pinched.bodies[0].vertices.iter().map(|p| p[1].abs()).fold(f64::INFINITY, f64::min);
         assert!(waist < 0.85 || pinched.bodies[0].vertices.iter().any(|p| (p[0] - 1.0).abs() < 0.01 && p[1].abs() < 0.85));
-        let longer = build(&open_row(), &MetalPieceParams { mode: MetalPieceMode::RoundCorners, end_curvature_mm: 0.5, ..Default::default() }).unwrap();
+        let longer = build(&open_row(), &MetalPieceParams { mode: MetalPieceMode::RoundCorners, end_curvature_mm: 0.5, wall_mm: 0.8, depth_mm: 1.2, ..Default::default() }).unwrap();
         let (a, b) = (span(&round.bodies[0], 0), span(&longer.bodies[0], 0));
         assert!((b[1] - a[1] - 0.5).abs() < 1.0e-9 && (a[0] - b[0] - 0.5).abs() < 1.0e-9);
     }

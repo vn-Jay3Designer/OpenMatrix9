@@ -1163,8 +1163,8 @@ pub(super) fn raised(e: &Event) -> Reply {
     }
     let flat_preview = update == "ring";
     let r = selected_ring_rail(e).unwrap_or_else(|| ring_radius(e, "rb"));
-    let w = e.number("rb_width", 5.0).max(1.0);
-    let h = e.number("rb_height", 2.0).max(0.5);
+    let w = e.number("rb_width", 7.0).max(1.0);
+    let h = e.number("rb_height", 1.8).max(0.5);
     let shank_profile = e.text("rb_shank_profile", "comfort").to_owned();
     let text_profile = e.text("rb_text_profile", "flat").to_owned();
     let text = e.text("rb_text", "OM9").to_owned();

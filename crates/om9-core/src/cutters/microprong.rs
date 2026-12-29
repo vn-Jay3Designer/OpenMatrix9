@@ -83,9 +83,9 @@ impl Default for MicroProngParams {
         Self {
             mode: MicroProngMode::Standard,
             drop_mm: 0.0,
-            middle_width_mm: 0.0,
-            width_adjustment_mm: 0.35,
-            height_mm: 0.6,
+            middle_width_mm: 1.0,
+            width_adjustment_mm: 0.5,
+            height_mm: 1.0,
             bend_mm: 0.0,
             length_mm: 0.5,
             start_mm: 0.0,
@@ -97,18 +97,17 @@ impl Default for MicroProngParams {
 }
 
 impl MicroProngParams {
-    /// Defaults measured from the row: a prong a fifth of the stone wide, a U as deep as six
-    /// tenths of the pavilion.
+    /// The defaults, made smaller for stones under 2 mm so that a cutter is left.
     pub fn for_row(stones: &[GemSpec]) -> Result<Self> {
         let widest = stones.iter().map(|spec| spec.width_mm).fold(0.0, f64::max);
-        let deepest = stones.iter().map(|spec| spec.pavilion_depth_mm).fold(0.0, f64::max);
-        if widest <= 0.0 || deepest <= 0.0 {
+        if widest <= 0.0 {
             return Err(Error::Invalid("microprong gems"));
         }
         let neat = |value: f64| (value * 100.0).round() / 100.0;
         Ok(Self {
-            width_adjustment_mm: neat((widest * 0.2).clamp(0.2, 0.8)),
-            height_mm: neat((deepest * 0.6).max(0.1)),
+            width_adjustment_mm: neat((widest * 0.25).min(0.5)),
+            middle_width_mm: neat((widest * 0.5).min(1.0)),
+            height_mm: neat((widest * 0.5).clamp(0.1, 1.0)),
             ..Self::default()
         })
     }

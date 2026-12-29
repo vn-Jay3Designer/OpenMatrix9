@@ -347,6 +347,9 @@ fn bead_curve_picks_gem_and_commits_the_preview_positions() {
         c.select_objects(&[id]).unwrap();
         let mut p = Pointer::new(c, 16.);
         p.cmd("gvBeadOnCrv");
+        for option in ["Start=0", "End=1", "Size=0.6", "EndSize=0.6", "Spacing=0.05"] {
+            p.cmd(option);
+        }
         p.cmd("Direction=Down");
         p.cmd("Count=5");
         p.cmd("Taper=on");

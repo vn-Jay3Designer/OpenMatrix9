@@ -422,7 +422,7 @@ pub fn fill_holes(e: &Event) -> Reply {
 
 pub fn align_vertices(e: &Event) -> Reply {
     let flow = Flow::new("Align Mesh Vertices").objects_first("Select meshes to align vertices").plain()
-        .num("DistanceToAdjust", 0.01).toggle("NakedOnly", true)
+        .num("DistanceToAdjust", 0.001).toggle("NakedOnly", true)
         .confirm("Press Enter to align the vertices, or change an option");
     flow.step(e, &|_, _| Show::default(), &|c| {
         let tol = c.num(&flow, "DistanceToAdjust");

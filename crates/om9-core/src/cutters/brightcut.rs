@@ -58,7 +58,7 @@ pub struct BrightParams {
     pub flip: bool,
     /// Single: turn about the stone axis, degrees (`Angle`).
     pub rotation_deg: f64,
-    /// Single: slope of the walls from upright, degrees (`Cut Angle`).
+    /// Single: angle of the walls from the girdle plane, degrees; 90 is upright (`Cut Angle`).
     pub cut_angle_deg: f64,
     /// Single: from the middle of the stone to the wall at the girdle, mm.
     pub length_mm: f64,
@@ -69,17 +69,17 @@ pub struct BrightParams {
 impl Default for BrightParams {
     fn default() -> Self {
         Self {
-            height_mm: 0.1,
+            height_mm: 0.7,
             depth_mm: 0.0,
-            outside_mm: 0.1,
-            spacing_mm: 0.0,
-            taper_mm: 2.0,
+            outside_mm: 0.4,
+            spacing_mm: 0.1,
+            taper_mm: 3.5,
             start_mm: 0.0,
             end_mm: 0.0,
             mirror: true,
             flip: false,
             rotation_deg: 0.0,
-            cut_angle_deg: 45.0,
+            cut_angle_deg: 72.5,
             length_mm: 1.0,
             scale_2d_percent: 100.0,
         }
@@ -88,15 +88,14 @@ impl Default for BrightParams {
 
 impl BrightParams {
     /// Defaults measured from the stone.
-    pub fn for_gem(spec: &GemSpec) -> Result<Self> {
-        let size = spec.width_mm.max(spec.length_mm);
-        if size <= 0.0 {
+    pub fn for_gem(spec: &GemSpec, mode: BrightMode) -> Result<Self> {
+        if spec.width_mm.max(spec.length_mm) <= 0.0 {
             return Err(Error::Invalid("bright cutter gem"));
         }
         let neat = |value: f64| (value * 100.0).round() / 100.0;
         Ok(Self {
-            length_mm: neat(spec.length_mm * 0.5 + 0.05),
-            taper_mm: neat(size),
+            length_mm: neat(spec.length_mm * 0.6),
+            height_mm: if mode == BrightMode::Single { 1.5 } else { Self::default().height_mm },
             ..Self::default()
         })
     }
@@ -113,7 +112,7 @@ impl BrightParams {
         within(self.start_mm, -20.0, 20.0, "bright cutter start")?;
         within(self.end_mm, -20.0, 20.0, "bright cutter end")?;
         within(self.rotation_deg, -360.0, 360.0, "bright cutter angle")?;
-        within(self.cut_angle_deg, 0.0, 80.0, "bright cutter cut angle (0 to 80 degrees)")?;
+        within(self.cut_angle_deg, 10.0, 90.0, "bright cutter cut angle (10 to 90 degrees)")?;
         within(self.length_mm, MIN_CUTTER_MM, 50.0, "bright cutter length")?;
         within(self.scale_2d_percent, 1.0, 1000.0, "bright cutter 2D scale")
     }
@@ -163,7 +162,7 @@ pub fn build_single(
     if high - low < MIN_CUTTER_MM {
         return Err(Error::Invalid("bright cutter depth: nothing is left between the floor and the top"));
     }
-    let slope = params.cut_angle_deg.to_radians().tan();
+    let slope = (90.0 - params.cut_angle_deg).to_radians().tan();
     let (sin, cos) = params.rotation_deg.to_radians().sin_cos();
     let mut vertices = Vec::with_capacity(8);
     for z in [low, high] {

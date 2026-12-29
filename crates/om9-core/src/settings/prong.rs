@@ -494,14 +494,14 @@ impl Default for ProngParams {
     fn default() -> Self {
         Self {
             mode: ProngMode::GEM_FLOW_DEFAULT,
-            large_diameter_mm: 1.0,
-            small_diameter_mm: 0.8,
-            large_height_mm: 1.0,
-            small_height_mm: 1.0,
-            drop_mm: 0.5,
+            large_diameter_mm: 0.58,
+            small_diameter_mm: 0.46,
+            large_height_mm: 0.8,
+            small_height_mm: 0.8,
+            drop_mm: 0.2,
             nudge: DEFAULT_NUDGE,
-            fillet: 0.0,
-            taper: 0.0,
+            fillet: 0.68,
+            taper: 0.129,
             rotate_deg: 0.0,
             position: ProngPosition::Odd,
             end_mode: EndMode::FollowMode,
@@ -1289,11 +1289,11 @@ pub struct SurfaceProngParams {
 impl Default for SurfaceProngParams {
     fn default() -> Self {
         Self {
-            diameter_mm: 1.0,
-            height_mm: 1.0,
+            diameter_mm: 0.6,
+            height_mm: 0.85,
             drop_mm: 0.0,
-            fillet: 0.0,
-            taper: 0.0,
+            fillet: 0.5,
+            taper: 0.129,
             rotate_deg: 0.0,
             flip: false,
         }

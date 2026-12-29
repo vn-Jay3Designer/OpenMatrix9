@@ -29,8 +29,8 @@ Nhẫn chữ nổi / chìm: chữ hoặc đường cong kín chạy quanh đai n
 | `FontName=` | Phông khác |  |  |
 | `Bold=` | Chữ đậm | No |  |
 | `Italic=` | Chữ nghiêng | No |  |
-| `Width=` | Rộng đai | 5 | 1 … 20 |
-| `Height=` | Dày đai | 2 | 0.5 … 10 |
+| `Width=` | Rộng đai | 7 | 1 … 20 |
+| `Height=` | Dày đai | 1.8 | 0.5 … 10 |
 | `Text=` | Chữ trên đai | OM9 |  |
 | `TextEdgeOffset=` | Cách mép đai | 0.6 | 0 … 8 |
 | `TextRaisedHeight=` | Cao nổi (+)/chìm (-) | 0.6 | -2 … 3 |

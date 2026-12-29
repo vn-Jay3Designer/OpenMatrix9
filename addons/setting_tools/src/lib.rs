@@ -553,10 +553,13 @@ fn on_surface(e: &Event) -> Reply {
     let mut st: Clicks = load(e);
     let size = e.number(&format!("{p}_size"), if bead { 0.8 } else { 0.6 });
     let v_off = e.number(&format!("{p}_vertical_offset"), 0.0);
-    let height = e.number("pos_height", 1.0);
-    let drop = e.number("pos_drop", 0.8);
-    let taper = e.number("pos_taper", 0.0) / 100.0;
-    let fillet = e.number("pos_fillet", 100.0) / 100.0;
+    let height = e.number("pos_height", 0.85);
+    let drop = e.number("pos_drop", 0.0);
+    let taper = e.number("pos_taper", 12.9) / 100.0;
+    let fillet = e.number("pos_fillet", 50.0) / 100.0;
+    // The diameter is the one at the foot, as in the built-in Prong on Surface.
+    let top = (size / 2.0 * (1.0 - taper)).max(0.02);
+    let taper = size / 2.0 / top - 1.0;
     let tilt = e.number("pos_rotate", 0.0).to_radians();
     let copy = e.flag(&format!("{p}_copy"), true);
     let object_mode = bead && e.text("bos_mode", "bead") == "object";
@@ -621,7 +624,7 @@ fn on_surface(e: &Event) -> Reply {
         } else {
             let f = Frame::new(add(h.0, scale(h.1, v_off)), h.1, e.plane.x);
             let z = add(scale(f.z, tilt.cos()), scale(f.x, tilt.sin()));
-            prong_mesh(size / 2.0, height, drop, taper, fillet)
+            prong_mesh(top, height, drop, taper, fillet)
                 .placed(&Frame::new(f.origin, z, f.x))
         }
     };
@@ -631,7 +634,7 @@ fn on_surface(e: &Event) -> Reply {
         } else {
             let f = Frame::new(add(h.0, scale(h.1, v_off)), h.1, e.plane.x);
             let z = add(scale(f.z, tilt.cos()), scale(f.x, tilt.sin()));
-            exact_prong(size / 2.0, height, drop, taper, fillet, &Frame::new(f.origin, z, f.x))
+            exact_prong(top, height, drop, taper, fillet, &Frame::new(f.origin, z, f.x))
         }
     };
     let from = Frame::new(e.plane.origin, n, e.plane.x);

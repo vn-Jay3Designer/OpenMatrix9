@@ -185,7 +185,7 @@ fn micro_prong_builds_one_cutter_per_stone_and_middle_one_per_gap() {
 }
 
 #[test]
-fn the_bright_cutter_takes_one_block_per_stone_and_the_channel_one_trough() {
+fn the_bright_cutter_takes_one_block_per_stone_and_the_channel_a_trough_or_two_sides() {
     let (mut controller, _) = row_controller(1);
     controller.dispatch(BRIGHT_CUTTER, InvocationOrigin::Menu).expect("bright cutter");
     controller.submit("2DScale=140").expect("scale");
@@ -197,6 +197,8 @@ fn the_bright_cutter_takes_one_block_per_stone_and_the_channel_one_trough() {
 
     let (mut controller, _) = row_controller(2);
     controller.dispatch(BRIGHT_CUT_CHANNEL, InvocationOrigin::Menu).expect("bright cut channel");
+    assert_eq!(controller.row_cutter_session().expect("staged").cutters.len(), 2);
+    controller.submit("Spacing=0").expect("one trough");
     assert_eq!(controller.row_cutter_session().expect("staged").cutters.len(), 1);
     controller.submit("Spacing=1").expect("two sides");
     controller.submit("Enter").expect("commit");

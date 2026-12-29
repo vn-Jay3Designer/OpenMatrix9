@@ -290,6 +290,8 @@ fn bead_on_curve_commits_the_run_along_the_selected_curve() {
     controller
         .dispatch(BEAD_ON_CURVE, InvocationOrigin::Menu)
         .expect("start");
+    controller.submit("Start=0").unwrap();
+    controller.submit("End=1").unwrap();
     controller.submit("Pitch=1").expect("spacing option");
     controller.submit("Enter").expect("commit");
     assert_eq!(labels(&controller, "Bead").len(), 11);
@@ -308,6 +310,8 @@ fn bead_count_drives_the_run_and_spacing_returns_to_auto() {
     controller
         .dispatch(BEAD_ON_CURVE, InvocationOrigin::Menu)
         .expect("start");
+    controller.submit("Start=0").unwrap();
+    controller.submit("End=1").unwrap();
     controller.submit("Count=5").expect("count option");
     controller.submit("Enter").expect("commit");
     assert_eq!(labels(&controller, "Bead").len(), 5);
@@ -316,6 +320,8 @@ fn bead_count_drives_the_run_and_spacing_returns_to_auto() {
     controller
         .dispatch(BEAD_ON_CURVE, InvocationOrigin::Menu)
         .expect("start");
+    controller.submit("Start=0").unwrap();
+    controller.submit("End=1").unwrap();
     controller.submit("Pitch=2.5").expect("spacing option");
     controller.submit("Enter").expect("commit");
     assert_eq!(labels(&controller, "Bead").len(), 10);
@@ -708,7 +714,7 @@ fn prong_builder_empty_pick_modes_dimensions_styles_and_undo_redo() {
     else {
         panic!("expected prong builder");
     };
-    assert!((params.large_diameter_mm - 1.0).abs() < 1e-9);
+    assert!((params.large_diameter_mm - 0.58).abs() < 1e-9);
     controller.submit("Style=MyTestStyle").unwrap();
     let om9_app::session::settings_commands::SettingsDraft::Prongs { params, .. } =
         &controller.settings_pending().unwrap().draft

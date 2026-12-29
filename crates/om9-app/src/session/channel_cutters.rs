@@ -14,7 +14,7 @@ use om9_core::{
     cutters::{
         boolean::{BooleanMode, CutterCut, CutterKeep, apply as apply_boolean},
         brightcut::{
-            BrightParams, build_channel as build_bright_channel, build_single as build_bright_single,
+            BrightMode, BrightParams, build_channel as build_bright_channel, build_single as build_bright_single,
         },
         channel::{ChannelEnd, ChannelExtType, ChannelParams, build_row as build_channel},
         microprong::{MicroProngMode, MicroProngParams, build_row as build_microprong},
@@ -50,6 +50,10 @@ pub enum RowTool {
 }
 
 impl RowTool {
+    fn bright_mode(self) -> BrightMode {
+        if self == Self::BrightCutter { BrightMode::Single } else { BrightMode::Channel }
+    }
+
     pub const ALL: [Self; 4] = [
         Self::ChannelBuilder,
         Self::MicroProng,
@@ -192,7 +196,7 @@ impl RowCutterSession {
             (
                 ChannelParams::for_row(&specs)?,
                 MicroProngParams::for_row(&specs)?,
-                BrightParams::for_gem(&stones[0].spec)?,
+                BrightParams::for_gem(&stones[0].spec, tool.bright_mode())?,
             )
         } else {
             (
@@ -567,7 +571,7 @@ impl RowCutterSession {
                 .collect::<Vec<_>>();
             self.channel = ChannelParams::for_row(&specs)?;
             self.microprong = MicroProngParams::for_row(&specs)?;
-            self.bright = BrightParams::for_gem(&self.stones[0].spec)?;
+            self.bright = BrightParams::for_gem(&self.stones[0].spec, self.tool.bright_mode())?;
         }
         self.boolean = BooleanMode::Off;
         self.keep = CutterKeep::Preserve;
@@ -667,7 +671,7 @@ impl Controller {
                     let specs = vec![record.spec.clone()];
                     session.channel = ChannelParams::for_row(&specs)?;
                     session.microprong = MicroProngParams::for_row(&specs)?;
-                    session.bright = BrightParams::for_gem(&record.spec)?;
+                    session.bright = BrightParams::for_gem(&record.spec, session.tool.bright_mode())?;
                 }
             }
             if session.stones.len() >= 2 || session.tool == RowTool::BrightCutter {
@@ -751,7 +755,7 @@ impl Controller {
         let specs: Vec<_> = session.stones.iter().map(|s| s.spec.clone()).collect();
         session.channel = ChannelParams::for_row(&specs)?;
         session.microprong = MicroProngParams::for_row(&specs)?;
-        session.bright = BrightParams::for_gem(&session.stones[0].spec)?;
+        session.bright = BrightParams::for_gem(&session.stones[0].spec, session.tool.bright_mode())?;
         session.recompute()?;
         self.row_cutters = Some(session);
         Ok(())

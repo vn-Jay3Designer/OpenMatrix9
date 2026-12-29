@@ -39,7 +39,7 @@ pub(crate) fn addon_command_for(feature: &str) -> Option<&'static str> {
     let pave = PaveTool::command_name(word).or_else(|| {
         PaveTool::ALL.iter().find(|t| t.command().eq_ignore_ascii_case(word)).map(|t| t.command())
     })?;
-    [PaveTool::Auto, PaveTool::Manual, PaveTool::Springs]
+    [PaveTool::Auto, PaveTool::Manual, PaveTool::Springs, PaveTool::Azure, PaveTool::Prong]
         .into_iter()
         .map(|t| t.command())
         .find(|c| *c == pave)
@@ -81,16 +81,32 @@ impl Controller {
     pub fn is_pave_solid(&self, id: ObjectId) -> bool {
         self.document().entities.get(&id).is_some_and(|e| {
             !om9_core::model::is_tspline_box_cage(e)
+                && om9_core::gem::gem_record(e).is_none()
                 && matches!(e.geometry, Geometry::Brep(_) | Geometry::NativeBrep(_) | Geometry::Mesh(_))
         })
     }
 
-    /// A gem command started with a TSClay object selected runs the add-on's command at once.
-    /// `None` when the command is not one of them, nothing selected is a TSClay object, or no
-    /// enabled add-on provides the command.
+    /// A gem command that OM9's own tool can not finish runs the add-on's command at once: any of
+    /// them with a TSClay object selected, a pavé tool with a solid selected (its own tools take
+    /// loose surfaces only), and Pavé Azure and Pavé Prong always, which only need the stones.
+    /// Auto Pavé starts there too unless a loose surface is selected, so that its panel does not
+    /// change to another one when the surface is clicked.
+    /// `None` when none of this applies or no enabled add-on provides the command.
     pub(super) fn dispatch_tsclay_gem(&mut self, input: &str) -> Option<Result<()>> {
         let code = addon_command_for(input)?;
-        if !self.selection.iter().any(|id| self.is_tsclay_object(*id)) {
+        use super::gem_pave::PaveTool;
+        let pave = PaveTool::ALL.into_iter().find(|t| t.command() == code);
+        let loose = |id: &ObjectId| {
+            self.document().entities.get(id).is_some_and(|e| matches!(e.geometry, Geometry::Surface(_)))
+        };
+        let wanted = self.selection.iter().any(|id| self.is_tsclay_object(*id))
+            || match pave {
+                Some(PaveTool::Azure | PaveTool::Prong) => true,
+                Some(PaveTool::Auto) => !self.selection.iter().any(loose),
+                Some(_) => self.selection.iter().any(|id| self.is_pave_solid(*id)),
+                None => false,
+            };
+        if !wanted {
             return None;
         }
         let code = self.addon_code(code)?;
@@ -115,7 +131,12 @@ impl Controller {
         self.gem_placement_cancel();
         self.gem_pave_cancel();
         self.settings_pending = None;
-        let mut select: Vec<ObjectId> = stones.to_vec();
+        // Closed curves picked before the surface stay picked: they are the border of the pavé.
+        let mut select: Vec<ObjectId> = self.selected_ordered();
+        select.retain(|id| {
+            self.document().entities.get(id).is_some_and(|e| matches!(e.geometry, Geometry::Curve(_)))
+        });
+        select.extend_from_slice(stones);
         select.push(target);
         self.continue_gem_in_addon(&code, &select, spec)
     }
@@ -165,6 +186,6 @@ mod tests {
         assert_eq!(addon_command_for("BuilderProngOnSurface"), Some("BuilderProngOnSurface"));
         assert_eq!(addon_command_for("gvBeadOnSurface"), Some("BuilderBeadOnSurface"));
         assert_eq!(addon_command_for("BuilderGemOnCrv"), None);
-        assert_eq!(addon_command_for("BuilderPaveAzureBuilder"), None);
+        assert_eq!(addon_command_for("BuilderPaveAzureBuilder"), Some("BuilderPaveAzureBuilder"));
     }
 }
