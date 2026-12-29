@@ -1527,3 +1527,25 @@ fn surface_plane_secondary_icon_sets_center_before_the_first_pick() {
     app.controller.undo().unwrap();
     assert!(app.controller.document().entities.is_empty());
 }
+
+/// The File and View icons that open a window of OM9 answer a click, and icons without a
+/// command are not drawn.
+#[test]
+fn window_icons_answer_a_click() {
+    use om9_app::menu_catalog::{DROPPED, category};
+    let area = |id: &str| egui::Id::new(id);
+    for (menu, name, icon, window) in [(0, "File", "FileNotes", "file-notes"), (1, "View", "ViewManager", "view-manager")] {
+        let (mut app, context, _) = startup();
+        let at = app.top_menu_rect(menu).unwrap().center();
+        click(&mut app, &context, at);
+        frame(&mut app, &context, vec![]);
+        let shown: Vec<_> = category(name).unwrap().iter().filter(|icon| !DROPPED.contains(icon)).collect();
+        let index = shown.iter().position(|shown| **shown == icon).unwrap();
+        assert!(context.memory(|m| m.area_rect(area(window))).is_none());
+        assert_eq!(app.top_menu_selected(), Some(menu));
+        let at = app.rail_icon_rects[2 + index].center();
+        click(&mut app, &context, at);
+        frame(&mut app, &context, vec![]);
+        assert!(context.memory(|m| m.area_rect(area(window))).is_some(), "{icon} opened no window: {} icons, {}", app.rail_icon_rects.len(), app.status_line());
+    }
+}

@@ -263,11 +263,10 @@ impl MatrixApp {
                     }
                     "File" => {
                         use crate::file_lifecycle::FileKind;
-                        // Empty labels mark the same groups as the Matrix File menu.
+                        // Empty labels mark the same groups as the Matrix File menu. Only what OM9 does is listed.
                         let rows = [
                             ("New", "FileNew", "Ctrl+N", Some(FileKind::New), 0),
                             ("Open...", "FileOpen", "Ctrl+O", Some(FileKind::Open), 0),
-                            ("Open RVOC...", "", "", None, 0),
                             ("", "", "", None, 0),
                             ("Save", "FileSave", "Ctrl+S", Some(FileKind::Save), 0),
                             ("Save As...", "FileSaveAs", "", Some(FileKind::SaveAs), 0),
@@ -276,21 +275,15 @@ impl MatrixApp {
                             ("Save Small As...", "FileSaveSmallAs", "", None, 7),
                             (if self.controller.file_history_status().settings.is_some() { "✓ Save History in File" } else { "Save History in File" }, "", "", None, 8),
                             ("", "", "", None, 0),
-                            ("Incremental Save", "", "", None, 0),
                             ("User Library", "FileUserLibrary", "", None, 9),
                             ("User Library Add...", "FileUserLibraryAdd", "", None, 9),
-                            ("Submit to CAD/CAM", "FileStullerSubmit", "", None, 0),
-                            ("Export and Zip", "", "", None, 0),
-                            ("Insert...", "", "Ctrl+I", None, 0),
                             ("Import...", "FileImport", "", None, 1),
                             ("Export Selected...", "FileExportSelected", "", None, 2),
-                            ("Export with Origin...", "", "", None, 0),
                             ("Notes", "FileNotes", "", None, 9),
                             ("", "", "", None, 0),
                             ("Properties...", "", "", None, 5),
                             ("Print...", "FilePrint", "Ctrl+P", None, 9),
                             ("", "", "", None, 0),
-                            ("Send...", "", "", None, 0),
                             ("Exit", "", "", None, 3),
                             ("", "", "", None, 0),
                             ("Export 3DM...", "FileExportSelected", "", None, 4),
@@ -317,7 +310,6 @@ impl MatrixApp {
                                 4 => response.on_hover_text("Export Rhino 3DM"),
                                 6 | 7 => response.on_hover_text("Save without the Undo/Redo steps, for a lighter file"),
                                 8 => response.on_hover_text("Keep Undo/Redo steps in this .om9 file. Off for new files; limits are in Options > General"),
-                                _ if !enabled => response.on_hover_text("Not yet supported"),
                                 _ => response,
                             };
                             if enabled && response.clicked() {
@@ -429,15 +421,8 @@ impl MatrixApp {
                     }
                     "Curve" => {
                         egui::ScrollArea::vertical().max_height(620.0).show(ui, |ui| {
-                            for binding in crate::curve_menu::BINDINGS {
-                                let response = ui.add_enabled(
-                                    binding.enabled(),
-                                    egui::Button::new(binding.label),
-                                );
-                                if !binding.enabled() {
-                                    response.clone().on_hover_text(binding.disabled_reason);
-                                }
-                                if response.clicked() {
+                            for binding in crate::curve_menu::BINDINGS.iter().filter(|binding| binding.enabled()) {
+                                if ui.button(binding.label).clicked() {
                                     self.invoke(binding.feature, InvocationOrigin::Menu);
                                     ui.close();
                                 }
@@ -540,7 +525,7 @@ impl MatrixApp {
                                 let items: Vec<_> = self
                                     .features
                                     .iter()
-                                    .filter(|f| feature_category(f) == name)
+                                    .filter(|f| feature_category(f) == name && self.controller.has_command(&f.id))
                                     .cloned()
                                     .collect();
                                 for f in items {
@@ -1106,6 +1091,14 @@ impl MatrixApp {
             }
             return response;
         }
+        if let Some((_, label)) = crate::menu_catalog::WINDOW.iter().find(|(code, _)| *code == name) {
+            let help = self.controller.tr().command(name, label).to_string();
+            let response = self.icon(ui, name, true, &help);
+            if response.clicked() {
+                self.invoke(name, InvocationOrigin::Menu);
+            }
+            return response;
+        }
         let catalog_reason = crate::curve_menu::by_icon(name)
             .map(|binding| binding.disabled_reason)
             .or_else(|| crate::surface_menu::by_icon(name).map(|binding| binding.disabled_reason));
@@ -1198,6 +1191,19 @@ impl MatrixApp {
         } else {
             self.icon(ui, name, false, name)
         }
+    }
+    /// The menu icons (dropped ones apart) that a click would not start.
+    pub fn dead_menu_icons(&self) -> Vec<&'static str> {
+        TOP_MENUS.iter().chain(CATEGORIES.iter()).flat_map(|menu| category_palette(menu)).copied()
+            .filter(|name| {
+                let fallback = self.features.iter().find(|f| crate::icons::icon_name(&f.id) == Some(*name)).map(|f| f.id.as_str());
+                !(crate::menu_catalog::DROPPED.contains(name)
+                    || crate::menu_catalog::WINDOW.iter().any(|(code, _)| code == name)
+                    || super::sculpt::is_command(name)
+                    || matches!(*name, "RhinoOptions" | "SolidBooleanSplit" | "SolidCreateSolid")
+                    || om9_core::top11::Top11Action::from_catalog(name).or_else(|| om9_core::top11::Top11Action::from_icon(name)).is_some()
+                    || self.controller.icon_target(name, fallback).is_some_and(|target| target.enabled))
+            }).collect()
     }
     /// Where the corner triangle of a TSClay menu group was drawn last frame.
     pub fn tsclay_flyout_rect(&self, group: &str) -> Option<Rect> {
@@ -1451,12 +1457,12 @@ impl MatrixApp {
                 let category = CATEGORIES[self.main_category];
                 let palette_name = top.map_or(category, |index| TOP_MENUS[index]);
                 let base_palette = if top.is_some() {
-                    crate::menu_catalog::category(palette_name).unwrap_or(&[])
+                    category_palette(palette_name)
                 } else {
                     category_palette(category)
                 };
                 let mut palette: Vec<String> =
-                    base_palette.iter().map(|s| (*s).to_owned()).collect();
+                    base_palette.iter().filter(|s| !crate::menu_catalog::DROPPED.contains(s)).map(|s| (*s).to_owned()).collect();
                 for extra in self.controller.extra_menu_commands(palette_name) {
                     if !palette.iter().any(|existing| existing == &extra) {
                         palette.push(extra);
@@ -2461,7 +2467,7 @@ impl MatrixApp {
     }
 }
 // Temporary display preference. Keep the full Tools catalog for CMD and add-on dispatch.
-fn menu_icon_visible(menu: &str, code: &str) -> bool {
+pub(super) fn menu_icon_visible(menu: &str, code: &str) -> bool {
     menu != "Tools" || !matches!(code, "BuilderBermarkLibrary" | "BuilderStullerFindingsLibrary")
 }
 

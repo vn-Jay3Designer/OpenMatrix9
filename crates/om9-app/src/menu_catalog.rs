@@ -477,13 +477,15 @@ pub const TSCLAY_MENU: &[MenuGroup] = &[
     },
 ];
 
-/// Reference icons of [`SUBD`] that the compact TSClay menu leaves out.
+/// Icons that the compact TSClay menu leaves out.
 pub const TSCLAY_MENU_DROPPED: &[&str] = &[
     "ClayooEditItem",
     "ClayooCreationFromTSplines",
     "ClayooEditShell",
     "ClayooEditExtract",
     "ClayooEditProjectToPlane",
+    "TSClayMerge",
+    "TSClaySmoothToggle",
 ];
 
 pub const ART: &[&str] = &[
@@ -636,6 +638,39 @@ pub const RENDER: &[&str] = &[
     "RenderEffectsApplyDisplacement",
 ];
 
+/// Reference icons with no function in OM9 yet: the menus leave them out. The Render ones come
+/// later; Stuller Submit and System 6 HD 3 View are dropped by the user's choice.
+pub const DROPPED: &[&str] = &[
+    "FileStullerSubmit",
+    "OthersSystem6HD3View",
+    "BuilderRenderVrayRenderStyler",
+    "BuilderProps",
+    "AnalyzeSurfaceEnvironmentMap",
+    "RenderEffectsApplyEdgeSoftening",
+    "BuilderAnimationBuilderAdvanced",
+    "BuilderLayoutTools",
+    "BuilderRenderScheduler",
+    "WebViewer",
+    "RenderEffectsApplyDisplacement",
+];
+
+/// Menu icons whose command is a window of OM9 or a file dialog, with their English names. The
+/// window runs them by their menu code; the drawing engine does not know them.
+pub const WINDOW: &[(&str, &str)] = &[
+    ("FileImport", "Import"),
+    ("FileSaveSmall", "Save Small"),
+    ("FileSaveSmallAs", "Save Small As"),
+    ("FileUserLibrary", "User Library"),
+    ("FileUserLibraryAdd", "User Library Add"),
+    ("FileNotes", "Notes"),
+    ("FilePrint", "Print"),
+    ("ViewBackgroundBitmapPictureFrame", "Picture Frame"),
+    ("ViewManager", "View Manager"),
+    ("ClayooCreationBlueprint", "Blueprint"),
+    ("ViewShowZBuffer", "Show Z-Buffer"),
+    ("EmbossClayEmbossResources", "Clay Emboss Resources"),
+];
+
 /// Menu icons for one top menu or category, in the reference order.
 pub fn category(name: &str) -> Option<&'static [&'static str]> {
     match name {
@@ -693,6 +728,16 @@ mod tests {
                     "{name}: missing authored icon {icon}"
                 );
             }
+        }
+    }
+
+    /// The dropped icons are real icons of a menu, and none of them has a command behind it.
+    #[test]
+    fn dropped_icons_have_no_command() {
+        let controller = crate::session::Controller::new(om9_core::model::Document::with_template_tolerance("menu"), crate::document_limits()).unwrap();
+        for icon in DROPPED {
+            assert!([FILE, VIEW, RENDER].iter().any(|menu| menu.contains(icon)), "{icon}");
+            assert!(controller.menu_icon_target(icon).is_none_or(|target| !target.enabled), "{icon} runs");
         }
     }
 

@@ -261,9 +261,17 @@ impl Controller {
                     || super::gem_cutters::CutterTool::handles(candidate)
                     || super::channel_cutters::RowTool::handles(candidate)
                     || super::ring_cutters::RingCutterTool::handles(candidate)
-                    || candidate == super::head_commands::BEZEL_CUTTER)
+                    || candidate == super::head_commands::BEZEL_CUTTER
+                    // Commands started by their menu code (Zoom Window, Reduce Mesh).
+                    || Self::availability(candidate).is_ok())
                     .then_some(candidate)
-            })?;
+            });
+        // Some commands start by their menu code only (Zoom Window, Restore Viewports, Reduce
+        // Mesh): the catalog feature drawn for the icon has no command of its own.
+        let own = curve.is_none() && surface.is_none()
+            && builtin.is_none_or(|feature| Self::availability(feature).is_err())
+            && Self::availability(icon).is_ok();
+        let builtin = if own { icon } else { builtin? };
         let catalog_enabled = curve.is_none_or(crate::curve_menu::CurveMenuBinding::enabled)
             && surface.is_none_or(crate::surface_menu::SurfaceMenuBinding::enabled);
         Some(IconTarget::builtin(
@@ -301,6 +309,10 @@ impl Controller {
             Some(target) => self.dispatch_effect(&target.command, InvocationOrigin::Menu),
             None => Err(first),
         }
+    }
+    /// OM9 has this command, whether or not it can run on the present selection.
+    pub fn has_command(&self, feature: &str) -> bool {
+        Self::availability(feature).is_ok() || self.is_available(feature)
     }
     /// Menu/icon/F6 gate: a built-in operation or a command an enabled add-on provides.
     pub fn is_available(&self, feature: &str) -> bool {

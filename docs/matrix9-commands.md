@@ -26,7 +26,7 @@ the icon table and the bundled add-on manifests. Do not edit by hand; regenerate
 | SubD (Clayoo) | 3 | 58 | 0 | 58 |
 | Builder | 0 | 16 | 0 | 16 |
 | Tools | 11 | 31 | 0 | 31 |
-| Gems | 8 | 35 | 0 | 35 |
+| Gems | 35 | 35 | 0 | 35 |
 | Settings | 11 | 11 | 0 | 12 |
 | Cutters | 11 | 1 | 0 | 11 |
 
@@ -385,44 +385,44 @@ Menu colour: Blue. OM9 built in: 11, OM9 Matrix add-on: 31, neither: 0 of 31.
 
 ## Gems
 
-Menu colour: LBlue. OM9 built in: 8, OM9 Matrix add-on: 35, neither: 0 of 35.
+Menu colour: LBlue. OM9 built in: 35, OM9 Matrix add-on: 35, neither: 0 of 35.
 
 | Position | Code | Name | Icon | Runs |
 |---|---|---|---|---|
 | 1 | `BuilderGemLoader` | Gem Loader | `gems-minimal/BuilderGemLoader.svg` | add-on `om9_matrix` (OM9 also has it) |
 | 2 | `BuilderGemOnCrv` | Gem on Curve | `gems-minimal/BuilderGemOnCrv.svg` | add-on `om9_matrix` (OM9 also has it) |
-| 3 | `BuilderGemOnCrvAdvanced` | Gem on Curve Advanced | `gems-minimal/BuilderGemOnCrvAdvanced.svg` | add-on `om9_matrix` |
-| 4 | `BuilderGemCountOnCrv` | Gem Count on Curve | `gems-minimal/BuilderGemCountOnCrv.svg` | add-on `om9_matrix` |
-| 5 | `BuilderGemListOnCrv` | Gem List on Curve | `gems-minimal/BuilderGemListOnCrv.svg` | add-on `om9_matrix` |
-| 6 | `BuilderGemOnCrvMulti` | Gem on Curve Multi | `gems-minimal/BuilderGemOnCrvMulti.svg` | add-on `om9_matrix` |
-| 7 | `BuilderGemProfile` | BuilderGemProfile | `gems-minimal/BuilderGemProfile.svg` | add-on `om9_matrix` |
-| 8 | `BuilderGemGuides` | Gem Guides | `gems-minimal/BuilderGemGuides.svg` | add-on `om9_matrix` |
+| 3 | `BuilderGemOnCrvAdvanced` | Gem on Curve Advanced | `gems-minimal/BuilderGemOnCrvAdvanced.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 4 | `BuilderGemCountOnCrv` | Gem Count on Curve | `gems-minimal/BuilderGemCountOnCrv.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 5 | `BuilderGemListOnCrv` | Gem List on Curve | `gems-minimal/BuilderGemListOnCrv.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 6 | `BuilderGemOnCrvMulti` | Gem on Curve Multi | `gems-minimal/BuilderGemOnCrvMulti.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 7 | `BuilderGemProfile` | BuilderGemProfile | `gems-minimal/BuilderGemProfile.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 8 | `BuilderGemGuides` | Gem Guides | `gems-minimal/BuilderGemGuides.svg` | add-on `om9_matrix` (OM9 also has it) |
 | 9 | `BuilderOrientToGem` | Orient to Gem | `gems-minimal/BuilderOrientToGem.svg` | add-on `om9_matrix` (OM9 also has it) |
-| 10 | `BuilderHalo` | BuilderHalo | `gems-minimal/BuilderHalo.svg` | add-on `om9_matrix` |
+| 10 | `BuilderHalo` | BuilderHalo | `gems-minimal/BuilderHalo.svg` | add-on `om9_matrix` (OM9 also has it) |
 | 11 | `BuilderGemOnSurface` | Gem on Surface | `gems-minimal/BuilderGemOnSurface.svg` | add-on `om9_matrix` (OM9 also has it) |
 | 12 | `BuilderCustomGem` | BuilderCustomGem | `gems-minimal/BuilderCustomGem.svg` | add-on `om9_matrix` (OM9 also has it) |
 | 13 | `BuilderEmerald` | Emerald Builder | `gems-minimal/BuilderEmerald.svg` | add-on `om9_matrix` (OM9 also has it) |
 | 14 | `BuilderBaguette` | Baguette Builder | `gems-minimal/BuilderBaguette.svg` | add-on `om9_matrix` (OM9 also has it) |
-| 15 | `BuilderTaperBagChannel` | Baguette Channel | `gems-minimal/BuilderTaperBagChannel.svg` | add-on `om9_matrix` |
-| 16 | `BuilderTaperBagBetweenTwoCurves` | BuilderTaperBagBetweenTwoCurves | `gems-minimal/BuilderTaperBagBetweenTwoCurves.svg` | add-on `om9_matrix` |
-| 17 | `BuilderGemBetweenTwoCurves` | BuilderGemBetweenTwoCurves | `gems-minimal/BuilderGemBetweenTwoCurves.svg` | add-on `om9_matrix` |
-| 18 | `BuilderClusterBuilderOld` | BuilderClusterBuilderOld | `gems-minimal/BuilderClusterBuilderOld.svg` | add-on `om9_matrix` |
-| 19 | `BuilderGemReporter` | BuilderGemReporter | `gems-minimal/BuilderGemReporter.svg` | add-on `om9_matrix` |
-| 20 | `BuilderGemMap` | Gem Map | `gems-minimal/BuilderGemMap.svg` | add-on `om9_matrix` |
-| 21 | `BuilderPaveDialog` | BuilderPaveDialog | `gems-minimal/BuilderPaveDialog.svg` | add-on `om9_matrix` |
-| 22 | `BuilderPaveBuilder` | BuilderPaveBuilder | `gems-minimal/BuilderPaveBuilder.svg` | add-on `om9_matrix` |
-| 23 | `BuilderPaveAzureBuilder` | BuilderPaveAzureBuilder | `gems-minimal/BuilderPaveAzureBuilder.svg` | add-on `om9_matrix` |
-| 24 | `BuilderPaveProngBuilder` | BuilderPaveProngBuilder | `gems-minimal/BuilderPaveProngBuilder.svg` | add-on `om9_matrix` |
-| 25 | `BuilderGemSprings` | BuilderGemSprings | `gems-minimal/BuilderGemSprings.svg` | add-on `om9_matrix` |
-| 26 | `BuilderGemFollow` | Gem Follow | `gems-minimal/BuilderGemFollow.svg` | add-on `om9_matrix` |
-| 27 | `BuilderGemControl` | Gem Control | `gems-minimal/BuilderGemControl.svg` | add-on `om9_matrix` |
-| 28 | `OthersMatchAttributes` | Match Attributes | `gems-minimal/OthersMatchAttributes.svg` | add-on `om9_matrix` |
-| 29 | `OthersSaveStyle` | OthersSaveStyle | `gems-minimal/OthersSaveStyle.svg` | add-on `om9_matrix` |
-| 30 | `OthersLoadStyle` | OthersLoadStyle | `gems-minimal/OthersLoadStyle.svg` | add-on `om9_matrix` |
-| 31 | `BuilderGVDGemFlow` | Gem Flow | `gems-minimal/BuilderGVDGemFlow.svg` | add-on `om9_matrix` |
-| 32 | `BuilderGVDGemSplop` | Gem Splop | `gems-minimal/BuilderGVDGemSplop.svg` | add-on `om9_matrix` |
-| 33 | `BuilderPaveSphere` | BuilderPaveSphere | `gems-minimal/BuilderPaveSphere.svg` | add-on `om9_matrix` |
-| 34 | `BuilderGemUpdate` | BuilderGemUpdate | `gems-minimal/BuilderGemUpdate.svg` | add-on `om9_matrix` |
+| 15 | `BuilderTaperBagChannel` | Baguette Channel | `gems-minimal/BuilderTaperBagChannel.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 16 | `BuilderTaperBagBetweenTwoCurves` | BuilderTaperBagBetweenTwoCurves | `gems-minimal/BuilderTaperBagBetweenTwoCurves.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 17 | `BuilderGemBetweenTwoCurves` | BuilderGemBetweenTwoCurves | `gems-minimal/BuilderGemBetweenTwoCurves.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 18 | `BuilderClusterBuilderOld` | BuilderClusterBuilderOld | `gems-minimal/BuilderClusterBuilderOld.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 19 | `BuilderGemReporter` | BuilderGemReporter | `gems-minimal/BuilderGemReporter.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 20 | `BuilderGemMap` | Gem Map | `gems-minimal/BuilderGemMap.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 21 | `BuilderPaveDialog` | BuilderPaveDialog | `gems-minimal/BuilderPaveDialog.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 22 | `BuilderPaveBuilder` | BuilderPaveBuilder | `gems-minimal/BuilderPaveBuilder.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 23 | `BuilderPaveAzureBuilder` | BuilderPaveAzureBuilder | `gems-minimal/BuilderPaveAzureBuilder.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 24 | `BuilderPaveProngBuilder` | BuilderPaveProngBuilder | `gems-minimal/BuilderPaveProngBuilder.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 25 | `BuilderGemSprings` | BuilderGemSprings | `gems-minimal/BuilderGemSprings.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 26 | `BuilderGemFollow` | Gem Follow | `gems-minimal/BuilderGemFollow.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 27 | `BuilderGemControl` | Gem Control | `gems-minimal/BuilderGemControl.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 28 | `OthersMatchAttributes` | Match Attributes | `gems-minimal/OthersMatchAttributes.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 29 | `OthersSaveStyle` | OthersSaveStyle | `gems-minimal/OthersSaveStyle.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 30 | `OthersLoadStyle` | OthersLoadStyle | `gems-minimal/OthersLoadStyle.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 31 | `BuilderGVDGemFlow` | Gem Flow | `gems-minimal/BuilderGVDGemFlow.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 32 | `BuilderGVDGemSplop` | Gem Splop | `gems-minimal/BuilderGVDGemSplop.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 33 | `BuilderPaveSphere` | BuilderPaveSphere | `gems-minimal/BuilderPaveSphere.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 34 | `BuilderGemUpdate` | BuilderGemUpdate | `gems-minimal/BuilderGemUpdate.svg` | add-on `om9_matrix` (OM9 also has it) |
 | 35 | `BuilderGemPositioner` | Gem Positioner (MSR) | `gems-minimal/BuilderGemPositioner.svg` | add-on `om9_matrix` (OM9 also has it) |
 
 ## Settings

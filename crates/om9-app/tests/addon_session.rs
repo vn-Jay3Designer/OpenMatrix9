@@ -7815,6 +7815,7 @@ fn window_commands_open_their_windows() {
         let names: Vec<_> = features.iter().map(|(id, c)| FeatureName { id, command: c.as_deref() }).collect();
         app.controller.attach_addons(host(&tmp), &names);
         for line in ["Sphere", "0,0,0", "5"] { app.controller.submit(line).unwrap(); }
+        assert_eq!(app.dead_menu_icons(), Vec::<&str>::new(), "menu icons that a click would not start");
         for (name, lines) in [("ShowZBuffer", &["ShowZBuffer"][..]), ("ClayEmbossResources", &["ClayEmbossResources"]), ("TextBlock", &["TextBlock", "0,0,0"])] {
             // The command line first: a typed command needs its focus.
             let steps: Vec<_> = std::iter::once(serde_json::json!({"click": [700, 98]})).chain(lines.iter().flat_map(|line| [serde_json::json!({"text": line}), serde_json::json!({"key": "Enter"})])).chain([serde_json::json!({"wait": 2})]).collect();

@@ -142,11 +142,14 @@ fn rows(controller: &Controller) -> Vec<Row> {
             }
         }
         for code in codes {
+            if menu_catalog::DROPPED.contains(&code.as_str()) { continue; }
             if *menu == "SubD" && menu_catalog::TSCLAY_MENU_DROPPED.contains(&code.as_str()) { continue; }
             let target = controller.menu_icon_target(&code);
             let runs = target.as_ref().map_or(code.as_str(), |t| t.command.as_str());
+            let window = menu_catalog::WINDOW.iter().find(|(name, _)| *name == code).map(|(_, label)| (*label).to_owned());
             let label = controller
                 .addon_command_label(runs)
+                .or(window)
                 .or_else(|| features.iter().find(|f| f.id == runs).map(|f| f.name.clone()))
                 .unwrap_or_else(|| words(&code));
             out.push(Row { enabled: target.is_some_and(|t| t.enabled), code, menu: shown(menu), label: label.replace("Clayoo", "TSClay") });

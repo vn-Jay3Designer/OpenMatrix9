@@ -325,10 +325,9 @@ fn icon_size_audit_all_categories_at_common_resolutions_and_scales() {
             let mut checked_pages = 0;
             for (index, name) in categories.iter().enumerate() {
                 app.main_category = index;
-                let total = if *name == "Tools" {
-                    29
-                } else {
-                    crate::menu_catalog::category(name).unwrap().len()
+                let total = if *name == "SubD" { crate::menu_catalog::TSCLAY_MENU.len() } else {
+                    crate::menu_catalog::category(name).unwrap().iter()
+                        .filter(|icon| !crate::menu_catalog::DROPPED.contains(icon) && super::chrome::menu_icon_visible(name, icon)).count()
                 };
                 for page in 0..total.div_ceil(20).max(1) {
                     ctx.memory_mut(|m| {
