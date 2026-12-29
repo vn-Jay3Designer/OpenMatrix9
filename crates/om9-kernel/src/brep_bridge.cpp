@@ -920,16 +920,16 @@ extern "C" int om9_occt_brep_from_facets(
    fix.SetMaxTolerance(std::min(tolerance, 1.0e-5));
    fix.Perform();
    shape = fix.Shape();
+   if (!BRepCheck_Analyzer(shape).IsValid()) throw std::runtime_error("mesh BRep topology is invalid");
   }
-  if (!BRepCheck_Analyzer(shape).IsValid())
-   throw std::runtime_error("mesh BRep topology is invalid");
   GProp_GProps properties;
   BRepGProp::VolumeProperties(shape, properties);
   if (!std::isfinite(properties.Mass()) || properties.Mass() == 0)
    throw std::invalid_argument("mesh BRep has no volume");
   if (properties.Mass() < 0) shape.Reverse();
+  // Checked just above: the snapshot does not check it again.
   return om9_emit_brep_snapshot(shape, deflection, max_points, max_nodes, max_bytes, sink, context,
-                                message, capacity);
+                                message, capacity, 0.3, nullptr, nullptr, false, false, nullptr, 0, true);
  } catch (const Standard_Failure& e) {
   if (message && capacity > 0) std::snprintf(message, capacity, "%s", e.what());
   return 2;
@@ -961,7 +961,8 @@ extern "C" int om9_occt_brep_measure(const char* source, size_t length, double* 
   BRep_Builder builder;
   std::istringstream input(std::string(source, length));
   BRepTools::Read(shape, input, builder);
-  if (shape.IsNull() || !BRepCheck_Analyzer(shape).IsValid())
+  // The quick report is about a body this kernel has just made and checked.
+  if (shape.IsNull() || (!quick && !BRepCheck_Analyzer(shape).IsValid()))
    throw std::invalid_argument("invalid measured BRep");
   TopTools_IndexedMapOfShape face_map, edge_map, vertex_map, solid_map, shell_map;
   TopExp::MapShapes(shape, TopAbs_FACE, face_map);

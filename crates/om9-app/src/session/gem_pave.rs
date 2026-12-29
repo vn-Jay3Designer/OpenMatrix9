@@ -2097,6 +2097,7 @@ impl Controller {
         let mut uvs = Vec::with_capacity(layout.stations.len());
         let mut used = std::collections::BTreeSet::new();
         let mut geometry_cache = Vec::new();
+        self.pave_share_geometries(layout.stations.iter().map(|station| &station.spec), session.brep, &mut geometry_cache);
         let mut controlled_recipes = Vec::new();
         let mut controlled_results = Vec::new();
         for (index, station) in layout.stations.iter().enumerate() {
@@ -2292,6 +2293,7 @@ impl Controller {
         let document = self.document;
         let mut mutations = Vec::new();
         let mut geometry_cache = Vec::new();
+        self.pave_share_geometries(gems.iter().map(|instance| &instance.spec), session.brep, &mut geometry_cache);
         for instance in gems {
             let geometry = self.pave_child_geometry_cached(&instance.spec, session.brep, &mut geometry_cache)?;
             let mut record = GemRecord::new(instance.spec.clone());
@@ -2813,6 +2815,36 @@ impl Controller {
             return Err(Error::Invalid("pave gem mesh open"));
         }
         self.gem_geometry(mesh, brep)
+    }
+
+    /// Fill `cache` with the solids of all different `specs`, made side by side. One that fails is
+    /// left out: [`Self::pave_child_geometry_cached`] makes it again and reports why.
+    fn pave_share_geometries<'a>(&self, specs: impl Iterator<Item = &'a GemSpec>, brep: bool,
+        cache: &mut Vec<(GemSpec, Geometry)>) {
+        #[cfg(feature = "occt-brep")]
+        if brep {
+            let mut different: Vec<&GemSpec> = Vec::new();
+            for spec in specs { if !different.contains(&spec) { different.push(spec); } }
+            let workers = std::thread::available_parallelism().map_or(1, |count| count.get()).min(8);
+            if workers < 2 || different.len() < 2 { return; }
+            let limits = self.coordinator.limits();
+            for batch in different.chunks(workers) {
+                let made: Vec<_> = std::thread::scope(|scope| {
+                    let jobs: Vec<_> = batch.iter().map(|spec| scope.spawn(move || {
+                        let mesh = build_mesh(spec).ok().filter(|mesh| mesh.closed)?;
+                        om9_kernel::gem::gem_brep(&mesh, limits).ok()
+                    })).collect();
+                    jobs.into_iter().map(|job| job.join().ok().flatten()).collect()
+                });
+                for (spec, shape) in batch.iter().zip(made) {
+                    if let Some(Ok(shape)) = shape.map(|shape| self.coordinator.register_brep_candidate(shape)) {
+                        cache.push(((*spec).clone(), Geometry::Brep(shape)));
+                    }
+                }
+            }
+        }
+        #[cfg(not(feature = "occt-brep"))]
+        let _ = (specs, brep, cache);
     }
 
     pub(super) fn pave_child_geometry_cached(&self, spec: &GemSpec, brep: bool,
