@@ -96,6 +96,7 @@ impl CaptureJob {
                 });
         port.set_window_known_gpu_bytes(used);
         port.set_display_mode(capture.view.mode);
+        port.set_object_lines_off(capture.clean);
         port.set_look(app.options.preferences.look);
         port.set_object_style(app.options.preferences.objects(capture.view.mode));
         port.set_grid_visibility(crate::display::GridVisibility {

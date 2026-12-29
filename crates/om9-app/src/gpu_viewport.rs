@@ -277,6 +277,8 @@ pub struct GpuViewport {
     look: crate::display::ViewLook,
     objects: crate::display::ObjectStyle,
     transparent_background: bool,
+    /// A customer picture (quote sheet): the objects' edges and isocurves are left out.
+    object_lines_off: bool,
     last_mode: Option<DisplayMode>,
     last_camera: Option<om9_scene::camera::Camera>,
     /// Scene epoch and CPlane revision of the last rendered frame: new geometry must repaint even when the
@@ -1549,6 +1551,7 @@ impl GpuViewport {
             look: Default::default(),
             objects: Default::default(),
             transparent_background: false,
+            object_lines_off: false,
             last_mode: None,
             last_camera: None,
             last_epoch: None,
@@ -2266,6 +2269,9 @@ impl GpuViewport {
     }
     pub fn set_display_mode(&mut self, mode: DisplayMode) {
         self.display_mode = mode;
+    }
+    pub(crate) fn set_object_lines_off(&mut self, off: bool) {
+        self.object_lines_off = off;
     }
     pub(crate) fn set_transparent_background(&mut self, transparent:bool) {
         if self.transparent_background != transparent {
@@ -3161,14 +3167,16 @@ impl GpuViewport {
                 }
                 if self.display_mode != DisplayMode::Wireframe {
                     use om9_render::scene::ScenePass;
+                    // A transparent picture still draws its surfaces depth-tested and depth-written
+                    // (the opaque pass, cleared to transparent): the overlay pass writes no depth, so
+                    // far triangles drawn later speckled through a ring's inner wall.
                     let style = if self.display_mode == DisplayMode::Ghosted {
                         ScenePass::Ghosted
-                    } else if self.transparent_background {
-                        ScenePass::Overlay
                     } else {
                         ScenePass::Opaque
                     };
-                    gpu.batch.background = self.look.clear_color(self.display_mode);
+                    gpu.batch.background = if self.transparent_background { wgpu::Color::TRANSPARENT }
+                        else { self.look.clear_color(self.display_mode) };
                     main_camera = match gpu.batch.encode_view_pass(
                         encoder,
                         &render_colour,
@@ -3215,9 +3223,10 @@ impl GpuViewport {
                     width,
                     height, wire_plane,
                 );
-                let world_uniform = world.fixed.encode_wires(
+                let lines = !self.object_lines_off;
+                let world_uniform = if lines { world.fixed.encode_wires(
                     encoder, &render_colour, resolve, &depth, camera, width, height, wire_plane,
-                );
+                ) } else { None };
                 let world_ghost_uniform = if delta.0 != om9_core::geometry::Transform::identity().0 {
                     world.ghost.encode_pass(encoder, &render_colour, resolve, &depth, camera, width, height)
                 } else { None };
@@ -3232,9 +3241,9 @@ impl GpuViewport {
                         height,
                     )
                 } else { None };
-                let world_moving_uniform = world.moving.encode_wires(
+                let world_moving_uniform = if lines { world.moving.encode_wires(
                     encoder, &render_colour, resolve, &depth, camera, width, height, wire_plane,
-                );
+                ) } else { None };
                 let moving_uniform = overlays.moving.encode_wires(
                     encoder,
                     &render_colour,
