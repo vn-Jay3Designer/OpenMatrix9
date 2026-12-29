@@ -11,7 +11,7 @@ Bo cung bán kính không đổi giữa hai mặt như Rhino 5 FilletSrf (bi lă
 ## Cách dùng
 
 1. Chọn mặt thứ nhất: bấm vào phía muốn giữ.
-2. Chọn mặt thứ hai: bấm vào phía muốn giữ.
+2. Chọn mặt thứ hai: bấm vào phía muốn giữ. Hai mặt kề nhau của một khối: cạnh chung được làm ngay, khối vẫn kín.
 
 ## Tuỳ chọn (lệnh phụ)
 

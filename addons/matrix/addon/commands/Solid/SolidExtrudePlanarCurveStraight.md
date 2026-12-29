@@ -1,6 +1,6 @@
 # Extrude Planar Curve
 
-Đùn đường cong thẳng theo pháp tuyến CPlane như Rhino 5 ExtrudeCrv: đường kín phẳng thành khối chính xác (Solid=Yes), đường hở thành mặt; đường nằm trong đường khác thành lỗ.
+Đùn đường cong vuông góc với mặt phẳng của nó như Rhino 5 ExtrudeCrv: đường kín phẳng thành khối chính xác (Solid=Yes), đường hở thành mặt; đường nằm trong đường khác thành lỗ.
 
 - **Mã lệnh:** `SolidExtrudePlanarCurveStraight`
 - **Vị trí:** menu Solid, ô số 9

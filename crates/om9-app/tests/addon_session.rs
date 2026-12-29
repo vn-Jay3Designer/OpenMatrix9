@@ -3043,6 +3043,8 @@ fn boolean_preview_keeps_viewport_object_selection_available() {
     app.controller.attach_addons(host(&tmp), &[]);
     let view = ViewId::LookingDown;
     app.controller.workspace.views.get_mut(&view).unwrap().camera.projection = Projection::Orthographic { vertical_span_mm: 20. };
+    // The click lands inside a face: in Wireframe that belongs to nothing.
+    app.controller.workspace.views.get_mut(&view).unwrap().mode = om9_scene::workspace::DisplayMode::Shaded;
     let ctx = egui::Context::default();
     let frame = |app: &mut om9_app::ui::MatrixApp, events| {
         let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.,900.))), events, ..Default::default() }, |ui| app.show(ui));
@@ -3500,7 +3502,7 @@ fn transform_commands_act_on_the_selection() {
         e.placement.point([0.0; 3]).unwrap()
     };
 
-    // Move with nothing selected asks for objects first; selecting advances the prompt.
+    // Move with nothing selected asks for objects first, any number of them until Enter.
     c.select_objects(&[]).unwrap();
     c.run_addon_command("TopIconMove").unwrap();
     assert!(
@@ -3510,6 +3512,8 @@ fn transform_commands_act_on_the_selection() {
     );
     c.select_objects(&[id]).unwrap();
     c.refresh_addon_session();
+    assert!(c.prompt_text().starts_with("Select objects to move"), "{}", c.prompt_text());
+    c.submit("").unwrap();
     assert!(
         c.prompt_text().starts_with("Point to move from"),
         "{}",
@@ -7921,8 +7925,8 @@ fn a_users_alias_file_runs_from_the_command_line() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-    assert_eq!(notice, "Loaded 104 aliases: 85 work, 6 need a small edit, 13 name a command OM9 does not have.");
-    assert_eq!(missing, ["Z", "U", "W", "COn", "COff", "a", "rc", "su", "sv", "ic", "ce", "zl", "be"]);
+    assert_eq!(notice, "Loaded 104 aliases: 86 work, 6 need a small edit, 12 name a command OM9 does not have.");
+    assert_eq!(missing, ["Z", "U", "W", "COn", "COff", "a", "rc", "su", "sv", "ic", "zl", "be"]);
     assert_eq!(attention, ["aa", "iv1", "mi", "ro", "iv2", "c1"]);
     press(&mut app, Key::Escape);
     // The offered macros run to their end or to the next point.
@@ -8293,6 +8297,53 @@ mod by_hand {
         }
     }
 
+    /// Several edges by a window, Space as Enter, and wireframe picks on drawn lines only.
+    #[test]
+    fn a_window_takes_edges_and_space_is_enter() {
+        run(|mut hand| {
+            use om9_scene::workspace::DisplayMode;
+            for (command, lost) in [("FilletEdge", 1.0 - std::f64::consts::FRAC_PI_4), ("ChamferEdge", 0.5)] {
+                hand.app.controller.select_objects(&[]).unwrap();
+                let block = hand.draw(&["Box", "0,0,0", "10,10,0", "10"]);
+                hand.app.controller.select_objects(&[]).unwrap();
+                hand.type_slowly(&format!("{command}\n"));
+                assert!(hand.busy(), "{}", hand.app.controller.prompt());
+                // Right to left over the top right corner of the front view: a crossing box
+                // takes the edges it touches.
+                hand.drag(ViewId::LookingDown, [12., 12., 0.], [8., 8., 0.]);
+                hand.type_slowly(" ");
+                hand.type_slowly(" ");
+                assert!(!hand.busy(), "{command}: {}", hand.app.controller.prompt());
+                let Geometry::Brep(body) = &hand.app.controller.document().entities[&block].geometry else { panic!("solid") };
+                let faces = body.topology().faces.len();
+                assert!(faces > 8, "{command}: {faces} faces, {lost}");
+                hand.app.controller.delete_objects(&[block]).unwrap();
+            }
+            // Wireframe: the empty inside of a face is not the object, its edge is.
+            hand.app.controller.workspace.views.get_mut(&ViewId::LookingDown).unwrap().mode = DisplayMode::Wireframe;
+            let block = hand.draw(&["Box", "0,0,0", "10,10,0", "10"]);
+            hand.app.controller.select_objects(&[]).unwrap();
+            hand.click(ViewId::LookingDown, [4., 6., 0.]);
+            assert!(hand.app.controller.selected().is_empty(), "inside of a face in wireframe");
+            hand.click(ViewId::LookingDown, [10., 6., 0.]);
+            assert!(hand.app.controller.selected().contains(&block), "edge in wireframe");
+        });
+    }
+
+    /// Transform commands take one object after another until Enter.
+    #[test]
+    fn scale_takes_every_clicked_object() {
+        run(|mut hand| {
+            for x in [0, 4, 8] { hand.draw(&["Box", &format!("{x},0,0"), &format!("{},2,0", x + 2), "2"]); }
+            hand.app.controller.select_objects(&[]).unwrap();
+            hand.app.controller.dispatch_menu_icon("TransformScaleScale3D").unwrap();
+            for x in [1., 5., 9.] { hand.click(ViewId::LookingDown, [x, 0., 0.]); }
+            assert_eq!(hand.app.controller.selected().len(), 3, "{}", hand.app.controller.prompt());
+            hand.type_slowly(" 0,0,0 2 ");
+            assert!(!hand.busy(), "{}", hand.app.controller.prompt());
+        });
+    }
+
     /// Typed words are read on Enter or Space, never letter by letter.
     #[test]
     fn typed_option_words_and_cancel_wait_for_enter_or_space() {
@@ -8606,6 +8657,8 @@ mod by_hand {
     #[test]
     fn make_hole_keeps_the_box_an_exact_closed_solid() {
         run(|mut hand| {
+            // Clicks land inside faces: in Wireframe those belong to nothing.
+            for view in hand.app.controller.workspace.views.values_mut() { view.mode = om9_scene::workspace::DisplayMode::Shaded; }
             let solid = hand.draw(&["Box 4 6 8"]);
             let round = hand.draw(&["Circle", "2,3,8", "1"]);
             let square = hand.draw(&["Rectangle", "1,1,8", "2,2,8"]);
@@ -8693,6 +8746,8 @@ mod by_hand {
     #[test]
     fn boss_ends_on_a_solid_and_on_an_open_plane() {
         run(|mut hand| {
+            // Clicks land inside faces: in Wireframe those belong to nothing.
+            for view in hand.app.controller.workspace.views.values_mut() { view.mode = om9_scene::workspace::DisplayMode::Shaded; }
             let solid = hand.draw(&["Box 4 6 8"]);
             let round = hand.draw(&["Circle", "2,3,12", "1"]);
             for picked in [true, false] {

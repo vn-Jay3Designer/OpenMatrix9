@@ -269,6 +269,11 @@ pub fn edit_points(e: &Event, control: bool, label: &str) -> Reply {
             .iter()
             .filter_map(|s| editable(s, control).map(|(k, p)| (s.id.clone(), k, p)))
             .collect();
+        // Picked during the command (Rhino): any number of objects, until Enter.
+        if !st.objects.is_empty() && matches!(e.input, Input::Selection | Input::Hover { .. }) {
+            return Reply::ask(format!("{label}: select curves, surfaces or meshes. Press Enter when done"), json!({}))
+                .want(Want::Objects);
+        }
         if st.objects.is_empty() {
             let r = Reply::ask(
                 format!("{label}: select curves, surfaces or meshes, Enter"),

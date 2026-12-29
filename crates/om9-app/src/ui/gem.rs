@@ -457,8 +457,20 @@ impl MatrixApp {
             || self.controller.bezel_cutter_needs_pick()
             || self.controller.ring_cutter_needs_pick()
         {
+            use om9_scene::scene::{PickIntent, PickKind};
+            // A cutter still collecting stones takes the stone under the pointer, also through
+            // the metal; with stones chosen, any other click is an ordinary selection.
+            let more = self.controller.gem_cutter_session().map(|s| (s.pick_gems, s.stones.is_empty()))
+                .or_else(|| self.controller.row_cutter_session().map(|s| (s.pick_gems, s.stones.is_empty())));
+            let stones_only = matches!(more, Some((true, _)));
+            if matches!(more, Some((true, false)))
+                && !self.controller.scene().and_then(|scene| scene.pick_kind_all(screen, &view.camera, viewport,
+                    super::pick_tolerance(ui), PickIntent::Select, PickKind::Object).ok())
+                    .is_some_and(|hits| hits.iter().any(|hit| hit.path.is_empty()
+                        && om9_core::gem::gem_record_in(self.controller.document(), hit.root).is_some())) {
+                return None;
+            }
             return Some((|| {
-                use om9_scene::scene::{PickIntent, PickKind};
                 let scene = self.controller.scene().ok_or(Error::Missing("viewport scene"))?;
                 let hits = scene.pick_kind_all(
                     screen,
@@ -470,7 +482,9 @@ impl MatrixApp {
                 )?;
                 let hit = hits
                     .iter()
-                    .find(|hit| hit.path.is_empty())
+                    .find(|hit| hit.path.is_empty() && stones_only
+                        && om9_core::gem::gem_record_in(self.controller.document(), hit.root).is_some())
+                    .or_else(|| hits.iter().find(|hit| hit.path.is_empty()))
                     .ok_or(Error::Missing("pick an object in viewport"))?;
                 hit.revalidate_in_scene(
                     self.controller.coordinator(),

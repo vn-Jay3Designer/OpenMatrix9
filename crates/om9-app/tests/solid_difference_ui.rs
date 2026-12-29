@@ -339,6 +339,11 @@ fn large_inline_face_extract_polls_worker_in_egui() {
     app.controller.redo().unwrap(); assert_eq!(app.controller.document().entities.len(), 2);
 }
 
+/// Clicks inside a face pick it in a shaded view; in Wireframe only drawn lines are picked.
+fn shade(app: &mut MatrixApp) {
+    for view in app.controller.workspace.views.values_mut() { view.mode = om9_scene::workspace::DisplayMode::Shaded; }
+}
+
 fn click(app: &mut MatrixApp, context: &egui::Context, world: [f64; 3]) {
     click_with_modifiers(app, context, world, Modifiers::NONE);
 }
@@ -3415,7 +3420,7 @@ fn viewport_boss_piecewise_nurbs_near_inclined_boundary() {
     let p=om9_kernel::creation::Profile::new(vec![[0.,0.,-1.38],[10.,0.,0.62],[10.,10.,2.62],[0.,10.,0.62]]).unwrap();
     let boundary=Entity::new("boundary",paired::body(om9_kernel::creation::planar(&p,0.01,&Limits::default()).unwrap()),None); let id=boundary.id;
     let mut doc=Document::new("viewport piecewise Boss"); doc.entities.insert(rail_id,rail); doc.entities.insert(id,boundary);
-    let mut app=paired::app(doc).unwrap(); let ctx=egui::Context::default(); frame(&mut app,&ctx,vec![]); frame(&mut app,&ctx,vec![]);
+    let mut app=paired::app(doc).unwrap(); shade(&mut app); let ctx=egui::Context::default(); frame(&mut app,&ctx,vec![]); frame(&mut app,&ctx,vec![]);
     let before=app.controller.document().clone(); app.controller.submit("Boss").unwrap();
     click(&mut app,&ctx,[5.+2.*h,5.+2.*h,0.]); app.controller.submit("").unwrap(); click(&mut app,&ctx,[9.,1.,0.62]);
     let Geometry::Brep(body)=&app.controller.document().entities[&id].geometry else {panic!()};
@@ -3432,7 +3437,7 @@ fn viewport_boss_rotated_nurbs_near_inclined_boundary() {
     let face=om9_kernel::creation::planar(&p,0.01,&Limits::default()).unwrap();
     let boundary=Entity::new("boundary",paired::body(face),None); let id=boundary.id;
     let mut doc=Document::new("viewport near plane Boss"); doc.entities.insert(rail_id,rail); doc.entities.insert(id,boundary);
-    let mut app=paired::app(doc).unwrap(); let ctx=egui::Context::default();
+    let mut app=paired::app(doc).unwrap(); shade(&mut app); let ctx=egui::Context::default();
     frame(&mut app,&ctx,vec![]); frame(&mut app,&ctx,vec![]);
     let before=app.controller.document().clone(); app.controller.submit("Boss").unwrap();
     click(&mut app,&ctx,[5.+2.*h,5.+2.*h,0.]); app.controller.submit("").unwrap(); click(&mut app,&ctx,[9.,1.,0.62]);
@@ -3451,7 +3456,7 @@ fn viewport_boss_selects_curved_profiles_with_inclined_boundary() {
             else { Curve::Nurbs(om9_core::curve_build::ellipse([5.,5.,0.],[1.,0.,0.],[0.,1.,0.],2.,1.,&Limits::default()).unwrap()) };
         let rail = Entity::new("profile", Geometry::Curve(curve), None); let rail_id = rail.id;
         let mut doc = Document::new("viewport curved inclined Boss"); doc.entities.insert(rail_id, rail); doc.entities.insert(id, boundary);
-        let mut app = paired::app(doc).unwrap(); let ctx = egui::Context::default();
+        let mut app = paired::app(doc).unwrap(); shade(&mut app); let ctx = egui::Context::default();
         frame(&mut app, &ctx, vec![]); frame(&mut app, &ctx, vec![]);
         let before = app.controller.document().clone(); app.controller.submit("Boss").unwrap();
         click(&mut app, &ctx, if circle { [6.,5.,0.] } else { [7.,5.,0.] });
@@ -3471,7 +3476,7 @@ fn viewport_boss_selects_inclined_planar_boundary() {
     let curve = om9_core::curve_build::polygon(&[[1.,2.,0.],[3.,2.,0.],[3.,4.,0.],[1.,4.,0.]]).unwrap();
     let rail = Entity::new("profile", Geometry::Curve(curve), None); let rail_id = rail.id;
     let mut doc = Document::new("viewport inclined Boss"); doc.entities.insert(rail_id, rail); doc.entities.insert(id, boundary);
-    let mut app = paired::app(doc).unwrap(); let ctx = egui::Context::default();
+    let mut app = paired::app(doc).unwrap(); shade(&mut app); let ctx = egui::Context::default();
     frame(&mut app, &ctx, vec![]); frame(&mut app, &ctx, vec![]);
     let before = app.controller.document().clone(); app.controller.submit("Boss").unwrap();
     click(&mut app, &ctx, [2.,2.,0.]); app.controller.submit("").unwrap(); click(&mut app, &ctx, [9.,1.,6.8]);
@@ -3491,7 +3496,7 @@ fn viewport_boss_selects_coplanar_two_face_boundary() {
     let curve = om9_core::curve_build::polygon(&[[1.,2.,0.],[3.,2.,0.],[3.,4.,0.],[1.,4.,0.]]).unwrap();
     let rail = Entity::new("profile", Geometry::Curve(curve), None); let rail_id = rail.id;
     let mut doc = Document::new("viewport Boss two faces"); doc.entities.insert(rail_id, rail); doc.entities.insert(id, boundary);
-    let mut app = paired::app(doc).unwrap(); let ctx = egui::Context::default();
+    let mut app = paired::app(doc).unwrap(); shade(&mut app); let ctx = egui::Context::default();
     frame(&mut app, &ctx, vec![]); frame(&mut app, &ctx, vec![]);
     let before = app.controller.document().clone(); app.controller.submit("Boss").unwrap();
     click(&mut app, &ctx, [2.,2.,0.]); app.controller.submit("").unwrap(); click(&mut app, &ctx, [9.,1.,5.]);
@@ -3514,7 +3519,7 @@ fn viewport_boss_selects_mixed_nurbs_line_in_both_directions() {
         let face = om9_kernel::creation::planar(&profile, 0.01, &Limits::default()).unwrap();
         let boundary = Entity::new("boundary", paired::body(face), None); let id = boundary.id;
         let mut doc = Document::new("Viewport NURBS Boss"); doc.entities.insert(rail_id, rail); doc.entities.insert(id, boundary);
-        let mut app = paired::app(doc).unwrap(); let ctx = egui::Context::default();
+        let mut app = paired::app(doc).unwrap(); shade(&mut app); let ctx = egui::Context::default();
         frame(&mut app, &ctx, vec![]); frame(&mut app, &ctx, vec![]);
         let before = app.controller.document().clone(); app.controller.submit("Boss").unwrap();
         click(&mut app, &ctx, [5.,7.,0.]); app.controller.submit("").unwrap(); click(&mut app, &ctx, [9.,1.,5.]);
@@ -3536,7 +3541,7 @@ fn viewport_boss_selects_mixed_arc_line_in_both_directions() {
         let face = om9_kernel::creation::planar(&profile, 0.01, &Limits::default()).unwrap();
         let boundary = Entity::new("boundary", paired::body(face), None); let id = boundary.id;
         let mut doc = Document::new("Viewport arc Boss"); doc.entities.insert(rail_id, rail); doc.entities.insert(id, boundary);
-        let mut app = paired::app(doc).unwrap(); let ctx = egui::Context::default();
+        let mut app = paired::app(doc).unwrap(); shade(&mut app); let ctx = egui::Context::default();
         frame(&mut app, &ctx, vec![]); frame(&mut app, &ctx, vec![]);
         let before = app.controller.document().clone(); app.controller.submit("Boss").unwrap();
         click(&mut app, &ctx, [5.0,7.0,0.0]); app.controller.submit("").unwrap(); click(&mut app, &ctx, [9.0,1.0,5.0]);
@@ -3555,7 +3560,7 @@ fn viewport_boss_selects_rational_ellipse() {
     let face = om9_kernel::creation::planar(&profile, 0.01, &Limits::default()).unwrap();
     let boundary = Entity::new("boundary", paired::body(face), None); let id = boundary.id;
     let mut doc = Document::new("Viewport ellipse Boss"); doc.entities.insert(rail_id, rail); doc.entities.insert(id, boundary);
-    let mut app = paired::app(doc).unwrap(); let ctx = egui::Context::default();
+    let mut app = paired::app(doc).unwrap(); shade(&mut app); let ctx = egui::Context::default();
     frame(&mut app, &ctx, vec![]); frame(&mut app, &ctx, vec![]);
     let before = app.controller.document().clone(); app.controller.submit("Boss").unwrap();
     click(&mut app, &ctx, [8.0,6.0,0.0]); app.controller.submit("").unwrap(); click(&mut app, &ctx, [1.0,1.0,5.0]);
@@ -3575,7 +3580,7 @@ fn viewport_boss_selects_mixed_circle_and_polygon() {
     let profile = om9_kernel::creation::Profile::new(vec![[0.0,0.0,5.0],[10.0,0.0,5.0],[10.0,10.0,5.0],[0.0,10.0,5.0]]).unwrap();
     let face = om9_kernel::creation::planar(&profile, 0.01, &Limits::default()).unwrap();
     let boundary = Entity::new("boundary", paired::body(face), None); let id = boundary.id; doc.entities.insert(id, boundary);
-    let mut app = paired::app(doc).unwrap(); let ctx = egui::Context::default();
+    let mut app = paired::app(doc).unwrap(); shade(&mut app); let ctx = egui::Context::default();
     frame(&mut app, &ctx, vec![]); frame(&mut app, &ctx, vec![]);
     let before = app.controller.document().clone(); app.controller.submit("Boss").unwrap();
     click(&mut app, &ctx, [3.0, 2.0, 0.0]); click(&mut app, &ctx, [7.0, 6.0, 0.0]);
@@ -3596,7 +3601,7 @@ fn viewport_boss_selects_multiple_profiles_and_undoes_last_pick() {
     let profile = om9_kernel::creation::Profile::new(vec![[0.0,0.0,5.0],[10.0,0.0,5.0],[10.0,10.0,5.0],[0.0,10.0,5.0]]).unwrap();
     let face = om9_kernel::creation::planar(&profile, 0.01, &Limits::default()).unwrap();
     let boundary = Entity::new("boundary", paired::body(face), None); let id = boundary.id; doc.entities.insert(id, boundary);
-    let mut app = paired::app(doc).unwrap(); let ctx = egui::Context::default();
+    let mut app = paired::app(doc).unwrap(); shade(&mut app); let ctx = egui::Context::default();
     frame(&mut app, &ctx, vec![]); frame(&mut app, &ctx, vec![]);
     let before = app.controller.document().clone(); app.controller.submit("Boss").unwrap();
     click(&mut app, &ctx, [2.0, 1.0, 0.0]); click(&mut app, &ctx, [7.0, 1.0, 0.0]);
@@ -3617,7 +3622,7 @@ fn viewport_boss_selects_polygon_and_planar_boundary() {
     let face = om9_kernel::creation::planar(&profile, 0.01, &Limits::default()).unwrap();
     let boundary = Entity::new("boundary", paired::body(face), None); let boundary_id = boundary.id;
     let mut doc = Document::new("Viewport Boss"); doc.entities.insert(profile_id, rail); doc.entities.insert(boundary_id, boundary);
-    let mut app = paired::app(doc).unwrap(); let ctx = egui::Context::default();
+    let mut app = paired::app(doc).unwrap(); shade(&mut app); let ctx = egui::Context::default();
     frame(&mut app, &ctx, vec![]); frame(&mut app, &ctx, vec![]);
     let before = app.controller.document().clone();
     app.controller.dispatch("OM9-SOLID-021", InvocationOrigin::Menu).unwrap();
@@ -4603,7 +4608,7 @@ fn overlapping_viewport_candidates_route_into_difference_cutter_selection() {
     let limits = Limits::default();
     let mut doc = Document::with_template_tolerance("Overlapping difference picks");
     let mut ids = Vec::new();
-    for (side, placement) in [(10.0, [0.0, 0.0, 0.0]), (4.0, [3.0, 3.0, 0.0])] {
+    for (side, placement) in [(10.0, [0.0, 0.0, 0.0]), (4.0, [3.0, 3.0, 0.0]), (4.0, [3.0, 3.0, 0.0])] {
         let body = om9_kernel::creation::primitive(
             om9_kernel::creation::Primitive::Box {
                 x_mm: side,
@@ -4658,7 +4663,7 @@ fn overlapping_viewport_candidates_route_into_difference_cutter_selection() {
         .document()
         .entities
         .values()
-        .next()
+        .find(|e| e.id != ids[2])
         .unwrap()
         .geometry
     else {

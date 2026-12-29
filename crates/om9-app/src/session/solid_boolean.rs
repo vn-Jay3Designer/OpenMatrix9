@@ -112,6 +112,11 @@ impl Controller {
     /// Whether a click may offer the object: the Boss boundary is a surface or a body, never
     /// the curves drawn over it.
     pub(crate) fn solid_boolean_offers(&self, id: om9_core::identity::ObjectId) -> bool {
+        // What the first set already holds is not offered for the second.
+        if self.solid_pending.as_ref().is_some_and(|p| p.feature != "SolidBooleanSplit"
+            && p.difference_targets.as_ref().is_some_and(|set| set.iter().any(|stamp| stamp.object == id))) {
+            return false;
+        }
         !self.solid_pending.as_ref().is_some_and(|p| p.feature == "OM9-SOLID-021")
             || !matches!(self.document().entities.get(&id).map(|e| &e.geometry), Some(Geometry::Curve(_) | Geometry::Point(_)))
     }
@@ -240,6 +245,11 @@ impl Controller {
         self.solid_pending
             .as_ref()
             .is_some_and(|p| p.feature == "OM9-SOLID-007" && p.fillet_preview.is_none())
+    }
+
+    /// The solid whose edges are being picked.
+    pub fn solid_fillet_root(&self) -> Option<om9_core::identity::ObjectId> {
+        self.solid_pending.as_ref()?.fillet_edges.first().map(|e| e.reference.root)
     }
 
     pub fn solid_fillet_show_radius(&self) -> bool {
@@ -460,7 +470,7 @@ impl Controller {
                 radius,
             });
             let rebuilt = self
-                .solid_fillet_build_preview(&pending.fillet_edges, &pending.fillet_controls)
+                .solid_fillet_build_preview(&pending.fillet_edges, &pending.fillet_controls, pending.fillet_chamfer)
                 .and_then(|new_preview| {
                     let mut held = self.scene_cache_usage()?;
                     held.add(pending.usage()?, self.coordinator.limits())?;
@@ -558,7 +568,7 @@ impl Controller {
             }
             let removed = pending.fillet_controls.remove(control);
             let rebuilt = self
-                .solid_fillet_build_preview(&pending.fillet_edges, &pending.fillet_controls)
+                .solid_fillet_build_preview(&pending.fillet_edges, &pending.fillet_controls, pending.fillet_chamfer)
                 .and_then(|new_preview| {
                     let mut held = self.scene_cache_usage()?;
                     held.add(pending.usage()?, self.coordinator.limits())?;
@@ -699,6 +709,82 @@ impl Controller {
             endpoints,
         });
         Ok(())
+    }
+
+    /// The parts of solids a selection box takes for a step that picks edges or faces: all of
+    /// one solid's inside it, or with `touch` also those it crosses. `project` gives the place
+    /// on the screen. None when no such step is waiting.
+    pub fn solid_parts_in_band(&mut self, project: &dyn Fn(om9_core::geometry::Point3) -> Option<[f64; 2]>, min: [f64; 2], max: [f64; 2],
+        touch: bool, remove: bool) -> Option<Result<()>> {
+        use om9_scene::scene::Subelement;
+        let edges = self.solid_fillet_needs_edge();
+        if !edges && !self.solid_face_needs_pick() { return None; }
+        let started = self.solid_pending.as_ref().and_then(|p| if edges {
+            p.fillet_edges.first().map(|e| e.reference.root)
+        } else {
+            p.extract_face_picks.first().map(|f| f.root).filter(|_| p.feature == "OM9-SOLID-029")
+        });
+        let inside = |p: [f64; 2]| (0..2).all(|i| p[i] >= min[i] && p[i] <= max[i]);
+        let crosses = |a: [f64; 2], b: [f64; 2]| {
+            let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+            for i in 0..2 {
+                let d = b[i] - a[i];
+                if d.abs() < 1e-12 { if a[i] < min[i] || a[i] > max[i] { return false; } continue; }
+                let (s, t) = ((min[i] - a[i]) / d, (max[i] - a[i]) / d);
+                lo = lo.max(s.min(t));
+                hi = hi.min(s.max(t));
+            }
+            lo <= hi
+        };
+        let mut picked: Vec<(om9_core::identity::ObjectId, Vec<Subelement>)> = Vec::new();
+        {
+            let scene = self.scene()?;
+            for object in &scene.objects {
+                if !object.path.is_empty() || !object.selectable || started.is_some_and(|root| root != object.root) { continue; }
+                let Some(entity) = self.document().entities.get(&object.root) else { continue };
+                if !matches!(entity.geometry, Geometry::Brep(_)) { continue; }
+                let Ok(display) = scene.root_brep_pick_display(&object.source) else { continue };
+                let screen: Vec<Option<[f64; 2]>> = display.points.iter()
+                    .map(|p| entity.placement.point(*p).ok().and_then(project)).collect();
+                let at = |i: u32| screen.get(i as usize).copied().flatten();
+                let ids = if edges { &display.topology.edges } else { &display.topology.faces };
+                // Every piece of the part inside, any piece touched.
+                let mut found = vec![(true, false); ids.len()];
+                for [a, b, edge] in &display.segments {
+                    let owners: Vec<usize> = if edges { vec![*edge as usize] } else {
+                        display.face_edges.iter().filter(|pair| pair[1] == *edge).map(|pair| pair[0] as usize).collect()
+                    };
+                    let (all, any) = match (at(*a), at(*b)) {
+                        (Some(a), Some(b)) => (inside(a) && inside(b), crosses(a, b)),
+                        _ => (false, false),
+                    };
+                    for owner in owners {
+                        if let Some(slot) = found.get_mut(owner) { slot.0 &= all; slot.1 |= any; }
+                    }
+                }
+                let parts: Vec<Subelement> = ids.iter().zip(found).filter(|(_, (all, any))| *any && (touch || *all))
+                    .map(|(id, _)| if edges { Subelement::BrepEdge(*id) } else { Subelement::BrepFace(*id) }).collect();
+                if !parts.is_empty() { picked.push((object.root, parts)); }
+            }
+        }
+        // Edges and shell faces belong to one solid: the one with most of them in the box.
+        let several = !edges && self.solid_pending.as_ref().is_some_and(|p| p.feature == "OM9-SOLID-006");
+        if !several {
+            picked.sort_by_key(|p| std::cmp::Reverse(p.1.len()));
+            picked.truncate(1);
+        }
+        Some((|| {
+            for (root, parts) in picked {
+                for part in parts {
+                    let part = self.root_subobject(root, part)?;
+                    if edges {
+                        // A seam is an edge of one face only and cannot be rounded.
+                        self.solid_fillet_pick_edge(part)?;
+                    } else if remove { self.solid_extract_remove_face(part)?; } else { self.solid_extract_pick_face(part)?; }
+                }
+            }
+            Ok(())
+        })())
     }
 
     pub fn solid_extract_pick_context(&self) -> Option<u64> {

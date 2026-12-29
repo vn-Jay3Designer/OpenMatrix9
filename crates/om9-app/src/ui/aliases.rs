@@ -569,10 +569,10 @@ mod tests {
         let text = app.import_aliases(FILE).unwrap();
         let mut page = app.options.draft.clone().unwrap().aliases;
         // Without the add-on packages two more names are unknown than in the window.
-        assert_eq!(page.summary(false), "104 aliases: 80 work, 6 need a small edit, 18 name a command OM9 does not have.");
-        assert!(text.contains("80 work"), "{text}");
+        assert_eq!(page.summary(false), "104 aliases: 81 work, 6 need a small edit, 17 name a command OM9 does not have.");
+        assert!(text.contains("81 work"), "{text}");
         app.use_suggestions(&mut page, true);
-        assert_eq!(page.summary(false), "104 aliases: 86 work, 18 name a command OM9 does not have.");
+        assert_eq!(page.summary(false), "104 aliases: 87 work, 17 name a command OM9 does not have.");
     }
 
     #[test]

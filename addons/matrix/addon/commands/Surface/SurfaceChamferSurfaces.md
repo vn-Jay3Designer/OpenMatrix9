@@ -11,7 +11,7 @@ Vát phẳng giữa hai mặt cắt nhau như Rhino 5 ChamferSrf: hai khoảng v
 ## Cách dùng
 
 1. Chọn mặt thứ nhất: bấm vào phía muốn giữ.
-2. Chọn mặt thứ hai: bấm vào phía muốn giữ.
+2. Chọn mặt thứ hai: bấm vào phía muốn giữ. Hai mặt kề nhau của một khối: cạnh chung được làm ngay, khối vẫn kín.
 
 ## Tuỳ chọn (lệnh phụ)
 

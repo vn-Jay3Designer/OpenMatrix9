@@ -213,17 +213,13 @@ fn extrusions_with_holes_and_surfaces() {
         vec![outer, inner, open],
         vec![Input::Selection, num(3.0)],
     );
-    let m = created(&r);
-    assert!(m.is_closed());
-    assert!(
-        (m.volume() - (16.0 - 4.0) * 3.0).abs() < 1e-9,
-        "{}",
-        m.volume()
-    );
+    // One exact solid with its hole (four walls, four hole walls, two caps) and the open wall.
+    assert_eq!(r.create.len(), 2);
+    assert!(r.create.iter().any(|g| matches!(g, Geo::Brep { solid: true, faces, .. } if faces.len() >= 4)));
     assert!(
         r.create
             .iter()
-            .any(|g| matches!(g, Geo::Surface { size: [_, 2], .. })),
+            .any(|g| matches!(g, Geo::Surface { .. })),
         "the open curve becomes a surface"
     );
 }

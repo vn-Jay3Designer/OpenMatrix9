@@ -140,6 +140,9 @@ fn weld_selected_mesh(mesh: &s::SelectedMesh, tol: f64) -> s::SelectedMesh {
     }
 }
 
+/// Owner of a session that only collects the objects a setting builder will open on.
+const GATHER: &str = "om9_gather";
+
 #[derive(Debug, Clone)]
 pub struct AddonSession {
     pub(super) profile_edit: Option<super::profile_msr::Edit>,
@@ -192,6 +195,8 @@ pub struct AddonSession {
     /// Where the last selecting click landed (document units): Fillet, Extend, Match … read
     /// which part of a curve was picked.
     pick: Option<Point3>,
+    /// The object of the face clicked on, while the step for that click runs.
+    picked_face: Option<om9_core::identity::ObjectId>,
     /// The control points picked when a transform command started: it moves them and not the
     /// objects they belong to.
     grips: Vec<om9_core::top11::GripHandle>,
@@ -715,7 +720,9 @@ fn trimmed_geometry(
 
 /// Commands that need a solid kept as its 3dm source face by face.
 #[cfg(feature = "occt-brep")]
-const NATIVE_SOLID_EDITS: [&str; 5] = ["CurveCurveFromObjectsExtractIsocurve", "SolidSolidEditToolsFacesMoveFace", "SolidSolidEditToolsHolesArrayHole",
+const NATIVE_SOLID_EDITS: [&str; 9] = ["SurfaceFilletSurfaces", "SurfaceChamferSurfaces",
+    "SurfaceVariableFilletBlendChamferVariableFilletSurfaces", "SurfaceVariableFilletBlendChamferVariableChamferSurfaces",
+    "CurveCurveFromObjectsExtractIsocurve", "SolidSolidEditToolsFacesMoveFace", "SolidSolidEditToolsHolesArrayHole",
     "SolidSolidEditToolsHolesArrayHolePolar", "SolidSolidEditToolsHolesMoveHole"];
 /// Commands that build an exact solid on a selected curve.
 const EXACT_CURVE_SOLIDS: [&str; 6] = ["SolidRib", "SolidSlab", "SolidSolidEditToolsHolesMakeHole", "SolidSolidEditToolsHolesArrayHole",
@@ -2337,6 +2344,61 @@ impl Controller {
         self.start_interactive_session(code, label, owner, mesh_data, brep_data)
     }
 
+    /// Whether the running step only collects the objects a setting builder will open on.
+    fn gathering(&self) -> bool {
+        self.addon_session.as_ref().is_some_and(|s| s.owner == GATHER)
+    }
+
+    /// Commands with two builders, OM9's own and the add-on's for several stones: which one
+    /// opens depends on what is picked, so the picking comes first and no values or preview are
+    /// shown before the builder that will make the objects is known.
+    pub(super) fn gathers_first(&self, code: &str) -> bool {
+        use super::{head_commands as head, settings_commands as setting};
+        match code {
+            head::HEAD_BUILDER | head::BEZEL_BUILDER | setting::CHANNEL_BORDER | setting::METAL_PIECE
+                | setting::BEAD_ON_CURVE | setting::PULL_TO_RAIL => self.selection.is_empty(),
+            _ => false,
+        }
+    }
+
+    pub(super) fn start_gathering(&mut self, code: &str, label: &str) -> Result<()> {
+        self.start_interactive_session(code, label, GATHER.to_owned(), false, false)
+    }
+
+    fn gather_step(&mut self, input: &Input) -> Result<()> {
+        use super::settings_commands as setting;
+        let Some(code) = self.addon_session.as_ref().map(|s| s.code.clone()) else { return Ok(()) };
+        if matches!(input, Input::Enter) && !self.selection.is_empty() {
+            // Only what the command works on: a click may have caught the metal beside a stone.
+            let fits = |id: &om9_core::identity::ObjectId| self.document().entities.get(id).is_some_and(|e| match code.as_str() {
+                setting::BEAD_ON_CURVE => matches!(e.geometry, Geometry::Curve(_)),
+                setting::PULL_TO_RAIL => true,
+                _ => e.extension(GEM_EXTENSION_SLOT).is_some() || om9_core::gem::gem_record_in(self.document(), *id).is_some(),
+            });
+            let picked = self.selected_ordered();
+            let kept: Vec<_> = picked.iter().copied().filter(fits).collect();
+            self.cancel_addon_session();
+            if !kept.is_empty() && kept.len() < picked.len() { self.select_objects(&kept)?; }
+            return self.run_addon_command(&code);
+        }
+        let what = match code.as_str() {
+            setting::BEAD_ON_CURVE => "Select curves",
+            setting::PULL_TO_RAIL => "Select objects",
+            _ => "Select stones",
+        };
+        let mut reply = Reply::ask(format!("{what}. Press Enter when done"), Value::Null).want(Want::Objects);
+        if code == setting::BEAD_ON_CURVE { reply.pick = vec!["curve".into()]; }
+        let (seen, sub) = (self.selection_revision, self.sub_revision());
+        if let Some(s) = self.addon_session.as_mut() {
+            if s.reply.prompt != reply.prompt { s.prompt_revision = s.prompt_revision.wrapping_add(1); }
+            s.reply = reply;
+            s.selection_seen = seen;
+            s.sub_seen = sub;
+        }
+        if matches!(input, Input::Enter) { return Err(Error::Missing("nothing is selected")); }
+        Ok(())
+    }
+
     pub(crate) fn can_reverse_boolean(&self) -> bool {
         !self.selection.is_empty() && self.selection.len() <= MAX_SELECTION
             && self.selection.iter().all(|id| self.document().entities.get(id).is_some_and(|e|
@@ -2423,6 +2485,7 @@ impl Controller {
             boolean_source_tolerance: None,
             boolean_preview_tolerance: None,
             pick: None,
+            picked_face: None,
             grips,
         });
         self.events.emit(
@@ -2477,6 +2540,7 @@ impl Controller {
             if result.is_err() { self.addon_session = session; }
             return result;
         }
+        if self.gathering() { return self.gather_step(&input); }
         if self.boolean_builder_worker_pending() { return Err(Error::Busy); }
         #[cfg(feature = "occt-brep")]
         if self.boolean_builder_exact_step(&input)? { return Ok(()); }
@@ -2497,8 +2561,11 @@ impl Controller {
             self.cancel_addon_session();
             return Ok(());
         }
+        // A command that already shows what Enter will make makes exactly that: OM9's own builder
+        // takes over only when the add-on has nothing to show, else it would start again from its
+        // own values and the ones on the panel would be lost.
         if matches!(input, Input::Enter) && let Some(code)=self.addon_session.as_ref()
-            .filter(|s|s.reply.want==Want::Objects && matches!(s.owner.as_str(),"om9_matrix"|"om9_settings"|"om9_setting_tools"))
+            .filter(|s|s.reply.want==Want::Objects && s.reply.preview.is_empty() && matches!(s.owner.as_str(),"om9_matrix"|"om9_settings"|"om9_setting_tools"))
             .map(|s|s.code.clone())
             && self.start_settings_with_handles(&code)? { return Ok(()); }
         let Some(session) = self.addon_session.as_ref() else {
@@ -2696,6 +2763,9 @@ impl Controller {
             pick: session.pick.map(|p| mm(p, k)),
             settings,
         };
+        if let Some(id) = session.picked_face {
+            event.settings.insert("_om9_picked".into(), Value::from(id.to_string()));
+        }
         let reverse_ready = session.reverse_boolean && !session.boolean_sources.is_empty();
         if reverse_ready {
             event.settings.insert("_om9_reverse_boolean".into(), Value::Bool(true));
@@ -3139,7 +3209,25 @@ impl Controller {
     /// the pointer, not of the construction plane, and picks that object (`pick = ["face"]`
     /// with a point prompt).
     pub fn addon_picks_face(&self) -> bool {
-        self.addon_session.as_ref().is_some_and(|s| matches!(s.reply.want, Want::Point) && s.reply.pick.iter().any(|k| k == "face"))
+        self.addon_session.as_ref().is_some_and(|s| matches!(s.reply.want, Want::Point | Want::Objects) && s.reply.pick.iter().any(|k| k == "face"))
+    }
+
+    /// A click on a face of `id` at `point` for a step that picks faces. The same object may be
+    /// picked again: two faces of one solid (Fillet Surfaces).
+    pub fn addon_pick_face(&mut self, id: om9_core::identity::ObjectId, point: Point3) -> Result<()> {
+        if !self.selected().contains(&id) { self.select_root(Some(id), true)?; }
+        let objects = self.addon_session.as_ref().is_some_and(|s| matches!(s.reply.want, Want::Objects));
+        if !objects { return self.session_typed_point(point); }
+        let (seen, sub) = (self.selection_revision, self.sub_revision());
+        if let Some(s) = self.addon_session.as_mut() {
+            s.pick = Some(point);
+            s.picked_face = Some(id);
+            s.selection_seen = seen;
+            if s.brep_data { s.sub_seen = sub; }
+        }
+        let result = self.session_step(Input::Selection);
+        if let Some(s) = self.addon_session.as_mut() { s.picked_face = None; }
+        result
     }
 
     /// Whether the running add-on command may pick `id` now (its reply's `pick` kinds; any
@@ -3175,7 +3263,7 @@ impl Controller {
             Geometry::Mesh(_) => "mesh",
             _ => return true,
         };
-        kinds.iter().any(|k| k == kind)
+        kinds.iter().any(|k| k == kind || k == "face" && matches!(kind, "surface" | "polysurface" | "mesh"))
     }
 
     /// A click in a viewport that may select an object while a session waits for objects:
@@ -3256,6 +3344,12 @@ impl Controller {
     /// A line typed at the command line while a session is open. `Ok(false)`: not for the
     /// session (another command name) — the session closed and the caller runs the text.
     pub(super) fn submit_session_text(&mut self, text: &str) -> Result<bool> {
+        // An option typed while the stones are still being picked (`Height=8`) ends the picking
+        // and goes to the builder that opens on them.
+        if self.gathering() && !text.trim().is_empty() {
+            self.gather_step(&Input::Enter)?;
+            return if self.gathering() { Ok(true) } else { self.submit_session_text(text) };
+        }
         let Some(session) = self.addon_session.as_ref() else {
             return Ok(false);
         };
@@ -3818,6 +3912,53 @@ impl Controller {
         Ok(None)
     }
 
+    /// Edges of `body` rounded, or cut off flat, as an add-on asks.
+    #[cfg(feature = "occt-brep")]
+    fn round_edges(body: &om9_core::brep::Brep, edges: &[s::EdgeRound], frame: &Transform, k: f64, limits: &om9_core::budget::Limits)
+        -> Result<om9_core::brep::Brep> {
+        use om9_kernel::{creation::DEFAULT_DEFLECTION_MM, editing};
+        let failed = |e: editing::EditingError| match e {
+            editing::EditingError::Invalid(text) => Error::Io(text),
+            _ => Error::Invalid("the size does not fit this edge; try a smaller one"),
+        };
+        let mut found = Vec::with_capacity(edges.len());
+        for edge in edges {
+            let run = Self::edit_edges(std::slice::from_ref(&edge.along), frame, k)?.pop().unwrap_or_default();
+            let at: Vec<s::Vec3> = edge.sizes.iter().map(|z| z.0).chain(edge.first).collect();
+            let at = Self::edit_edges(&[at], frame, k)?.pop().unwrap_or_default();
+            found.push((editing::edge_through(body, &run).map_err(failed)?, edge, at));
+        }
+        let Some((_, first, _)) = found.first() else { return Err(Error::Missing("an edge")) };
+        let size = first.sizes.first().ok_or(Error::Missing("a size for the edge"))?;
+        let level = found.iter().all(|(_, e, _)| e.flat == first.flat
+            && e.sizes.iter().all(|z| (z.1 - size.1).abs() < 1e-9 && (z.2 - size.2).abs() < 1e-9));
+        if first.flat {
+            if !level { return Err(Error::Invalid("a flat cut has the same distances all along the edge")); }
+            let table = found.iter().map(|(i, e, at)| e.first.and(at.last()).map(|p| (*i, *p, [size.1, size.2])).ok_or(Error::Missing("the first face")))
+                .collect::<Result<Vec<_>>>()?;
+            return editing::chamfer_with_distances(body, &table, DEFAULT_DEFLECTION_MM, limits).map_err(failed);
+        }
+        if level {
+            let table: Vec<_> = found.iter().map(|(i, ..)| (*i, size.1)).collect();
+            return editing::fillet_with_radii(body, &table, DEFAULT_DEFLECTION_MM, limits).map_err(failed);
+        }
+        let (mut ends, mut between) = (Vec::new(), Vec::new());
+        for (i, edge, at) in &found {
+            let mut places = Vec::with_capacity(edge.sizes.len());
+            for (z, p) in edge.sizes.iter().zip(at) {
+                let place = editing::fillet_project_edge(body, *i, *p, limits)
+                    .map_err(|_| Error::Invalid("a changing radius needs an edge with two ends; give this edge one radius (SetAll)"))?.0;
+                places.push((place, z.1));
+            }
+            places.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let (Some(a), Some(b)) = (places.first(), places.last()) else { return Err(Error::Missing("a size for the edge")) };
+            ends.push((*i, a.1, b.1));
+            let inner = places.len().saturating_sub(1);
+            between.extend(places.iter().take(inner).skip(1).filter(|p| p.0 > 1e-9 && p.0 < 1.0 - 1e-9).map(|p| (*i, p.0, p.1)));
+        }
+        editing::fillet_with_radius_controls(body, &ends, &between, DEFAULT_DEFLECTION_MM, limits).map_err(failed)
+    }
+
     /// The solid `id` after an add-on's exact edit, in the object's own frame.
     #[cfg(feature = "occt-brep")]
     fn solid_edit(&self, id: om9_core::identity::ObjectId, edit: &s::SolidEdit, k: f64) -> Result<Geometry> {
@@ -3834,13 +3975,22 @@ impl Controller {
             None => self.exact_body(entity)?,
         };
         let start = measured(&result)?;
-        if !start.closed || start.solids == 0 {
+        // Edges are rounded on joined open surfaces too; everything else needs a solid.
+        let only_edges = !edit.edges.is_empty() && edit.raise.is_empty() && edit.cut.is_empty();
+        if (!start.closed || start.solids == 0) && !only_edges {
             return Err(Error::Invalid("the object is not a closed solid"));
         }
         for raise in &edit.raise {
             result = editing::raise_to_solid(&Self::edit_body(&raise.tool, &entity.placement, k)?,
                 &Self::edit_edges(&raise.from, &entity.placement, k)?, &Self::edit_edges(&raise.to, &entity.placement, k)?,
                 &result, DEFAULT_DEFLECTION_MM, limits).map_err(failed)?;
+        }
+        if !edit.edges.is_empty() {
+            result = Self::round_edges(&result, &edit.edges, &entity.placement, k, limits)?;
+            let after = measured(&result)?;
+            if after.closed != start.closed || after.solids != start.solids || after.naked_edges > start.naked_edges && start.closed {
+                return Err(Error::Invalid("rounding the edge does not leave a sound body"));
+            }
         }
         if !edit.cut.is_empty() {
             let before = measured(&result)?.volume_mm3;

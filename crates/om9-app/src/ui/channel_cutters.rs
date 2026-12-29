@@ -119,9 +119,9 @@ impl MatrixApp {
                 painter.line_segment([a, b], cut_stroke);
             }
         }
-        let hud_text = if session.pick_gems {
+        let hud_text = if session.pick_gems && session.stones.is_empty() {
             "Pick Gem(s) in viewport".to_owned()
-        } else if session.pick_surface {
+        } else if session.pick_surface && session.targets.is_empty() {
             "Pick Target Surface(s) in viewport".to_owned()
         } else {
             format!(
@@ -160,7 +160,7 @@ impl MatrixApp {
         let Some(session) = self.controller.row_cutter_session() else {
             return;
         };
-        if session.pick_gems || session.pick_surface {
+        if session.pick_gems && session.stones.is_empty() || session.pick_surface && session.targets.is_empty() {
             return;
         }
         let Some(stone) = session.stones.first().cloned() else {

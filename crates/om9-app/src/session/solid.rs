@@ -2718,6 +2718,13 @@ impl Controller {
                 ("Cancel", "Cancel"),
             ];
         }
+        if pending.feature == "OM9-SOLID-007" && pending.fillet_chamfer {
+            let mut tokens = if pending.fillet_preview.is_none() { vec![("NextChamferDistance=", "NextChamferDistance=")] }
+                else if pending.fillet_handle.is_some() { vec![("CurrentChamferDistance=", "CurrentChamferDistance="), ("SetAll=", "SetAll="), ("SelectEdges", "SelectEdges")] }
+                else { vec![("SetAll=", "SetAll="), ("SelectEdges", "SelectEdges")] };
+            tokens.extend([("Undo", "Undo"), ("Cancel", "Cancel")]);
+            return tokens;
+        }
         if pending.feature == "OM9-SOLID-007" {
             let show_radius = (
                 "ShowRadius",
@@ -3199,13 +3206,19 @@ impl Controller {
     fn submit_solid_command(&mut self, text: &str) -> Option<Result<()>> {
         let mut words = text.split_whitespace();
         let name = words.next()?;
+        let chamfer = name.trim_start_matches('_').eq_ignore_ascii_case("ChamferEdge");
         let feature = if name.eq_ignore_ascii_case("_Pipe") {
             "OM9-SOLID-011"
+        } else if chamfer {
+            "OM9-SOLID-007"
         } else {
             feature_for_command(name)?
         };
         if !cfg!(feature = "occt-brep") { return Some(Err(Error::Unsupported("Solid command requires OCCT"))); }
         let args: Vec<&str> = words.collect();
+        if chamfer && !args.is_empty() {
+            return Some(Err(Error::Invalid("run ChamferEdge alone, then pick the edges")));
+        }
         if feature == "OM9-SOLID-014" && args.len() == 1 {
             let option = args[0].trim_start_matches('_');
             let target = match option.to_ascii_lowercase().as_str() {
@@ -3567,8 +3580,9 @@ impl Controller {
             return Some(Ok(()));
         }
         if args.is_empty()
-            && let Some(pending) = SolidPending::start(feature)
+            && let Some(mut pending) = SolidPending::start(feature)
         {
+            pending.fillet_chamfer = chamfer;
             let parts = self.picked_parts_for(feature);
             if matches!(feature, "OM9-SOLID-006" | "OM9-SOLID-007" | "OM9-SOLID-011") {
                 self.command_run = self.command_run.wrapping_add(1);
@@ -3916,6 +3930,7 @@ impl Controller {
         &self,
         _edges: &[FilletEdgePick],
         _controls: &[FilletControl],
+        _chamfer: bool,
     ) -> Result<FilletPreview> {
         Err(Error::Unsupported("Fillet Edge requires OCCT"))
     }
@@ -6480,6 +6495,7 @@ impl Controller {
         &self,
         edges: &[FilletEdgePick],
         controls: &[FilletControl],
+        chamfer: bool,
     ) -> Result<FilletPreview> {
         let first = edges.first().ok_or(Error::Missing("fillet edge"))?;
         let id = first.reference.root;
@@ -6525,17 +6541,27 @@ impl Controller {
                 .0;
             laws.push((edge_index, control.fraction, control.radius));
         }
-        let body = editing::fillet_with_verified_segments(
-            brep,
-            &indices,
-            &laws,
-            &segments,
-            display_deflection.ok_or(Error::Missing("fillet display profile"))?,
-            self.document().tolerance().map_or(1e-6, |value| value.absolute_mm.min(1e-6)),
-            self.scene.as_ref().ok_or(Error::Missing("fillet scene"))?.root_brep_output_deflection(&first.reference.source)?,
-            self.coordinator.limits(),
-        )
-        .map_err(|error| Error::Io(format!("fillet preview: {error}")))?;
+        let output = self.scene.as_ref().ok_or(Error::Missing("fillet scene"))?.root_brep_output_deflection(&first.reference.source)?;
+        let body = if chamfer {
+            if !laws.is_empty() || indices.iter().any(|i| (i.1 - i.2).abs() > 1e-9) {
+                return Err(Error::Invalid("a chamfer has one distance along each edge"));
+            }
+            let edges: Vec<_> = indices.iter().zip(&segments).map(|(i, s)| (i.0, s[0], [i.1; 2])).collect();
+            editing::chamfer_with_distances(brep, &edges, output, self.coordinator.limits())
+                .map_err(|error| Error::Io(format!("chamfer preview: {error}")))?
+        } else {
+            editing::fillet_with_verified_segments(
+                brep,
+                &indices,
+                &laws,
+                &segments,
+                display_deflection.ok_or(Error::Missing("fillet display profile"))?,
+                self.document().tolerance().map_or(1e-6, |value| value.absolute_mm.min(1e-6)),
+                output,
+                self.coordinator.limits(),
+            )
+            .map_err(|error| Error::Io(format!("fillet preview: {error}")))?
+        };
         let usage = body.validate(self.coordinator.limits())?;
         let mut held = self.scene_cache_usage()?;
         held.add(usage, self.coordinator.limits())?;
@@ -6547,6 +6573,7 @@ impl Controller {
         reservation.set_allocated_bytes(bytes)?;
         let body = self.own_brep_preview(body, reservation)?;
         Ok(FilletPreview {
+            chamfer,
             source: first.reference.source,
             placement: self.document().entities[&id].placement,
             body,
@@ -6562,7 +6589,7 @@ impl Controller {
         }
         let feature = "OM9-SOLID-007";
         let (source, mut guard, proof, storage) = self.reserve_attested_brep_candidate(preview.body.clone())?;
-        let result = self.commit_solid_result_with_reserved_sources(feature, label(feature),
+        let result = self.commit_solid_result_with_reserved_sources(feature, if preview.chamfer { "Chamfer Edge" } else { label(feature) },
             vec![Mutation::Geometry { source: preview.source, geometry: Geometry::Brep(source) }],
             Some(vec![preview.source.object]), std::slice::from_mut(&mut guard));
         if result.is_err() { self.coordinator.prune_orphaned_brep_representations(); }

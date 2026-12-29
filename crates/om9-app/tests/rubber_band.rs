@@ -106,6 +106,11 @@ fn drag(app: &mut MatrixApp, context: &egui::Context, start: Pos2, end: Pos2) {
     frames(app, context, 2);
 }
 
+/// Clicks inside a face pick it in a shaded view; in Wireframe only drawn lines are picked.
+fn shade(app:&mut MatrixApp) {
+    for view in app.controller.workspace.views.values_mut() {view.mode=om9_scene::workspace::DisplayMode::Shaded;}
+}
+
 #[test]
 fn a_band_over_two_points_selects_both() {
     let context = egui::Context::default();
@@ -184,7 +189,7 @@ fn reopened_trim_with_nearby_collinear_vertices_is_click_selectable() {
     let path=std::env::temp_dir().join(format!("om9-collinear-trim-{}.om9",uuid::Uuid::new_v4()));
     om9_archive::Archive::save(&path,&document,&limits,&Cancellation::default()).unwrap();
     let reopened=om9_app::session::Controller::from_file(&path,limits).unwrap();std::fs::remove_file(path).unwrap();
-    let context=egui::Context::default();let mut app=MatrixApp::new(reopened.document().clone()).unwrap();
+    let context=egui::Context::default();let mut app=MatrixApp::new(reopened.document().clone()).unwrap();shade(&mut app);
     app.controller.submit("Point").unwrap();app.controller.submit("100,100,100").unwrap();app.controller.undo().unwrap();
     let before=app.controller.document().clone();frames(&mut app,&context,4);
     let pos=screen_of(&app,ViewId::LookingDown,[0.,0.,0.]);
@@ -230,7 +235,7 @@ fn reopened_501_edge_trim_is_click_selectable() {
     let path=std::env::temp_dir().join(format!("om9-501-trim-{}.om9",uuid::Uuid::new_v4()));
     om9_archive::Archive::save(&path,&doc,&limits,&Cancellation::default()).unwrap();
     let reopened=om9_app::session::Controller::from_file(&path,limits).unwrap();std::fs::remove_file(path).unwrap();
-    let context=egui::Context::default();let mut app=MatrixApp::new(reopened.document().clone()).unwrap();
+    let context=egui::Context::default();let mut app=MatrixApp::new(reopened.document().clone()).unwrap();shade(&mut app);
     app.controller.submit("Point").unwrap();app.controller.submit("100,100,100").unwrap();app.controller.undo().unwrap();
     let before=app.controller.document().clone();frames(&mut app,&context,4);let pos=screen_of(&app,ViewId::LookingDown,[0.,0.,0.]);
     events(&mut app,&context,vec![Event::PointerMoved(pos)]);
@@ -254,7 +259,7 @@ fn reopened_712_edge_trim_displays_and_selects_material_not_hole() {
     om9_archive::Archive::save(&path,&doc,&limits,&Cancellation::default()).unwrap();
     let reopened=om9_app::session::Controller::from_file(&path,limits).unwrap();std::fs::remove_file(path).unwrap();
     assert!(!reopened.scene().unwrap().objects[0].buffers.is_trim_display_fallback());
-    let context=egui::Context::default();let mut app=MatrixApp::new(reopened.document().clone()).unwrap();
+    let context=egui::Context::default();let mut app=MatrixApp::new(reopened.document().clone()).unwrap();shade(&mut app);
     app.controller.submit("Point").unwrap();app.controller.submit("100,100,100").unwrap();app.controller.undo().unwrap();
     let before=app.controller.document().clone();frames(&mut app,&context,4);
     app.controller.workspace.views.get_mut(&ViewId::LookingDown).unwrap().camera=

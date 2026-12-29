@@ -294,6 +294,22 @@ unsafe extern "C" {
         message: *mut std::ffi::c_char,
         capacity: c_int,
     ) -> c_int;
+    fn om9_occt_chamfer_distances(
+        source: *const u8,
+        length: usize,
+        edges: *const c_int,
+        edge_count: usize,
+        on_first: *const f64,
+        distances: *const f64,
+        deflection: f64,
+        max_points: usize,
+        max_nodes: usize,
+        max_bytes: usize,
+        sink: NativeSink,
+        context: *mut c_void,
+        message: *mut std::ffi::c_char,
+        capacity: c_int,
+    ) -> c_int;
     fn om9_occt_thicken(
         source: *const u8,
         length: usize,
@@ -3853,6 +3869,71 @@ pub fn chamfer(
     limits: &Limits,
 ) -> Result<Brep, EditingError> {
     edge_edit(solid, edges, distance_mm, true, deflection_mm, limits)
+}
+
+/// Cut edges off flat. Each edge comes with a point of one of its faces and the distances on
+/// that face and on the other. Also for joined surfaces that are not closed.
+pub fn chamfer_with_distances(
+    shape: &dyn BrepSourceAccess,
+    edges: &[(usize, Point3, [f64; 2])],
+    deflection_mm: f64,
+    limits: &Limits,
+) -> Result<Brep, EditingError> {
+    let deflection = checked_deflection(deflection_mm)?;
+    for distance in edges.iter().flat_map(|e| e.2) { positive(distance, "chamfer distance")?; }
+    if edges.iter().any(|(_, p, _)| p.iter().any(|v| !v.is_finite())) {
+        return Err(EditingError::Invalid("chamfer face point".into()));
+    }
+    checked_brep(shape, limits)?;
+    let table = edge_table(&edges.iter().map(|e| e.0).collect::<Vec<_>>(), shape.topology().edges.len())?;
+    let points: Vec<f64> = edges.iter().flat_map(|e| e.1).collect();
+    let distances: Vec<f64> = edges.iter().flat_map(|e| e.2).collect();
+    let budget = snapshot_budget(limits);
+    snapshot_via(deflection, limits, |sink, context, message, capacity| unsafe {
+        // SAFETY: source, edge table, points and callback context live through this call.
+        om9_occt_chamfer_distances(
+            shape.source().as_ptr(),
+            shape.source().len(),
+            table.as_ptr(),
+            table.len(),
+            points.as_ptr(),
+            distances.as_ptr(),
+            deflection,
+            budget.points,
+            budget.nodes,
+            budget.bytes,
+            sink,
+            context,
+            message,
+            capacity,
+        )
+    })
+    .map_err(EditingError::from)
+}
+
+/// The published edge that runs along the points `along`, read from the display snapshot.
+pub fn edge_through(brep: &Brep, along: &[Point3]) -> Result<usize, EditingError> {
+    let missing = || EditingError::Invalid("the edge is not on the solid any more".into());
+    let display = brep.display();
+    let mut best: Option<(usize, f64)> = None;
+    for edge in 0..display.edges.len() {
+        let mut far = 0.0_f64;
+        for p in along {
+            let mut near = f64::INFINITY;
+            for [a, b, owner] in &display.segments {
+                if *owner as usize != edge { continue; }
+                let (Some(a), Some(b)) = (display.points.get(*a as usize), display.points.get(*b as usize)) else { continue };
+                let d: Point3 = std::array::from_fn(|i| b[i] - a[i]);
+                let length = d.iter().map(|v| v * v).sum::<f64>().max(f64::MIN_POSITIVE);
+                let t = ((0..3).map(|i| (p[i] - a[i]) * d[i]).sum::<f64>() / length).clamp(0.0, 1.0);
+                near = near.min((0..3).map(|i| (p[i] - a[i] - d[i] * t).powi(2)).sum::<f64>().sqrt());
+            }
+            far = far.max(near);
+            if far.is_infinite() || best.is_some_and(|b| far >= b.1) { break; }
+        }
+        if best.is_none_or(|b| far < b.1) { best = Some((edge, far)); }
+    }
+    best.filter(|(_, far)| !along.is_empty() && *far <= (2.0 * display.deflection_mm).max(0.01)).map(|b| b.0).ok_or_else(missing)
 }
 
 /// The two endpoints of one published edge, from the display snapshot (selection helper only).

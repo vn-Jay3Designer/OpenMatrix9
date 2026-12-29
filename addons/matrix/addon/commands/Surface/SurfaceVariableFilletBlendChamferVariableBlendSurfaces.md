@@ -26,4 +26,4 @@ Mặt chuyển tiếp liên tục độ cong với bán kính thay đổi dọc 
 | `Bulge=` | Độ phình | 1 | 0.05 … 5 |
 | `EndBulge=` | Độ phình cuối | 1 | 0.05 … 5 |
 | `Radius=` | Bán kính / khoảng | 1 | 0.01 … 50 |
-| `EndRadius=` | Bán kính / khoảng cuối | 2 | 0.01 … 50 |
+| `EndRadius=` | Bán kính / khoảng cuối | 1 | 0.01 … 50 |

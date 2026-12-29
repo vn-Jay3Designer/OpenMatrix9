@@ -212,9 +212,14 @@ pub(crate) const AXIS: Vec3 = [0.0, 1.0, 0.0];
 /// `section(t)`: points `(across, out)` (across along the ring axis, out from the finger),
 /// counter-clockwise seen along the run.
 pub fn band(r: f64, steps: usize, section: &dyn Fn(f64) -> Vec<[f64; 2]>) -> Option<Mesh> {
-    let rings: Vec<Vec<Vec3>> = (0..steps)
-        .map(|k| {
-            let t = TAU * k as f64 / steps as f64;
+    band_at(r, &(0..steps).map(|k| TAU * k as f64 / steps as f64).collect::<Vec<_>>(), section)
+}
+
+/// As [`band`], with a section at each of the given angles (rising, over one turn).
+pub fn band_at(r: f64, angles: &[f64], section: &dyn Fn(f64) -> Vec<[f64; 2]>) -> Option<Mesh> {
+    let rings: Vec<Vec<Vec3>> = angles
+        .iter()
+        .map(|&t| {
             let (c, n) = on_rail(r, t);
             section(t)
                 .iter()

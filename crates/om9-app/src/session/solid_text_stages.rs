@@ -972,7 +972,14 @@ impl Controller {
         mut pending: SolidPending,
         text: &str,
     ) -> Option<Result<()>> {
-        let input = text.trim();
+        // Chamfer Edge names its sizes as Rhino does; a distance is the same from end to end.
+        let mut renamed = text.trim().to_owned();
+        if pending.fillet_chamfer && let Some((name, value)) = text.split_once('=') {
+            let name = name.trim();
+            if name.eq_ignore_ascii_case("NextChamferDistance") { renamed = format!("NextRadius={}", value.trim()); }
+            if name.eq_ignore_ascii_case("CurrentChamferDistance") { renamed = format!("CurrentRadius={}", value.trim()); }
+        }
+        let input = renamed.as_str();
         if input.eq_ignore_ascii_case("cancel") || input.eq_ignore_ascii_case("esc") {
             self.clear_subselection();
             self.cancel();
@@ -1215,7 +1222,7 @@ impl Controller {
                     control.radius = radius;
                 }
                 let result = self
-                    .solid_fillet_build_preview(&pending.fillet_edges, &pending.fillet_controls)
+                    .solid_fillet_build_preview(&pending.fillet_edges, &pending.fillet_controls, pending.fillet_chamfer)
                     .and_then(|preview| {
                         let mut held = self.scene_cache_usage()?;
                         if !old_preview.body.has_allocation_owner() { held.add(old_preview.usage, self.coordinator.limits())?; }
@@ -1331,7 +1338,7 @@ impl Controller {
                     let previous = control.radius;
                     control.radius = radius;
                     let result = self
-                        .solid_fillet_build_preview(&pending.fillet_edges, &pending.fillet_controls)
+                        .solid_fillet_build_preview(&pending.fillet_edges, &pending.fillet_controls, pending.fillet_chamfer)
                         .and_then(|preview| {
                             let mut held = self.scene_cache_usage()?;
                             if !old_preview.body.has_allocation_owner() { held.add(old_preview.usage, self.coordinator.limits())?; }
@@ -1375,6 +1382,11 @@ impl Controller {
                 }
                 let masks =
                     match self.solid_fillet_shared_endpoint_masks(&pending.fillet_edges, index) {
+                        // A chamfer has one distance from end to end.
+                        Ok(mut masks) if pending.fillet_chamfer => {
+                            masks.iter_mut().filter(|m| **m != 0).for_each(|m| *m = 3);
+                            masks
+                        }
                         Ok(masks) => masks,
                         Err(error) => {
                             self.solid_pending = Some(pending);
@@ -1426,7 +1438,7 @@ impl Controller {
                     }
                 }
                 let result = self
-                    .solid_fillet_build_preview(&pending.fillet_edges, &pending.fillet_controls)
+                    .solid_fillet_build_preview(&pending.fillet_edges, &pending.fillet_controls, pending.fillet_chamfer)
                     .and_then(|preview| {
                         let mut held = self.scene_cache_usage()?;
                         if !old_preview.body.has_allocation_owner() { held.add(old_preview.usage, self.coordinator.limits())?; }
@@ -1514,7 +1526,7 @@ impl Controller {
                 }
             }
             let result =
-                self.solid_fillet_build_preview(&pending.fillet_edges, &pending.fillet_controls);
+                self.solid_fillet_build_preview(&pending.fillet_edges, &pending.fillet_controls, pending.fillet_chamfer);
             match result {
                 Ok(preview) => {
                     pending.fillet_preview = Some(preview);

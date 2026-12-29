@@ -775,7 +775,7 @@ impl Controller {
                     session.params = GemCutterParams::for_gem(&record.spec)?;
                 }
             }
-            session.pick_gems = false;
+            // The next click adds the next stone: Enter ends it.
         } else if session.pick_surface {
             let (mesh, solid) = cut_target(&entity.geometry).ok_or(Error::Invalid("select a closed metal body to cut"))?;
             if entity.extension(CUTTER_EXTENSION_SLOT).is_some() {

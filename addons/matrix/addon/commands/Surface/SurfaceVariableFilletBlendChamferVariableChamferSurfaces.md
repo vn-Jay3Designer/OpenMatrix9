@@ -11,7 +11,7 @@ Vát với khoảng thay đổi dọc cạnh như Rhino 5 VariableChamferSrf, c�
 ## Cách dùng
 
 1. Chọn mặt thứ nhất (bấm phía giữ).
-2. Chọn mặt thứ hai (bấm phía giữ).
+2. Chọn mặt thứ hai (bấm phía giữ); hai mặt kề nhau của một khối thì khối vẫn kín.
 3. Bấm gần tay nắm để gõ khoảng vát (một số, hoặc hai số: thứ nhất,thứ hai); Enter để tạo.
 
 ## Tuỳ chọn (lệnh phụ)
@@ -26,6 +26,6 @@ Vát với khoảng thay đổi dọc cạnh như Rhino 5 VariableChamferSrf, c�
 | `Trim=` | Cắt mặt gốc (Fillet/Chamfer) | Yes |  |
 | `EndDistance=` | Khoảng vát ở đầu cuối (Variable Chamfer, mm) | 1 | 0.0001 … 1000 |
 | `Radius=` | Bán kính / khoảng | 1 | 0.01 … 50 |
-| `EndRadius=` | Bán kính / khoảng cuối | 2 | 0.01 … 50 |
+| `EndRadius=` | Bán kính / khoảng cuối | 1 | 0.01 … 50 |
 | `FlipFirst=` | Đổi phía mặt 1 | No |  |
 | `FlipSecond=` | Đổi phía mặt 2 | No |  |

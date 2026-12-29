@@ -448,6 +448,12 @@ impl Controller {
             && self.start_settings_with_handles(code)? {
             return Ok(());
         }
+        if let Some(i) = info.as_ref().filter(|i| matches!(i.owner.as_str(), "om9_matrix" | "om9_settings" | "om9_setting_tools"))
+            && self.gathers_first(code) {
+            let label = i.command.label.clone();
+            self.cancel_addon_builder();
+            return self.start_gathering(code, &label);
+        }
         if let Some(i) = info.as_ref().filter(|i| i.command.interactive) {
             let label = i.command.label.clone();
             let panel = i.command.builder;

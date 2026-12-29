@@ -266,6 +266,15 @@ impl RingCutterSession {
         self.pick_mode != RingCutterPickMode::None
     }
 
+    /// Nothing can be shown yet: the step still waits for its first object.
+    pub fn waits_for_first_pick(&self) -> bool {
+        match self.pick_mode {
+            RingCutterPickMode::FingerRailTarget => self.finger.targets.is_empty(),
+            RingCutterPickMode::PlaneCubeTarget => self.plane_cube.targets.is_empty(),
+            _ => self.needs_pick(),
+        }
+    }
+
     pub fn preview_meshes(&self) -> Vec<Mesh> {
         match self.tool {
             RingCutterTool::CutToFingerRail => {
@@ -1318,7 +1327,7 @@ impl Controller {
                     if !session.finger.targets.contains(&id) {
                         session.finger.targets.push(id);
                     }
-                    session.pick_mode = RingCutterPickMode::None;
+                    // Several bodies are cut at once: the next click adds one more.
                     Ok(())
                 }
             }
@@ -1329,7 +1338,7 @@ impl Controller {
                     if !session.plane_cube.targets.contains(&id) {
                         session.plane_cube.targets.push(id);
                     }
-                    session.pick_mode = RingCutterPickMode::None;
+                    // Several bodies are cut at once: the next click adds one more.
                     Ok(())
                 }
             }
@@ -1667,8 +1676,8 @@ impl Controller {
         let session = self.ring_cutters.as_ref()?;
         match session.pick_mode {
             RingCutterPickMode::FingerRailCurve => return Some("Select the Ring Rail or a closed curve".into()),
-            RingCutterPickMode::FingerRailTarget => return Some("Select the objects to cut to the finger rail".into()),
-            RingCutterPickMode::PlaneCubeTarget => return Some("Select the object to cut".into()),
+            RingCutterPickMode::FingerRailTarget if session.finger.targets.is_empty() => return Some("Select the objects to cut to the finger rail".into()),
+            RingCutterPickMode::PlaneCubeTarget if session.plane_cube.targets.is_empty() => return Some("Select the object to cut".into()),
             RingCutterPickMode::QuadFlipSource => return Some("Select the object to quad flip".into()),
             _ => {}
         }

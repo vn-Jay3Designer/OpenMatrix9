@@ -2571,6 +2571,60 @@ extern "C" int om9_occt_chamfer(const char* source, size_t length, const int* ed
                           max_points, max_nodes, max_bytes, sink, context, message, capacity);
 }
 
+// Chamfer with its own two distances for each edge; the first is measured on the face at `on_first`.
+extern "C" int om9_occt_chamfer_distances(const char* source, size_t length, const int* edges,
+                                          size_t edge_count, const double* on_first,
+                                          const double* distances, double deflection, size_t max_points,
+                                          size_t max_nodes, size_t max_bytes, Om9BrepSink sink,
+                                          void* context, char* message, int capacity) {
+ try {
+  if (!edges || !on_first || !distances || edge_count == 0)
+   throw std::invalid_argument("chamfer: no edge selected");
+  for (size_t i = 0; i < 2 * edge_count; ++i)
+   if (!std::isfinite(distances[i]) || distances[i] <= 0)
+    throw std::invalid_argument("chamfer: distances must be positive");
+  const TopoDS_Shape shape = read_shape(source, length, "chamfer shape");
+  TopTools_IndexedMapOfShape naked;
+  naked_edge_count(shape, naked);
+  TopTools_IndexedDataMapOfShapeListOfShape owners;
+  TopExp::MapShapesAndAncestors(shape, TopAbs_EDGE, TopAbs_FACE, owners);
+  BRepFilletAPI_MakeChamfer maker(shape);
+  for (size_t i = 0; i < edge_count; ++i) {
+   const TopoDS_Edge edge = edge_at(shape, edges[i], "chamfer");
+   if (naked.Contains(edge)) throw std::invalid_argument("chamfer: edge has fewer than two adjacent faces");
+   if (maker.Contour(edge) != 0) continue;
+   const TopoDS_Vertex spot = BRepBuilderAPI_MakeVertex(
+       gp_Pnt(on_first[3 * i], on_first[3 * i + 1], on_first[3 * i + 2]));
+   TopoDS_Face face;
+   double nearest = RealLast();
+   for (TopTools_ListIteratorOfListOfShape it(owners.FindFromKey(edge)); it.More(); it.Next()) {
+    BRepExtrema_DistShapeShape distance(spot, it.Value());
+    if (distance.IsDone() && distance.Value() < nearest) {
+     nearest = distance.Value();
+     face = TopoDS::Face(it.Value());
+    }
+   }
+   if (face.IsNull()) throw std::runtime_error("chamfer: the edge has no face");
+   maker.Add(distances[2 * i], distances[2 * i + 1], edge, face);
+  }
+  maker.Build();
+  if (!maker.IsDone()) throw std::runtime_error("chamfer failed");
+  const TopoDS_Shape result = maker.Shape();
+  if (result.IsNull() || !BRepCheck_Analyzer(result).IsValid())
+   throw std::runtime_error("chamfer produced an invalid shape");
+  return emit(result, deflection, max_points, max_nodes, max_bytes, sink, context, message, capacity);
+ } catch (const Standard_Failure& e) {
+  if (message && capacity > 0) std::snprintf(message, capacity, "%s", e.what());
+  return 2;
+ } catch (const std::exception& e) {
+  if (message && capacity > 0) std::snprintf(message, capacity, "%s", e.what());
+  return 1;
+ } catch (...) {
+  if (message && capacity > 0) std::snprintf(message, capacity, "Unknown chamfer failure");
+  return 2;
+ }
+}
+
 extern "C" int om9_occt_thicken(const char* source, size_t length, double thickness,
                                 double deflection, size_t max_points, size_t max_nodes,
                                 size_t max_bytes, Om9BrepSink sink, void* context, char* message,

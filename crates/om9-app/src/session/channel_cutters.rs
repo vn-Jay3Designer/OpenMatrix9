@@ -674,9 +674,7 @@ impl Controller {
                     session.bright = BrightParams::for_gem(&record.spec, session.tool.bright_mode())?;
                 }
             }
-            if session.stones.len() >= 2 || session.tool == RowTool::BrightCutter {
-                session.pick_gems = false;
-            }
+            // The next click adds the next stone of the row: Enter ends it.
         } else if session.pick_surface {
             let (mesh, _) = super::gem_cutters::cut_target(&entity.geometry)
                 .ok_or(Error::Invalid("select a closed metal body to cut"))?;
@@ -686,7 +684,7 @@ impl Controller {
             if !session.targets.iter().any(|(tid, _, _)| *tid == id) {
                 session.targets.push((id, mesh, entity.placement));
             }
-            session.pick_surface = false;
+            // Several bodies are cut at once: the next click adds one more.
             if !session.boolean.cuts() {
                 session.boolean = BooleanMode::On;
             }

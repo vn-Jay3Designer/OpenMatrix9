@@ -69,6 +69,8 @@ pub struct SolidPending {
     pub(super) fillet_radius: Option<f64>,
     pub(super) fillet_show_radius: bool,
     pub(super) fillet_link_handles: bool,
+    /// Chamfer Edge: the edges are cut off flat; every radius is a distance.
+    pub(super) fillet_chamfer: bool,
     pub(super) fillet_preview: Option<FilletPreview>,
     pub(super) fillet_handle: Option<usize>,
     pub(super) boolean_two_preview: Option<BooleanTwoPreview>,
@@ -204,6 +206,7 @@ pub(super) enum PipeChainItem {
 }
 
 pub(super) struct FilletPreview {
+    pub(super) chamfer: bool,
     pub(super) source: om9_core::identity::SourceStamp,
     pub(super) body: om9_core::brep::Brep,
     pub(super) placement: om9_core::geometry::Transform,
@@ -832,6 +835,7 @@ impl SolidPending {
             fillet_radius: Some(1.0),
             fillet_show_radius: true,
             fillet_link_handles: false,
+            fillet_chamfer: false,
             fillet_preview: None,
             fillet_handle: None,
             boolean_two_preview: None,
@@ -917,6 +921,7 @@ impl SolidPending {
             fillet_radius: None,
             fillet_show_radius: true,
             fillet_link_handles: false,
+            fillet_chamfer: false,
             fillet_preview: None,
             fillet_handle: None,
             boolean_two_preview: None,
@@ -998,6 +1003,7 @@ impl SolidPending {
             fillet_radius: None,
             fillet_show_radius: true,
             fillet_link_handles: false,
+            fillet_chamfer: false,
             fillet_preview: None,
             fillet_handle: None,
             boolean_two_preview: None,
@@ -1302,6 +1308,13 @@ impl SolidPending {
         }
         if self.feature == "OM9-SOLID-029" && self.shell_select_done {
             return "Enter shell thickness";
+        }
+        if self.feature == "OM9-SOLID-007" && self.fillet_chamfer {
+            return match (self.fillet_preview.is_some(), self.fillet_handle.is_some()) {
+                (false, _) => "Select edges to chamfer and set NextChamferDistance (Enter to preview)",
+                (true, true) => "Edit selected handle with CurrentChamferDistance (Enter to accept)",
+                (true, false) => "Select a chamfer handle or Enter to accept",
+            };
         }
         if self.feature == "OM9-SOLID-007" && self.fillet_preview.is_some() {
             if self.fillet_copy_phase == 1 {

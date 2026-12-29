@@ -121,13 +121,40 @@ impl Controller {
         Ok(best.map(|(_, id, local, spot)| (id, (local, display.deflection_mm), spot.ray())))
     }
 
+    /// Objects taken by a selection box while a command of OM9 itself waits for objects: each is
+    /// given to the step, as if clicked in turn, until the command goes on to another step.
+    /// None when nothing is waiting for an object.
+    pub fn command_pick_many(&mut self, ids: &[ObjectId], remove: bool) -> Option<Result<()>> {
+        let step = |c: &Self| c.prompt().chars().filter(|x| !x.is_ascii_digit()).collect::<String>();
+        let start = step(self);
+        let mut taken = 0;
+        let mut refused = None;
+        for id in ids {
+            match self.command_pick(*id, None, None, remove) {
+                None if taken == 0 && refused.is_none() => return None,
+                None => break,
+                Some(Ok(())) => taken += 1,
+                Some(Err(error)) => refused = Some(error),
+            }
+            if step(self) != start { break; }
+        }
+        if ids.is_empty() { return None; }
+        Some(match refused { Some(error) if taken == 0 => Err(error), _ => Ok(()) })
+    }
+
     /// Gives `id` (or one of its faces or edges) to the running command as a click on it does.
     /// `at` is where the click lands; `remove` is the click with Ctrl. None when no command of
     /// OM9 itself is waiting for an object: then the pick is an ordinary selection.
     pub(crate) fn command_pick(&mut self, id: ObjectId, subset: Option<&Subelement>, at: Option<Point3>, remove: bool)
         -> Option<Result<()>> {
         if let Some(result) = self.gem_command_pick(id, subset, at) { return Some(result); }
-        if !self.is_running() && self.addon_picks_face() { return Some(self.face_command_pick(id, subset, at)); }
+        if !self.is_running() && self.addon_picks_face() {
+            // A step that also takes whole objects: only a solid needs to be told which face.
+            let whole = self.addon_collects_objects() && subset.is_none() && at.is_none()
+                && !matches!(self.document().entities.get(&id).map(|e| &e.geometry), Some(Geometry::Brep(b)) if b.topology().faces.len() > 1);
+            if remove || whole { return None; }
+            return Some(self.face_command_pick(id, subset, at));
+        }
         if !self.is_running() || self.isolating_objects() { return None; }
         let part = |c: &Self| subset.map(|subset| c.root_subobject(id, subset.clone())).transpose();
         if self.dupedge_needs_pick() {
@@ -200,8 +227,7 @@ impl Controller {
             (None, Some(at)) => self.spots(at, Some(id))?.first().map(|spot| spot.point).ok_or(Error::Missing("picked object"))?,
             (None, None) => return Err(Error::Missing("give a point on the face")),
         };
-        if !self.selected().contains(&id) { self.select_root(Some(id), true)?; }
-        self.session_typed_point(point)
+        self.addon_pick_face(id, point)
     }
 
     /// The gem, setting and cutter steps that wait for an object.
@@ -248,6 +274,10 @@ impl Controller {
         }
         if self.gem_style_needs_pick() { return Some(self.gem_style_pick_gem(id)); }
         if self.gem_match_needs_pick() { return Some(self.gem_match_pick_gem(id)); }
+        // With stones chosen a cutter still takes more of them; any other object is selected.
+        let more = self.gem_cutter_session().is_some_and(|s| s.pick_gems && !s.stones.is_empty())
+            || self.row_cutter_session().is_some_and(|s| s.pick_gems && !s.stones.is_empty());
+        if more && om9_core::gem::gem_record_in(self.document(), id).is_none() { return None; }
         if self.gem_cutter_needs_pick() { return Some(self.gem_cutter_pick_object(id)); }
         if self.row_cutter_needs_pick() { return Some(self.row_cutter_pick_object(id)); }
         if self.bezel_cutter_needs_pick() { return Some(self.bezel_cutter_pick_object(id)); }

@@ -437,37 +437,38 @@ pub(super) fn signet(e: &Event) -> Reply {
         "Signet",
         "adjust the signet in the builder, Enter to create",
         || {
-            let half_len = (top_len / 2.0).min(r * 1.15);
-            let top_ang = (half_len / (r + top_t)).clamp(0.08, 1.1);
             let z_flat = r + top_t;
+            let half_len = (top_len / 2.0).min(1.7 * z_flat);
+            // Where the flat seal ends, seen from the finger's axis.
+            let top_ang = half_len.atan2(z_flat);
             let cut_rad = cut_angle.to_radians();
-            let m = band(r, 160, &|t| {
+            // The width the shank has at the shoulders and at the sides (3 and 9 o'clock).
+            let w_side = if mode == "two_shape" { mid_w_param } else { (bot_w * 0.55 + top_w * 0.35).max(bot_w) };
+            // The seal's outline runs into the shoulders without a step.
+            let pad = |u: f64| {
+                let w = top_pad_half_width(&top_profile, u, half_len, top_w / 2.0) * 2.0;
+                let (hi, lo) = (w.max(w_side), w.min(w_side));
+                hi * (1.0 + (lo / hi).powi(16)).powf(1.0 / 16.0)
+            };
+            let h_edge = z_flat / top_ang.cos() - r;
+            // Stations at both ends of the seal, so its length is exact.
+            let on_top = ((160.0 * top_ang / PI).round() as usize).max(8);
+            let around = 160 - on_top;
+            let angles: Vec<f64> = (0..on_top).map(|k| -top_ang + 2.0 * top_ang * k as f64 / on_top as f64)
+                .chain((0..around).map(|k| top_ang + (TAU - 2.0 * top_ang) * k as f64 / around as f64)).collect();
+            let m = super::band_at(r, &angles, &|t| {
                 let a = t.rem_euclid(TAU);
                 let d = a.min(TAU - a);
                 // 0 = top (+Z), PI/2 = 3/9 o'clock, PI = bottom (-Z).
-                let (w, h, blend) = if d <= top_ang {
-                    let u = (r + top_t) * t.sin();
-                    let w_pad = top_pad_half_width(&top_profile, u, half_len, top_w / 2.0) * 2.0;
-                    (w_pad, top_t, 0.0)
+                let (w, h, blend) = if d <= top_ang + 1e-9 {
+                    (pad(z_flat * t.tan()), z_flat / t.cos() - r, 0.0)
                 } else if d <= FRAC_PI_2 {
-                    let f = smoothstep((d - top_ang) / (FRAC_PI_2 - top_ang).max(1e-6));
-                    let edge_u = (r + top_t) * top_ang.sin() * t.sin().signum();
-                    let w_edge = top_pad_half_width(&top_profile, edge_u, half_len, top_w / 2.0) * 2.0;
-                    let w_mid = if mode == "two_shape" {
-                        mid_w_param
-                    } else {
-                        (bot_w * 0.55 + w_edge * 0.45).max(bot_w)
-                    };
-                    let w = w_edge + (w_mid - w_edge) * f;
-                    let h = top_t + (shank_t - top_t) * f;
-                    (w, h, f)
+                    let s = (d - top_ang) / (FRAC_PI_2 - top_ang).max(1e-6);
+                    let w_edge = pad(half_len * t.sin().signum());
+                    let w = w_edge + (w_side - w_edge) * smoothstep(s);
+                    (w, shank_t + (h_edge - shank_t) * (1.0 - s).powi(2), smoothstep(s))
                 } else {
                     let f = smoothstep((d - FRAC_PI_2) / FRAC_PI_2);
-                    let w_mid = if mode == "two_shape" {
-                        mid_w_param
-                    } else {
-                        (bot_w * 0.55 + top_w * 0.35).max(bot_w)
-                    };
                     let mut w_end = bot_w;
                     let mut h_end = bot_t;
                     if cut_bottom {
@@ -475,11 +476,9 @@ pub(super) fn signet(e: &Event) -> Reply {
                         w_end *= 1.0 + (bot_w_scale - 1.0) * cut_zone;
                         h_end *= 1.0 + (bot_l_scale - 1.0) * 0.35 * cut_zone;
                     }
-                    let w = w_mid + (w_end - w_mid) * f;
-                    let h = shank_t + (h_end - shank_t) * f;
-                    (w, h, 1.0)
+                    (w_side + (w_end - w_side) * f, shank_t + (h_end - shank_t) * f, 1.0)
                 };
-                let sec = if mode == "two_shape" {
+                let mut sec = if mode == "two_shape" {
                     let a = resample_closed_profile(&profile(&middle_profile, w.max(0.6), h.max(0.4)), 32);
                     let b_pts = resample_closed_profile(&profile(&edge_profile, w.max(0.6), h.max(0.4)), 32);
                     a.into_iter()
@@ -489,20 +488,13 @@ pub(super) fn signet(e: &Event) -> Reply {
                 } else {
                     profile(&edge_profile, w.max(0.6), h.max(0.4))
                 };
-                let c = t.cos();
-                sec.iter()
-                    .map(|q| {
-                        let z = (r + q[1]) * c;
-                        if c > 0.05 && z > z_flat {
-                            [q[0], (z_flat / c - r).max(0.05)]
-                        } else {
-                            *q
-                        }
-                    })
-                    .collect()
+                // The seal is flat across too: a rounded profile is cut off at its height, less
+                // and less towards the shank.
+                let lift = 1.0 + 0.25 * (1.0 - blend);
+                for q in &mut sec { q[1] = (q[1] * lift).min(h.max(0.4)); }
+                sec
             })
             .ok_or("signet")?;
-            let b = m.bbox();
 
             let mut handles = vec![
                 HandleSpec {
@@ -649,8 +641,8 @@ pub(super) fn signet(e: &Event) -> Reply {
                 summary: format!(
                     "{} mm ring, top {} × {} mm",
                     fmt(2.0 * r),
-                    fmt(b[1][0] - b[0][0]),
-                    fmt(b[1][1] - b[0][1])
+                    fmt(2.0 * half_len),
+                    fmt(top_w)
                 ),
                 handles,
                 delete: Vec::new(),

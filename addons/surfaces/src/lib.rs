@@ -11,7 +11,7 @@ mod relief;
 mod texture;
 
 use om9_addon_abi::session::{
-    Event, Geo, Input, Interactive, OptionToken, Replacement, Reply, Selected, SelectedMesh, Vec3, Want, add,
+    EdgeRound, Event, Geo, Input, Interactive, OptionToken, Replacement, Reply, Selected, SelectedMesh, SolidEdit, Vec3, Want, add,
     cross, dist, dot, fmt, norm, scale, sub, unit,
 };
 use om9_addon_geom::cmd::{Collected, Flow, Show};
@@ -2356,7 +2356,7 @@ fn rail_revolve(e: &Event) -> Reply {
 }
 
 /// Rhino 5 ExtrudeCrv (Matrix "Extrude All"): curves, then `Extrusion distance <d>` along
-/// the CPlane normal: typed, Enter for the default, or a click (its height over the first
+/// the curve's own normal (the CPlane's when it is not planar): typed, Enter for the default, or a click (its height over the first
 /// curve's start; the preview follows the pointer). BothSides, Solid, DeleteInput. Exact:
 /// each surface is the curve's own NURBS and its copy moved (degree 1 across). Solid=Yes caps
 /// closed planar curves (the curves inside one in its plane are its holes) into exact solids.
@@ -2374,8 +2374,12 @@ pub fn extrude_crv(e: &Event, title: &str, solid: bool) -> Reply {
         .toggle("BothSides", e.flag("ea_both_sides", false))
         .toggle("Solid", e.flag("ea_solid", solid))
         .toggle("DeleteInput", false);
-    let n = e.plane.normal();
     let picked = curves(e);
+    let cplane = e.plane.normal();
+    // Rhino: a planar curve goes square to its own plane, whichever view is active; any other
+    // along the CPlane normal.
+    let way = |c: &Selected| flat_normal(&c.points, cplane).unwrap_or(cplane);
+    let n = picked.first().map_or(cplane, |c| way(c));
     let base = picked.first().and_then(|c| c.points.first().copied());
     let height = |at: Vec3| base.map(|b| dot(sub(at, b), n));
     let make = |d: f64, both: bool, solid: bool| -> Result<Vec<Geo>, String> {
@@ -2385,12 +2389,9 @@ pub fn extrude_crv(e: &Event, title: &str, solid: bool) -> Reply {
         if !(d.abs() > 1e-9 && d.is_finite()) {
             return Err("the extrusion distance must not be 0".into());
         }
-        let lo = if both { scale(n, -d) } else { [0.0; 3] };
-        let hi = scale(n, d);
-        let ncs: Vec<Nc> = picked
+        let ncs: Vec<(Vec3, Nc)> = picked
             .iter()
-            .filter_map(|s| {
-                exact_curve(s).or_else(|| {
+            .filter_map(|s| Some((way(s), exact_curve(s).or_else(|| {
                     // No exact form: the displayed polyline itself (degree 1, corners kept),
                     // as Rhino extrudes a polyline into flat faces.
                     let mut q = s.points.clone();
@@ -2402,10 +2403,19 @@ pub fn extrude_crv(e: &Event, title: &str, solid: bool) -> Reply {
                         knots: om9_addon_geom::clamped_uniform(q.len(), 1),
                         points: q.iter().map(|p| [p[0], p[1], p[2], 1.0]).collect(),
                     })
-                })
-            })
+                })?)))
             .collect();
-        Ok(extruded(&ncs, lo, hi, solid))
+        // Curves that go the same way are extruded together: one inside another is its hole.
+        let mut ways: Vec<(Vec3, Vec<Nc>)> = Vec::new();
+        for (n, c) in ncs {
+            match ways.iter_mut().find(|(m, _)| dist(*m, n) < 1e-6) {
+                Some((_, list)) => list.push(c),
+                None => ways.push((n, vec![c])),
+            }
+        }
+        Ok(ways.iter().flat_map(|(n, list)| {
+            extruded(list, if both { scale(*n, -d) } else { [0.0; 3] }, scale(*n, d), solid)
+        }).collect())
     };
     flow.step(
         e,
@@ -2438,6 +2448,28 @@ pub fn extrude_crv(e: &Event, title: &str, solid: bool) -> Reply {
             Ok(r)
         },
     )
+}
+
+/// The normal of the plane a curve lies in: on the side of `up`, or, for a plane that holds
+/// `up`, towards the viewer of the right, front or top view. `None` for a straight or
+/// non-planar curve.
+fn flat_normal(points: &[Vec3], up: Vec3) -> Option<Vec3> {
+    let a = *points.first()?;
+    let size = points.iter().map(|p| dist(*p, a)).fold(0.0, f64::max);
+    if size < 1e-9 { return None; }
+    let far = *points.iter().max_by(|p, q| dist(**p, a).total_cmp(&dist(**q, a)))?;
+    let u = unit(sub(far, a));
+    let off = |p: &Vec3| { let d = sub(*p, a); sub(d, scale(u, dot(d, u))) };
+    let side = points.iter().map(off).max_by(|p, q| norm(*p).total_cmp(&norm(*q)))?;
+    if norm(side) < 1e-6 * size { return None; }
+    let n = unit(cross(u, side));
+    if points.iter().any(|p| dot(sub(*p, a), n).abs() > 1e-6 * size.max(1.0)) { return None; }
+    let toward = dot(n, up);
+    let toward = if toward.abs() > 1e-6 { toward } else {
+        let k = (0..3).max_by(|&i, &j| (n[i].abs() + 1e-9 * i as f64).total_cmp(&(n[j].abs() + 1e-9 * j as f64)))?;
+        if k == 1 { -n[1] } else { n[k] }
+    };
+    Some(if toward < 0.0 { scale(n, -1.0) } else { n })
 }
 
 /// The surface swept by curve `c` from offset `lo` to `hi` (exact: the curve and its moved
@@ -3053,7 +3085,7 @@ fn variable_fillet(e: &Event) -> Reply {
     let save = |st: &VarFilletState| serde_json::to_value(st).unwrap_or(Value::Null);
     let surfaces: Vec<&Selected> = e.selection.iter().filter(|s| matches!(s.exact, Some(Geo::Surface { .. }))).collect();
     // Meshes (no exact surface): the mesh fillet / chamfer / blend with start and end values.
-    if surfaces.is_empty() && !meshes(e).is_empty() && st.first.is_none() {
+    if surfaces.is_empty() && (blending || !e.selection.iter().any(faced)) && !meshes(e).is_empty() && st.first.is_none() {
         return if blending { blend(e) } else { fillet(e) };
     }
     let center = |s: &Selected| Srf::of(s.exact.as_ref().unwrap()).map_or(s.bbox[0], |f| f.at_st(0.5, 0.5));
@@ -3061,7 +3093,19 @@ fn variable_fillet(e: &Event) -> Reply {
     // 1. The surfaces (preselected ones: their middles as the kept sides).
     if st.second.is_none() {
         let started = matches!(e.input, Input::Start);
-        for s in &surfaces {
+        let hit = clicked(e).filter(|_| !blending);
+        let mut same = None;
+        if let Some((id, at)) = &hit {
+            match &st.first {
+                None => st.first = Some((id.clone(), *at)),
+                Some((first, at1)) => match side_of(e, first, *at1).zip(side_of(e, id, *at)).map(|(a, b)| two_faces(&a, &b)) {
+                    Some(Ok(())) => st.second = Some((id.clone(), *at)),
+                    Some(Err(why)) => same = Some(format!("{label}: {why}")),
+                    None => same = Some(format!("{label}: select two surfaces")),
+                },
+            }
+        }
+        for s in surfaces.iter().filter(|_| hit.is_none()) {
             let at = if started { center(s) } else { e.pick.unwrap_or_else(|| center(s)) };
             if st.first.is_none() {
                 st.first = Some((s.id.clone(), at));
@@ -3072,7 +3116,7 @@ fn variable_fillet(e: &Event) -> Reply {
         if st.second.is_none() {
             let prompt = if st.first.is_none() { format!("Select first surface to {noun}") } else { format!("Select second surface to {noun}") };
             let key = if chamfer { "Distance" } else { "Radius" };
-            let mut error = None;
+            let mut error = same;
             match &e.input {
                 Input::Option {name, value: None} if name == key => st.mode = Some("Initial".into()),
                 Input::Option {value:Some(text), ..} | Input::Text{text} => {
@@ -3091,21 +3135,30 @@ fn variable_fillet(e: &Event) -> Reply {
             let d=st.handles.first().map(|h|h.1).unwrap_or_else(|| e.number(if chamfer {"cs_distance"} else {"fs_radius"},1.));
             let mut r=Reply::ask(if pending {format!("{key} <{}>",fmt(d))} else {prompt},save(&st))
                 .want(if pending {Want::Number} else {Want::Objects}).with_options(vec![OptionToken::number(key,Some(d))]);
+            if !blending && !pending { r.pick = vec!["face".into()]; }
             r.error=error;
             return r;
         }
     }
-    let find = |id: &str| surfaces.iter().find(|s| s.id == id).copied();
     let ((ia, k1), (ib, k2)) = (st.first.clone().unwrap(), st.second.clone().unwrap());
-    let (Some(a), Some(b)) = (find(&ia), find(&ib)) else {
-        return Reply::ask(format!("Select first surface to {noun}"), save(&VarFilletState::default())).want(Want::Objects);
+    let (Some(a), Some(b)) = (side_of(e, &ia, k1), side_of(e, &ib, k2)) else {
+        let mut r = Reply::ask(format!("Select first surface to {noun}"), save(&VarFilletState::default())).want(Want::Objects);
+        if !blending { r.pick = vec!["face".into()]; }
+        return r;
     };
-    let (g1, g2) = (a.exact.as_ref().unwrap(), b.exact.as_ref().unwrap());
+    // Two faces of one solid: the edge between them, the one nearest to the clicks.
+    let edge = between(e, &a, &b).into_iter().map(|c| {
+        let far = |p: Vec3| dist(c.eval(c.closest(p)), p);
+        (far(k1) + far(k2), c)
+    }).min_by(|x, y| x.0.total_cmp(&y.0)).map(|x| Way::of(&x.1));
+    let plain = a.face.is_none() && b.face.is_none();
+    let (g1, g2) = (&a.surface, &b.surface);
+    let place_at = |p: Vec3| match &edge { Some(w) => Ok(w.place(p)), None => fillet::place_on_intersection(g1, g2, p) };
     if st.handles.is_empty() {
         let (r0, r1) = if chamfer {
             (e.number("cs_distance", 1.0), e.number("cs_end_distance", e.number("cs_distance", 1.0)))
         } else {
-            (e.number("fs_radius", 1.0), e.number("fs_end_radius", 2.0))
+            (e.number("fs_radius", 1.0), e.number("fs_end_radius", e.number("fs_radius", 1.0)))
         };
         st.handles = vec![(0.0, r0, r0), (1.0, r1, r1)];
     }
@@ -3137,7 +3190,10 @@ fn variable_fillet(e: &Event) -> Reply {
     };
     let finish = matches!(e.input,Input::Enter) && st.from_two.is_none() && matches!(st.mode.as_deref(),None | Some("Edit"));
     let grip = interaction::grip(e, 2 * st.handles.len());
-    let origins = |s: &VarFilletState| fillet::handle_origins(g1,g2,&s.handles.iter().map(|h| h.0).collect::<Vec<_>>());
+    let origins = |s: &VarFilletState| match &edge {
+        Some(w) => Ok(s.handles.iter().map(|h| w.at(h.0)).collect::<Vec<_>>()),
+        None => fillet::handle_origins(g1,g2,&s.handles.iter().map(|h| h.0).collect::<Vec<_>>()),
+    };
     match &e.input {
         Input::Hover { point } | Input::Point { point } if grip.is_some() => {
             let k = grip.unwrap();
@@ -3145,7 +3201,7 @@ fn variable_fillet(e: &Event) -> Reply {
             if e.flag("_surface_click", false) {
                 st.mode = Some("Edit".into());
             } else if k % 2 == 0 && st.editing >= 2 {
-                match fillet::place_on_intersection(g1,g2,*point) {
+                match place_at(*point) {
                     Ok(t) => st.handles[st.editing].0 = t.clamp(1e-6,1.-1e-6),
                     Err(why) => error = Some(why),
                 }
@@ -3196,7 +3252,7 @@ fn variable_fillet(e: &Event) -> Reply {
                 st.from_two = Some(pts);
             }
         }
-        Input::Point { point } if matches!(st.mode.as_deref(), Some("CopyHandle") | Some("CopyTo") | Some("RemoveHandle")) => match fillet::place_on_intersection(g1, g2, *point) {
+        Input::Point { point } if matches!(st.mode.as_deref(), Some("CopyHandle") | Some("CopyTo") | Some("RemoveHandle")) => match place_at(*point) {
             Ok(place) => match st.mode.as_deref() {
                 Some("CopyHandle") => {
                     st.editing = nearest(&st, place);
@@ -3230,7 +3286,7 @@ fn variable_fillet(e: &Event) -> Reply {
         }
         Input::Option { name, .. } if name.eq_ignore_ascii_case("SetAll") => st.mode = Some("SetAll".into()),
         Input::Option { name, .. } if name.eq_ignore_ascii_case("AddHandle") => st.mode = Some("AddHandle".into()),
-        Input::Point { point } => match fillet::place_on_intersection(g1, g2, *point) {
+        Input::Point { point } => match place_at(*point) {
             Ok(place) => {
                 if st.mode.as_deref() == Some("AddHandle") {
                     let (v1, v2) = (fillet_profile(&st.handles, place, 1), fillet_profile(&st.handles, place, 2));
@@ -3273,11 +3329,35 @@ fn variable_fillet(e: &Event) -> Reply {
         }
     };
     let show = |v: &(f64, f64, f64)| if chamfer { format!("{},{}", fmt(v.1), fmt(v.2)) } else { fmt(v.1) };
+    if finish && st.mode.is_none() && error.is_none() && trim && let Some(way) = &edge {
+        let level = st.handles.iter().all(|h| (h.1 - st.handles[0].1).abs() < 1e-9 && (h.2 - st.handles[0].2).abs() < 1e-9);
+        let mut edit = SolidEdit { id: ia.clone(), ..Default::default() };
+        let refused = if !chamfer && rail_kind != fillet::Rail::RollingBall {
+            Some("on a solid only RailType=RollingBall works".to_owned())
+        } else if chamfer && !level {
+            match chamfer_wedge(e, &a, &b, way, &st.handles) {
+                Ok(body) => { edit.cut.push(body); None }
+                Err(why) => Some(why),
+            }
+        } else {
+            let sizes = if level { &st.handles[..1] } else { &st.handles[..] };
+            edit.edges.push(way.round(sizes, chamfer, a.at));
+            None
+        };
+        if let Some(why) = refused {
+            return Reply::ask("Select handle to edit. Press Enter when done", save(&st)).want(Want::Point).refuse(format!("{label}: {why}"));
+        }
+        let mut r = Reply::finish(Vec::new()).say(format!("{label}: {} handles", st.handles.len()));
+        r.edits.push(edit);
+        return r;
+    }
     if finish && st.mode.is_none() && error.is_none() {
         return match make() {
             Ok(f) => {
                 let mut r = Reply::finish(vec![f.geo()]).say(format!("{label}: {} handles", st.handles.len()));
-                if trim {
+                if trim && !plain {
+                    r = r.say(format!("{label}: not trimmed: the faces do not share an edge"));
+                } else if trim {
                     let edge = |k: usize| Nc {
                         degree: f.degree[0],
                         points: f.rows.iter().map(|row| if k == 0 { row[0] } else { row[row.len() - 1] }).collect(),
@@ -3352,6 +3432,7 @@ fn variable_fillet(e: &Event) -> Reply {
     }
     match make() {
         Ok(f) => r = r.preview(vec![f.geo()]),
+        Err(_) if edge.is_some() && trim => {}
         Err(why) => error = error.or(Some(why)),
     }
     match error {
@@ -3611,6 +3692,172 @@ struct FilletState {
     split: Option<bool>,
 }
 
+/// A clicked face: the object, its place among the object's faces (none for a plain surface),
+/// the surface under it and the spot clicked, which is the side kept.
+struct Side {
+    id: String,
+    face: Option<usize>,
+    surface: Geo,
+    at: Vec3,
+}
+
+/// Faces of solids and trimmed surfaces for the fillet and chamfer commands.
+fn faced(s: &Selected) -> bool {
+    matches!(s.exact, Some(Geo::Brep { .. } | Geo::Trimmed { .. }))
+}
+
+fn side_of(e: &Event, id: &str, at: Vec3) -> Option<Side> {
+    use om9_addon_geom::{edges, moveface};
+    let geo = e.selection.iter().find(|s| s.id == id)?.exact.as_ref()?;
+    let mut faces = edges::faces(geo)?;
+    let (face, chosen) = match geo {
+        Geo::Surface { .. } => (None, 0),
+        Geo::Brep { .. } => { let i = moveface::face_at(geo, at)?; (Some(i), i) }
+        _ => (Some(0), 0),
+    };
+    let Geo::Trimmed { surface, .. } = faces.swap_remove(chosen) else { return None };
+    Some(Side { id: id.to_owned(), face, surface: *surface, at })
+}
+
+/// The face just clicked on, as the host names it.
+fn clicked(e: &Event) -> Option<(String, Vec3)> {
+    let id = e.text("_om9_picked", "");
+    (matches!(e.input, Input::Selection) && !id.is_empty()).then_some(())?;
+    e.selection.iter().find(|s| s.id == id && s.exact.is_some())?;
+    Some((id.to_owned(), e.pick?))
+}
+
+/// The edges between two faces of one object.
+fn between(e: &Event, a: &Side, b: &Side) -> Vec<Nc> {
+    use om9_addon_geom::edges;
+    let (Some(i), Some(j)) = (a.face, b.face) else { return Vec::new() };
+    if a.id != b.id || i == j { return Vec::new(); }
+    let faces = e.selection.iter().find(|s| s.id == a.id).and_then(|s| edges::faces(s.exact.as_ref()?)).unwrap_or_default();
+    edges::edges(&faces).into_iter()
+        .filter(|x| [i, j].iter().all(|f| x.uses.iter().any(|u| u[0] == *f)))
+        .map(|x| x.curve).collect()
+}
+
+/// An edge of a solid with places along it (0..1) by length.
+struct Way(Vec<(f64, Vec3)>);
+
+impl Way {
+    fn of(c: &Nc) -> Self {
+        let (lo, hi) = om9_addon_geom::edges::domain(c);
+        let n = if c.degree == 1 && c.points.len() == 2 { 1 } else { 256 };
+        let mut run: Vec<(f64, Vec3)> = Vec::with_capacity(n + 1);
+        for i in 0..=n {
+            let p = c.eval(lo + (hi - lo) * i as f64 / n as f64);
+            let s = run.last().map_or(0.0, |l| l.0 + dist(l.1, p));
+            run.push((s, p));
+        }
+        let all = run.last().map_or(1.0, |l| l.0).max(1e-12);
+        run.iter_mut().for_each(|r| r.0 /= all);
+        Self(run)
+    }
+
+    fn at(&self, t: f64) -> Vec3 {
+        let j = self.0.partition_point(|v| v.0 < t).clamp(1, self.0.len() - 1);
+        let (a, b) = (self.0[j - 1], self.0[j]);
+        add(a.1, scale(sub(b.1, a.1), ((t - a.0) / (b.0 - a.0).max(1e-12)).clamp(0.0, 1.0)))
+    }
+
+    fn place(&self, p: Vec3) -> f64 {
+        self.0.windows(2).map(|w| {
+            let d = sub(w[1].1, w[0].1);
+            let k = (dot(sub(p, w[0].1), d) / dot(d, d).max(1e-300)).clamp(0.0, 1.0);
+            (dist(p, add(w[0].1, scale(d, k))), w[0].0 + (w[1].0 - w[0].0) * k)
+        }).min_by(|a, b| a.0.total_cmp(&b.0)).map_or(0.0, |x| x.1)
+    }
+
+    fn round(&self, sizes: &[(f64, f64, f64)], flat: bool, first: Vec3) -> EdgeRound {
+        EdgeRound {
+            along: [0.1, 0.35, 0.5, 0.75, 0.9].map(|t| self.at(t)).to_vec(),
+            sizes: sizes.iter().map(|z| (self.at(z.0), z.1, z.2)).collect(),
+            flat,
+            first: flat.then_some(first),
+        }
+    }
+}
+
+/// Whether a point is inside a closed mesh: the solid angle the mesh fills around it.
+fn in_solid(m: &SelectedMesh, p: Vec3) -> bool {
+    let all: f64 = m.triangles.iter().map(|t| {
+        let [a, b, c] = t.map(|i| sub(m.vertices[i as usize], p));
+        let (la, lb, lc) = (norm(a), norm(b), norm(c));
+        2.0 * dot(a, cross(b, c)).atan2(la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb)
+    }).sum();
+    all.abs() > 2.0 * std::f64::consts::PI
+}
+
+/// Whether two clicked faces are two.
+fn two_faces(a: &Side, b: &Side) -> Result<(), String> {
+    if a.id == b.id && a.face == b.face {
+        return Err("that is the same face; click the face beside it".into());
+    }
+    Ok(())
+}
+
+/// The body to take off a solid for a chamfer whose distances change along the straight edge
+/// between two flat faces: a wedge from the slanted face outwards.
+fn chamfer_wedge(e: &Event, a: &Side, b: &Side, way: &Way, sizes: &[(f64, f64, f64)]) -> Result<Geo, String> {
+    let simple = || "different distances along an edge need a straight edge between two flat faces; use the same distances (SetAll)".to_owned();
+    let normal = |g: &Geo| {
+        let s = Srf::of(g)?;
+        let n = s.normal_st(0.5, 0.5);
+        [(0.1, 0.1), (0.9, 0.1), (0.1, 0.9), (0.9, 0.9)].iter().all(|q| norm(cross(s.normal_st(q.0, q.1), n)) < 1e-6).then_some(unit(n))
+    };
+    let (n1, n2) = (normal(&a.surface).ok_or_else(simple)?, normal(&b.surface).ok_or_else(simple)?);
+    let (start, end) = (way.at(0.0), way.at(1.0));
+    let run = unit(sub(end, start));
+    if way.0.iter().any(|(t, p)| dist(*p, add(start, scale(sub(end, start), *t))) > 1e-4) { return Err(simple()); }
+    // Into each face, across the edge.
+    let into = |n: Vec3, face: Vec3| {
+        let d = unit(cross(n, run));
+        if dot(d, sub(face, start)) < 0.0 { scale(d, -1.0) } else { d }
+    };
+    let (d1, d2) = (into(n1, a.at), into(n2, b.at));
+    let mesh = e.selection.iter().find(|s| s.id == a.id).and_then(|s| s.mesh.as_ref()).ok_or_else(simple)?;
+    let near = 0.02 * dist(start, end).min(1.0);
+    let middle = add(way.at(0.5), scale(add(d1, d2), near));
+    if !in_solid(mesh, middle) {
+        return Err("only an outer edge can be cut off with changing distances".into());
+    }
+    let largest = sizes.iter().map(|z| z.1.max(z.2)).fold(0.0, f64::max);
+    // Past an end that is in the open the wedge runs on, so a slanted end is cut whole too.
+    let past = |p: Vec3, out: f64| {
+        let probe = add(add(p, scale(run, out * near)), scale(add(d1, d2), near));
+        if in_solid(mesh, probe) { 0.0 } else { 3.0 * largest }
+    };
+    let (before, after) = (past(start, -1.0), past(end, 1.0));
+    let length = dist(start, end);
+    let one: Vec<(f64, f64)> = sizes.iter().map(|z| (z.0, z.1)).collect();
+    let two: Vec<(f64, f64)> = sizes.iter().map(|z| (z.0, z.2)).collect();
+    let straight = sizes.len() == 2;
+    let slopes = if straight { [(sizes[1].1 - sizes[0].1) / length, (sizes[1].2 - sizes[0].2) / length] } else { [0.0; 2] };
+    let reach = |d: f64| if d.is_finite() { d } else { 0.0 };
+    let section = |x: f64| {
+        let t = (x / length).clamp(0.0, 1.0);
+        let over = x - t * length;
+        let r1 = reach(om9_addon_geom::fillet::profile(&one, t, false) + over * slopes[0]).max(1e-3);
+        let r2 = reach(om9_addon_geom::fillet::profile(&two, t, false) + over * slopes[1]).max(1e-3);
+        let p = add(start, scale(run, x));
+        let (q1, q2) = (add(p, scale(d1, r1)), add(p, scale(d2, r2)));
+        let slant = unit(sub(q1, q2));
+        let margin = 0.5 * largest;
+        vec![add(q1, scale(slant, margin)), add(q2, scale(slant, -margin)), sub(p, scale(unit(add(d1, d2)), 3.0 * largest))]
+    };
+    let mut places: Vec<f64> = if straight { vec![0.0, length] } else { (0..=32).map(|i| length * f64::from(i) / 32.0).collect() };
+    if straight {
+        places = vec![-before, length + after];
+    } else {
+        if before > 0.0 { places.insert(0, -before); }
+        if after > 0.0 { places.push(length + after); }
+    }
+    let sections: Vec<Vec<Vec3>> = places.into_iter().map(section).collect();
+    om9_addon_geom::solids::rail_loft(&sections, false).ok_or_else(simple)
+}
+
 /// Rhino 5 FilletSrf (Radius) and ChamferSrf (Distances): Select first surface, Select second
 /// surface; each click says the side kept, so which corner is rounded or cut.
 fn fillet_srf(e: &Event) -> Reply {
@@ -3626,7 +3873,7 @@ fn fillet_srf(e: &Event) -> Reply {
     let save = |st: &FilletState| serde_json::to_value(st).unwrap_or(Value::Null);
     let surfaces: Vec<&Selected> = e.selection.iter().filter(|s| matches!(s.exact, Some(Geo::Surface { .. }))).collect();
     // Meshes (no exact surface): the mesh fillet / chamfer, both picked, Enter.
-    if surfaces.is_empty() && !meshes(e).is_empty() && st.first.is_none() {
+    if surfaces.is_empty() && !e.selection.iter().any(faced) && !meshes(e).is_empty() && st.first.is_none() {
         return fillet(e);
     }
     // A preselected surface's kept side: its middle, or a point beside it when the middle lies
@@ -3721,26 +3968,66 @@ fn fillet_srf(e: &Event) -> Reply {
     };
     // The picks: preselected surfaces count in order (their middles as the kept sides).
     let pick_of = |s: &Selected| e.pick.unwrap_or_else(|| center(s));
+    let ask = |st: &FilletState, error: Option<String>| {
+        let prompt = format!("Select {} surface to {noun}", if st.first.is_none() { "first" } else { "second" });
+        let mut r = Reply::ask(prompt, save(st)).want(Want::Objects).with_options(options());
+        r.pick = vec!["face".into()];
+        match error { Some(why) => r.refuse(why), None => r }
+    };
+    // Faces of solids and trimmed surfaces: each click says which one.
+    let is_faced = |id: &str| e.selection.iter().any(|s| s.id == id && faced(s));
+    if let Some((id, at)) = clicked(e) {
+        match st.first.clone() {
+            None => {
+                st.first = Some((id, at));
+                return ask(&st, error);
+            }
+            Some((first, at1)) if is_faced(&first) || is_faced(&id) => {
+                let sides = side_of(e, &first, at1).zip(side_of(e, &id, at)).ok_or_else(|| "select two surfaces".to_owned());
+                let done = sides.and_then(|(a, b)| {
+                    two_faces(&a, &b)?;
+                    let shared = between(e, &a, &b);
+                    let what = if chamfer { format!("distances {}, {} mm", fmt(dists[0]), fmt(dists[1])) } else { format!("radius {} mm", fmt(radius)) };
+                    if trim && !shared.is_empty() {
+                        let sizes = if chamfer { (0.0, dists[0], dists[1]) } else { (0.0, radius, radius) };
+                        let mut r = Reply::finish(Vec::new()).say(format!("{label}: {what}"));
+                        r.edits.push(SolidEdit {
+                            id: a.id.clone(),
+                            edges: shared.iter().map(|c| Way::of(c).round(&[sizes], chamfer, a.at)).collect(),
+                            ..Default::default()
+                        });
+                        return Ok(r);
+                    }
+                    let tol = e.number("sw_tolerance", 0.001).max(1e-6);
+                    let f = if chamfer {
+                        om9_addon_geom::fillet::chamfer_with(&a.surface, &b.surface, dists[0], dists[1], a.at, b.at, tol, extend)?.0
+                    } else {
+                        om9_addon_geom::fillet::fillet_with(&a.surface, &b.surface, radius, a.at, b.at, tol, extend)?.0
+                    };
+                    let r = Reply::finish(vec![f.geo()]).say(format!("{label}: {what}"));
+                    Ok(if trim || split { r.say(format!("{label}: not trimmed: the faces do not share an edge")) } else { r })
+                });
+                return done.unwrap_or_else(|why| ask(&st, Some(format!("{label}: {why}"))));
+            }
+            Some(_) => {}
+        }
+    }
+    if st.first.as_ref().is_some_and(|(id, _)| is_faced(id)) {
+        return ask(&st, error);
+    }
     if st.first.is_none() {
         if let Some(s) = surfaces.first() {
             let at = if matches!(e.input, Input::Start) { center(s) } else { pick_of(s) };
             st.first = Some((s.id.clone(), at));
         }
     }
-    let first_prompt = format!("Select first surface to {noun}");
-    let second_prompt = format!("Select second surface to {noun}");
     let second = st.first.as_ref().and_then(|(id, _)| surfaces.iter().find(|s| &s.id != id).copied());
     let (Some((first_id, keep1)), Some(second)) = (st.first.clone(), second) else {
-        let prompt = if st.first.is_none() { first_prompt } else { second_prompt };
-        let r = Reply::ask(prompt, save(&st)).want(Want::Objects).with_options(options());
-        return match error {
-            Some(why) => r.refuse(why),
-            None => r,
-        };
+        return ask(&st, error);
     };
     let keep2 = if matches!(e.input, Input::Start) { center(second) } else { pick_of(second) };
     let Some(first) = surfaces.iter().find(|s| s.id == first_id) else {
-        return Reply::ask(first_prompt, save(&FilletState::default())).want(Want::Objects);
+        return ask(&FilletState::default(), None);
     };
     let tol = e.number("sw_tolerance", 0.001).max(1e-6);
     let (g1, g2) = (first.exact.as_ref().unwrap(), second.exact.as_ref().unwrap());
@@ -3786,7 +4073,9 @@ fn fillet_srf(e: &Event) -> Reply {
                     let keep = (|| {
                         let srf = Srf::of(g)?;
                         let row = f.rows.get(f.rows.len() / 2)?;
-                        let mid = row.get(row.len() / 2).map(|h| [h[0] / h[3], h[1] / h[3], h[2] / h[3]])?;
+                        // A chamfer has only its two edges: the middle between them.
+                        let point = |h: &[f64; 4]| [h[0] / h[3], h[1] / h[3], h[2] / h[3]];
+                        let mid = if row.len() == 2 { scale(add(point(&row[0]), point(&row[1])), 0.5) } else { point(row.get(row.len() / 2)?) };
                         let (u, v) = srf.closest_st(mid);
                         let foot = srf.at_st(u, v);
                         let at = curve.eval(0.5);
@@ -3820,7 +4109,7 @@ fn fillet_srf(e: &Event) -> Reply {
             // Keep the first pick; ask for the second again.
             let mut again = st.clone();
             again.first = Some((first_id, keep1));
-            Reply::ask(second_prompt, save(&again)).want(Want::Objects).with_options(options()).refuse(format!("{label}: {why}"))
+            ask(&again, Some(format!("{label}: {why}")))
         }
     }
 }
@@ -3891,7 +4180,7 @@ fn fillet(e: &Event) -> Reply {
     };
     let r0 = e.number("fs_radius", 1.0);
     let r1 = if var {
-        e.number("fs_end_radius", 2.0)
+        e.number("fs_end_radius", e.number("fs_radius", 1.0))
     } else {
         r0
     };
@@ -5635,10 +5924,13 @@ fn cutting_plane(e: &Event) -> Reply {
     };
     if !st.chosen {
         let picked = !e.selection.is_empty();
-        if picked && matches!(e.input, Input::Enter | Input::Selection) || picked && matches!(e.input, Input::Start) {
+        if picked && matches!(e.input, Input::Enter | Input::Start | Input::Point { .. }) {
             st.chosen = true;
         } else {
-            return Reply::ask("Select objects for cut plane", save(&st)).want(Want::Objects);
+            // Any number of objects, until Enter (Rhino).
+            let prompt = if picked { "Select objects for cut plane. Press Enter when done" } else { "Select objects for cut plane" };
+            let r = Reply::ask(prompt, save(&st)).want(Want::Objects);
+            return if matches!(e.input, Input::Enter) { r.refuse(format!("{label}: nothing is selected")) } else { r };
         }
         if !matches!(e.input, Input::Point { .. }) {
             return ask(&st, None);

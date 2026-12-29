@@ -53,7 +53,9 @@ impl Interactive for Transforms {
         let mut st: State = load(&e.state);
         // Every command starts by making sure something is selected.
         if !st.selected {
-            if e.selection.is_empty() {
+            // Objects picked during the command (Rhino): one click after another or by window,
+            // until Enter. Objects selected before the command go on at once.
+            if e.selection.is_empty() || matches!(e.input, Input::Selection | Input::Hover { .. }) {
                 return Ok(Reply::ask(
                     format!("Select objects to {verb}. Press Enter when done"),
                     save(&st),
@@ -63,8 +65,7 @@ impl Interactive for Transforms {
             }
             st.selected = true;
             st.center = Some(selection_center(e));
-            // The selection event only advances to the first real prompt.
-            if !matches!(e.input, Input::Start | Input::Selection | Input::Enter) {
+            if !matches!(e.input, Input::Start | Input::Enter) {
                 // fall through with the input (e.g. a click right after pre-selection)
             } else {
                 return Ok(step_command(e, st, None));

@@ -108,7 +108,7 @@ label = "Extrude Planar Curve"
 handler = "om9_addon_session"
 interactive = true
 aliases = ["ExtrudeCrv"]
-summary = "Đùn đường cong thẳng theo pháp tuyến CPlane như Rhino 5 ExtrudeCrv: đường kín phẳng thành khối chính xác (Solid=Yes), đường hở thành mặt; đường nằm trong đường khác thành lỗ."
+summary = "Đùn đường cong vuông góc với mặt phẳng của nó như Rhino 5 ExtrudeCrv: đường kín phẳng thành khối chính xác (Solid=Yes), đường hở thành mặt; đường nằm trong đường khác thành lỗ."
 steps = ["Chọn đường cong, Enter.", "Gõ khoảng đùn hoặc bấm điểm (xem trước chạy theo chuột).", "Enter."]
 options = ["BothSides, Solid, DeleteInput trên dòng lệnh."]
 
@@ -116,12 +116,11 @@ options = ["BothSides, Solid, DeleteInput trên dòng lệnh."]
 id = "SolidGVDAllExtrude"
 label = "Extrude All"
 handler = "om9_addon_session"
-builtin = true
 interactive = true
 aliases = ["ExtrudeAll"]
-summary = "Đùn tất cả đường cong đang chọn một lần (lỗ tự nhận)."
-steps = ["Chọn các đường cong.", "Gõ khoảng đùn."]
-options = ["BothSides."]
+summary = "Đùn mọi đường cong đã chọn một lần, vuông góc với mặt phẳng của từng đường: đường kín phẳng thành khối chính xác, đường nằm trong đường khác thành lỗ."
+steps = ["Chọn các đường cong, Enter.", "Gõ khoảng đùn hoặc bấm điểm (xem trước chạy theo chuột).", "Enter."]
+options = ["BothSides, Solid, DeleteInput trên dòng lệnh."]
 
 [[commands]]
 id = "SolidPipe"

@@ -111,9 +111,18 @@ impl State {
                 Some([*a, u, [0.0; 3]])
             }
             ("3point", [a, b]) => {
+                // The rectangle lies in the plane of the three points, also an upright one.
                 let u = sub(*b, *a);
-                let side = unit(cross(n, u));
-                let h = dot(sub(p, *a), side);
+                let off = sub(p, *a);
+                let across = sub(off, scale(unit(u), dot(off, unit(u))));
+                let flat = unit(cross(n, u));
+                let (side, h) = if norm(across) > g::EPS {
+                    let side = unit(across);
+                    // Same way round as on the CPlane.
+                    if dot(side, flat) < -1e-9 { (scale(side, -1.0), -norm(across)) } else { (side, norm(across)) }
+                } else {
+                    (flat, 0.0)
+                };
                 Some([
                     *a,
                     u,

@@ -507,13 +507,24 @@ fn derivs(s: &Srf, a: f64, b: f64) -> (Vec3, Vec3) {
     )
 }
 
+/// On which side of the traced intersection each kept spot lies, once for the whole run: a
+/// spot on the line itself says nothing, then the larger part of that surface is kept.
+fn kept_sides(pair: &Pair, balls: &[Ball], size: f64, keep: [Vec3; 2]) -> [f64; 2] {
+    std::array::from_fn(|k| {
+        let side = |p: Vec3| {
+            let b = balls.iter().min_by(|a, b| dist(a.c, p).total_cmp(&dist(b.c, p)))?;
+            let n = if k == 0 { pair.n1(b.x[0], b.x[1]) } else { pair.n2(b.x[2], b.x[3]) };
+            let v = dot(unit(cross(n, pair.tangent(b))), sub(p, b.c));
+            (v.abs() > 1e-4 * size).then_some(v.signum())
+        };
+        side(keep[k]).or_else(|| side(if k == 0 { pair.s1.at_st(0.5, 0.5) } else { pair.s2.at_st(0.5, 0.5) })).unwrap_or(1.0)
+    })
+}
+
 /// The point of `s` (parameters near `start`) `d` from `at`, in the plane through `at`
-/// across `tan`, on the side of `toward`.
-fn contact(s: &Srf, start: (f64, f64), at: Vec3, tan: Vec3, n: Vec3, d: f64, toward: Vec3) -> Option<Vec3> {
-    let mut dir = unit(cross(n, tan));
-    if dot(dir, sub(toward, at)) < 0.0 {
-        dir = scale(dir, -1.0);
-    }
+/// across `tan`, on the given side.
+fn contact(s: &Srf, start: (f64, f64), at: Vec3, tan: Vec3, n: Vec3, d: f64, side: f64) -> Option<Vec3> {
+    let dir = scale(unit(cross(n, tan)), side);
     let target = add(at, scale(dir, d));
     let (mut a, mut b) = start;
     // Walk to the target (nearest point), then solve the two conditions exactly.
@@ -592,11 +603,12 @@ pub fn chamfer_with(g1: &Geo, g2: &Geo, d1: f64, d2: f64, keep1: Vec3, keep2: Ve
         Some(((_, b1), (_, b2))) => clip(&pair, &balls, &s, [*b1, *b2])?,
         None => (balls, s, [[0.0, 1.0], [0.0, 1.0]]),
     };
+    let side = kept_sides(&pair, &balls, size, [keep1, keep2]);
     let placed = |t: f64| -> Vec<H> {
         let b = ball_at(&pair, &balls, &s, t);
         let tan = pair.tangent(&b);
-        let p1 = contact(&pair.s1, (b.x[0], b.x[1]), b.c, tan, pair.n1(b.x[0], b.x[1]), d1, keep1);
-        let p2 = contact(&pair.s2, (b.x[2], b.x[3]), b.c, tan, pair.n2(b.x[2], b.x[3]), d2, keep2);
+        let p1 = contact(&pair.s1, (b.x[0], b.x[1]), b.c, tan, pair.n1(b.x[0], b.x[1]), d1, side[0]);
+        let p2 = contact(&pair.s2, (b.x[2], b.x[3]), b.c, tan, pair.n2(b.x[2], b.x[3]), d2, side[1]);
         match (p1, p2) {
             (Some(p), Some(q)) => vec![[p[0], p[1], p[2], 1.0], [q[0], q[1], q[2], 1.0]],
             _ => vec![[b.c[0], b.c[1], b.c[2], 1.0]; 2],
@@ -826,12 +838,13 @@ pub fn variable_chamfer(g1: &Geo, g2: &Geo, handles: &[(f64, f64, f64)], keep1: 
     let h1: Vec<(f64, f64)> = handles.iter().map(|h| (h.0, h.1)).collect();
     let h2: Vec<(f64, f64)> = handles.iter().map(|h| (h.0, h.2)).collect();
     let closed = comes_back(&balls);
+    let side = kept_sides(&pair, &balls, size, [keep1, keep2]);
     let placed = |t: f64| -> Vec<H> {
         let b = ball_at(&pair, &balls, &s, t);
         let tan = pair.tangent(&b);
         let (d1, d2) = (profile(&h1, t, closed), profile(&h2, t, closed));
-        let p1 = contact(&pair.s1, (b.x[0], b.x[1]), b.c, tan, pair.n1(b.x[0], b.x[1]), d1, keep1);
-        let p2 = contact(&pair.s2, (b.x[2], b.x[3]), b.c, tan, pair.n2(b.x[2], b.x[3]), d2, keep2);
+        let p1 = contact(&pair.s1, (b.x[0], b.x[1]), b.c, tan, pair.n1(b.x[0], b.x[1]), d1, side[0]);
+        let p2 = contact(&pair.s2, (b.x[2], b.x[3]), b.c, tan, pair.n2(b.x[2], b.x[3]), d2, side[1]);
         match (p1, p2) {
             (Some(p), Some(q)) => vec![[p[0], p[1], p[2], 1.0], [q[0], q[1], q[2], 1.0]],
             _ => vec![[b.c[0], b.c[1], b.c[2], 1.0]; 2],
@@ -1277,5 +1290,35 @@ mod fin_tests {
         // Chamfer the same way.
         let (c, _) = chamfer_with(&floor, &wall, 1.0, 1.0, k1, k2, 1e-4, true).unwrap();
         assert!((len(&c, 0).0 - 10.0).abs() < 1e-6, "{:?}", len(&c, 0));
+    }
+
+    /// A flat plane and an upright one that cross through each other, or meet in an L.
+    fn crossing(bottom: f64, top: f64, half: f64) -> [Geo; 2] {
+        let flat = |p: [Vec3; 4]| Geo::Surface {
+            degree: [1, 1], size: [2, 2], points: p.to_vec(), weights: vec![1.0; 4],
+            knots: [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
+        };
+        [flat([[-half, -6.0, 0.0], [-half, 6.0, 0.0], [6.0, -6.0, 0.0], [6.0, 6.0, 0.0]]),
+         flat([[0.0, -6.0, bottom], [0.0, -6.0, top], [0.0, 6.0, bottom], [0.0, 6.0, top]])]
+    }
+
+    #[test]
+    fn chamfers_of_crossing_and_l_shaped_surfaces() {
+        for (name, [a, b]) in [("cross", crossing(-4.0, 6.0, 6.0)), ("l", crossing(0.0, 6.0, 0.0))] {
+            // A click seen in perspective may name a spot on the line itself.
+            for keep2 in [[0.0, 1.0, 5.0], [0.0, 3.0, 0.0]] {
+                for f in [
+                    chamfer_with(&a, &b, 1.0, 2.0, [4.0, 1.0, 0.0], keep2, 1e-3, false).map(|x| x.0),
+                    chamfer_with(&a, &b, 1.0, 2.0, [4.0, 1.0, 0.0], keep2, 1e-3, true).map(|x| x.0),
+                    variable_chamfer(&a, &b, &[(0.0, 1.0, 2.0), (1.0, 1.0, 2.0)], [4.0, 1.0, 0.0], keep2, 1e-3),
+                ] {
+                    let f = f.unwrap_or_else(|why| panic!("{name}: {why}"));
+                    assert!(f.stations < 40, "{name}: {} stations", f.stations);
+                    for r in &f.rows {
+                        assert!((r[0][0] - 1.0).abs() < 1e-6 && (r[1][2] - 2.0).abs() < 1e-6, "{name}: {r:?}");
+                    }
+                }
+            }
+        }
     }
 }

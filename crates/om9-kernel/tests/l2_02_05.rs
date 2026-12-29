@@ -302,3 +302,24 @@ fn doubly_periodic_repeated_surface_preserves_shape_and_axes() {
         assert!(p.iter().zip(hit).all(|(a,b)|(a-b).abs()<1e-7),"{p:?} {hit:?}");
     }
 }
+
+#[test]
+fn a_chamfer_takes_its_own_distance_on_each_face() {
+    let block = creation::primitive(Primitive::Box { x_mm: 10.0, y_mm: 10.0, z_mm: 10.0 }, DEFAULT_DEFLECTION_MM, &limits()).expect("box");
+    let volume = |b: &om9_core::brep::Brep| creation::measure(b, &limits()).unwrap();
+    let whole = volume(&block);
+    // The edge along y at the largest x and z, found by its place; 1 mm on the top, 2 mm on the side.
+    let (lo, hi) = block.display().points.iter().fold(([f64::MAX; 3], [f64::MIN; 3]), |(l, h), p| {
+        (std::array::from_fn(|i| l[i].min(p[i])), std::array::from_fn(|i| h[i].max(p[i])))
+    });
+    let along = [[hi[0], lo[1] + 2.0, hi[2]], [hi[0], hi[1] - 2.0, hi[2]]];
+    let edge = editing::edge_through(&block, &along).unwrap();
+    let top = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, hi[2]];
+    let cut = editing::chamfer_with_distances(&block, &[(edge, top, [1.0, 2.0])], DEFAULT_DEFLECTION_MM, &limits()).expect("chamfer");
+    let after = volume(&cut);
+    assert!(after.closed && close(whole.volume_mm3 - after.volume_mm3, 10.0, 1e-6), "{}", after.volume_mm3);
+    // The cut reaches 1 mm in along the top and 2 mm down the side.
+    let near = |x: f64, z: f64| cut.display().points.iter().any(|p| close(p[0], x, 1e-6) && close(p[2], z, 1e-6));
+    assert!(near(hi[0] - 1.0, hi[2]) && near(hi[0], hi[2] - 2.0));
+    assert!(editing::edge_through(&block, &[[lo[0] - 5.0, 0.0, 0.0]]).is_err());
+}

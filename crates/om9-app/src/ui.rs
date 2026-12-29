@@ -7832,6 +7832,9 @@ impl MatrixApp {
                                 | om9_core::geometry::Geometry::NativeBrep(_) | om9_core::geometry::Geometry::Surface(_)
                                 | om9_core::geometry::Geometry::Mesh(_)))).min_by(|a, b| a.depth.total_cmp(&b.depth)));
                     let result = hit.ok_or(Error::Missing("a face under the pointer")).and_then(|hit| {
+                        if self.controller.addon_collects_objects() {
+                            return self.controller.addon_pick_face(hit.root, hit.world_point);
+                        }
                         if !self.controller.selected().contains(&hit.root) {
                             self.controller.select_root(Some(hit.root), true)?;
                         }
@@ -8209,15 +8212,13 @@ impl MatrixApp {
                                     })
                             })
                             .unwrap_or_default();
-                        let result = match candidates.as_slice() {
-                            [hit] => self.controller.solid_fillet_pick_edge(
-                                crate::session::SelectedSubobject::from_hit(hit),
-                            ),
-                            [] => Err(Error::Missing("B-Rep edge under the pointer")),
-                            _ => Err(Error::Invalid(
-                                "ambiguous edges: isolate the intended object",
-                            )),
-                        };
+                        // Of edges behind each other the nearest one, on the solid already begun.
+                        let begun = self.controller.solid_fillet_root();
+                        let result = candidates.iter()
+                            .min_by(|a, b| (begun.is_some_and(|root| root != a.root), a.depth)
+                                .partial_cmp(&(begun.is_some_and(|root| root != b.root), b.depth)).unwrap_or(std::cmp::Ordering::Equal))
+                            .ok_or(Error::Missing("B-Rep edge under the pointer"))
+                            .and_then(|hit| self.controller.solid_fillet_pick_edge(crate::session::SelectedSubobject::from_hit(hit)));
                         if result.is_ok() {
                             self.append_running_prompt();
                         }
@@ -8413,15 +8414,8 @@ impl MatrixApp {
                         let candidates = self
                             .controller
                             .scene()
-                            .and_then(|scene| {
-                                scene
-                                    .pick_all(
-                                        [pos.x as f64, pos.y as f64],
-                                        &view.camera,
-                                        viewport,
-                                        pick_tolerance(ui),
-                                        PickIntent::Select,
-                                    )
+                            .and_then(|_| {
+                                self.objects_under(view.mode, &view.camera, viewport, [pos.x as f64, pos.y as f64], pick_tolerance(ui))
                                     .ok()
                                     .map(|hits| {
                                         hits.into_iter()
@@ -8478,15 +8472,8 @@ impl MatrixApp {
                             ui.ctx().memory_mut(|memory| memory.surrender_focus(focus));
                         }
                     } else if self.controller.top11_needs_object() {
-                        let picked = self.controller.scene().and_then(|scene| {
-                            scene
-                                .pick_all(
-                                    [pos.x as f64, pos.y as f64],
-                                    &view.camera,
-                                    viewport,
-                                    pick_tolerance(ui),
-                                    PickIntent::Select,
-                                )
+                        let picked = self.controller.scene().and_then(|_| {
+                            self.objects_under(view.mode, &view.camera, viewport, [pos.x as f64, pos.y as f64], pick_tolerance(ui))
                                 .ok()
                                 .and_then(|hits| hits.into_iter().next().map(|hit| hit.root))
                         });
@@ -8678,14 +8665,7 @@ impl MatrixApp {
                     }
                     let mut pick_failure = None;
                     let candidates = self.controller.scene().and_then(|scene| {
-                        scene
-                            .pick_all(
-                                [pos.x as f64, pos.y as f64],
-                                &view.camera,
-                                viewport,
-                                pick_tolerance(ui),
-                                PickIntent::Select,
-                            )
+                        self.objects_under(view.mode, &view.camera, viewport, [pos.x as f64, pos.y as f64], pick_tolerance(ui))
                             .map_err(|error| {pick_failure=Some(error);})
                             .ok()
                             .map(|hits| {
@@ -9235,7 +9215,28 @@ impl MatrixApp {
                         self.band_view = None;
                         return;
                     }
-                    let picked = self.objects_in_band(&view.camera, viewport, band, window);
+                    let project = |p| view.camera.project(p, viewport).ok().flatten().map(|p| p.screen);
+                    let (min, max) = ([f64::from(band.min.x), f64::from(band.min.y)], [f64::from(band.max.x), f64::from(band.max.y)]);
+                    let parts = self.controller.solid_parts_in_band(&project, min, max, !window, ctrl && !shift);
+                    if let Some(result) = parts {
+                        self.append_running_prompt();
+                        self.feedback(result);
+                        self.band_start = None;
+                        self.band_view = None;
+                        return;
+                    }
+                    let mut picked = self.objects_in_band(&view.camera, viewport, band, window);
+                    // A command that takes several objects gets all of them, as with clicks.
+                    if let Some(result) = self.controller.command_pick_many(&picked, ctrl && !shift) {
+                        self.append_running_prompt();
+                        self.feedback(result);
+                        self.band_start = None;
+                        self.band_view = None;
+                        return;
+                    }
+                    if self.controller.addon_collects_objects() {
+                        picked.retain(|id| self.controller.addon_pick_allows(*id));
+                    }
 
                     let result = if ctrl && !shift {
                         self.controller.remove_objects(&picked)
@@ -9421,6 +9422,22 @@ impl MatrixApp {
         }
     }
 
+    /// The objects under the pointer, nearest first. In Wireframe only what is drawn counts, as
+    /// in Rhino: the empty inside of a face belongs to whatever is seen through it.
+    fn objects_under(&self, mode: om9_scene::workspace::DisplayMode, camera: &om9_scene::camera::Camera, viewport: Viewport,
+        at: [f64; 2], tolerance: f64) -> om9_core::error::Result<Vec<om9_scene::scene::PickHit>> {
+        use om9_core::geometry::Geometry;
+        let Some(scene) = self.controller.scene() else { return Ok(Vec::new()) };
+        let mut hits = scene.pick_all(at, camera, viewport, tolerance, PickIntent::Select)?;
+        if mode == om9_scene::workspace::DisplayMode::Wireframe && !hits.is_empty() {
+            let lines = scene.pick_edge_candidates(at, camera, viewport, tolerance, PickIntent::Select)?;
+            hits.retain(|hit| lines.iter().any(|line| line.root == hit.root)
+                || self.controller.document().entities.get(&hit.root).is_some_and(|entity|
+                    !matches!(entity.geometry, Geometry::Brep(_) | Geometry::NativeBrep(_) | Geometry::Surface(_) | Geometry::Mesh(_))));
+        }
+        Ok(hits)
+    }
+
     /// Query displayed primitives, including edges crossing a band without any vertex inside.
     fn objects_in_band(
         &self,
@@ -9587,10 +9604,10 @@ impl MatrixApp {
                 session.tool == GemEditsTool::Control
             })
             || self.controller.gem_cutter_session().is_some_and(|session| {
-                !session.pick_gems && !session.pick_surface
+                !session.stones.is_empty() && !session.pick_surface
             })
             || self.controller.row_cutter_session().is_some_and(|session| {
-                !session.pick_gems && !session.pick_surface
+                !(session.pick_gems && session.stones.is_empty() || session.pick_surface && session.targets.is_empty())
             })
             || (self.controller.bezel_cutter_active()
                 && !self.controller.bezel_cutter_needs_pick())
@@ -9601,7 +9618,7 @@ impl MatrixApp {
             || self.controller.addon_session().is_some_and(|s| matches!(s.code.as_str(), "TSClayBezel" | "ClayooCreationClayooBezel")
                 || s.reply.state.get("builder_handles").and_then(|v| v.as_array()).is_some_and(|a| !a.is_empty()))
             || self.controller.ring_cutter_session().is_some_and(|session| {
-                !session.needs_pick()
+                !session.waits_for_first_pick()
             })
             || (self.controller.prong_tool_active().is_some()
                 && !self.controller.prong_needs_pick())
@@ -9619,7 +9636,6 @@ impl MatrixApp {
         press: egui::Pos2,
     ) -> bool {
         use om9_core::gumball::{Frame, Handle, Plane, Session};
-        use om9_core::geometry::Geometry;
         let modifiers = ui.input(|input| input.modifiers);
         if modifiers.shift || modifiers.ctrl || modifiers.command
             || self.controller.is_running()
@@ -9634,15 +9650,8 @@ impl MatrixApp {
         }
         let at = [f64::from(press.x), f64::from(press.y)];
         let hit = {
-            let Some(scene) = self.controller.scene() else { return false };
             let tolerance = pick_tolerance(ui);
-            let mut hits = scene.pick_all(at, &view.camera, viewport, tolerance, PickIntent::Select).unwrap_or_default();
-            if view.mode == om9_scene::workspace::DisplayMode::Wireframe {
-                let on_line = scene.pick_edge_candidates(at, &view.camera, viewport, tolerance, PickIntent::Select).unwrap_or_default();
-                hits.retain(|hit| on_line.iter().any(|edge| edge.root == hit.root)
-                    || self.controller.document().entities.get(&hit.root).is_some_and(|entity|
-                        matches!(entity.geometry, Geometry::Curve(_) | Geometry::Point(_))));
-            }
+            let hits = self.objects_under(view.mode, &view.camera, viewport, at, tolerance).unwrap_or_default();
             let selected = self.controller.selected();
             hits.iter().find(|hit| selected.contains(&hit.root))
                 .or_else(|| hits.iter().min_by(|a, b| a.depth.total_cmp(&b.depth))).cloned()

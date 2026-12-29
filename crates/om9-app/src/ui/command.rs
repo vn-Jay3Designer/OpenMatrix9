@@ -185,7 +185,24 @@ pub(super) fn typed_cut(events: &[egui::Event], mut spaces: bool) -> Option<usiz
     }
     None
 }
+/// Whether typed input is a point, number or a setting with a number, which Space ends.
+fn is_plain_value(text: &str) -> bool {
+    let value = text.rsplit_once('=').map_or(text, |(_, value)| value).trim();
+    let value = value.trim_start_matches(['r', 'R', 'w', 'W', '@']);
+    value.starts_with(|c: char| c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | '<'))
+        && value.chars().all(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | '.' | ',' | '<' | '@' | '/' | '*'))
+}
 impl MatrixApp {
+    /// Whether Space ends what is typed for the running command. Where a text or a name is
+    /// asked for, Space belongs to it.
+    fn space_submits(&self, draft: &str) -> bool {
+        let prompt = match self.controller.addon_session() {
+            Some(session) => session.reply.prompt.to_lowercase(),
+            None => self.controller.prompt().to_lowercase(),
+        };
+        let words = ["text", "name", "word", "letter", "note"].iter().any(|w| prompt.contains(w));
+        !words && (draft.is_empty() || is_plain_value(draft))
+    }
     /// Keeps typed keys in order over slow frames, and keeps the ones typed while the frame
     /// after a file dialog or a menu still ignores input: they arrive with the next frame.
     pub(super) fn sequence_typed_input(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
@@ -261,7 +278,7 @@ impl MatrixApp {
             // Commands of enabled add-ons (TSClay…, Matrix names) are typed too.
             .chain(self.controller.addon_typeable_names().iter().cloned())
             // App commands with no icon.
-            .chain(["AutoCheckMenu", "TSClayHub"].into_iter().map(str::to_owned))
+            .chain(["AutoCheckMenu", "TSClayHub", "ChamferEdge"].into_iter().map(str::to_owned))
             // File and history commands the window itself runs. Without them
             // Enter on `save` took the nearest name, SaveStyle.
             .chain(WINDOW_COMMANDS.iter().map(|name| (*name).to_owned()))
@@ -452,6 +469,9 @@ impl MatrixApp {
         if alias && (!suggestions_open || self.cmd_suggestion_index == 0) && (enter || !draft.ends_with(' ') && take_space(&ctx)) {
             self.run_alias(&query);
         } else if option_word && take_space(&ctx) {
+            self.submit_draft();
+        } else if focused && !composing && self.command_busy() && self.space_submits(&draft) && take_space(&ctx) {
+            // While a command waits, Space is Enter, as in Rhino.
             self.submit_draft();
         } else if enter {
             // Enter takes the highlighted suggestion only for a name that is not a command as

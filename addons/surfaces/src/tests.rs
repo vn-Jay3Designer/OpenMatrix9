@@ -813,6 +813,9 @@ fn plane_follows_rhino5_rectangle_and_deformable() {
     let c = corners(&r.create[0]);
     assert!(c.iter().any(|p| (p[2].abs() - 3.0).abs() < 1e-9), "{c:?}");
     // 3Point: edge then width.
+    let r = run(PLANE, vec![], json!({}), vec![opt("3Point", None), pt([0.0; 3]), pt([4.0, 0.0, 0.0]), pt([4.0, 0.0, 5.0])]);
+    let [Geo::Surface { points, .. }] = &r.create[..] else { panic!("an upright plane: {:?}", r.error) };
+    assert!(points.iter().any(|p| dist(*p, [4.0, 0.0, 5.0]) < 1e-9) && points.iter().all(|p| p[1].abs() < 1e-9));
     let r = run(PLANE, vec![], json!({}), vec![opt("3Point", None), pt([0.0; 3]), pt([4.0, 0.0, 0.0]), pt([2.0, 2.0, 0.0])]);
     let c = corners(&r.create[0]);
     assert!(has(&c, [0.0, 2.0, 0.0]) && has(&c, [4.0, 2.0, 0.0]), "{c:?}");
@@ -2639,4 +2642,90 @@ fn matrix_per_surface_flip_and_heightfield_aspect() {
         assert!((p[0]-10.).abs()<1e-7 && (p[1]-5.).abs()<1e-7);
     }
     std::fs::remove_file(file).unwrap();
+}
+
+/// Two faces of one solid are picked one after the other, although the object stays the same;
+/// the solid is edited, nothing new is made.
+#[test]
+fn fillets_and_chamfers_take_two_faces_of_one_solid() {
+    let quad = |o: Vec3, u: Vec3, v: Vec3| Geo::Surface {
+        degree: [1, 1], size: [2, 2], points: vec![o, add(o, v), add(o, u), add(add(o, u), v)],
+        weights: vec![1.0; 4], knots: [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
+    };
+    let (x, y, z) = ([10.0, 0.0, 0.0], [0.0, 10.0, 0.0], [0.0, 0.0, 10.0]);
+    let (o, far) = ([-5.0, -5.0, 0.0], [5.0, 5.0, 10.0]);
+    let back = |v: Vec3| scale(v, -1.0);
+    let solid = Geo::Brep {
+        faces: vec![quad(o, y, x), quad(o, x, z), quad(o, z, y), quad(far, back(x), back(y)), quad(far, back(z), back(x)), quad(far, back(y), back(z))],
+        solid: true, display: None,
+    };
+    let selected = || Selected { id: "box".into(), exact: Some(solid.clone()), mesh: Some(cuboid([-5.0, -5.0, 0.0], [5.0, 5.0, 10.0]).into_sel()), ..Default::default() };
+    let click = |command: &str, state: &Value, at: Vec3| {
+        let mut e = event(command, Input::Selection, vec![selected()], json!({"_om9_picked": "box"}));
+        (e.state, e.pick) = (state.clone(), Some(at));
+        Surfaces::step(&e).unwrap()
+    };
+    for command in [FILLET, CHAMFER, VAR_FILLET, VAR_CHAMFER] {
+        let start = feed(command, &Value::Null, Input::Start, vec![selected()], json!({}));
+        assert!(!start.done && start.pick == ["face"] && start.prompt.starts_with("Select first surface"), "{command}: {}", start.prompt);
+        let first = click(command, &start.state, [1.0, 0.0, 10.0]);
+        assert!(first.prompt.starts_with("Select second surface") && first.error.is_none(), "{command}: {}", first.prompt);
+        let again = click(command, &first.state, [3.0, 0.0, 10.0]);
+        assert!(!again.done && again.error.is_some(), "{command}: the same face twice");
+        let mut r = click(command, &first.state, [5.0, 0.0, 4.0]);
+        assert_eq!(r.error, None, "{command}");
+        if command == VAR_CHAMFER {
+            assert!(!r.preview.is_empty(), "{command} shows what comes");
+            let done = feed(command, &r.state, Input::Enter, vec![selected()], json!({}));
+            assert!(done.done && done.edits[0].edges[0].flat && done.edits[0].cut.is_empty());
+            r = feed(command, &r.state, pt([5.0, -5.0, 10.0]), vec![selected()], json!({}));
+            r = feed(command, &r.state, Input::Text { text: "2,1".into() }, vec![selected()], json!({}));
+            r = feed(command, &r.state, Input::Enter, vec![selected()], json!({}));
+        }
+        if !r.done { r = feed(command, &r.state, Input::Enter, vec![selected()], json!({})); }
+        assert!(r.done && r.create.is_empty() && r.replace.is_empty() && r.edits.len() == 1, "{command}: {:?} {}", r.error, r.prompt);
+        let edit = &r.edits[0];
+        if command == VAR_CHAMFER {
+            assert!(matches!(&edit.cut[..], [Geo::Brep { solid: true, .. }]));
+        } else {
+            assert!(edit.edges.len() == 1 && edit.edges[0].along.iter().all(|p| (p[0] - 5.0).abs() < 1e-6 && (p[2] - 10.0).abs() < 1e-6));
+        }
+    }
+    // Opposite faces share no edge and never meet.
+    let first = click(FILLET, &feed(FILLET, &Value::Null, Input::Start, vec![], json!({})).state, [0.0, 0.0, 10.0]);
+    assert!(click(FILLET, &first.state, [0.0, 0.0, 0.0]).error.is_some());
+}
+
+/// Closed curves are clicked one after the other; the seams come after Enter.
+#[test]
+fn loft_takes_a_third_closed_curve_before_the_seams() {
+    let ring = |id: &str, z: f64| exact_circle(id, [0.0, 0.0, z], 2.0, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+    let set = json!({"_surface_interactive": true});
+    let all = [ring("a", 0.0), ring("b", 3.0), ring("c", 6.0)];
+    let mut r = feed(LOFT, &Value::Null, Input::Start, vec![], set.clone());
+    for n in 1..=3 {
+        r = feed(LOFT, &r.state, Input::Selection, all[..n].to_vec(), set.clone());
+        assert!(r.want == Want::Objects && r.state.get("_handles").is_none(), "{n}: {}", r.prompt);
+    }
+    r = feed(LOFT, &r.state, Input::Enter, all.to_vec(), set.clone());
+    assert!(!r.done && !r.preview.is_empty(), "{} {:?}", r.prompt, r.error);
+    r = feed(LOFT, &r.state, Input::Enter, all.to_vec(), set);
+    assert!(r.done && r.create.len() == 1);
+}
+
+#[test]
+fn extrude_goes_square_to_each_curves_own_plane() {
+    // A circle of the front view, extruded while the top view is active.
+    let ring = |id: &str, x: Vec3, y: Vec3, r: f64| {
+        let g = Geo::Circle { center: [0.0; 3], x, y, radius: r };
+        let c = Nc::from_geo(&g).unwrap();
+        Selected { id: id.into(), kind: "curve".into(), closed: true, points: along(&c, 64), exact: Some(c.to_geo()), ..Default::default() }
+    };
+    let front = |id: &str, r| ring(id, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], r);
+    let top = ring("t", [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1.0);
+    let r = run(EXTRUDE_ALL, vec![front("a", 3.0), front("b", 2.0), top], json!({"ea_solid": true}), vec![text("4")]);
+    assert_eq!(r.create.len(), 2, "{:?}", r.messages);
+    assert!(r.create.iter().all(|g| matches!(g, Geo::Brep { solid: true, .. })));
+    let json = serde_json::to_value(&r.create[0]).unwrap().to_string();
+    assert!(json.contains("-4.0"), "towards the viewer of the front view");
 }

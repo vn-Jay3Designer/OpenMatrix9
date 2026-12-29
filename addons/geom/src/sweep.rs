@@ -212,14 +212,16 @@ fn perpendicular(t: Vec3) -> Vec3 {
 fn reflect(x0: Vec3, t0: Vec3, r: Vec3, x1: Vec3, t1: Vec3) -> Vec3 {
     let v1 = sub(x1, x0);
     let c1 = dot(v1, v1);
-    let (rl, tl) = if c1 > 1e-24 {
-        (sub(r, scale(v1, 2.0 / c1 * dot(v1, r))), sub(t0, scale(v1, 2.0 / c1 * dot(v1, t0))))
+    // Two reflections make a turn; one alone would mirror the frame, and the direction of a
+    // step this small is mostly rounding. The turn itself is then nothing.
+    let r1 = if c1 > 1e-12 {
+        let (rl, tl) = (sub(r, scale(v1, 2.0 / c1 * dot(v1, r))), sub(t0, scale(v1, 2.0 / c1 * dot(v1, t0))));
+        let v2 = sub(t1, tl);
+        let c2 = dot(v2, v2);
+        if c2 > 1e-24 { sub(rl, scale(v2, 2.0 / c2 * dot(v2, rl))) } else { r }
     } else {
-        (r, t0)
+        r
     };
-    let v2 = sub(t1, tl);
-    let c2 = dot(v2, v2);
-    let r1 = if c2 > 1e-24 { sub(rl, scale(v2, 2.0 / c2 * dot(v2, rl))) } else { rl };
     // Keep it exactly perpendicular to the tangent.
     let r1 = sub(r1, scale(t1, dot(r1, t1)));
     if norm(r1) < 1e-12 { perpendicular(t1) } else { unit(r1) }
@@ -462,6 +464,9 @@ pub fn sweep1_with_seams(rail: &Nc, sections: &[Nc], o: &Options, manual: bool) 
         return Err("a closed sweep cannot have a point section".into());
     }
     let at: Vec<f64> = order.iter().map(|&i| params[i]).collect();
+    if at.windows(2).any(|w| w[1] - w[0] < 1e-6) {
+        return Err("two profiles sit at the same place on the rail".into());
+    }
     // The range of the rail swept.
     let (ua, ub) = if wrap {
         (0.0, 1.0)
@@ -670,7 +675,8 @@ pub(crate) fn fit_stations(
                 .fold(0.0, f64::max);
             worst = worst.max(d);
             if d > tol {
-                split.push(u);
+                // An interval this short is a jump in the shape: halving it gives nothing.
+                if w[1] - w[0] > 1e-5 * (ub - ua) { split.push(u); }
             }
         }
         let done = Swept {
@@ -1973,5 +1979,59 @@ mod tests {
         }
         // The section closes on itself.
         assert!(dist(srf_eval(&s, 0.5, 0.0), srf_eval(&s, 0.5, 1.0)) < 1e-9);
+    }
+
+    /// The surface starts on its profile, whichever way the rail bends or was drawn.
+    #[test]
+    fn sweep1_starts_on_its_profile_on_a_curved_rail() {
+        let line = |a: Vec3, b: Vec3| Nc::from_geo(&Geo::Line { start: a, end: b }).unwrap();
+        let ways = [[-8.0, -6.0, 0.0], [0.0, -2.0, 0.0], [8.0, -6.0, 0.0]];
+        let mut rails = vec![Nc { degree: 2, points: ways.iter().map(|p| [p[0], p[1], p[2], 1.0]).collect(), knots: vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0] }];
+        for degree in [2, 3] {
+            if let Some(c) = crate::interpolate(&ways, degree, false).and_then(|g| Nc::from_geo(&g)) { rails.push(c); }
+        }
+        for rail in rails {
+            for rail in [rail.clone(), rail.reversed()] {
+                let start = rail.start();
+                for up in [2.0, -2.0] {
+                    for flip in [false, true] {
+                        let (a, b) = (start, add(start, [0.0, 0.0, up]));
+                        let section = if flip { line(b, a) } else { line(a, b) };
+                        // A pick a hair along the rail must not mirror the profile.
+                        for u in [1e-14, 1e-13, 1e-12, 1e-11, 1e-9] {
+                            let frames = Rail::new(rail.clone(), Style::Freeform, false);
+                            let (f, g) = (frames.frame(0.0), frames.frame(u));
+                            assert!(dist(f.x, g.x) < 1e-6 && dist(f.y, g.y) < 1e-6, "{u}: {:?} {:?}", f.x, g.x);
+                        }
+                        for structure in [false, true] {
+                            let o = Options { rail_structure: structure, ..Default::default() };
+                            let s = sweep1(&rail, &[section.clone()], &o).unwrap();
+                            for r in &s.rows {
+                                for h in r {
+                                    let z = h[2] / h[3];
+                                    assert!(z.abs() < 1e-6 || (z - up).abs() < 1e-6, "{up} {flip} {structure} {:?}: {z}", rail.points);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod far_sections {
+    use super::*;
+    #[test]
+    fn sweep_through_sections_far_from_the_rail_answers_soon() {
+        let circle = |x: f64| Nc::from_geo(&crate::Geo::Circle { center: [x, 60.0, 0.0], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], radius: 5.0 }).unwrap();
+        for n in 1..3 {
+            let t = std::time::Instant::now();
+            assert!(sweep1(&circle(0.0), &(1..=n).map(|i| circle(20.0 * i as f64)).collect::<Vec<_>>(), &Options::default()).is_ok());
+            assert!(t.elapsed().as_secs() < 5);
+        }
+        // Both beyond the same end of the rail: no answer used to come back at all.
+        let line = |x: f64| Nc::from_geo(&crate::Geo::Line { start: [x, 40.0, 0.0], end: [x + 10.0, 45.0, 0.0] }).unwrap();
+        assert!(sweep1(&line(0.0), &[line(20.0), line(40.0)], &Options::default()).is_err_and(|why| why.contains("same place")));
     }
 }

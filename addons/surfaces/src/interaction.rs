@@ -157,7 +157,8 @@ pub(super) fn loft_input(e: &Event) -> Reply {
         }
     }
     let mut r = loft(&sub);
-    if !r.done {
+    // While curves are still being picked the seams wait: a third curve can be clicked.
+    if !r.done && r.want != Want::Objects {
         r.state["seams"] = json!(seams);
         seams.show(&mut r, &curves);
     }

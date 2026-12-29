@@ -98,6 +98,28 @@ fn rings_are_closed_and_fit_the_finger() {
     );
     let b = mesh_of(&r.create[0]).bbox();
     assert!((b[1][2] - (17.3196 / 2.0 + 4.0)).abs() < 1e-6, "{b:?}");
+    // The flat is as long as Top Length says, and the band has no step in its width.
+    for (length, shape) in [(14.0, "oval"), (16.0, "oval"), (12.0, "square"), (14.0, "cushion")] {
+        let r = run(SIGNET, vec![], json!({"sg_ring_size": 7, "sg_top_length": length, "sg_top_profile": shape}), vec![Input::Enter]);
+        assert!(r.messages.join(" ").contains(&format!("top {length} × 12")), "{:?}", r.messages);
+        let m = mesh_of(&r.create[0]);
+        assert!(m.is_closed() && m.volume() > 0.0);
+        let top = 17.3196 / 2.0 + 4.0;
+        let flat: Vec<f64> = m.vertices.iter().filter(|p| (p[2] - top).abs() < 1e-4).map(|p| p[0]).collect();
+        let (lo, hi) = flat.iter().fold((f64::MAX, f64::MIN), |(a, b), x| (a.min(*x), b.max(*x)));
+        assert!((hi - lo - length).abs() < 1e-3, "{length}: {lo} {hi}");
+        // Half widths by angle from the top, per station.
+        let mut widths = std::collections::BTreeMap::<i64, f64>::new();
+        for p in &m.vertices {
+            let k = (p[0].atan2(p[2]).to_degrees() * 100.0).round() as i64;
+            let w = widths.entry(k).or_default();
+            *w = w.max(p[1].abs());
+        }
+        let w: Vec<(i64, f64)> = widths.into_iter().filter(|(k, _)| k.abs() > 4500).collect();
+        for q in w.windows(2) {
+            assert!((q[1].1 - q[0].1).abs() < 0.35, "{shape} step at {}: {} {}", q[0].0, q[0].1, q[1].1);
+        }
+    }
 }
 
 #[test]

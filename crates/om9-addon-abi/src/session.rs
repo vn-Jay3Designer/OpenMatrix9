@@ -691,9 +691,27 @@ pub struct SolidEdit {
     /// Parts that grow from their start until they meet the solid.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub raise: Vec<Raise>,
+    /// Edges rounded or cut off, before anything is taken away.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub edges: Vec<EdgeRound>,
     /// Bodies taken away. A cut that takes nothing away is refused.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cut: Vec<Geo>,
+}
+
+/// An edge of a solid to round (or cut off flat, `flat`); the edges it runs into smoothly
+/// follow, unless the size changes along it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct EdgeRound {
+    /// Points along the edge, by which the host finds it.
+    pub along: Vec<Vec3>,
+    /// Sizes at places on the edge: the radius, or the distances on the first and second face.
+    pub sizes: Vec<(Vec3, f64, f64)>,
+    #[serde(default)]
+    pub flat: bool,
+    /// A point of the face that the first distance is measured on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<Vec3>,
 }
 
 /// A body reaching through a solid, of which only the part from its start to the solid stays.

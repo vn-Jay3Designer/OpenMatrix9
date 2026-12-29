@@ -147,7 +147,7 @@ impl MatrixApp {
             }
         }
         // Compact viewport HUD in top-right corner of the viewport.
-        let hud_text = if session.pick_gems {
+        let hud_text = if session.pick_gems && session.stones.is_empty() {
             "Pick Gem in viewport (Esc/toggle to stop)".to_owned()
         } else if session.pick_surface {
             "Pick Target Surface in viewport".to_owned()
@@ -188,7 +188,7 @@ impl MatrixApp {
         let Some(session) = self.controller.gem_cutter_session() else {
             return;
         };
-        if session.pick_gems || session.pick_surface {
+        if session.pick_gems && session.stones.is_empty() || session.pick_surface {
             return;
         }
         let Some(stone) = session.stones.first().cloned() else {
