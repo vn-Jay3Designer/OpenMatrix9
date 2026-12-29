@@ -478,7 +478,7 @@ pub fn smart_flow(e: &Event) -> Reply {
     let mut c: Collected = om9_addon_geom::cmd::load(e);
     // One surface selected before the command: the Destination.
     if matches!(e.input, Input::Start) {
-        if let [s] = &e.selection[..] && is_surface(s) { c.options.insert("_dest".into(), s.id.clone()); }
+        if let [s] = &e.selection[..] && is_surface(s) && !matches!(&s.exact, Some(Geo::Brep { faces, .. }) if faces.len() > 1) { c.options.insert("_dest".into(), s.id.clone()); }
         start.selection.clear();
         start.state = om9_addon_geom::cmd::save(&c);
     }

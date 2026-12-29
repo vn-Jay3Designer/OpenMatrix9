@@ -172,7 +172,7 @@ pub fn drawing(object: Placed, what: Drawing, eye: Point3, towards: Point3, pers
 /// `curve` (in the world) dropped onto an object both ways along `direction`: where the wall
 /// through the curve cuts it. `reach` is a length that passes the object on both sides.
 pub fn projection(object: Placed, curve: &Curve, direction: Point3, reach: f64, limits: &Limits) -> Result<Found, KernelError> {
-    let wall = crate::extrusion::shell(curve, direction.map(|v| v * 2.0 * reach), crate::creation::DEFAULT_DEFLECTION_MM, limits)
+    let wall = crate::extrusion::side_wall(curve, direction.map(|v| v * 2.0 * reach), crate::creation::DEFAULT_DEFLECTION_MM, limits)
         .map_err(|e| KernelError::InvalidInput(e.to_string()))?;
     let mut placement = Transform::identity();
     for i in 0..3 { placement.0[i][3] = -direction[i] * reach; }

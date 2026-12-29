@@ -595,6 +595,105 @@ fn attempt(
     code: &str,
     prepare: &dyn Fn(&mut Controller) -> Result<(), String>,
 ) -> CheckRow {
+    attempt_steps(host, names, group, code, &|c| prepare(c).map(|()| Vec::new()))
+}
+
+/// What a user does once a command runs, before the general answers of [`drive`].
+enum Step {
+    /// A click on an object at a point.
+    Click(om9_core::identity::ObjectId, [f64; 3]),
+    Type(&'static str),
+}
+
+fn act(c: &mut Controller, steps: &[Step]) -> Result<(), String> {
+    for step in steps {
+        match step {
+            Step::Click(id, at) => {
+                c.note_session_pick(Some(*at));
+                c.select_root(Some(*id), c.addon_collects_objects()).map_err(|e| e.to_string())?;
+                c.refresh_addon_session();
+            }
+            Step::Type(text) => { c.submit(text).map_err(|e| format!("{text}: {e}"))?; }
+        }
+    }
+    Ok(())
+}
+
+/// The commands of [`click_steps`].
+const CLICKED: [&str; 10] = ["TransformArrayAlongCurve", "TransformSmartPattern", "TransformOrientPerpendiculartoCurve",
+    "TransformArrayAlongSurface", "TransformSplop", "TransformFlowAlongSurface", "gvSmartFlow", "gvSmartFlowPullDownCurves",
+    "SolidSphereTangenttoCurves", "OthersCuttoFingerRail"];
+
+/// Commands that ask for their objects one after the other, as the original does: the drawing
+/// with the first of them selected, and the clicks that follow.
+fn click_steps(c: &mut Controller, code: &str) -> Result<Vec<Step>, String> {
+    use Step::{Click, Type};
+    let block = |c: &mut Controller, o: [f64; 3]| make(c, "SolidBoxCornertoCornerHeight", &[o, [o[0] + 2.0, o[1] + 2.0, o[2]], [o[0] + 2.0, o[1] + 2.0, o[2] + 1.0]]);
+    let sheet = |c: &mut Controller, x: f64, z: f64| make(c, "SurfacePlaneCornertoCorner", &[[x, 0.0, z], [x + 10.0, 10.0, z]]).map(|v| v[0]);
+    let pick = |c: &mut Controller, ids: &[om9_core::identity::ObjectId]| c.select_objects(ids).map_err(|e| e.to_string());
+    let linked = |c: &mut Controller| -> Result<om9_core::identity::ObjectId, String> {
+        let (base, over) = (sheet(c, 0.0, 0.0)?, sheet(c, 20.0, 3.0)?);
+        pick(c, &[])?;
+        start_menu(c, "gvSmartFlow")?;
+        act(c, &[Click(base, [0.1, 0.1, 0.0]), Click(over, [20.1, 0.1, 3.0])])?;
+        match drive(c, &[]).2 { None => Ok(over), Some(why) => Err(why) }
+    };
+    Ok(match code {
+        "TransformArrayAlongCurve" | "TransformSmartPattern" | "TransformOrientPerpendiculartoCurve" => {
+            let path = make(c, "CurveFreeFormInterpolatePoints", &wavy(0.0, 6.0))?[0];
+            let object = block(c, [0.0; 3])?;
+            pick(c, &object)?;
+            let steps = vec![Click(path, wavy(0.0, 6.0)[0])];
+            if code == "TransformOrientPerpendiculartoCurve" { [Type("1,1,0")].into_iter().chain(steps).collect() } else { steps }
+        }
+        "TransformArrayAlongSurface" | "TransformSplop" => {
+            let over = sheet(c, 20.0, 3.0)?;
+            let object = block(c, [0.0; 3])?;
+            pick(c, &object)?;
+            let first = if code == "TransformSplop" { vec![Type("1,1,0"), Type("3,1,0")] } else { vec![Type("1,1,0"), Type("0,0,1")] };
+            let last = (code == "TransformSplop").then_some(Type("25,5,3"));
+            first.into_iter().chain([Click(over, [21.0, 1.0, 3.0])]).chain(last).collect()
+        }
+        "TransformFlowAlongSurface" => {
+            let (base, over) = (sheet(c, 0.0, 0.0)?, sheet(c, 20.0, 3.0)?);
+            let object = block(c, [2.0, 2.0, 0.0])?;
+            pick(c, &object)?;
+            vec![Click(base, [0.1, 0.1, 0.0]), Click(over, [20.1, 0.1, 3.0])]
+        }
+        "gvSmartFlow" => {
+            let (base, over) = (sheet(c, 0.0, 0.0)?, sheet(c, 20.0, 3.0)?);
+            pick(c, &[])?;
+            vec![Click(base, [0.1, 0.1, 0.0]), Click(over, [20.1, 0.1, 3.0])]
+        }
+        "gvSmartFlowPullDownCurves" => {
+            let over = linked(c)?;
+            let line = make(c, "CurveLineSingleLine", &[[22.0, 2.0, 3.0], [28.0, 7.0, 3.0]])?;
+            pick(c, &[])?;
+            vec![Click(over, [21.0, 8.0, 3.0]), Click(line[0], [25.0, 4.5, 3.0]), Type("")]
+        }
+        "SolidSphereTangenttoCurves" => {
+            let a = make(c, "CurveLineSingleLine", &[[0.0, 0.0, 0.0], [20.0, 0.0, 0.0]])?[0];
+            let b = make(c, "CurveLineSingleLine", &[[0.0, 0.0, 0.0], [0.0, 20.0, 0.0]])?[0];
+            pick(c, &[])?;
+            vec![Click(a, [4.0, 0.0, 0.0]), Click(b, [0.0, 4.0, 0.0]), Type("4"), Type("4,4,0")]
+        }
+        "OthersCuttoFingerRail" => {
+            make(c, "BuilderRingRail", &[])?;
+            let object = make(c, "SolidBoxCornertoCornerHeight", &[[-4.0, -4.0, 6.0], [4.0, 4.0, 6.0], [4.0, 4.0, 12.0]])?;
+            pick(c, &object)?;
+            Vec::new()
+        }
+        _ => return Err("no clicks written for this command".into()),
+    })
+}
+
+fn attempt_steps(
+    host: &SharedHost,
+    names: &[FeatureName<'_>],
+    group: &'static str,
+    code: &str,
+    prepare: &dyn Fn(&mut Controller) -> Result<Vec<Step>, String>,
+) -> CheckRow {
     let mut row = CheckRow {
         group,
         code: code.to_owned(),
@@ -608,7 +707,7 @@ fn attempt(
     };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(CheckRow, Controller), String> {
         let mut c = scratch(host, names)?;
-        prepare(&mut c)?;
+        let steps = prepare(&mut c)?;
         let before = c.document().clone();
         let before_parts = c.subselection().len();
         let before_rev = c.sub_revision();
@@ -631,7 +730,10 @@ fn attempt(
             return Ok((row, c));
         }
         let pts: &[[f64; 3]] = if !matches!(group, "Builder" | "TSClay") { &DRAW_POINTS } else { &BUILDER_POINTS };
-        let (preview, finish, stopped) = drive(&mut c, pts);
+        let (preview, finish, stopped) = match act(&mut c, &steps) {
+            Ok(()) => drive(&mut c, pts),
+            Err(why) => (0.0, 0.0, Some(why)),
+        };
         row.preview_ms = preview;
         row.finish_ms = finish;
         row.new_objects = c.document().entities.keys().filter(|id| !before.entities.contains_key(id)).count();
@@ -700,6 +802,9 @@ fn attempt(
 /// Runs one command with the inputs it may need; cage edits try a face, an edge, then the
 /// whole cage, and keep the first attempt that passes.
 pub fn check_command(host: &SharedHost, names: &[FeatureName<'_>], group: &'static str, code: &str) -> CheckRow {
+    if CLICKED.contains(&code) {
+        return attempt_steps(host, names, group, code, &|c| click_steps(c, code));
+    }
     if matches!(group, "Curve" | "Surface" | "Solid") {
         let scene = scene_for(code);
         let mut row = attempt(host, names, group, code, &move |c| {
