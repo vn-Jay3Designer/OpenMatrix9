@@ -21,13 +21,15 @@
 #include <string>
 
 // Use the same exact OCCT round-trip for the Boolean placement gate and the adapter.
-static bool exact_rigid_placement(const double* matrix, gp_Trsf& placement) {
+// With `mirrored` the matrix is a mirror image instead (determinant -1).
+static bool exact_rigid_placement(const double* matrix, gp_Trsf& placement, bool mirrored = false) {
+ const double side = mirrored ? -1.0 : 1.0;
  if (!matrix) return false;
  for (int i = 0; i < 16; ++i) if (!std::isfinite(matrix[i])) return false;
  const double det = matrix[0] * (matrix[5] * matrix[10] - matrix[6] * matrix[9]) -
                     matrix[1] * (matrix[4] * matrix[10] - matrix[6] * matrix[8]) +
                     matrix[2] * (matrix[4] * matrix[9] - matrix[5] * matrix[8]);
- if (!(det > 0.0) || std::abs(det - 1.0) > 1.0e-12) return false;
+ if (!(det * side > 0.0) || std::abs(det - side) > 1.0e-12) return false;
  for (int i = 0; i < 3; ++i)
   for (int j = 0; j < 3; ++j) {
    double dot = 0.0;
@@ -38,7 +40,7 @@ static bool exact_rigid_placement(const double* matrix, gp_Trsf& placement) {
   placement.SetValues(matrix[0], matrix[1], matrix[2], matrix[3],
                       matrix[4], matrix[5], matrix[6], matrix[7],
                       matrix[8], matrix[9], matrix[10], matrix[11]);
-  if (placement.ScaleFactor() != 1.0) return false;
+  if (placement.ScaleFactor() != side) return false;
   for (int row = 0; row < 3; ++row)
    for (int col = 0; col < 4; ++col)
     if (placement.Value(row + 1, col + 1) != matrix[row * 4 + col]) return false;
@@ -74,7 +76,9 @@ static int transform_dispatch(const char* source, size_t length, const double* m
   // gp_Trsf may orthogonalize SetValues; use it only if its coefficients
   // round-trip exactly, so this path never changes the supplied placement.
   gp_Trsf placement;
-  const bool rigid = exact_rigid_placement(matrix, placement);
+  // A mirror image goes the same way: the general transform below turns every plane and cylinder
+  // into a spline, which makes each later Boolean many times slower.
+  const bool rigid = exact_rigid_placement(matrix, placement) || exact_rigid_placement(matrix, placement, true);
   TopoDS_Shape result;
   if (rigid) {
    BRepBuilderAPI_Transform transform(shape, placement, true);
@@ -98,8 +102,9 @@ static int transform_dispatch(const char* source, size_t length, const double* m
   if (result.IsNull() || !BRepCheck_Analyzer(result).IsValid())
    throw std::runtime_error("transform produced an invalid shape");
    if (source_sink) return om9_emit_source(result, max_nodes, max_bytes, source_sink, context);
+   // Checked just above: the snapshot does not check it again.
    return om9_emit_brep_snapshot(result, deflection, max_points, max_nodes, max_bytes, sink,
-                                context, message, capacity);
+                                context, message, capacity, 0.3, nullptr, nullptr, false, false, nullptr, 0, true);
  } catch (const Standard_Failure& e) {
   if (message && capacity > 0) std::snprintf(message, capacity, "%s", e.what());
   return 2;

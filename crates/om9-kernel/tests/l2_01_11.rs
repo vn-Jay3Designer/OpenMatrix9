@@ -158,6 +158,34 @@ fn m03_01_11_001() {
 
 /* ------------------------- 002 mirror ------------------------- */
 
+/// Planes and cylinders stay what they are in a mirror image (they used to become splines), its
+/// material lies inside, and it joins the body it came from.
+#[test]
+fn mirror_image_keeps_plain_surfaces_and_faces_outward() {
+    use om9_kernel::editing::{self, BooleanOp, BooleanOutcome};
+    let cylinder = creation::primitive(Primitive::Cylinder { radius_mm: 2.0, height_mm: 5.0 }, deflection(), &limits()).unwrap();
+    let probe = transform_ops::transform_brep(&box_shape(20.0, 20.0, 1.0), &Transform::translation([-10.0, -10.0, 2.0]),
+        deflection(), &limits()).unwrap();
+    for (body, volume, slice) in [(box_shape(2.0, 3.0, 4.0), 24.0, 6.0), (cylinder, 20.0 * PI, 4.0 * PI)] {
+        for normal in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+            let mirror = transform_ops::mirror([0.0; 3], normal).unwrap();
+            let image = transform_ops::transform_brep(&body, &mirror, deflection(), &limits()).unwrap();
+            let surfaces = image.source().split_once("\nSurfaces").unwrap().1.split_once("\nTriangulations").unwrap().0;
+            assert!(surfaces.lines().skip(1).all(|row| row.starts_with("1 ") || row.starts_with("2 ")), "{surfaces}");
+            assert!(close(measured(&image).volume_mm3, volume, 1e-6));
+            let BooleanOutcome::Body(cut) = editing::boolean_checked(&image, &probe, BooleanOp::Intersection, deflection(), &limits())
+                .unwrap() else { panic!("the image is inside out") };
+            assert!(close(measured(&cut).volume_mm3, slice, 1e-6), "{}", measured(&cut).volume_mm3);
+            let display = image.display();
+            let signed: f64 = display.triangles.iter().map(|t| {
+                let [a, b, c] = [t[0], t[1], t[2]].map(|i| display.points[i as usize]);
+                (a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6.0
+            }).sum();
+            assert!(close(signed, volume, 0.02 * volume), "display faces inward: {signed}");
+        }
+    }
+}
+
 #[test]
 fn m03_01_11_002() {
     let limits = limits();

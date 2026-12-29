@@ -1218,13 +1218,21 @@ impl Controller {
             let plane = transform_ops::mirror([0.0; 3], normal).map_err(|e| failed(e.to_string()))?;
             transform_ops::transform_brep(body, &plane, deflection, limits).map_err(|e| failed(e.to_string()))
         };
-        let across = mirrored([1.0, 0.0, 0.0], &base)?;
-        let down = mirrored([0.0, 1.0, 0.0], &base)?;
-        let both = mirrored([0.0, 1.0, 0.0], &across)?;
-        let mut bodies = vec![base, across, down, both];
-        if params.join_solid {
-            bodies = vec![super::mesh_solids::union_all(bodies, deflection, limits)?];
-        }
+        // Joined: a half is made first and its mirror image is the other one, which saves a union.
+        let joined = params.join_solid.then(|| -> Result<om9_core::brep::Brep> {
+            let coarse = deflection.max(0.5);
+            let half = super::mesh_solids::union_all(vec![mirrored([1.0, 0.0, 0.0], &base)?, base.clone()], coarse, limits)?;
+            super::mesh_solids::union_all(vec![mirrored([0.0, 1.0, 0.0], &half)?, half], deflection, limits)
+        });
+        let bodies = if let Some(Ok(body)) = joined {
+            vec![body]
+        } else {
+            let across = mirrored([1.0, 0.0, 0.0], &base)?;
+            let down = mirrored([0.0, 1.0, 0.0], &base)?;
+            let both = mirrored([0.0, 1.0, 0.0], &across)?;
+            let four = vec![base, across, down, both];
+            if params.join_solid { vec![super::mesh_solids::union_all(four, deflection, limits)?] } else { four }
+        };
         let mut volume = 0.0;
         for body in &bodies {
             volume += om9_kernel::creation::measure(body, limits).map_err(|e| failed(e.to_string()))?.volume_mm3;
