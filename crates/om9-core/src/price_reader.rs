@@ -18,6 +18,8 @@ use crate::metal_price::{PriceQuote, check_quotes, html_to_text, ocr_digits};
 /// Grams in one troy ounce.
 const OUNCE_G: f64 = 31.103_476_8;
 const CHI_G: f64 = 3.75;
+/// More rows than any price board has; the panel lists them all for the user to check.
+const MAX_ROWS: usize = 200;
 
 /// The metal a quote prices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -195,6 +197,7 @@ pub fn read_prices(text: &str, forced: PriceLayout, usd_vnd: Option<f64>) -> Rea
     let mut header_units: Vec<PriceUnit> = Vec::new();
     let mut first_layout: Option<PriceLayout> = None;
     for (index, line) in lines.iter().enumerate() {
+        if reading.rows.len() >= MAX_ROWS { break; }
         if line.chars().count() > 400 { continue; }
         let lower = line.to_lowercase();
         let row_kind = line_metal(&lower);

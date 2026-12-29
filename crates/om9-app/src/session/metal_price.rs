@@ -9,7 +9,10 @@ use om9_core::metal_table::{Element, MetalGroup, spec};
 use om9_core::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::Read;
+use std::net::{IpAddr, ToSocketAddrs};
 use std::path::Path;
+use std::process::Stdio;
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 
@@ -164,20 +167,61 @@ fn no_window(command: &mut std::process::Command) {
     let _ = command;
 }
 
-fn fetch(url: &str, headers: &[&str], limit: usize) -> std::result::Result<String, String> {
+/// Run curl on one address. The answer is read as it comes and curl is stopped past `limit`,
+/// so an endless or strongly compressed page never fills the memory.
+fn curl(url: &str, args: &[&str], headers: &[&str], limit: usize) -> std::result::Result<String, String> {
     let mut command = std::process::Command::new("curl");
     // A browser-like agent: some shop pages refuse unknown clients.
-    command.args(["-sS", "-L", "--compressed", "--max-time", &FETCH_TIMEOUT_SECONDS.to_string(),
+    command.args(["-sS", "--compressed", "--proto", "=http,https", "--max-time", &FETCH_TIMEOUT_SECONDS.to_string(),
         "-A", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) OM9"]);
-    for header in headers { if header.starts_with("--") { command.arg(header); } else { command.args(["-H", header]); } }
-    command.arg("--").arg(url);
+    command.args(args);
+    for header in headers { command.args(["-H", header]); }
+    command.arg("--").arg(url).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     no_window(&mut command);
-    let output = command.output().map_err(|e| format!("curl: {e}"))?;
+    let mut child = command.spawn().map_err(|e| format!("curl: {e}"))?;
+    let mut body = Vec::new();
+    let read = child.stdout.take().map(|out| out.take(limit as u64 + 1).read_to_end(&mut body));
+    if body.len() > limit || !matches!(read, Some(Ok(_))) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err("price page too large".into());
+    }
+    let output = child.wait_with_output().map_err(|e| format!("curl: {e}"))?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).trim().chars().take(200).collect());
     }
-    if output.stdout.len() > limit { return Err("price page too large".into()); }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(String::from_utf8_lossy(&body).into_owned())
+}
+
+/// One of the built-in feeds.
+fn fetch(url: &str, headers: &[&str], limit: usize) -> std::result::Result<String, String> {
+    curl(url, &["-L", "--max-redirs", "5"], headers, limit)
+}
+
+/// The host and port of a web address, and the path a site's robots.txt speaks of.
+fn address_parts(url: &str) -> Option<(String, u16, String)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let rest = rest.split('#').next()?;
+    let at = rest.find(['/', '?', '\\']).unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(at);
+    let authority = authority.rsplit('@').next()?;
+    let default = if scheme.eq_ignore_ascii_case("https") { 443 } else { 80 };
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if !port.contains(']') => (host, if port.is_empty() { default } else { port.parse().ok()? }),
+        _ => (authority, default),
+    };
+    let host = host.trim_start_matches('[').trim_end_matches(']').to_ascii_lowercase();
+    (!host.is_empty()).then(|| (host, port, if path.starts_with('/') { path.to_owned() } else { format!("/{path}") }))
+}
+
+/// This computer, the local network and other addresses that are not on the public internet.
+fn is_local_address(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(ip) => ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_broadcast() || ip.is_multicast()
+            || ip.octets()[0] == 0 || (ip.octets()[0] == 100 && ip.octets()[1] & 0xC0 == 64),
+        IpAddr::V6(ip) => ip.to_ipv4().is_some_and(|v4| is_local_address(IpAddr::V4(v4))) || ip.is_loopback() || ip.is_unspecified()
+            || ip.is_multicast() || ip.segments()[0] & 0xFE00 == 0xFC00 || ip.segments()[0] & 0xFFC0 == 0xFE80,
+    }
 }
 
 /// A web address "Gắn link" accepts: http(s) only, no spaces or quotes.
@@ -216,7 +260,7 @@ $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRunt
 $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
 $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType = WindowsRuntime]
 $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
-function Await($op, [Type]$type) { $task = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); $null = $task.Wait(-1); $task.Result }
+function Await($op, [Type]$type) { $task = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); if (-not $task.Wait(30000)) { throw 'OCR timeout' }; $task.Result }
 $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
 $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
 if (-not $engine) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage((New-Object Windows.Globalization.Language 'en-US')) }
@@ -230,9 +274,9 @@ if ($path.ToLower().EndsWith('.pdf')) {
     $page = $pdf.GetPage($i)
     $out = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
     $opt = New-Object Windows.Data.Pdf.PdfPageRenderOptions
-    $opt.DestinationWidth = [uint32]($page.Size.Width * 2)
+    $opt.DestinationWidth = [uint32][Math]::Min(4000, $page.Size.Width * 2)
     $asAction = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' })[0]
-    $null = $asAction.Invoke($null, @($page.RenderToStreamAsync($out, $opt))).Wait(-1)
+    if (-not $asAction.Invoke($null, @($page.RenderToStreamAsync($out, $opt))).Wait(30000)) { throw 'PDF timeout' }
     $streams += $out
   }
 } else {
@@ -340,19 +384,46 @@ pub fn robots_allows(robots: &str, path: &str) -> bool {
 }
 
 /// Read a web page the polite way: robots.txt first, a clear message when the site refuses.
+/// Redirects are followed one by one, each under the rules of the site it leads to; a page on
+/// the internet cannot send OM9 to this computer or the local network.
 fn fetch_page(url: &str) -> std::result::Result<String, String> {
-    let (scheme, rest) = url.split_once("://").ok_or("link")?;
-    let (host, path) = rest.split_once('/').map_or((rest, "/".to_owned()), |(h, p)| (h, format!("/{p}")));
-    if let Ok(robots) = fetch(&format!("{scheme}://{host}/robots.txt"), &[], 256 * 1024)
-        && !robots.trim_start().starts_with('<')
-        && !robots_allows(&robots, &path)
-    {
-        return Err("REFUSED robots".into());
+    const NEXT: &str = "\nOM9-NEXT:";
+    let write_out = format!("{NEXT}%{{redirect_url}}");
+    let mut url = url.to_owned();
+    let mut from_internet = false;
+    for _ in 0..5 {
+        let (host, port, path) = address_parts(&url).ok_or("link")?;
+        let addresses: Vec<IpAddr> = (host.as_str(), port).to_socket_addrs().map(|a| a.map(|a| a.ip()).collect()).unwrap_or_default();
+        let local = host == "localhost" || host.ends_with(".localhost") || addresses.iter().any(|ip| is_local_address(*ip));
+        if local && from_internet { return Err("REFUSED redirect".into()); }
+        from_internet |= !local;
+        // Use an address just checked (IPv4 first), not a second answer from the name server.
+        let pin = addresses.iter().find(|ip| ip.is_ipv4()).or(addresses.first())
+            .map(|ip| if ip.is_ipv4() { ip.to_string() } else { format!("[{ip}]") }).unwrap_or_default();
+        let resolve = format!("{host}:{port}:{pin}");
+        let mut args = Vec::new();
+        if !addresses.is_empty() && host.parse::<IpAddr>().is_err() { args.extend(["--resolve", resolve.as_str()]); }
+        let origin = url.split("://").next().unwrap_or("https");
+        let site = if host.contains(':') { format!("{origin}://[{host}]:{port}/robots.txt") } else { format!("{origin}://{host}:{port}/robots.txt") };
+        if let Ok(robots) = curl(&site, &[args.as_slice(), &["--fail"]].concat(), &[], 256 * 1024)
+            && !robots.trim_start().starts_with('<')
+            && !robots_allows(&robots, &path)
+        {
+            return Err("REFUSED robots".into());
+        }
+        args.extend(["--fail", "-w", write_out.as_str()]);
+        let mut page = curl(&url, &args, &[], MAX_PAGE_BYTES).map_err(|e| {
+            let code = [401, 403, 429, 451].into_iter().find(|c| e.contains(&format!(" {c}")));
+            match code { Some(c) => format!("REFUSED {c}"), None => e }
+        })?;
+        let mark = page.rfind(NEXT).ok_or("curl")?;
+        let next = page[mark + NEXT.len()..].trim().to_owned();
+        page.truncate(mark);
+        if next.is_empty() { return Ok(page); }
+        if !valid_link(&next) { return Err("REFUSED redirect".into()); }
+        url = next;
     }
-    fetch(url, &["--fail"], MAX_PAGE_BYTES).map_err(|e| {
-        let code = [401, 403, 429, 451].into_iter().find(|c| e.contains(&format!(" {c}")));
-        match code { Some(c) => format!("REFUSED {c}"), None => e }
-    })
+    Err("too many redirects".into())
 }
 
 impl MetalPricing {
@@ -443,7 +514,9 @@ impl MetalPricing {
         self.pure_reference.filter(|(_, at)| age(*at) < REFERENCE_MAX_AGE_SECONDS).map(|(v, _)| v)
     }
 
-    fn start_review(&mut self, source: PriceSource, origin: String, key: String, text: String) {
+    fn start_review(&mut self, source: PriceSource, origin: String, key: String, mut text: String) {
+        // A pasted text or an unpacked sheet is read on the window's thread: no more than a page.
+        if text.len() > MAX_PAGE_BYTES { text.truncate(text.floor_char_boundary(MAX_PAGE_BYTES)); }
         let layout = self.layouts.get(&key).map(|code| PriceLayout::from_code(code)).unwrap_or_default();
         let mut review = PriceReview { source, origin, key, text, layout, reading: Reading::default(), keep: Vec::new() };
         review.read(self.usd_vnd, self.reference());
@@ -827,6 +900,61 @@ mod tests {
         assert!(p.review.is_none());
         p.read_text("không có giá nào");
         assert!(p.review.is_none() && p.error.as_deref().is_some_and(|e| e.contains("không thấy")));
+    }
+
+    #[test]
+    fn pages_cannot_send_om9_to_the_local_network() {
+        let parts = |url| address_parts(url).unwrap();
+        assert_eq!(parts("https://a.vn/gia?x=1#y"), ("a.vn".into(), 443, "/gia?x=1".into()));
+        assert_eq!(parts("http://user@A.vn:8080"), ("a.vn".into(), 8080, "/".into()));
+        assert_eq!(parts("http://[::1]:81/x"), ("::1".into(), 81, "/x".into()));
+        for ip in ["127.0.0.1", "10.1.2.3", "192.168.1.1", "172.16.0.1", "169.254.169.254", "100.64.0.1", "0.0.0.0", "::1", "fe80::1", "fd00::1", "::ffff:192.168.1.1"] {
+            assert!(is_local_address(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["8.8.8.8", "100.128.0.1", "172.32.0.1", "2606:4700::1111"] {
+            assert!(!is_local_address(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    /// A small web server: a redirect is followed, robots.txt of the page counts, and a page
+    /// that never ends is cut off.
+    #[test]
+    fn pages_are_read_with_redirects_robots_and_a_size_limit() {
+        use std::io::Write;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        std::thread::spawn(move || for stream in server.incoming().flatten() {
+            std::thread::spawn(move || {
+                let mut stream = stream;
+                let mut request = [0u8; 2048];
+                let n = stream.read(&mut request).unwrap_or(0);
+                let request = String::from_utf8_lossy(&request[..n]).into_owned();
+                let ok = |body: &str| format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let answer = match request.split(' ').nth(1).unwrap_or("") {
+                    "/robots.txt" => ok("User-agent: *\nDisallow: /cam\n"),
+                    "/cu" => "HTTP/1.1 302 Found\r\nLocation: /moi\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+                    "/di" => "HTTP/1.1 302 Found\r\nLocation: /cam\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+                    "/file" => "HTTP/1.1 302 Found\r\nLocation: file:///etc/passwd\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+                    "/vong" => "HTTP/1.1 302 Found\r\nLocation: /vong\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+                    "/kin" => "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(),
+                    "/mai" => {
+                        let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n");
+                        while stream.write_all(&[b'x'; 65536]).is_ok() {}
+                        return;
+                    }
+                    _ => ok("Vàng 18K 9.450.000"),
+                };
+                let _ = stream.write_all(answer.as_bytes());
+            });
+        });
+        let get = |path: &str| fetch_page(&format!("{base}{path}"));
+        assert_eq!(get("/moi").as_deref(), Ok("Vàng 18K 9.450.000"));
+        assert_eq!(get("/cu").as_deref(), Ok("Vàng 18K 9.450.000"));
+        assert_eq!(get("/di"), Err("REFUSED robots".into()));
+        assert_eq!(get("/kin"), Err("REFUSED 403".into()));
+        assert!(get("/file").is_err());
+        assert_eq!(get("/vong"), Err("too many redirects".into()));
+        assert_eq!(get("/mai"), Err("price page too large".into()));
     }
 
     #[test]

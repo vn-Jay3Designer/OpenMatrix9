@@ -8,6 +8,8 @@ use std::path::Path;
 /// Largest price file read (a price sheet is a few kilobytes).
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_SHEET_XML: u64 = 32 * 1024 * 1024;
+/// All sheets of a workbook together, unpacked: a small file must not unpack to gigabytes.
+const MAX_WORKBOOK_XML: u64 = 48 * 1024 * 1024;
 
 /// What kind of price file a path is, by its extension.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,11 +179,13 @@ fn zip_entries(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
     let u16_at = |at: usize| bytes.get(at..at + 2).map(|b| u16::from_le_bytes([b[0], b[1]]) as usize);
     let u32_at = |at: usize| bytes.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
     let bad = || "file bảng tính bị hỏng hoặc không phải .xlsx/.ods".to_owned();
+    let too_large = || "file bảng tính quá lớn cho một bảng giá".to_owned();
     // End of central directory: the last "PK\x05\x06".
     let eocd = (0..bytes.len().saturating_sub(21)).rev().take(70_000).find(|&i| bytes[i..].starts_with(b"PK\x05\x06")).ok_or_else(bad)?;
     let count = u16_at(eocd + 10).ok_or_else(bad)?;
     let mut at = u32_at(eocd + 16).ok_or_else(bad)?;
     let mut out = Vec::new();
+    let mut left = MAX_WORKBOOK_XML;
     for _ in 0..count.min(4096) {
         if !bytes.get(at..).is_some_and(|b| b.starts_with(b"PK\x01\x02")) { return Err(bad()); }
         let method = u16_at(at + 10).ok_or_else(bad)?;
@@ -198,14 +202,18 @@ fn zip_entries(bytes: &[u8]) -> Result<Vec<(String, String)>, String> {
         let data_at = local + 30 + u16_at(local + 26).ok_or_else(bad)? + u16_at(local + 28).ok_or_else(bad)?;
         let data = bytes.get(data_at..data_at + compressed).ok_or_else(bad)?;
         let text = match method {
+            0 if data.len() as u64 > left => return Err(too_large()),
             0 => data.to_vec(),
             8 => {
-                let mut inflated = Vec::with_capacity(size);
-                flate2::read::DeflateDecoder::new(data).take(MAX_SHEET_XML).read_to_end(&mut inflated).map_err(|_| bad())?;
+                // The size in the header is only a claim; what comes out is counted.
+                let mut inflated = Vec::new();
+                flate2::read::DeflateDecoder::new(data).take(left + 1).read_to_end(&mut inflated).map_err(|_| bad())?;
+                if inflated.len() as u64 > left { return Err(too_large()); }
                 inflated
             }
             _ => continue,
         };
+        left -= text.len() as u64;
         out.push((name, String::from_utf8_lossy(&text).into_owned()));
     }
     Ok(out)
@@ -258,6 +266,11 @@ mod tests {
         assert_eq!(csv_to_text("Loại;Mua;Bán\n\"Vàng 18K; Ý\";8.900.000;9.450.000\n"), "Loại | Mua | Bán\nVàng 18K; Ý | 8.900.000 | 9.450.000\n");
         assert_eq!(csv_to_text("a,\"9,450,000\",b\n"), "a | 9,450,000 | b\n");
         assert!(sheet_to_text(b"not a zip").is_err());
+        // Many entries that unpack to more than a price sheet ever holds.
+        let big = "x".repeat(1024 * 1024);
+        let names: Vec<String> = (0..60).map(|i| format!("xl/worksheets/sheet{i}.xml")).collect();
+        let bomb = stored_zip(&names.iter().map(|n| (n.as_str(), big.as_str())).collect::<Vec<_>>());
+        assert!(sheet_to_text(&bomb).unwrap_err().contains("quá lớn"));
         assert_eq!(PriceFileKind::of(Path::new("C:/x/Bảng giá.XLSX")), Some(PriceFileKind::Sheet));
         assert!(PriceFileKind::of(Path::new("a.pdf")).unwrap().needs_ocr());
         assert_eq!(decode(&[0xFF, 0xFE, b'V', 0, 0xE0, 0]), "Và");

@@ -327,9 +327,10 @@ pub fn html_to_text(html: &str) -> String {
         // Skip scripts, styles and the page head (its title and meta tags name "9999" with no price).
         let skip = ["script", "style", "noscript", "head", "title", "svg"].into_iter().find(|name| lower_starts(body, name) && !tag.starts_with("</"));
         if let Some(name) = skip {
-            let close = format!("</{name}");
-            let lower = rest[tag_end..].to_ascii_lowercase();
-            rest = lower.find(&close).map_or("", |c| &rest[tag_end + c..]);
+            let after = &rest[tag_end..];
+            rest = after.match_indices("</")
+                .find(|(at, _)| after.as_bytes().get(at + 2..at + 2 + name.len()).is_some_and(|b| b.eq_ignore_ascii_case(name.as_bytes())))
+                .map_or("", |(at, _)| &after[at..]);
             continue;
         }
         if ["td", "th"].iter().any(|n| lower_starts(body, n)) { out.push_str(" | "); }
