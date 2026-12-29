@@ -179,7 +179,8 @@ unsafe extern "C" {
         max_points: usize,
         max_nodes: usize,
         max_bytes: usize,
-        sink: NativeSink,
+        sink: Option<NativeSink>,
+        source_sink: Option<crate::brep::intermediate::Sink>,
         context: *mut c_void,
         message: *mut c_char,
         capacity: c_int,
@@ -1345,94 +1346,153 @@ pub fn trimmed_face(
     limits: &Limits,
 ) -> Result<Brep, CreationError> {
     let deflection = checked_deflection(deflection_mm)?;
-    let [du, dv] = surface.degree;
-    let [nu, nv] = surface.size;
-    let finite = |v: &[f64]| v.iter().all(|x| x.is_finite());
-    if surface.periodic != [false, false]
-        || du == 0
-        || dv == 0
-        || nu <= du
-        || nv <= dv
-        || surface.poles.len() != nu * nv
-        || surface.knots[0].len() != nu + du + 1
-        || surface.knots[1].len() != nv + dv + 1
-        || (!surface.weights.is_empty() && surface.weights.len() != nu * nv)
-        || !finite(&flatten(&surface.poles))
-        || !finite(&surface.knots[0])
-        || !finite(&surface.knots[1])
-    {
-        return Err(CreationError::Invalid("trimmed face surface".into()));
-    }
-    if nu * nv > MAX_PROFILE_POINTS * 16 {
-        return Err(CreationError::Budget("trimmed face surface poles".into()));
-    }
-    let weights = if surface.weights.is_empty() {
-        vec![1.0; nu * nv]
-    } else {
-        surface.weights.clone()
-    };
-    // Per curve: degree, pole count, loop index, reversed.
-    let mut table = Vec::new();
-    let (mut cp, mut cw, mut ck) = (Vec::new(), Vec::new(), Vec::new());
-    for (index, ring) in loops.iter().enumerate() {
-        if ring.is_empty() {
-            return Err(CreationError::Invalid("trimmed face loop is empty".into()));
-        }
-        for c in ring {
-            let n = c.poles.len();
-            if c.periodic
-                || c.degree == 0
-                || n <= c.degree
-                || c.knots.len() != n + c.degree + 1
-                || (!c.weights.is_empty() && c.weights.len() != n)
-                || !finite(&flatten(&c.poles))
-                || !finite(&c.knots)
-            {
-                return Err(CreationError::Invalid("trimmed face boundary curve".into()));
-            }
-            table.extend([c.degree, n, index, usize::from(c.reversed)]);
-            cp.extend(flatten(&c.poles));
-            if c.weights.is_empty() {
-                cw.extend(std::iter::repeat_n(1.0, n));
-            } else {
-                cw.extend_from_slice(&c.weights);
-            }
-            ck.extend_from_slice(&c.knots);
-        }
-    }
-    if table.len() / 4 > MAX_PROFILE_POINTS {
-        return Err(CreationError::Budget("trimmed face boundary curves".into()));
-    }
-    let shape = [du, dv, nu, nv];
-    let poles = flatten(&surface.poles);
-    let budget = snapshot_budget(limits);
+    let input = FaceInput::new(surface, loops)?;
     snapshot_via(deflection, limits, |sink, context, message, capacity| {
+        input.make(deflection, limits, Some(sink), None, context, message, capacity)
+    })
+    .map_err(CreationError::from)
+}
+
+/// The canonical source of [`trimmed_face`], checked like it but without a mesh: for a face that
+/// is only sewn to others.
+pub(crate) fn trimmed_face_source(
+    surface: &om9_core::geometry::NurbsSurface,
+    loops: &[Vec<om9_core::geometry::NurbsCurve>],
+    limits: &Limits,
+) -> Result<String, CreationError> {
+    let input = FaceInput::new(surface, loops)?;
+    crate::brep::intermediate::source_via(limits, &mut |_, _| Ok(()), |sink, context, message, capacity| {
+        input.make(DEFAULT_DEFLECTION_MM, limits, None, Some(sink), context, message, capacity)
+    })
+    .map_err(|error| CreationError::Kernel(error.to_string()))
+}
+
+/// The buffers of one trimmed face, validated.
+struct FaceInput<'a> {
+    surface: &'a om9_core::geometry::NurbsSurface,
+    shape: [usize; 4],
+    poles: Vec<f64>,
+    weights: Vec<f64>,
+    /// Per curve: degree, pole count, loop index, reversed.
+    table: Vec<usize>,
+    curve_poles: Vec<f64>,
+    curve_weights: Vec<f64>,
+    curve_knots: Vec<f64>,
+}
+
+impl<'a> FaceInput<'a> {
+    fn new(
+        surface: &'a om9_core::geometry::NurbsSurface,
+        loops: &[Vec<om9_core::geometry::NurbsCurve>],
+    ) -> Result<Self, CreationError> {
+        let [du, dv] = surface.degree;
+        let [nu, nv] = surface.size;
+        let finite = |v: &[f64]| v.iter().all(|x| x.is_finite());
+        if surface.periodic != [false, false]
+            || du == 0
+            || dv == 0
+            || nu <= du
+            || nv <= dv
+            || surface.poles.len() != nu * nv
+            || surface.knots[0].len() != nu + du + 1
+            || surface.knots[1].len() != nv + dv + 1
+            || (!surface.weights.is_empty() && surface.weights.len() != nu * nv)
+            || !finite(&flatten(&surface.poles))
+            || !finite(&surface.knots[0])
+            || !finite(&surface.knots[1])
+        {
+            return Err(CreationError::Invalid("trimmed face surface".into()));
+        }
+        if nu * nv > MAX_PROFILE_POINTS * 16 {
+            return Err(CreationError::Budget("trimmed face surface poles".into()));
+        }
+        let weights = if surface.weights.is_empty() {
+            vec![1.0; nu * nv]
+        } else {
+            surface.weights.clone()
+        };
+        let mut table = Vec::new();
+        let (mut cp, mut cw, mut ck) = (Vec::new(), Vec::new(), Vec::new());
+        for (index, ring) in loops.iter().enumerate() {
+            if ring.is_empty() {
+                return Err(CreationError::Invalid("trimmed face loop is empty".into()));
+            }
+            for c in ring {
+                let n = c.poles.len();
+                if c.periodic
+                    || c.degree == 0
+                    || n <= c.degree
+                    || c.knots.len() != n + c.degree + 1
+                    || (!c.weights.is_empty() && c.weights.len() != n)
+                    || !finite(&flatten(&c.poles))
+                    || !finite(&c.knots)
+                {
+                    return Err(CreationError::Invalid("trimmed face boundary curve".into()));
+                }
+                table.extend([c.degree, n, index, usize::from(c.reversed)]);
+                cp.extend(flatten(&c.poles));
+                if c.weights.is_empty() {
+                    cw.extend(std::iter::repeat_n(1.0, n));
+                } else {
+                    cw.extend_from_slice(&c.weights);
+                }
+                ck.extend_from_slice(&c.knots);
+            }
+        }
+        if table.len() / 4 > MAX_PROFILE_POINTS {
+            return Err(CreationError::Budget("trimmed face boundary curves".into()));
+        }
+        Ok(Self {
+            surface,
+            shape: [du, dv, nu, nv],
+            poles: flatten(&surface.poles),
+            weights,
+            table,
+            curve_poles: cp,
+            curve_weights: cw,
+            curve_knots: ck,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make(
+        &self,
+        deflection: f64,
+        limits: &Limits,
+        sink: Option<NativeSink>,
+        source_sink: Option<crate::brep::intermediate::Sink>,
+        context: *mut c_void,
+        message: *mut c_char,
+        capacity: c_int,
+    ) -> c_int {
+        let budget = snapshot_budget(limits);
         // SAFETY: all buffers and the callback context live through this synchronous call;
-        // the table gives every buffer's extent (validated above).
+        // the table gives every buffer's extent (validated in `new`), and the context belongs to
+        // the one sink that is set.
         unsafe {
             om9_occt_trimmed_face(
-                shape.as_ptr(),
-                poles.as_ptr(),
-                weights.as_ptr(),
-                surface.knots[0].as_ptr(),
-                surface.knots[1].as_ptr(),
-                table.len() / 4,
-                table.as_ptr(),
-                cp.as_ptr(),
-                cw.as_ptr(),
-                ck.as_ptr(),
+                self.shape.as_ptr(),
+                self.poles.as_ptr(),
+                self.weights.as_ptr(),
+                self.surface.knots[0].as_ptr(),
+                self.surface.knots[1].as_ptr(),
+                self.table.len() / 4,
+                self.table.as_ptr(),
+                self.curve_poles.as_ptr(),
+                self.curve_weights.as_ptr(),
+                self.curve_knots.as_ptr(),
                 deflection,
                 budget.points,
                 budget.nodes,
                 budget.bytes,
                 sink,
+                source_sink,
                 context,
                 message,
                 capacity,
             )
         }
-    })
-    .map_err(CreationError::from)
+    }
 }
 
 /// The general profile-to-B-Rep adapter: one closed profile becomes one owned exact face.
@@ -2373,7 +2433,8 @@ pub fn measure(brep: &dyn BrepSourceAccess, limits: &Limits) -> Result<Measures,
 }
 
 /// What a check of a new body needs: whether it is one closed solid, and its volume to a
-/// thousandth. The area and the box are left at zero. Many times faster than [`measure`] on a body
+/// thousandth. The body must come from this kernel, which checked its topology: that is not done
+/// again. The area and the box are left at zero. Many times faster than [`measure`] on a body
 /// of free-form faces.
 pub fn measure_quick(brep: &om9_core::brep::Brep) -> Result<Measures, CreationError> {
     measure_source(brep.source(), true)

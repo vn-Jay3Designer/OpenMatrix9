@@ -4553,20 +4553,14 @@ pub fn sew_faces(
     if faces.len() > max {
         return Err(EditingError::Budget("face count".into()));
     }
-    // The single faces are only sewn: their own display is thrown away, so it is drawn
-    // coarse (most of the time went into meshing every face at the body's 0.01 mm).
-    let part_deflection = if faces.len() == 1 { deflection_mm } else { deflection_mm.max(0.5) };
     let t = std::time::Instant::now();
-    let parts = faces
-        .iter()
-        .map(|(surface, loops)| crate::creation::trimmed_face(surface, loops, part_deflection, limits))
-        .collect::<Result<Vec<_>, _>>()?;
-    profile(&format!("sew_faces {} faces", faces.len()), t);
-    let body = if parts.len() == 1 {
-        parts.into_iter().next().expect("one part")
+    let body = if let [(surface, loops)] = faces {
+        crate::creation::trimmed_face(surface, loops, deflection_mm, limits)?
     } else {
+        let sources = face_sources(faces, limits)?;
+        profile(&format!("sew_faces {} faces", faces.len()), t);
         let t = std::time::Instant::now();
-        let body = sew_checked_parts(&parts, tolerance_mm, deflection_mm, limits)?;
+        let body = sew_checked_parts(&sources.iter().map(String::as_str).collect::<Vec<_>>(), tolerance_mm, deflection_mm, limits)?;
         profile("sew_faces sew", t);
         body
     };
@@ -4582,6 +4576,38 @@ pub fn sew_faces(
         }
     }
     Ok(body)
+}
+
+/// The single faces of [`sew_faces`]. They do not depend on each other: heavy ones (a bent solid)
+/// are made side by side.
+#[allow(clippy::type_complexity)]
+fn face_sources(
+    faces: &[(om9_core::geometry::NurbsSurface, Vec<Vec<om9_core::geometry::NurbsCurve>>)],
+    limits: &Limits,
+) -> Result<Vec<String>, EditingError> {
+    let make = |index: usize| crate::creation::trimmed_face_source(&faces[index].0, &faces[index].1, limits);
+    let poles: usize = faces.iter().map(|(surface, _)| surface.poles.len()).sum();
+    let threads = std::thread::available_parallelism().map_or(1, usize::from).min(faces.len());
+    if poles < 2_000 || threads < 2 {
+        return Ok((0..faces.len()).map(make).collect::<Result<_, _>>()?);
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut own = Vec::new();
+        loop {
+            let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if index >= faces.len() {
+                return own;
+            }
+            own.push((index, make(index)));
+        }
+    };
+    let mut made: Vec<_> = std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        workers.into_iter().flat_map(|w| w.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))).collect()
+    });
+    made.sort_by_key(|(index, _)| *index);
+    Ok(made.into_iter().map(|(_, face)| face).collect::<Result<_, _>>()?)
 }
 
 /// `OM9_KERNEL_PROFILE=1`: a stage's time on stderr, next to the native stages.
@@ -4605,13 +4631,13 @@ pub fn sew_many(
     for part in parts {
         checked_brep(part, limits)?;
     }
-    sew_checked_parts(parts, tolerance_mm, deflection_mm, limits)
+    sew_checked_parts(&parts.iter().map(|part| part.source()).collect::<Vec<_>>(), tolerance_mm, deflection_mm, limits)
 }
 
 /// [`sew_many`] of parts this kernel has just made and checked (the faces of
 /// [`sew_faces`]): they are not measured and checked once more.
 fn sew_checked_parts(
-    parts: &[Brep],
+    parts: &[&str],
     tolerance_mm: f64,
     deflection_mm: f64,
     limits: &Limits,
@@ -4621,11 +4647,11 @@ fn sew_checked_parts(
     }
     let deflection = checked_deflection(deflection_mm)?;
     positive(tolerance_mm, "sew tolerance")?;
-    let sources: Vec<*const u8> = parts.iter().map(|p| p.source().as_ptr()).collect();
-    let lengths: Vec<usize> = parts.iter().map(|p| p.source().len()).collect();
+    let sources: Vec<*const u8> = parts.iter().map(|p| p.as_ptr()).collect();
+    let lengths: Vec<usize> = parts.iter().map(|p| p.len()).collect();
     let budget = snapshot_budget(limits);
     snapshot_via(deflection, limits, |sink, context, message, capacity| {
-        // SAFETY: the parts (and so their sources), both arrays and the callback context live
+        // SAFETY: the sources, both arrays and the callback context live
         // through this call; the arrays hold `parts.len()` entries.
         unsafe {
             om9_occt_sew_many(

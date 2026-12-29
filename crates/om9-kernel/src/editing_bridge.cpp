@@ -1839,7 +1839,8 @@ extern "C" int om9_occt_default_face_isocurves(const char* source, size_t length
  try {
   if (!source || !length || !checkpoint || !prepare || !sink || !max_nodes)
    throw std::invalid_argument("default isocurves: invalid input");
-  const TopoDS_Shape shape=read_shape(source,length,"default isocurves");
+  // Display lines of a body that was checked when it entered the document.
+  const TopoDS_Shape shape=read_shape_as(source,length,"default isocurves",false);
   TopTools_IndexedMapOfShape faces, curves;
   TopExp::MapShapes(shape,TopAbs_FACE,faces);
   if (faces.IsEmpty() || size_t(faces.Extent())>max_nodes)

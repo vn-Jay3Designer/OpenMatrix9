@@ -780,13 +780,14 @@ static Handle(Geom2d_Curve) close_pcurve(const Handle(Geom_BSplineCurve)& curve,
  return new Geom2d_BSplineCurve(poles, at, times, 3);
 }
 
+// With `source_sink`, `context` is that sink's and no snapshot is made.
 extern "C" int om9_occt_trimmed_face(const size_t* shape, const double* poles, const double* weights,
                                      const double* u_knots, const double* v_knots, size_t curve_count,
                                      const size_t* curves, const double* curve_poles,
                                      const double* curve_weights, const double* curve_knots,
                                      double deflection, size_t max_points, size_t max_nodes,
-                                     size_t max_bytes, Om9BrepSink sink, void* context, char* message,
-                                     int capacity) {
+                                     size_t max_bytes, Om9BrepSink sink, Om9SourceSink source_sink,
+                                     void* context, char* message, int capacity) {
  try {
   if (!shape || !poles || !weights || !u_knots || !v_knots) throw std::invalid_argument("trimmed face buffers");
   const int du = int(shape[0]), dv = int(shape[1]), nu = int(shape[2]), nv = int(shape[3]);
@@ -809,7 +810,17 @@ extern "C" int om9_occt_trimmed_face(const size_t* shape, const double* poles, c
   for (int i = 0; i < int(vk.size()); ++i) { va.SetValue(i + 1, vk[i]); vma.SetValue(i + 1, vm[i]); }
   Handle(Geom_BSplineSurface) surface =
       new Geom_BSplineSurface(net, net_weights, ua, va, uma, vma, du, dv, false, false);
+  // A face that is only sewn to others is checked and handed over without a mesh.
+  const auto emit_source = [&](const TopoDS_Shape& made) {
+   std::ostringstream archive;
+   BRepTools::Write(made, archive, false, false, TopTools_FormatVersion_CURRENT);
+   const std::string text = archive.str();
+   if (text.empty() || text.size() > max_bytes) throw std::length_error("BRep source budget");
+   if (source_sink(context, text.data(), text.size())) throw std::runtime_error("Rust refused BRep source");
+   return 0;
+  };
   if (curve_count == 0) {
+   if (source_sink) return emit_source(checked(whole_face(surface), "invalid surface face"));
    return om9_emit_brep_snapshot(checked(whole_face(surface), "invalid surface face"), deflection, max_points,
                                  max_nodes, max_bytes, sink, context, message, capacity);
   }
@@ -985,6 +996,7 @@ extern "C" int om9_occt_trimmed_face(const size_t* shape, const double* poles, c
     throw std::runtime_error(std::string("invalid trimmed face: ") + check_report(result));
    }
   }
+  if (source_sink) return emit_source(result);
   // Checked just above: the snapshot does not check it again.
   return om9_emit_brep_snapshot(result, deflection, max_points, max_nodes, max_bytes, sink, context,
                                 message, capacity, 0.3, nullptr, nullptr, false, false, nullptr, 0, true);

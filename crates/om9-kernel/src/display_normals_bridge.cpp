@@ -13,6 +13,7 @@
 #include <Geom2d_Curve.hxx>
 #include <Geom_BSplineSurface.hxx>
 #include <Geom_Surface.hxx>
+#include <OSD_Parallel.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
 #include <TopExp_Explorer.hxx>
@@ -341,34 +342,47 @@ extern "C" int om9_occt_display_normals(const char* source, size_t length,
   for (size_t f = 1; f < first.size(); ++f) first[f] += first[f - 1];
   std::vector<uint32_t> order(triangle_count), fill(first.begin(), first.end() - 1);
   for (size_t t = 0; t < triangle_count; ++t) order[fill[triangles[4 * t + 3]]++] = uint32_t(t);
-  std::vector<uint32_t> local(point_count, UINT32_MAX), global;
-  for (int f = 0; f < faces.Extent(); ++f) {
+  std::vector<uint32_t> local(point_count, UINT32_MAX);
+  // Faces are read one after the other and worked out side by side, a few at a time: the caller is
+  // asked before each batch.
+  struct Work { std::vector<gp_Pnt> nodes; std::vector<std::array<uint32_t, 3>> mesh; std::vector<uint32_t> global; std::vector<gp_Vec> found; };
+  constexpr size_t batch_nodes = 20000;
+  for (int f = 0; f < faces.Extent();) {
    if (checkpoint(context)) throw std::runtime_error("display normals: canceled");
-   std::vector<gp_Pnt> nodes;
-   std::vector<std::array<uint32_t, 3>> mesh;
-   global.clear();
-   mesh.reserve(first[f + 1] - first[f]);
-   for (uint32_t i = first[f]; i < first[f + 1]; ++i) {
-    std::array<uint32_t, 3> corners;
-    for (int k = 0; k < 3; ++k) {
-     const uint32_t p = triangles[4 * size_t(order[i]) + k];
-     if (local[p] == UINT32_MAX) {
-      local[p] = uint32_t(nodes.size());
-      global.push_back(p);
-      nodes.emplace_back(points[3 * size_t(p)], points[3 * size_t(p) + 1], points[3 * size_t(p) + 2]);
+   const int start = f;
+   std::vector<Work> batch;
+   for (size_t nodes = 0; f < faces.Extent() && (nodes < batch_nodes || batch.size() < 8); ++f) {
+    Work& work = batch.emplace_back();
+    work.mesh.reserve(first[f + 1] - first[f]);
+    for (uint32_t i = first[f]; i < first[f + 1]; ++i) {
+     std::array<uint32_t, 3> corners;
+     for (int k = 0; k < 3; ++k) {
+      const uint32_t p = triangles[4 * size_t(order[i]) + k];
+      if (local[p] == UINT32_MAX) {
+       local[p] = uint32_t(work.nodes.size());
+       work.global.push_back(p);
+       work.nodes.emplace_back(points[3 * size_t(p)], points[3 * size_t(p) + 1], points[3 * size_t(p) + 2]);
+      }
+      corners[k] = local[p];
      }
-     corners[k] = local[p];
+     work.mesh.push_back(corners);
     }
-    mesh.push_back(corners);
+    for (const uint32_t p : work.global) local[p] = UINT32_MAX;
+    work.found.assign(work.nodes.size(), gp_Vec(0., 0., 0.));
+    nodes += work.nodes.size();
    }
-   std::vector<gp_Vec> found(nodes.size(), gp_Vec(0., 0., 0.));
-   try { face_normals(TopoDS::Face(faces(f + 1)), nodes, mesh, found); }
-   catch (const Standard_Failure&) { std::fill(found.begin(), found.end(), gp_Vec(0., 0., 0.)); }
-   for (size_t i = 0; i < global.size(); ++i) {
-    float* out = normals + 3 * size_t(global[i]);
-    out[0] = float(found[i].X()); out[1] = float(found[i].Y()); out[2] = float(found[i].Z());
-    local[global[i]] = UINT32_MAX;
-   }
+   size_t total = 0;
+   for (const Work& work : batch) total += work.nodes.size();
+   OSD_Parallel::For(0, int(batch.size()), [&](int i) {
+    Work& work = batch[size_t(i)];
+    try { face_normals(TopoDS::Face(faces(start + i + 1)), work.nodes, work.mesh, work.found); }
+    catch (const Standard_Failure&) { std::fill(work.found.begin(), work.found.end(), gp_Vec(0., 0., 0.)); }
+   }, total < 5000);
+   for (const Work& work : batch)
+    for (size_t i = 0; i < work.global.size(); ++i) {
+     float* out = normals + 3 * size_t(work.global[i]);
+     out[0] = float(work.found[i].X()); out[1] = float(work.found[i].Y()); out[2] = float(work.found[i].Z());
+    }
   }
   return 0;
  } catch (const Standard_Failure& e) {

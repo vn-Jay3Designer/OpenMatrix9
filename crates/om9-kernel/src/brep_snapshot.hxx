@@ -43,6 +43,8 @@
 #include <string>
 #include <vector>
 
+#include "spline_mesh.hxx"
+
 struct Om9BrepSnapshot {
  const char* source; size_t source_len;
  const double* points; size_t points_len;
@@ -311,7 +313,7 @@ inline int om9_emit_brep_snapshot(const TopoDS_Shape& input_shape,
    if (interior != Interior::Default) {
     parameters.AngleInterior = interior == Interior::Fine ? 0.1 : 0.05;
    }
-   mesh.emplace(shape, parameters);
+   om9_mesh::perform(mesh, shape, parameters);
   };
   tessellate(angular_deflection, Interior::Default);
   if (!sphere) {
