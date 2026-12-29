@@ -1079,7 +1079,6 @@ impl Controller {
         let mut guard_storage = None;
         #[cfg(feature = "occt-brep")]
         let mut proofs = Vec::new();
-        #[cfg(feature = "occt-brep")]
         let document = self.document;
         let mut mutations = Vec::new();
         let mut gem_ids = Vec::with_capacity(session.accents.len());

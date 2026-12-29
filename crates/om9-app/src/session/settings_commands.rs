@@ -2056,7 +2056,11 @@ impl Controller {
             SettingsDraft::Metal { piece, .. } => {
                 // The metal goes in as exact solids, its faces smooth from stone to stone; a
                 // floor becomes one body with its rim.
-                for geometry in super::mesh_solids::metal_solids(&piece.bodies, piece.floor.as_ref(), self.coordinator.limits()) {
+                #[cfg(feature = "occt-brep")]
+                let bodies = super::mesh_solids::metal_solids(&piece.bodies, piece.floor.as_ref(), self.coordinator.limits());
+                #[cfg(not(feature = "occt-brep"))]
+                let bodies = piece.bodies.iter().chain(&piece.floor).cloned().map(Geometry::Mesh);
+                for geometry in bodies {
                     let entity = Entity::new("Metal Piece", geometry, layer);
                     mutations.push(Mutation::Insert {
                         document: self.document,

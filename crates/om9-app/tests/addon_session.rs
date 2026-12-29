@@ -2433,11 +2433,13 @@ fn gem_cutter_uses_its_panel_and_command_line() {
     let row = c.gem_row_from_ids(&[gid], false).unwrap();
     assert_eq!(row.stones[0].center, [5., 0., 1.]);
     c.attach_addons(host_with(&tmp, &["gem_cutter"]), &names);
-    assert_eq!(
-        c.addon_code("gvAzureCutter").as_deref(),
-        Some("BuilderGemCutter")
-    );
+    // The menu and the command line open OM9's own Gem Cutter; the add-on keeps its panel for
+    // callers that name the add-on command.
+    assert_eq!(c.addon_code("gvAzureCutter"), None);
     c.submit("gvAzureCutter").unwrap();
+    assert!(c.gem_cutter_session().is_some() && c.addon_session().is_none(), "{}", c.prompt_text());
+    c.cancel();
+    c.run_addon_command("BuilderGemCutter").unwrap();
     assert!(
         c.prompt_text().starts_with("Select gems"),
         "{}",
@@ -2489,7 +2491,7 @@ fn gem_cutter_uses_its_panel_and_command_line() {
         "GirdleScale 120 % of Ø2: {widest}"
     );
     // The values accepted become the panel defaults next time.
-    c.submit("gvAzureCutter").unwrap();
+    c.run_addon_command("BuilderGemCutter").unwrap();
     assert_eq!(c.addon_builder().unwrap().tokens()[0].1, "GirdleScale=120");
     c.cancel();
     fs::remove_dir_all(&tmp).unwrap();
@@ -2583,7 +2585,8 @@ fn every_addon_command_has_an_icon_that_calls_it() {
         if !target.addon {
             let host = c.addon_host().unwrap().lock().unwrap();
             assert!(om9_app::addons::defers_to_builtin(&host, code), "{code}");
-            assert_eq!(Some(target.command.as_str()), om9_app::icons::feature_for(icon));
+            // An icon with no feature id of its own is known by its catalog code.
+            assert_eq!(target.command.as_str(), om9_app::icons::feature_for(icon).unwrap_or(code));
             assert!(target.enabled && c.is_available(&target.command));
             continue;
         }
@@ -6651,8 +6654,8 @@ fn a_users_alias_file_runs_from_the_command_line() {
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-    assert_eq!(notice, "Loaded 104 aliases: 82 work, 6 need a small edit, 16 name a command OM9 does not have.");
-    assert_eq!(missing, ["Z", "U", "W", "COn", "COff", "lo", "a", "rc", "jj", "su", "sv", "ic", "ce", "ce2", "zl", "be"]);
+    assert_eq!(notice, "Loaded 104 aliases: 85 work, 6 need a small edit, 13 name a command OM9 does not have.");
+    assert_eq!(missing, ["Z", "U", "W", "COn", "COff", "a", "rc", "su", "sv", "ic", "ce", "zl", "be"]);
     assert_eq!(attention, ["aa", "iv1", "mi", "ro", "iv2", "c1"]);
     press(&mut app, Key::Escape);
     // The offered macros run to their end or to the next point.

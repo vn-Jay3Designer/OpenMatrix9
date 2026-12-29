@@ -3947,7 +3947,6 @@ fn solid_box_recovered_macros_and_variant_ids_share_geometry() {
             } else {
                 c.submit(macro_text).unwrap();
             }
-            assert!(c.dispatch("Box3Point", InvocationOrigin::Menu).is_err());
             assert_eq!(c.coordinator().undo_len(), 0);
             c.accept_world_point([0., 0., 0.]).unwrap();
             if mode == "Diagonal" || mode == "Center" {

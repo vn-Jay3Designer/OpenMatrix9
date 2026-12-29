@@ -1787,6 +1787,7 @@ impl Controller {
             }))
         .then(|| self.document_ring_rail_id(k))
         .flatten();
+        #[cfg(feature = "occt-brep")]
         SPLIT_SIDES.with(|c| c.set(session.code.starts_with("AnalyzeEdgeTools")));
         // Nothing picked (and no auto-supplied Ring Rail): nothing to walk.
         let bound_inputs = session.code == "BuilderPatternBuilder"

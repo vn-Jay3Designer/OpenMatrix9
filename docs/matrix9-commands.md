@@ -21,14 +21,14 @@ the icon table and the bundled add-on manifests. Do not edit by hand; regenerate
 | Top 11 buttons | 11 | 11 | 0 | 11 |
 | Curve | 58 | 57 | 0 | 58 |
 | Surface | 38 | 40 | 0 | 40 |
-| Solid | 35 | 10 | 0 | 43 |
+| Solid | 35 | 11 | 0 | 43 |
 | Transform | 37 | 40 | 0 | 40 |
 | SubD (Clayoo) | 3 | 58 | 0 | 58 |
 | Builder | 0 | 16 | 0 | 16 |
 | Tools | 11 | 31 | 0 | 31 |
 | Gems | 8 | 35 | 0 | 35 |
-| Settings | 11 | 12 | 0 | 12 |
-| Cutters | 11 | 11 | 0 | 11 |
+| Settings | 11 | 11 | 0 | 12 |
+| Cutters | 11 | 1 | 0 | 11 |
 
 ## Top 11 buttons
 
@@ -162,7 +162,7 @@ Menu colour: Green. OM9 built in: 38, OM9 Matrix add-on: 40, neither: 0 of 40.
 
 ## Solid
 
-Menu colour: Purple. OM9 built in: 35, OM9 Matrix add-on: 10, neither: 0 of 43.
+Menu colour: Purple. OM9 built in: 35, OM9 Matrix add-on: 11, neither: 0 of 43.
 
 | Position | Code | Name | Icon | Runs |
 |---|---|---|---|---|
@@ -207,7 +207,7 @@ Menu colour: Purple. OM9 built in: 35, OM9 Matrix add-on: 10, neither: 0 of 43.
 | 39 | `SolidSphere3Points` | SolidSphere3Points | `solid-minimal/SolidSphere3Points.svg` | OM9 |
 | 40 | `SolidSphere4Points` | SolidSphere4Points | `solid-minimal/SolidSphere4Points.svg` | OM9 |
 | 41 | `SolidSphereAroundCurve` | SolidSphereAroundCurve | `solid-minimal/SolidSphereAroundCurve.svg` | OM9 |
-| 42 | `SolidSphereTangenttoCurves` | SolidSphereTangenttoCurves | `solid-minimal/SolidSphereTangenttoCurves.svg` | OM9 |
+| 42 | `SolidSphereTangenttoCurves` | SolidSphereTangenttoCurves | `solid-minimal/SolidSphereTangenttoCurves.svg` | add-on `om9_matrix` (OM9 also has it) |
 | 43 | `SolidSphereFitSpheretoPoints` | SolidSphereFitSpheretoPoints | `solid-minimal/SolidSphereFitSpheretoPoints.svg` | OM9 |
 
 ## Transform
@@ -427,7 +427,7 @@ Menu colour: LBlue. OM9 built in: 8, OM9 Matrix add-on: 35, neither: 0 of 35.
 
 ## Settings
 
-Menu colour: SPurple. OM9 built in: 11, OM9 Matrix add-on: 12, neither: 0 of 12.
+Menu colour: SPurple. OM9 built in: 11, OM9 Matrix add-on: 11, neither: 0 of 12.
 
 | Position | Code | Name | Icon | Runs |
 |---|---|---|---|---|
@@ -435,7 +435,7 @@ Menu colour: SPurple. OM9 built in: 11, OM9 Matrix add-on: 12, neither: 0 of 12.
 | 2 | `BuilderBezel` | Bezel Builder | `settings-minimal/BuilderBezel.svg` | add-on `om9_matrix` (OM9 also has it) |
 | 3 | `ClayooCreationClayooBezel` | TSClay Bezel | `subd-minimal/ClayooCreationClayooBezel.svg` | add-on `om9_matrix` |
 | 4 | `BuilderPullToRail` | Pull Object to Rail | `settings-minimal/BuilderPullToRail.svg` | add-on `om9_matrix` (OM9 also has it) |
-| 5 | `BuilderBezelCutter` | Bezel Cutter Builder | `settings-minimal/BuilderBezelCutter.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 5 | `BuilderBezelCutter` | Bezel Cutter Builder | `settings-minimal/BuilderBezelCutter.svg` | OM9 |
 | 6 | `BuilderProngAdder` | Prong Builder | `settings-minimal/BuilderProngAdder.svg` | add-on `om9_matrix` (OM9 also has it) |
 | 7 | `BuilderProngEditor` | Prong Editor | `settings-minimal/BuilderProngEditor.svg` | add-on `om9_matrix` (OM9 also has it) |
 | 8 | `BuilderProngOnSurface` | Prong on Surface | `settings-minimal/BuilderProngOnSurface.svg` | add-on `om9_matrix` (OM9 also has it) |
@@ -446,18 +446,18 @@ Menu colour: SPurple. OM9 built in: 11, OM9 Matrix add-on: 12, neither: 0 of 12.
 
 ## Cutters
 
-Menu colour: Orange. OM9 built in: 11, OM9 Matrix add-on: 11, neither: 0 of 11.
+Menu colour: Orange. OM9 built in: 11, OM9 Matrix add-on: 1, neither: 0 of 11.
 
 | Position | Code | Name | Icon | Runs |
 |---|---|---|---|---|
-| 1 | `BuilderGemCutter` | Cutters | `cutters-minimal/BuilderGemCutter.svg` | add-on `om9_matrix` (OM9 also has it) |
-| 2 | `BuilderGemCutterLibrary` | Gem Cutter Library | `cutters-minimal/BuilderGemCutterLibrary.svg` | add-on `om9_matrix` (OM9 also has it) |
-| 3 | `BuilderChannelBuilder` | Channel Builder | `cutters-minimal/BuilderChannelBuilder.svg` | add-on `om9_matrix` (OM9 also has it) |
-| 4 | `BuilderMicroProngCutter` | Micro Prong Cutter | `cutters-minimal/BuilderMicroProngCutter.svg` | add-on `om9_matrix` (OM9 also has it) |
-| 5 | `BuilderBrightCutChannel` | Bright Cut Channel Builder | `cutters-minimal/BuilderBrightCutChannel.svg` | add-on `om9_matrix` (OM9 also has it) |
-| 6 | `BuilderBrightCutter` | Bright Cutter | `cutters-minimal/BuilderBrightCutter.svg` | add-on `om9_matrix` (OM9 also has it) |
-| 7 | `BuilderBezelCutter` | Bezel Cutter Builder | `settings-minimal/BuilderBezelCutter.svg` | add-on `om9_matrix` (OM9 also has it) |
-| 8 | `OthersCuttoFingerRail` | Cut to Finger Rail | `cutters-minimal/OthersCuttoFingerRail.svg` | add-on `om9_matrix` (OM9 also has it) |
-| 9 | `BuilderPlaneandCubeCutters` | BuilderPlaneandCubeCutters | `cutters-minimal/BuilderPlaneandCubeCutters.svg` | add-on `om9_matrix` (OM9 also has it) |
-| 10 | `BuilderQuadFlip` | BuilderQuadFlip | `cutters-minimal/BuilderQuadFlip.svg` | add-on `om9_matrix` (OM9 also has it) |
+| 1 | `BuilderGemCutter` | Cutters | `cutters-minimal/BuilderGemCutter.svg` | OM9 |
+| 2 | `BuilderGemCutterLibrary` | Gem Cutter Library | `cutters-minimal/BuilderGemCutterLibrary.svg` | OM9 |
+| 3 | `BuilderChannelBuilder` | Channel Builder | `cutters-minimal/BuilderChannelBuilder.svg` | OM9 |
+| 4 | `BuilderMicroProngCutter` | Micro Prong Cutter | `cutters-minimal/BuilderMicroProngCutter.svg` | OM9 |
+| 5 | `BuilderBrightCutChannel` | Bright Cut Channel Builder | `cutters-minimal/BuilderBrightCutChannel.svg` | OM9 |
+| 6 | `BuilderBrightCutter` | Bright Cutter | `cutters-minimal/BuilderBrightCutter.svg` | OM9 |
+| 7 | `BuilderBezelCutter` | Bezel Cutter Builder | `settings-minimal/BuilderBezelCutter.svg` | OM9 |
+| 8 | `OthersCuttoFingerRail` | Cut to Finger Rail | `cutters-minimal/OthersCuttoFingerRail.svg` | OM9 |
+| 9 | `BuilderPlaneandCubeCutters` | BuilderPlaneandCubeCutters | `cutters-minimal/BuilderPlaneandCubeCutters.svg` | OM9 |
+| 10 | `BuilderQuadFlip` | BuilderQuadFlip | `cutters-minimal/BuilderQuadFlip.svg` | OM9 |
 | 11 | `BuilderBooleanBuilder` | Boolean Builder | `tools-minimal/BuilderBooleanBuilder.svg` | add-on `om9_matrix` (OM9 also has it) |

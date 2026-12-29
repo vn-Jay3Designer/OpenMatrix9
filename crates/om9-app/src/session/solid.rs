@@ -2005,6 +2005,7 @@ impl Controller {
             self.solid_pending = SolidPending::start(feature);
             // Two solids selected before the command are its two sets, in the order they were
             // picked: the first is kept, the second cuts it.
+            #[cfg(feature = "occt-brep")]
             if matches!(feature, "OM9-SOLID-001" | "OM9-SOLID-002")
                 && let [first, second] = self.selected_ordered().as_slice()
                 && self.boolean_takes(*first) && self.boolean_takes(*second)

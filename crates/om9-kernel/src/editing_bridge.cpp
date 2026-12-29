@@ -646,8 +646,8 @@ static int boolean_dispatch(int op, int require_solids, const char* source_a, si
   }
   if (op < 0 || op > 2) throw std::invalid_argument("boolean: unknown operation");
   om9_sectors::Sectors parts;
-  a = parts.split(a, om9_sectors::USUAL);
-  b = parts.split(b, om9_sectors::USUAL);
+  a = parts.split(a, om9_sectors::USUAL, false);
+  b = parts.split(b, om9_sectors::USUAL, false);
   static const char* const failed[] = {"boolean union failed", "boolean difference failed", "boolean intersection failed"};
   const auto empty = [](const TopoDS_Shape& shape) {
    return shape.IsNull() || !TopExp_Explorer(shape, TopAbs_FACE).More();
@@ -688,8 +688,8 @@ static int boolean_dispatch(int op, int require_solids, const char* source_a, si
    } catch (const std::runtime_error&) {
     for (const auto& [fuzzy, sectors] : {std::pair{0.0, 24}, {0.0, 72}, {1.0e-5, 48}, {1.0e-4, 48}, {5.0e-4, 48}}) {
      parts = {};
-     a = parts.split(read_operand(source_a, length_a, "boolean argument"), sectors);
-     b = parts.split(read_operand(source_b, length_b, "boolean tool"), sectors);
+     a = parts.split(read_operand(source_a, length_a, "boolean argument"), sectors, true);
+     b = parts.split(read_operand(source_b, length_b, "boolean tool"), sectors, true);
      TopoDS_Shape cleaner;
      try {
       checked = attempt(fuzzy, cleaner);
@@ -1004,8 +1004,8 @@ static int cut_tools(bool allow_overlap,
    TopTools_ListOfShape arguments, tools;
    om9_sectors::Sectors parts;
    const bool again = fuzzy > 0.0 || sectors != om9_sectors::USUAL;
-   arguments.Append(parts.split(again ? read_operand(source, source_len, "boolean argument") : target, sectors));
-   for (size_t i = 0; i < count; ++i) tools.Append(parts.split(again ? read_operand(tool_sources[i], lengths[i], "boolean tool") : solids_of_tools[i], sectors));
+   arguments.Append(parts.split(again ? read_operand(source, source_len, "boolean argument") : target, sectors, again));
+   for (size_t i = 0; i < count; ++i) tools.Append(parts.split(again ? read_operand(tool_sources[i], lengths[i], "boolean tool") : solids_of_tools[i], sectors, again));
    BRepAlgoAPI_Cut cut;
    cut.SetArguments(arguments);
    cut.SetTools(tools);

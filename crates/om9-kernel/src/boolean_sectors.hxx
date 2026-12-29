@@ -16,7 +16,11 @@
 #include <Geom2d_Curve.hxx>
 #include <Geom_BSplineSurface.hxx>
 #include <ShapeBuild_ReShape.hxx>
+#include <ShapeUpgrade_FaceDivide.hxx>
+#include <ShapeUpgrade_ShapeDivide.hxx>
 #include <ShapeUpgrade_ShapeDivideClosed.hxx>
+#include <ShapeUpgrade_SplitSurface.hxx>
+#include <TColStd_HSequenceOfReal.hxx>
 #include <ShapeUpgrade_UnifySameDomain.hxx>
 #include <Standard_Failure.hxx>
 #include <TopExp.hxx>
@@ -36,6 +40,37 @@
 
 namespace om9_sectors {
 
+// Cuts a surface that closes both ways (a tube round a ring) along its long way only. Cutting it
+// both ways would make thousands of small faces of one tube.
+class LongWay : public ShapeUpgrade_SplitSurface {
+public:
+ explicit LongWay(int count) : count_(count) {}
+ void Compute(const Standard_Boolean) override {
+  double a, b, c, d;
+  mySurface->Bounds(a, b, c, d);
+  const bool u = length(a, b, c, d, true) >= length(a, b, c, d, false);
+  const double from = u ? a : c, to = u ? b : d;
+  const Handle(TColStd_HSequenceOfReal) values = new TColStd_HSequenceOfReal();
+  for (int i = 1; i < count_; ++i) values->Append(from + (to - from) * i / count_);
+  if (u) SetUSplitValues(values);
+  else SetVSplitValues(values);
+ }
+ DEFINE_STANDARD_RTTI_INLINE(LongWay, ShapeUpgrade_SplitSurface)
+
+private:
+ int count_;
+ double length(double a, double b, double c, double d, bool along_u) const {
+  double sum = 0.0;
+  gp_Pnt last = mySurface->Value(a, c);
+  for (int i = 1; i <= 64; ++i) {
+   const gp_Pnt next = along_u ? mySurface->Value(a + (b - a) * i / 64.0, c) : mySurface->Value(a, c + (d - c) * i / 64.0);
+   sum += last.Distance(next);
+   last = next;
+  }
+  return sum;
+ }
+};
+
 // Sectors of a face round a ring. Measured on stone seats in a swept band: eight still lose one
 // seat in five, from two dozen on none is lost, and twice that costs next to nothing more.
 inline constexpr int USUAL = 48;
@@ -43,22 +78,27 @@ inline constexpr int USUAL = 48;
 class Sectors {
 public:
  // The shape with every face that runs round it on many spans divided into `count` sectors;
- // the shape itself when it has none, or when dividing does not keep it whole.
- TopoDS_Shape split(const TopoDS_Shape& shape, int count) {
+ // the shape itself when it has none, or when dividing does not keep it whole. A tube that closes
+ // both ways is divided only with `tubes`: its sectors cannot always be joined again, so that is
+ // for a Boolean that did not come out right without it.
+ TopoDS_Shape split(const TopoDS_Shape& shape, int count, bool tubes_too) {
   std::vector<Handle(Geom_BSplineSurface)> found;
   TopTools_IndexedMapOfShape faces;
   TopExp::MapShapes(shape, TopAbs_FACE, faces);
   BRep_Builder builder;
-  TopoDS_Compound round;
+  TopoDS_Compound round, tubes;
   builder.MakeCompound(round);
+  builder.MakeCompound(tubes);
   for (int i = 1; i <= faces.Extent(); ++i) {
    const TopoDS_Face& face = TopoDS::Face(faces(i));
    const Handle(Geom_BSplineSurface) surface = Handle(Geom_BSplineSurface)::DownCast(BRep_Tool::Surface(face));
    if (surface.IsNull()) continue;
    const bool u = surface->IsUClosed() && surface->NbUKnots() > 8, v = surface->IsVClosed() && surface->NbVKnots() > 8;
    if (!u && !v) continue;
+   const bool tube = surface->IsUClosed() && surface->IsVClosed();
+   if (tube && !tubes_too) continue;
    found.push_back(surface);
-   builder.Add(round, face);
+   builder.Add(tube ? tubes : round, face);
   }
   if (found.empty()) return shape;
   try {
@@ -67,7 +107,16 @@ public:
    divide.SetNbSplitPoints(count - 1);
    divide.SetPrecision(1.0e-7);
    divide.SetContext(changes);
-   divide.Perform(false);
+   if (TopoDS_Iterator(round).More()) divide.Perform(false);
+   if (TopoDS_Iterator(tubes).More()) {
+    ShapeUpgrade_ShapeDivide along(tubes);
+    const Handle(ShapeUpgrade_FaceDivide) faces_of = new ShapeUpgrade_FaceDivide();
+    faces_of->SetSplitSurfaceTool(new LongWay(count));
+    along.SetSplitFaceTool(faces_of);
+    along.SetPrecision(1.0e-7);
+    along.SetContext(changes);
+    along.Perform(false);
+   }
    const TopoDS_Shape made = changes->Apply(shape);
    if (made.IsNull() || !BRepCheck_Analyzer(made).IsValid()) return shape;
    whole_.insert(whole_.end(), found.begin(), found.end());

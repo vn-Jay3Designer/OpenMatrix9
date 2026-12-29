@@ -1144,11 +1144,11 @@ fn boolean_split_delete_input_uses_shared_option_routes() {
 fn create_solid_delete_input_uses_shared_option_routes() {
     for route in [Route::Keyboard, Route::Pointer, Route::Typed] {
         let (mut app, ctx) = setup("CreateSolid");
-        assert_eq!(label(&app.controller, "DeleteInput"), "DeleteInput=No");
-        activate(&mut app, &ctx, "DeleteInput", route);
         assert_eq!(label(&app.controller, "DeleteInput"), "DeleteInput=Yes");
         activate(&mut app, &ctx, "DeleteInput", route);
         assert_eq!(label(&app.controller, "DeleteInput"), "DeleteInput=No");
+        activate(&mut app, &ctx, "DeleteInput", route);
+        assert_eq!(label(&app.controller, "DeleteInput"), "DeleteInput=Yes");
         assert!(app.controller.document().entities.is_empty());
         assert_eq!(app.controller.coordinator().undo_len(), 0);
     }

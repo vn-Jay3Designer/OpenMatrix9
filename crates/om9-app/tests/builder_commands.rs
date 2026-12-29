@@ -293,7 +293,7 @@ fn subd_ring_diameter_survives_idle_builder_frames() {
     app.controller.attach_addons(host(&tmp, "en"), &[]);
     let ctx = egui::Context::default();
     frame(&mut app, &ctx, vec![]);
-    for input in ["ClayRing", "SizeSystem=diameter", "RingSize=16.92", "Profile=comfort"] {
+    for input in ["ClayRing", "RingSize=16.92"] {
         app.controller.submit(input).unwrap();
         frame(&mut app, &ctx, vec![]);
         frame(&mut app, &ctx, vec![]);

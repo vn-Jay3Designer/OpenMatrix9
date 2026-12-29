@@ -109,7 +109,19 @@ inline MeshFaults mesh_faults(const TopTools_IndexedMapOfShape& faces, double de
    poly->Triangle(i).Get(n[0], n[1], n[2]);
    gp_XYZ p[3];
    gp_XY uv(0.0, 0.0);
-   for (int k = 0; k < 3; ++k) { p[k] = poly->Node(n[k]).XYZ(); uv += poly->UVNode(n[k]).XY() / 3.0; }
+   gp_XY at[3];
+   for (int k = 0; k < 3; ++k) { p[k] = poly->Node(n[k]).XYZ(); at[k] = poly->UVNode(n[k]).XY(); }
+   for (int k = 0; k < 3; ++k) {
+    // Every u is the same point at a pole of the surface (or every v): the node says nothing about
+    // it there, and the triangle's middle takes it from the other two nodes.
+    const gp_XY &o = at[(k + 1) % 3], &q = at[(k + 2) % 3];
+    const gp_Pnt here = surface.Value(at[k].X(), at[k].Y());
+    const auto pole = [&](double u, double v) { return here.Distance(surface.Value(u, v)) < Precision::Confusion(); };
+    gp_XY own = at[k];
+    if (pole(o.X(), own.Y()) && pole(q.X(), own.Y())) own.SetX((o.X() + q.X()) / 2.0);
+    else if (pole(own.X(), o.Y()) && pole(own.X(), q.Y())) own.SetY((o.Y() + q.Y()) / 2.0);
+    uv += own / 3.0;
+   }
    const gp_XYZ on = surface.Value(uv.X(), uv.Y()).Transformed(location.Transformation().Inverted()).XYZ();
    const double longest = std::max({(p[1] - p[0]).Modulus(), (p[2] - p[1]).Modulus(), (p[0] - p[2]).Modulus()});
    const double limit = std::max(10.0 * deflection, 0.05 * longest);
@@ -298,7 +310,6 @@ inline int om9_emit_brep_snapshot(const TopoDS_Shape& input_shape,
    }
    if (interior != Interior::Default) {
     parameters.AngleInterior = interior == Interior::Fine ? 0.1 : 0.05;
-    parameters.DeflectionInterior = 5.0 * deflection;
    }
    mesh.emplace(shape, parameters);
   };
