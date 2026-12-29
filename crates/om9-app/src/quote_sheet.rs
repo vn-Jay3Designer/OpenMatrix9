@@ -65,6 +65,10 @@ fn prepare_picture(mut picture: image::RgbaImage, tint: Option<[u8; 3]>) -> imag
             *p = image::Rgba([tone(r).min(255.0) as u8, tone(g).min(255.0) as u8, tone(b).min(255.0) as u8, p[3]]);
         }
     }
+    // The page is painted with colours already multiplied by their opacity.
+    for p in picture.pixels_mut().filter(|p| p[3] < 255) {
+        for c in 0..3 { p[c] = (p[c] as u16 * p[3] as u16 / 255) as u8; }
+    }
     let pad = ((x1 - x0).max(y1 - y0) as f32 * 0.08) as u32;
     let (x0, y0) = (x0.saturating_sub(pad), y0.saturating_sub(pad));
     let (x1, y1) = ((x1 + pad).min(w - 1), (y1 + pad).min(h - 1));
@@ -74,6 +78,12 @@ fn prepare_picture(mut picture: image::RgbaImage, tint: Option<[u8; 3]>) -> imag
 impl QuoteSheet {
     pub fn chi(&self) -> f64 { self.grams / om9_core::metal_weight::GRAMS_PER_CHI }
     pub fn amount(&self) -> Option<f64> { self.price_per_chi.map(|p| p * self.chi()) }
+}
+
+/// 4.935 → "4,935" on a Vietnamese sheet: a dot there separates thousands, as in the prices.
+fn decimal(value: f64, places: usize, vi: bool) -> String {
+    let text = format!("{value:.places$}");
+    if vi { text.replace('.', ",") } else { text }
 }
 
 /// 9146000 → "9.146.000".
@@ -260,13 +270,14 @@ pub fn render(sheet: &QuoteSheet, picture: Option<&[u8]>) -> Result<Pixmap> {
     }
 
     // Model name.
-    draw_text(&mut page, &sheet.item, MARGIN, y + 40.0, 40.0, ink, true);
+    let name_size = 40.0 * (inner / text_width(&sheet.item, 40.0, true).max(1.0)).clamp(0.4, 1.0);
+    draw_text(&mut page, &sheet.item, MARGIN, y + 40.0, name_size, ink, true);
     y += 90.0;
 
     // The numbers.
     let rows: Vec<(&str, String, Color, f32)> = vec![
         (t("Kim loại", "Metal"), sheet.metal.clone(), ink, 34.0),
-        (t("Trọng lượng vàng", "Metal weight"), format!("{:.3} g  ({:.3} chỉ)", sheet.grams, sheet.chi()), ink, 34.0),
+        (t("Trọng lượng vàng", "Metal weight"), format!("{} g  ({} chỉ)", decimal(sheet.grams, 3, vi), decimal(sheet.chi(), 3, vi)), ink, 34.0),
         (t("Giá vàng / chỉ", "Gold price / chỉ"), sheet.price_per_chi.map_or_else(|| t("chưa có giá", "no price").to_owned(), |p| format!("{} đ", money(p))), ink, 34.0),
         (t("Tiền vàng", "Metal amount"), sheet.amount().map_or_else(|| "—".to_owned(), |a| format!("{} đ", money(a))), gold, 44.0),
     ];
@@ -283,13 +294,13 @@ pub fn render(sheet: &QuoteSheet, picture: Option<&[u8]>) -> Result<Pixmap> {
         draw_text(&mut page, t("Đá", "Stones"), MARGIN, y + 30.0, 32.0, ink, true);
         y += 46.0;
         for (name, count, carat) in &sheet.stones {
-            let right = format!("{count} {}  ·  {carat:.2} ct", t("viên", "pcs"));
+            let right = format!("{count} {}  ·  {} ct", t("viên", "pcs"), decimal(*carat, 2, vi));
             draw_text(&mut page, name, MARGIN, y + 30.0, 28.0, ink, false);
             draw_text(&mut page, &right, PAGE_W as f32 - MARGIN - text_width(&right, 28.0, false), y + 30.0, 28.0, ink, false);
             y += 46.0;
         }
-        let total = format!("{} {:.2} ct = {:.3} g  ·  {} {:.3} g", t("Tổng đá", "Stones"), sheet.stone_carat, sheet.stone_grams,
-            t("cả món", "whole item"), sheet.grams + sheet.stone_grams);
+        let total = format!("{} {} ct = {} g  ·  {} {} g", t("Tổng đá", "Stones"), decimal(sheet.stone_carat, 2, vi), decimal(sheet.stone_grams, 3, vi),
+            t("cả món", "whole item"), decimal(sheet.grams + sheet.stone_grams, 3, vi));
         draw_text(&mut page, &total, MARGIN, y + 30.0, 28.0, ink, true);
         y += 46.0;
     }
@@ -306,6 +317,8 @@ pub fn render(sheet: &QuoteSheet, picture: Option<&[u8]>) -> Result<Pixmap> {
 
 /// Render and save as PNG.
 pub fn write_png(sheet: &QuoteSheet, picture: Option<&[u8]>, path: &Path) -> Result<()> {
+    // `quote=` names the file itself: only ever a picture, never a drawing written over.
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) { return Err(Error::Invalid("quote sheet file (.png)")); }
     let page = render(sheet, picture)?;
     let bytes = page.encode_png().map_err(|e| Error::Io(format!("quote sheet: {e}")))?;
     let tmp = path.with_extension("png.part");
@@ -323,6 +336,7 @@ mod tests {
         assert_eq!(vn_date(1_798_551_000), "29/12/2026 20:30");
         assert_eq!(vn_date(0), "01/01/1970 07:00");
         assert_eq!(money(4_510_076.4), "4.510.076");
+        assert_eq!((decimal(4.935, 3, true).as_str(), decimal(4.935, 3, false).as_str()), ("4,935", "4.935"));
     }
 
     #[test]
@@ -345,6 +359,7 @@ mod tests {
         let out = std::env::temp_dir().join(format!("om9-quote-{}.png", std::process::id()));
         write_png(&sheet, None, &out).unwrap();
         assert!(std::fs::metadata(&out).unwrap().len() > 1000);
+        assert!(write_png(&sheet, None, &out.with_extension("om9")).is_err());
         let _ = std::fs::remove_file(out);
     }
 }

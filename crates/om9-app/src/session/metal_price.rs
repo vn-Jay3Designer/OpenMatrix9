@@ -767,6 +767,22 @@ impl MetalPricing {
         }
     }
 
+    /// Where a price comes from, in words for a customer: no reading hints, links or errors.
+    pub fn customer_note(&self, material_id: &str, vi: bool) -> String {
+        match (self.price(material_id).map(|p| p.origin), &self.table) {
+            (Some(PriceOrigin::Typed), _) => if vi { "Giá theo bảng giá của cửa hàng".into() } else { "Price from the shop's own list".into() },
+            (Some(PriceOrigin::Online), Some((PriceSource::Link | PriceSource::Image, ..))) =>
+                if vi { "Giá theo bảng giá tham khảo".into() } else { "Price from a reference price list".into() },
+            (Some(PriceOrigin::Online), Some((source, table, _))) if table.world.is_some() =>
+                if vi { format!("Giá nguyên liệu thế giới ({}), chưa tính công", source.label(vi)) }
+                else { format!("World raw-metal value ({}), no making charge", source.label(vi)) },
+            (Some(PriceOrigin::Online), Some((source, table, _))) =>
+                if vi { format!("Giá {} bán ra nữ trang · cập nhật {}", source.label(vi), table.published) }
+                else { format!("{} jewellery sell price · published {}", source.label(vi), table.published) },
+            _ => String::new(),
+        }
+    }
+
     pub fn add_to_order(&mut self, item: OrderItem) -> Result<()> {
         if self.order.len() >= MAX_ORDER_ITEMS { return Err(Error::Budget("metal order items")); }
         if !item.metal_grams.is_finite() || item.metal_grams < 0.0 { return Err(Error::Invalid("metal order grams")); }
@@ -823,7 +839,7 @@ impl Controller {
             stones,
             stone_grams,
             stone_carat,
-            price_note: self.metal_pricing.status_line(vi),
+            price_note: self.metal_pricing.customer_note(material_id, vi),
             at: SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs()),
             tint: crate::quote_sheet::metal_tint(material_id),
         }
@@ -930,6 +946,8 @@ mod tests {
         assert_eq!(p.accept_review().unwrap(), 3);
         assert_eq!(p.price("gold_18k_white").unwrap().per_chi, 9_450_000.0);
         assert!(p.price("gold_14k_yellow").is_none());
+        assert_eq!(p.customer_note("gold_18k_white", true), "Giá theo bảng giá tham khảo");
+        assert_eq!(p.customer_note("gold_14k_yellow", true), "", "no price, no note");
         assert_eq!(p.price("sterling_silver").unwrap().per_chi, 95_000.0);
         assert_eq!(p.price("platinum_950").unwrap().per_chi, 5_200_000.0);
         // A unit chosen by the user is remembered for that kind of source.

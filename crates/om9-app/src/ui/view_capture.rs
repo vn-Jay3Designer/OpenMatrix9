@@ -346,6 +346,8 @@ impl MatrixApp {
             .cloned()
         else {
             self.capture_job = None;
+            // The picture was stopped (Esc, a new file): its quote sheet goes with it.
+            if self.controller.view_capture.is_none() { self.builder_ui.metal_quote = None; }
             return;
         };
         let result = (|| {
