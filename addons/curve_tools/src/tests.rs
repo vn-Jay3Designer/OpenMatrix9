@@ -618,6 +618,16 @@ fn csec_makes_profiles_through_the_rails() {
     }
 }
 
+/// What the host makes of a result when the objects have no exact faces.
+fn found(r: Reply) -> Vec<Geo> {
+    r.finds.into_iter().flat_map(|f| f.instead).chain(r.create).collect()
+}
+
+/// The same object known only by its triangles.
+fn as_mesh(s: Selected) -> Selected {
+    Selected { kind: "mesh".into(), ..s }
+}
+
 #[test]
 fn curves_from_solids() {
     let b = solid("b", cuboid([0.0; 3], [2.0, 2.0, 2.0]));
@@ -641,17 +651,17 @@ fn curves_from_solids() {
     assert!((total - 24.0).abs() < 1e-6, "12 edges of 2 mm: {total}");
     let ball = solid("s", sphere(3.0, 48));
     let r = run(SILHOUETTE, vec![ball.clone()], vec![Input::Enter]);
-    assert!(!r.create.is_empty());
+    assert!(!found(r).is_empty());
     let r = run(
         SECTION,
         vec![ball.clone()],
         vec![pt([-5.0, 0.0, 0.0]), pt([5.0, 0.0, 0.0]), pt([-5.0, 1.0, 0.0]), pt([5.0, 1.0, 0.0]), Input::Enter],
     );
-    assert_eq!(r.create.len(), 2, "two sections, then Enter");
+    assert_eq!(found(r).len(), 2, "two sections, then Enter");
     let c = solid("c", cuboid([-1.0, -1.0, -1.0], [1.0, 1.0, 1.0]));
     let d = solid("d", cuboid([0.0; 3], [2.0, 2.0, 2.0]));
     let r = run(INTERSECTION, vec![c.clone(), d], vec![Input::Enter]);
-    let total: f64 = r.create.iter().map(length).sum();
+    let total: f64 = found(r).iter().map(length).sum();
     assert!((total - 6.0).abs() < 1e-2, "{total}");
     // Project a circle down onto the top of the box.
     let top = solid("top", cuboid([-10.0, -10.0, 0.0], [10.0, 10.0, 3.0]));
@@ -842,7 +852,7 @@ fn patch(id: &str, z: f64) -> Selected {
 
 #[test]
 fn project_loose_splits_and_deletes() {
-    let top = patch("p", 3.0);
+    let top = as_mesh(patch("p", 3.0));
     // A circle half outside the patch: two pieces would come back if it left twice; here it
     // leaves once on the right, so one open piece.
     let c = circle("k", [8.0, 0.0, 0.0], 4.0);
@@ -992,9 +1002,65 @@ fn sketch_follows_the_pointer() {
     }
 }
 
+/// On a surface or a solid the host puts the curve on the exact faces.
+#[test]
+fn project_and_pull_ask_for_the_exact_faces() {
+    use crate::PULLBACK;
+    use om9_addon_abi::session::{CurveFind, FindWith};
+    for (command, with) in [
+        (PROJECT, FindWith::Projected { id: "k".into(), direction: [0.0, 0.0, 1.0] }),
+        (PULLBACK, FindWith::Pulled { id: "k".into() }),
+    ] {
+        let r = run(command, vec![circle("k", [0.0; 3], 2.0), patch("p", 3.0)], vec![Input::Enter, Input::Enter]);
+        assert!(r.done && r.create.is_empty());
+        assert_eq!(r.finds, [CurveFind { id: "p".into(), with, instead: Vec::new() }]);
+    }
+}
+
+/// ExtractIsocurve on a box: the curve stays on the face that was picked.
+#[test]
+fn isocurve_stops_at_the_edges_of_a_face() {
+    use crate::ISOCURVE;
+    let square = |x0: f64, x1: f64, y0: f64, y1: f64| {
+        let p = [[x0, y0, 3.0], [x1, y0, 3.0], [x1, y1, 3.0], [x0, y1, 3.0]];
+        (0..4).map(|i| Geo::Line { start: p[i], end: p[(i + 1) % 4] }).collect::<Vec<_>>()
+    };
+    let mut body = patch("b", 3.0);
+    let whole = body.exact.take().unwrap();
+    body.kind = "brep".into();
+    body.exact = Some(Geo::Brep {
+        faces: vec![
+            Geo::Trimmed { surface: Box::new(whole.clone()), loops: vec![square(-6.0, 0.0, 0.0, 4.0), square(-3.0, -2.0, 1.5, 2.5)], display: None },
+            Geo::Trimmed { surface: Box::new(whole), loops: vec![square(0.0, 5.0, 0.0, 4.0)], display: None },
+        ],
+        solid: false,
+        display: None,
+    });
+    let both = Input::Option { name: "Direction".into(), value: Some("Both".into()) };
+    let ends = |x: f64, y: f64| {
+        let r = run(ISOCURVE, vec![body.clone()], vec![both.clone(), pt([x, y, 3.0]), Input::Enter]);
+        let mut spans: Vec<[f64; 2]> = r
+            .create
+            .iter()
+            .map(|g| {
+                let (p, q) = ends_of(g);
+                let k = usize::from((p[1] - q[1]).abs() > (p[0] - q[0]).abs());
+                [p[k].min(q[k]), p[k].max(q[k])]
+            })
+            .collect();
+        spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        spans
+    };
+    let near = |a: Vec<[f64; 2]>, b: &[[f64; 2]]| {
+        assert!(a.len() == b.len() && a.iter().flatten().zip(b.iter().flatten()).all(|(x, y)| (x - y).abs() < 1e-6), "{a:?}, wanted {b:?}");
+    };
+    near(ends(2.0, 1.0), &[[0.0, 4.0], [0.0, 5.0]]);
+    near(ends(-1.0, 2.0), &[[-6.0, -3.0], [-2.0, 0.0], [0.0, 4.0]]);
+}
+
 #[test]
 fn project_keeps_corners_and_only_the_part_on_the_surface() {
-    let top = patch("p", 3.0);
+    let top = as_mesh(patch("p", 3.0));
     // A square half over the patch's right edge (x = 10): only the part over the patch comes
     // back, open, ending on the edge, with its corners sharp.
     let sq = Selected {
@@ -1209,13 +1275,14 @@ fn intersect_makes_points_for_curves_like_rhino5() {
     let srf = patch("p", 3.0);
     let v = line("v", [1.0, 2.0, -5.0], [1.0, 2.0, 5.0]);
     let r = run(INTERSECTION, vec![srf, v], vec![Input::Enter]);
-    assert_eq!(r.create.len(), 1, "{:?}", r.create);
-    let Geo::Point { point } = r.create[0] else { panic!("{:?}", r.create) };
+    let made = found(r);
+    assert_eq!(made.len(), 1, "{made:?}");
+    let Geo::Point { point } = made[0] else { panic!("{made:?}") };
     assert!(dist(point, [1.0, 2.0, 3.0]) < 1e-6, "{point:?}");
     let a = line("a", [0.0, 0.0, 0.0], [10.0, 10.0, 0.0]);
     let b = circle("b", [5.0, 5.0, 0.0], 2.0);
     let r = run(INTERSECTION, vec![a, b], vec![Input::Enter]);
-    assert_eq!(r.create.len(), 2, "a line through a circle crosses it twice");
+    assert_eq!(found(r).len(), 2, "a line through a circle crosses it twice");
 }
 
 /// Rhino MeanCrv: the curve halfway between two curves, made at once when both are picked

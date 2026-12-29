@@ -371,3 +371,145 @@ mod tests {
         assert!(move_face(&b, top, [0.0, 0.0, -9.0], 1e-3).is_err(), "through the bottom");
     }
 }
+
+// ---- Solid Points On ---------------------------------------------------------------------------
+
+/// `brep` as faces: a polysurface, a solid, or one (trimmed) surface.
+fn faces_of(brep: &Geo) -> Option<(Vec<Geo>, bool)> {
+    match brep {
+        Geo::Brep { faces, solid, .. } => Some((faces.clone(), *solid)),
+        Geo::Trimmed { .. } | Geo::Surface { .. } => Some((vec![brep.clone()], false)),
+        _ => None,
+    }
+}
+
+/// The points at the ends of the edges, each once.
+pub fn corners(brep: &Geo, tol: f64) -> Vec<Vec3> {
+    let mut out: Vec<Vec3> = Vec::new();
+    for f in faces_of(brep).map(|(f, _)| f).unwrap_or_default().iter().filter_map(read) {
+        for c in f.curves() {
+            for p in [c.start(), c.end()] {
+                if out.iter().all(|q| dist(*q, p) > tol) { out.push(p); }
+            }
+        }
+    }
+    out
+}
+
+/// The surface through four corners, straight from side to side.
+fn bilinear(p: [Vec3; 4], old: Vec3) -> Geo {
+    let turn = add(cross(sub(p[1], p[0]), sub(p[3], p[0])), cross(sub(p[3], p[2]), sub(p[1], p[2])));
+    let p = if dot(turn, old) < 0.0 { [p[0], p[3], p[2], p[1]] } else { p };
+    Geo::Surface {
+        degree: [1, 1],
+        size: [2, 2],
+        points: vec![p[0], p[3], p[1], p[2]],
+        weights: Vec::new(),
+        knots: [vec![0.0, 0.0, 1.0, 1.0], vec![0.0, 0.0, 1.0, 1.0]],
+    }
+}
+
+/// Rhino's Solid Points On: the corner at `from` goes to `to` and the faces that meet there
+/// follow, exact and still joined. A flat face stays flat when it can; a face with four
+/// corners becomes the ruled surface through them; one with more folds along a straight line.
+pub fn move_corner(brep: &Geo, from: Vec3, to: Vec3, tol: f64) -> Result<Geo, String> {
+    let (faces, solid) = faces_of(brep).ok_or("the object is not a polysurface or a solid")?;
+    let mut out = Vec::with_capacity(faces.len() + 2);
+    for geo in &faces {
+        let mut f = read(geo).ok_or("the object has a face without a surface")?;
+        let at = |p: Vec3| dist(p, from) <= tol;
+        if !f.curves().any(|c| at(c.start()) || at(c.end())) {
+            out.push(geo.clone());
+            continue;
+        }
+        let Some(s) = Srf::of(&f.surface) else { return Err("the object has a face without a surface".into()) };
+        let old = f.flat(tol).unwrap_or_else(|| unit(s.normal_st(0.5, 0.5)));
+        let was_flat = f.flat(tol).is_some();
+        let before: Vec<Vec3> = f.loops[0].iter().map(Nc::start).collect();
+        for c in f.loops.iter_mut().flatten() {
+            let ends = [c.start(), c.end()].map(|p| if at(p) { to } else { p });
+            if ends == [c.start(), c.end()] { continue; }
+            if !straight(c, tol) { return Err("this point ends a curved edge, so its faces cannot follow exactly".into()); }
+            *c = line(ends[0], ends[1]).ok_or("the edge would have no length")?;
+        }
+        if f.loops.iter().flatten().any(|c| !straight(c, tol)) && !was_flat { return Err(BENDS.into()); }
+        if let Some(plane) = was_flat.then(|| flat_under(&f.loops, old, tol)).flatten() {
+            f.surface = plane;
+            f.whole = false;
+            out.push(f.geo());
+            continue;
+        }
+        let ring: Vec<Vec3> = f.loops[0].iter().map(Nc::start).collect();
+        let n = ring.len();
+        if n == 4 && f.loops.len() == 1 && f.loops[0].iter().all(|c| straight(c, tol)) {
+            out.push(bilinear([ring[0], ring[1], ring[2], ring[3]], old));
+            continue;
+        }
+        if !was_flat { return Err(BENDS.into()); }
+        if let Some(plane) = (n == 3 && f.loops.len() == 1).then(|| flat_under(&f.loops, old, tol)).flatten() {
+            f.surface = plane;
+            f.whole = false;
+            out.push(f.geo());
+            continue;
+        }
+        // The face folds: a triangle at the moved corner, the rest stays in its plane. At a
+        // corner that points inward the triangles run from it to every other side.
+        let k = before.iter().position(|p| at(*p)).ok_or("a hole of a face cannot follow")?;
+        let (a, b) = (before[(k + n - 1) % n], before[(k + 1) % n]);
+        let mut area = [0.0; 3];
+        for i in 1..n - 1 { area = add(area, cross(sub(before[i], before[0]), sub(before[i + 1], before[0]))); }
+        let outward = dot(cross(sub(before[k], a), sub(b, before[k])), area) > 0.0;
+        let inside = |t: [Vec3; 3], p: Vec3| (0..3).all(|i| dot(cross(sub(t[(i + 1) % 3], t[i]), sub(p, t[i])), area) > 0.0);
+        let ear = [a, before[k], b];
+        let blocked = f.loops.iter().flatten().flat_map(|c| samples(c, 8)).any(|p| dist(p, to) > tol && inside(ear, p));
+        let mut piece = |curves: Vec<Nc>, holes: &[Vec<Nc>]| -> Result<(), String> {
+            let mut loops = vec![curves];
+            loops.extend_from_slice(holes);
+            let surface = flat_under(&loops, old, tol).ok_or(BENDS)?;
+            out.push(Face { surface, loops, whole: false }.geo());
+            Ok(())
+        };
+        let side = |p: Vec3, q: Vec3| line(p, q).ok_or("the face would fold onto itself");
+        if outward && !blocked {
+            let ring_curves = &f.loops[0];
+            piece(vec![ring_curves[(k + n - 1) % n].clone(), ring_curves[k].clone(), side(b, a)?], &[])?;
+            let mut rest: Vec<Nc> = (1..n - 1).map(|i| ring_curves[(k + i) % n].clone()).collect();
+            rest.push(side(a, b)?);
+            piece(rest, &f.loops[1..])?;
+        } else if f.loops.len() == 1 && f.loops[0].iter().all(|c| straight(c, tol)) {
+            for i in 1..n - 1 {
+                let (p, q) = (ring[(k + i) % n], ring[(k + i + 1) % n]);
+                piece(vec![side(to, p)?, side(p, q)?, side(q, to)?], &[])?;
+            }
+        } else {
+            return Err("a hole of a face is in the way of the fold".into());
+        }
+    }
+    Ok(Geo::Brep { faces: out, solid, display: None })
+}
+
+#[cfg(test)]
+mod corner_tests {
+    use super::*;
+
+    #[test]
+    fn a_box_corner_moves_and_the_solid_stays_exact() {
+        let p = |i: usize| [[0.0, 10.0][i & 1], [0.0, 8.0][i >> 1 & 1], [0.0, 6.0][i >> 2]];
+        let faces = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]].map(|c| {
+            let c = c.map(p);
+            bilinear(c, cross(sub(c[1], c[0]), sub(c[3], c[0])))
+        });
+        let b = Geo::Brep { faces: faces.to_vec(), solid: true, display: None };
+        assert_eq!(corners(&b, 1e-6).len(), 8);
+        let m = move_corner(&b, [10.0, 8.0, 6.0], [12.0, 9.0, 7.0], 1e-6).unwrap();
+        let Geo::Brep { faces, solid, .. } = &m else { panic!() };
+        assert!(*solid);
+        assert_eq!(faces.len(), 6);
+        assert!(corners(&m, 1e-6).iter().any(|p| dist(*p, [12.0, 9.0, 7.0]) < 1e-9));
+        assert_eq!(corners(&m, 1e-6).len(), 8);
+        // Moved along an edge the faces that stay flat stay planes.
+        let m = move_corner(&b, [10.0, 8.0, 6.0], [10.0, 8.0, 9.0], 1e-6).unwrap();
+        let Geo::Brep { faces, .. } = &m else { panic!() };
+        assert_eq!(faces.iter().filter(|f| read(f).unwrap().flat(1e-6).is_some()).count(), 5);
+    }
+}

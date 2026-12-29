@@ -457,6 +457,11 @@ fn curve_tools_and_libraries() {
 fn every_command_starts() {
     for c in Tools::SESSION_COMMANDS {
         let r = Tools::step(&event(c, Input::Start, vec![], json!({}))).unwrap();
+        // Select Bad Objects asks nothing: it looks at the whole drawing.
+        if *c == utilities::BAD_OBJECTS {
+            assert!(r.done && r.host.is_some());
+            continue;
+        }
         assert!(!r.done && !r.prompt.is_empty(), "{c}");
     }
 }
@@ -1128,7 +1133,7 @@ fn profiles_are_smooth_curves_with_sharp_corners_kept() {
     assert!(!r.create.is_empty());
     let g = r.create.iter().find(|g| !matches!(g, Geo::Circle { .. } | Geo::Line { .. })).unwrap();
     assert!(matches!(g, Geo::Nurbs { degree: 3, .. }), "smooth profile: {g:?}");
-    // Profile Merge of two overlapping circles: one smooth outline on the two circles.
+    // Profile Merge of two overlapping circles: one closed outline of their own arcs.
     let circle = |cx: f64| {
         let g = Geo::Circle { center: [cx, 0.0, 0.0], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], radius: 2.0 };
         let mut s = curve(&format!("c{cx}"), nurbs::samples(&g, 96), true);
@@ -1138,11 +1143,12 @@ fn profiles_are_smooth_curves_with_sharp_corners_kept() {
     };
     let r = run(PROFILE_MERGE, vec![circle(0.0), circle(3.0)], json!({}), vec![Input::Enter]);
     let g = &r.create[0];
-    assert!(matches!(g, Geo::Nurbs { degree: 3, .. }), "{g:?}");
+    let end = |t| om9_addon_geom::eval_geo(g, t).unwrap();
+    assert!(dist(end(0.0), end(1.0)) < 1e-9, "{g:?}");
     for i in 0..400 {
         let p = om9_addon_geom::eval_geo(g, i as f64 / 400.0).unwrap();
         let d = (p[0].hypot(p[1]) - 2.0).abs().min(((p[0] - 3.0).hypot(p[1]) - 2.0).abs());
-        assert!(d < 0.01, "on one of the circles: {p:?} {d}");
+        assert!(d < 1e-9, "on one of the circles: {p:?} {d}");
     }
 }
 
@@ -1218,4 +1224,46 @@ fn profile_is_placed_at_the_clicked_point() {
     let n = points.len() as f64;
     let c = points.iter().fold([0.; 3], |a, p| [a[0] + p[0] / n, a[1] + p[1] / n, a[2] + p[2] / n]);
     assert!((c[0] - 5.).abs() < 2.5 && (c[1] - 3.).abs() < 2.5, "profile centre {c:?}");
+}
+
+// ---- Utilities menu --------------------------------------------------------------------------
+
+/// A box open at the top: 5 sides of a cube of 2 mm, as a mesh.
+fn open_box() -> Selected {
+    let vertices: Vec<Vec3> = (0..8).map(|i| [f64::from(i & 1) * 2.0, f64::from(i >> 1 & 1) * 2.0, f64::from(i >> 2 & 1) * 2.0]).collect();
+    let quads = [[0, 2, 3, 1], [0, 1, 5, 4], [1, 3, 7, 5], [3, 2, 6, 7], [2, 0, 4, 6]];
+    let triangles = quads.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]).collect();
+    Selected { id: "m".into(), kind: "mesh".into(), name: "Mesh".into(), bbox: [[0.0; 3], [2.0; 3]],
+        mesh: Some(om9_addon_abi::session::SelectedMesh { vertices, triangles }), ..Default::default() }
+}
+
+fn volume(g: &Geo) -> f64 {
+    let Geo::Mesh { vertices, triangles, .. } = g else { panic!("no mesh") };
+    triangles.iter().map(|t| {
+        let [a, b, c] = t.map(|i| vertices[i as usize]);
+        om9_addon_abi::session::dot(a, om9_addon_abi::session::cross(b, c)) / 6.0
+    }).sum()
+}
+
+#[test]
+fn a_hole_is_filled_facing_out() {
+    let r = Tools::step(&event(utilities::FILL_HOLES, Input::Start, vec![open_box()], json!({}))).unwrap();
+    assert!(r.done, "{:?}", r.error);
+    assert!((volume(&r.replace[0].geo) - 8.0).abs() < 1e-9);
+}
+
+#[test]
+fn near_vertices_come_together() {
+    let mut m = open_box();
+    let mesh = m.mesh.as_mut().unwrap();
+    // The last side stands 0.005 mm off its neighbours.
+    let n = mesh.vertices.len() as u32;
+    let side: Vec<Vec3> = [2, 0, 4, 6].iter().map(|i| { let p = mesh.vertices[*i]; [p[0] - 0.005, p[1], p[2]] }).collect();
+    mesh.vertices.extend(side);
+    let k = mesh.triangles.len();
+    mesh.triangles[k - 2] = [n, n + 1, n + 2];
+    mesh.triangles[k - 1] = [n, n + 2, n + 3];
+    let r = run(utilities::ALIGN_VERTICES, vec![m], json!({}), vec![Input::Enter]);
+    let Geo::Mesh { vertices, .. } = &r.replace[0].geo else { panic!() };
+    assert_eq!(vertices.len(), 8);
 }

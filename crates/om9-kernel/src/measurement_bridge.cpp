@@ -550,6 +550,24 @@ extern "C" int om9_occt_brep_face_ray_hit(const Om9MeasurePart* target, int face
  } catch (...) { failure(message,capacity,"Unknown BRep face ray failure"); return 2; }
 }
 
+// At a pole (the top of a sphere, the tip of a dome) one parameter direction has no length, though
+// the surface has a perfectly good normal there. Read the frame a hair away from the pole; the
+// caller keeps the exact point.
+static void step_off_pole(BRepAdaptor_Surface& surface, double u, double v, gp_Vec& du, gp_Vec& normal) {
+ const double u0=surface.FirstUParameter(),u1=surface.LastUParameter();
+ const double v0=surface.FirstVParameter(),v1=surface.LastVParameter();
+ if (Precision::IsInfinite(u0) || Precision::IsInfinite(u1) || Precision::IsInfinite(v0) || Precision::IsInfinite(v1)) return;
+ const double step=1e-6;
+ const double inner_u=u<0.5*(u0+u1) ? u+(u1-u0)*step : u-(u1-u0)*step;
+ const double inner_v=v<0.5*(v0+v1) ? v+(v1-v0)*step : v-(v1-v0)*step;
+ for (int attempt=0;attempt<3;++attempt) {
+  gp_Pnt near_point; gp_Vec next_du,next_dv;
+  surface.D1(attempt==0?u:inner_u,attempt==1?v:inner_v,near_point,next_du,next_dv);
+  const gp_Vec next=next_du.Crossed(next_dv);
+  if (next.SquareMagnitude()>1e-24 && next_du.SquareMagnitude()>1e-24) { du=next_du; normal=next; return; }
+ }
+}
+
 // The caller supplies a source-space ray and an identity part placement. The
 // returned UV is on the source face; the caller revalidates stamp and witness.
 extern "C" int om9_occt_brep_face_ray_frame(const Om9MeasurePart* target, int face_index,
@@ -582,6 +600,7 @@ extern "C" int om9_occt_brep_face_ray_frame(const Om9MeasurePart* target, int fa
   BRepAdaptor_Surface surface(face,true); gp_Pnt point; gp_Vec du,dv;
   surface.D1(u,v,point,du,dv);
   gp_Vec normal=du.Crossed(dv);
+  if (normal.SquareMagnitude()<=1e-24 || du.SquareMagnitude()<=1e-24) step_off_pole(surface,u,v,du,normal);
   if (normal.SquareMagnitude()<=1e-24 || du.SquareMagnitude()<=1e-24)
    throw std::invalid_argument("BRep face frame: singular surface");
   du.Normalize(); normal.Normalize();
@@ -631,9 +650,24 @@ extern "C" int om9_occt_brep_face_point_frame(const Om9MeasurePart* target, int 
    const gp_Pnt2d uv=curve->Value(parameter);
    if (!chart.on_seam(uv)) return 3;
    u=uv.X(); v=uv.Y();
+  } else if (closest.SupportTypeShape2(1)==BRepExtrema_IsVertex) {
+   // The top of a sphere or dome is a vertex on an edge without length: a point of the smooth
+   // face like any other. A real corner has no one normal and stays refused.
+   const TopoDS_Shape support=closest.SupportOnShape2(1);
+   if (support.ShapeType()!=TopAbs_VERTEX) return 3;
+   const TopoDS_Vertex vertex=TopoDS::Vertex(support);
+   bool pole=false;
+   for (TopExp_Explorer it(face,TopAbs_EDGE);it.More() && !pole;it.Next()) {
+    const TopoDS_Edge edge=TopoDS::Edge(it.Current());
+    pole=BRep_Tool::Degenerated(edge) && TopExp::FirstVertex(edge).IsSame(vertex);
+   }
+   if (!pole) return 3;
+   const gp_Pnt2d uv=BRep_Tool::Parameters(vertex,face);
+   u=uv.X(); v=uv.Y();
   } else return 3;
   BRepAdaptor_Surface surface(face,true); gp_Pnt point; gp_Vec du,dv; surface.D1(u,v,point,du,dv);
   gp_Vec normal=du.Crossed(dv);
+  if (normal.SquareMagnitude()<=1e-24 || du.SquareMagnitude()<=1e-24) step_off_pole(surface,u,v,du,normal);
   if (normal.SquareMagnitude()<=1e-24 || du.SquareMagnitude()<=1e-24)
    throw std::invalid_argument("BRep point frame: singular surface");
   du.Normalize(); normal.Normalize(); if (face.Orientation()==TopAbs_REVERSED) normal.Reverse();
@@ -660,6 +694,7 @@ extern "C" int om9_occt_brep_face_uv_frame(const Om9MeasurePart* target, int fac
   if (classifier.State()!=TopAbs_IN && classifier.State()!=TopAbs_ON) return 3;
   BRepAdaptor_Surface surface(face,true); gp_Pnt point; gp_Vec du,dv; surface.D1(uv[0],uv[1],point,du,dv);
   gp_Vec normal=du.Crossed(dv);
+  if (normal.SquareMagnitude()<=1e-24 || du.SquareMagnitude()<=1e-24) step_off_pole(surface,uv[0],uv[1],du,normal);
   if (normal.SquareMagnitude()<=1e-24 || du.SquareMagnitude()<=1e-24)
    throw std::invalid_argument("BRep UV frame: singular surface");
   du.Normalize(); normal.Normalize(); if (face.Orientation()==TopAbs_REVERSED) normal.Reverse();

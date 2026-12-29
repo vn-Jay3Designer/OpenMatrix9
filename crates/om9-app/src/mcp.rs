@@ -9,6 +9,7 @@
 //! `OM9_MCP_LOG=<path>` appends one JSON line per tool call. Only protocol replies go to stdout.
 mod command;
 mod document;
+mod menu;
 mod state;
 mod tools;
 mod ui;
@@ -82,7 +83,14 @@ impl Server {
             .cloned()
             .unwrap_or_else(|| json!({}));
         let started = Instant::now();
-        let result = self.tool(name, &arguments);
+        let mut result = self.tool(name, &arguments);
+        // Without a window nothing else brings a Smart Flow in step after a change.
+        if let Some(controller) = self.controller.as_mut()
+            && let Err(error) = controller.update_smart_flow()
+            && result.is_ok()
+        {
+            result = Err(message(error));
+        }
         let (text, is_error) = match &result {
             Ok(value) => (pretty(value), false),
             Err(error) => (error.clone(), true),
@@ -116,6 +124,7 @@ impl Server {
                 let text = args.get("text").and_then(Value::as_str).unwrap_or("");
                 self.command(text)
             }
+            "om9_menu" => self.menu(args),
             "om9_dispatch" => self.dispatch(args),
             "om9_point" => self.point(args),
             "om9_state" => Ok(self.snapshot(state::limit(args))),
@@ -198,7 +207,7 @@ fn initialize(request: &Value) -> Value {
         "protocolVersion": version,
         "capabilities": {"tools": {}},
         "serverInfo": {"name": "om9", "version": env!("CARGO_PKG_VERSION")},
-        "instructions": "Headless OM9 test server over the same Controller as the Command Line. Call om9_new or om9_open, then send one command line at a time with om9_command (\"Circle\", \"0,0,0\", \"5\"; empty text is Enter). Use om9_point for the viewport-click path and om9_dispatch for the menu path, om9_ui for real widget input. Read om9_state for typed geometry, selection, layers, prompt, options, undo depth and command events; om9_undo/om9_redo/om9_save/om9_report cover the rest. No screenshots are needed."
+        "instructions": "Headless OM9 test server over the same Controller as the Command Line. Call om9_new or om9_open, then send one command line at a time with om9_command (\"Circle\", \"0,0,0\", \"5\"; empty text is Enter). Find a command with om9_menu (menu, query, or feature for its help and settings) and start it with om9_dispatch; while it runs, state.command.parameters lists every option with its value, so set them with om9_command (\"Size=1.5\") and finish with empty text. Use om9_point for the viewport-click path, om9_ui for real widget input. Read om9_state for typed geometry, selection, layers, prompt, options, undo depth and command events; om9_undo/om9_redo/om9_save/om9_report cover the rest. No screenshots are needed."
     })
 }
 

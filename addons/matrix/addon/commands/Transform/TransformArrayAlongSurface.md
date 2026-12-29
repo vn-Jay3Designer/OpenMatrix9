@@ -1,6 +1,6 @@
 # Array Along Surface
 
-Mảng bản sao trên mặt theo lưới, đứng vuông góc mặt.
+Rải bản sao đều theo hai hướng của mặt, đứng vuông góc mặt.
 
 - **Mã lệnh:** `TransformArrayAlongSurface`
 - **Vị trí:** menu Transform, ô số 23
@@ -10,5 +10,7 @@ Mảng bản sao trên mặt theo lưới, đứng vuông góc mặt.
 
 ## Cách dùng
 
-1. Chọn vật và mặt.
-2. Gõ số theo X và Y.
+1. Chọn vật, Enter.
+2. Bấm điểm gốc của vật, bấm hướng đứng hoặc Enter.
+3. Bấm mặt.
+4. Gõ số theo hướng U và V.

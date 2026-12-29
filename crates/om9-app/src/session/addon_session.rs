@@ -222,7 +222,7 @@ fn doc(p: s::Vec3, k: f64) -> Point3 {
 }
 
 /// A row-major add-on matrix (millimetres) as a document transform.
-fn to_transform(m: &[f64; 16], k: f64) -> Result<Transform> {
+pub(super) fn to_transform(m: &[f64; 16], k: f64) -> Result<Transform> {
     let mut t = Transform::identity();
     for i in 0..3 {
         for j in 0..3 {
@@ -628,14 +628,31 @@ fn face_parts(g: &Geo, k: f64) -> Result<(om9_core::geometry::NurbsSurface, Vec<
 
 #[cfg(feature = "occt-brep")]
 thread_local! {
+    /// Whether whole surfaces are sent with the splits of their sides (the edge commands).
+    static SPLIT_SIDES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// How far apart edges of these bodies may lie and still be one edge (mm).
+    static SEW_WITHIN: std::cell::Cell<f64> = const { std::cell::Cell::new(SEW_TOLERANCE_MM) };
     /// B-Reps made for the objects being committed: their display meshes are staged with the
     /// transaction (the document keeps only the canonical source).
     static NEW_BREPS: std::cell::RefCell<Vec<om9_core::brep::Brep>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
+/// The solids made since the last commit.
+#[cfg(feature = "occt-brep")]
+pub(super) fn take_new_breps() -> Vec<om9_core::brep::Brep> {
+    NEW_BREPS.with(|c| std::mem::take(&mut *c.borrow_mut()))
+}
+
+/// Builders whose metal comes as a swept mesh: the document gets the exact solid behind it.
+#[cfg(feature = "occt-brep")]
+const BUILDER_SOLIDS: [&str; 8] = [
+    "BuilderSignet", "BuilderRaised", "BuilderAwardRingBuilder", "Builder_Rope", "BuilderJump",
+    "TextOnCurve", "BuilderNautilusBuilder", "BuilderPatternBuilder",
+];
+
 /// The document geometry of a B-Rep made by the kernel; the B-Rep waits in [`NEW_BREPS`].
 #[cfg(feature = "occt-brep")]
-fn new_brep(brep: om9_core::brep::Brep) -> om9_core::brep::CanonicalBrep {
+pub(super) fn new_brep(brep: om9_core::brep::Brep) -> om9_core::brep::CanonicalBrep {
     use om9_core::brep::BrepSourceAccess;
     let source = brep.to_canonical();
     NEW_BREPS.with(|c| c.borrow_mut().push(brep));
@@ -677,7 +694,7 @@ fn trimmed_geometry(
 
 /// Commands that need a solid kept as its 3dm source face by face.
 #[cfg(feature = "occt-brep")]
-const NATIVE_SOLID_EDITS: [&str; 4] = ["SolidSolidEditToolsFacesMoveFace", "SolidSolidEditToolsHolesArrayHole",
+const NATIVE_SOLID_EDITS: [&str; 5] = ["CurveCurveFromObjectsExtractIsocurve", "SolidSolidEditToolsFacesMoveFace", "SolidSolidEditToolsHolesArrayHole",
     "SolidSolidEditToolsHolesArrayHolePolar", "SolidSolidEditToolsHolesMoveHole"];
 /// Commands that build an exact solid on a selected curve.
 const EXACT_CURVE_SOLIDS: [&str; 6] = ["SolidRib", "SolidSlab", "SolidSolidEditToolsHolesMakeHole", "SolidSolidEditToolsHolesArrayHole",
@@ -711,7 +728,7 @@ fn brep_geometry(
         let brep = om9_kernel::editing::sew_faces(
             &parts,
             solid,
-            SEW_TOLERANCE_MM / k,
+            SEW_WITHIN.with(|c| c.get()) / k,
             om9_kernel::creation::DEFAULT_DEFLECTION_MM,
             &limits,
         )
@@ -1168,7 +1185,7 @@ thread_local! {
 /// [`Geo::Trimmed`] (its underlying NURBS surface and trim loops from the kernel); a
 /// polysurface or solid as [`Geo::Brep`] of such faces. A face that is its whole surface goes
 /// as the plain [`Geo::Surface`]. `None` for anything else.
-fn trimmed_in_world(entity: &Entity, k: f64) -> Option<Geo> {
+pub(super) fn trimmed_in_world(entity: &Entity, k: f64) -> Option<Geo> {
     let limits = om9_core::budget::Limits::default();
     let placement = &entity.placement;
     let p = |q: Point3| placement.point(q).ok().map(|w| mm(w, k));
@@ -1255,8 +1272,9 @@ fn face_geo(f: &om9_kernel::face_nurbs::FaceNurbs, p: &dyn Fn(Point3) -> Option<
         weights: f.weights.clone(),
         knots: f.knots.clone(),
     };
-    let loops = f
-        .loops
+    // A whole surface goes out untrimmed; the edge commands also need the splits on its sides.
+    let outline = if f.loops.is_empty() && SPLIT_SIDES.with(|c| c.get()) { &f.sides } else { &f.loops };
+    let loops = outline
         .iter()
         .map(|lp| lp.iter().map(|c| curve_geo(c, p)).collect::<Option<Vec<Geo>>>())
         .collect::<Option<Vec<_>>>()?;
@@ -1668,6 +1686,23 @@ impl Controller {
         None
     }
 
+    /// The layer of every selected object with its place, the lowest of the standard layers
+    /// (Creation, Cutting, Finger, Heads …) first and layers of the user's own on top.
+    fn selected_layers(&self) -> Value {
+        let places = om9_core::layers::LAYER_NAMES;
+        let row = |id: &om9_core::identity::ObjectId| {
+            let document = self.document();
+            let layer = document.layers.get(document.entities.get(id)?.attributes.layer.as_ref()?)?;
+            let place = match places.iter().position(|name| name.eq_ignore_ascii_case(&layer.name)) {
+                Some(place) if place < 16 => 15 - place,
+                Some(place) => place,
+                None => places.len(),
+            };
+            Some((id.to_string(), serde_json::json!([place, layer.name])))
+        };
+        Value::Object(self.selection.iter().filter_map(row).collect())
+    }
+
     fn document_ring_rail_id(&self, k: f64) -> Option<om9_core::identity::ObjectId> {
         self.document()
             .entities
@@ -1721,7 +1756,7 @@ impl Controller {
 
     /// The selection as add-ons see it (world millimetres).
     /// The curve a joined curve is, exactly, for the commands that build solids on it.
-    fn joined_curve_in_world(entity: &Entity, k: f64) -> Option<Geo> {
+    pub(super) fn joined_curve_in_world(entity: &Entity, k: f64) -> Option<Geo> {
         let Geometry::Curve(Curve::Polycurve { segments, .. }) = &entity.geometry else { return None };
         let parts = segments.iter()
             .map(|part| exact_in_world(&Geometry::Curve(part.clone()), &entity.placement, k)).collect::<Option<Vec<_>>>()?;
@@ -1752,6 +1787,7 @@ impl Controller {
             }))
         .then(|| self.document_ring_rail_id(k))
         .flatten();
+        SPLIT_SIDES.with(|c| c.set(session.code.starts_with("AnalyzeEdgeTools")));
         // Nothing picked (and no auto-supplied Ring Rail): nothing to walk.
         let bound_inputs = session.code == "BuilderPatternBuilder"
             || self.addon_builder.as_ref().is_some_and(|b| b.award_source.is_some());
@@ -1793,7 +1829,7 @@ impl Controller {
                     if exact.is_none() && EXACT_CURVE_SOLIDS.contains(&session.code.as_str()) {
                         exact = Self::joined_curve_in_world(entity, k);
                     }
-                    // A solid kept as its 3dm source: Move Face and the hole tools read it as OM9's own solid.
+                    // A solid kept as its 3dm source: Move Face, the hole tools and Extract Isocurve read it as OM9's own solid.
                     #[cfg(feature = "occt-brep")]
                     if exact.is_none() && NATIVE_SOLID_EDITS.contains(&session.code.as_str())
                         && let Geometry::NativeBrep(native) = &entity.geometry
@@ -2227,6 +2263,7 @@ impl Controller {
 
     pub(super) fn start_interactive_session(&mut self, code: &str, label: &str, owner: String, mesh_data: bool, brep_data: bool) -> Result<()> {
         self.cancel();
+        if let Some(result) = self.exact_object_curves(code) { return result; }
         if code == "BuilderOutsideRingRail" {self.outside_rail_shape=None;}
         self.addon_session = Some(AddonSession {
             extract_edges: if code == super::tspline_edges::OFFSET && owner == "om9" { Some(std::sync::Arc::new(super::tspline_edges::ExtractEdges::capture(self)?)) } else { None },
@@ -2270,6 +2307,25 @@ impl Controller {
         Ok(())
     }
 
+    /// Extract Wireframe and Duplicate Border of the selected objects from their exact faces. The
+    /// add-on collects the objects but only sees their display meshes; it keeps TSClay objects
+    /// and meshes, which have no other edges.
+    fn exact_object_curves(&mut self, code: &str) -> Option<Result<()>> {
+        let border = match code {
+            "CurveCurveFromObjectsExtractWireframe" => false,
+            "CurveCurveFromObjectsDuplicateBorder" => true,
+            _ => return None,
+        };
+        let exact = !self.selected().is_empty() && self.selected().iter().all(|id| {
+            self.document().entities.get(id).is_some_and(|entity| match entity.geometry {
+                Geometry::Surface(_) | Geometry::Brep(_) | Geometry::NativeBrep(_) => true,
+                Geometry::Mesh(_) => !border && !om9_core::model::is_tspline_box_cage(entity),
+                _ => false,
+            })
+        });
+        exact.then(|| if border { self.duplicate_borders(true) } else { self.dispatch_wireframe(super::wireframe::EXTRACT_WIRE) })
+    }
+
     /// Send one input; adopt the reply (or, for `hover`, only its preview).
     pub(super) fn session_step(&mut self, input: Input) -> Result<()> {
         self.session_step_with_drag(input, None)
@@ -2287,6 +2343,22 @@ impl Controller {
         #[cfg(feature = "occt-brep")]
         if self.boolean_builder_exact_step(&input)? { return Ok(()); }
         if matches!(input, Input::Enter) && self.request_ring_rail_confirmation()? { return Ok(()); }
+        // The add-on asks for the curves; the associative join itself belongs to the document.
+        if matches!(input, Input::Enter)
+            && self.addon_session.as_ref().is_some_and(|s| s.code == "gvJoinHistory")
+            && self.selected().len() >= 2 {
+            self.create_join_history()?;
+            self.cancel_addon_builder();
+            self.cancel_addon_session();
+            return Ok(());
+        }
+        if matches!(input, Input::Enter)
+            && let Some(code) = self.addon_session.as_ref().map(|s| s.code.clone())
+            && let Some(result) = self.exact_object_curves(&code) {
+            result?;
+            self.cancel_addon_session();
+            return Ok(());
+        }
         if matches!(input, Input::Enter) && let Some(code)=self.addon_session.as_ref()
             .filter(|s|s.reply.want==Want::Objects && matches!(s.owner.as_str(),"om9_matrix"|"om9_settings"|"om9_setting_tools"))
             .map(|s|s.code.clone())
@@ -2383,7 +2455,9 @@ impl Controller {
             let waiting = self.addon_builder.as_ref().is_none_or(|b| !b.preview_started);
             settings.insert("_om9_wait_for_start".into(), Value::Bool(waiting));
         }
-        if let Some(stage) = self.addon_builder.as_ref().and_then(|b| b.raised_update) {
+        // Enter takes the band as its options stand: both updates are done by then.
+        if !matches!(input, Input::Enter)
+            && let Some(stage) = self.addon_builder.as_ref().and_then(|b| b.raised_update) {
             settings.insert("_om9_rb_update".into(), Value::String(stage.into()));
         }
         // A hovered profile only affects the temporary scene. Enter always uses
@@ -2395,6 +2469,9 @@ impl Controller {
         }
         // This OM9 stores [`Geo::Cage`] as its own T-Spline cage: an add-on may send cages.
         settings.insert(s::HOST_CAGES.into(), Value::Bool(true));
+        if session.code == "EmbossMatrixArt" {
+            settings.insert(s::HOST_LAYERS.into(), self.selected_layers());
+        }
         if let Some(delta) = drag {
             if session.code != "TSClayExtrude" || !delta.iter().all(|x| x.is_finite()) {
                 return Err(Error::Invalid("cage extrusion vector"));
@@ -2773,7 +2850,7 @@ impl Controller {
             self.start_from_lines()?;
         } else if code == super::split_curves::CODE {
             self.start_split_curves()?;
-        } else if code == "ReduceMesh" {
+        } else if code == "ReduceMesh" || code == super::MENU_REDUCE_MESH {
             self.start_reduce_mesh()?;
         } else if code == "MeshOutline" {
             self.start_mesh_outline()?;
@@ -3033,6 +3110,23 @@ impl Controller {
             y: plane.y,
         };
         let is_input = s::parse_point(t, &splane, last).is_some() || s::parse_number(t).is_some();
+        // `Name=value` that no option answers to is refused with the names that do: nobody, and
+        // no assistant driving OM9, should take it for accepted.
+        if !is_input && value.is_some() && !name.is_empty()
+            && !matches!(session.reply.want, Want::Number) && name.chars().all(char::is_alphanumeric)
+        {
+            let mut known: Vec<&str> = session.reply.options.iter().map(|o| o.name.as_str()).collect();
+            if let Some(b) = self.addon_builder.as_ref().filter(|b| b.code == session.code) {
+                known.extend(b.specs.iter().filter(|spec| b.visible_option(spec)).map(|spec| spec.option.as_str()));
+            }
+            let title = super::localize_command_title(&self.tr, &session.code, &session.label);
+            let known = known.join(", ");
+            return Err(Error::Io(if self.tr.lang() == om9_addons::i18n::Lang::Vi {
+                format!("{title}: không có tuỳ chọn {name:?}. Có: {known}")
+            } else {
+                format!("{title}: unknown option {name:?}. Options: {known}")
+            }));
+        }
         let is_command =
             !is_input && (Self::resolve_alias(t).is_some() || self.addon_code(t).is_some());
         if is_command {
@@ -3087,7 +3181,7 @@ impl Controller {
             }
             Input::Enter => {
                 if self.boolean_builder_exact()? { return Ok(true); }
-                if exact { return Err(Error::Invalid("Boolean Builder: the cutters must be solids (B-Rep) like the objects")); }
+                if exact { return Err(Error::Invalid("Boolean Builder: select closed solids as cutters")); }
                 Ok(false)
             }
             // No mesh preview is computed for exact solids; the selection simply grows.
@@ -3108,6 +3202,11 @@ impl Controller {
             .filter(|id| wanted.contains(&id.to_string())).collect();
         let cutters: Vec<om9_core::identity::ObjectId> = self.selected_ordered().into_iter()
             .filter(|id| !wanted.contains(&id.to_string())).collect();
+        if session.reply.state.get("_om9_exact").and_then(Value::as_bool) == Some(true)
+            && cutters.iter().all(|id| self.boolean_takes(*id))
+        {
+            self.ready_boolean_solids(&cutters)?;
+        }
         if targets.is_empty() || targets.len() != wanted.len() || cutters.is_empty()
             || targets.iter().chain(&cutters).any(|id| self.solid_brep(*id).is_err())
         {
@@ -3421,21 +3520,52 @@ impl Controller {
             && self.addon_session.as_ref().is_some_and(|session| matches!(session.owner.as_str(), "om9_matrix" | "om9_tools" | "om9_top11")) {
             return self.commit_addon_ring_rail(code, reply);
         }
+        if let Some(op) = &reply.host { return self.host_op(op); }
+        if let Some(op) = &reply.smart_flow {
+            return self.smart_flow_op(op, reply);
+        }
         let k = self.document().page_unit.factor();
         let layer = self.document().current_layer;
         #[cfg(feature = "occt-brep")]
-        NEW_BREPS.with(|c| c.borrow_mut().clear());
+        {
+            NEW_BREPS.with(|c| c.borrow_mut().clear());
+            SEW_WITHIN.with(|c| c.set(reply.sew_tolerance.filter(|t| t.is_finite()).map_or(SEW_TOLERANCE_MM, |t| t.clamp(SEW_TOLERANCE_MM, 1.0))));
+        }
         let mut mutations = Vec::new();
         let mut created_ids = Vec::new();
         let mut explicit_layers = std::collections::BTreeSet::new();
         // A head's parts (prongs, rings) are one head for Object Summary, as in Matrix.
         let head_id = uuid::Uuid::new_v4();
         let mut stones = Vec::new();
-        for g in &reply.create {
+        #[cfg(feature = "occt-brep")]
+        let mut exact = if BUILDER_SOLIDS.contains(&code) && k == 1.0 {
+            super::mesh_solids::exact_forms(&reply.create, self.coordinator.limits())
+        } else {
+            Default::default()
+        };
+        let found = self.found_curves(&reply.finds, k)?;
+        if !reply.finds.is_empty() {
+            let n = found.len() + reply.create.len();
+            if n == 0 { return Err(Error::Invalid("nothing to create: the objects do not meet")); }
+            self.addon_messages.push(format!("{label}: {n} {}", if n == 1 { "curve" } else { "curves" }));
+        }
+        for (name, geometry) in found.into_iter().map(|g| (if matches!(g, Geometry::Point(_)) { "Point" } else { "Curve" }, g)) {
+            let entity = Entity::new(name, geometry, layer);
+            created_ids.push(entity.id);
+            mutations.push(Mutation::Insert { document: self.document, entity });
+        }
+        for (index, g) in reply.create.iter().enumerate() {
             let (geometry, meta, name) = match g {
                 Geo::Mesh { meta: Some(m), .. } if m.get("om9_gem").is_some() => addon_gem_geometry(m, &mut stones)?,
                 _ => to_geometry(g, k)?,
             };
+            #[cfg(feature = "occt-brep")]
+            let geometry = match exact.remove(&index) {
+                Some(body) => Geometry::Brep(new_brep(body)),
+                None => geometry,
+            };
+            #[cfg(not(feature = "occt-brep"))]
+            let _ = index;
             let layer = layer_of(g)
                 .and_then(|wanted| {
                     self.document()
@@ -3563,6 +3693,14 @@ impl Controller {
             if let Some(extensions) = extensions {
                 mutations.push(Mutation::Extensions { source, extensions });
             }
+        }
+        for r in &reply.copies {
+            let source = self.document().entities.get(&selected(&r.id)?).ok_or(Error::Missing("object"))?;
+            let (geometry, _, _) = to_geometry(&r.geo, k)?;
+            let mut copy = Entity::new(&source.label, geometry, source.attributes.layer);
+            copy.attributes = source.attributes.clone();
+            created_ids.push(copy.id);
+            mutations.push(Mutation::Insert { document: self.document, entity: copy });
         }
         for edit in &reply.edits {
             let id = selected(&edit.id)?;
@@ -3738,6 +3876,24 @@ impl Controller {
         om9_kernel::editing::profile("add-on commit: total after bodies", started);
         if !created_ids.is_empty() {
             self.last_addon_created.insert(code.to_owned(), created_ids);
+        }
+        Ok(count)
+    }
+
+    /// One transaction with objects made by [`to_geometry`], their display meshes staged with it.
+    pub(super) fn publish_new(&mut self, label: &str, mutations: Vec<Mutation>) -> Result<usize> {
+        let count = mutations.len();
+        let held = self.scene_cache_usage()?;
+        #[cfg(feature = "occt-brep")]
+        let mut breps = NEW_BREPS.with(|c| std::mem::take(&mut *c.borrow_mut()));
+        #[allow(unused_mut)]
+        let mut prepared = self.coordinator.prepare_with_held_usage(TransactionRequest::new(label, mutations), held)?;
+        #[cfg(feature = "occt-brep")]
+        if !breps.is_empty() {
+            self.stage_builder_preview_representations(&mut prepared, &mut breps, held)?;
+        }
+        if self.commit_with_candidate_scene(prepared, held)?.published {
+            self.sync_published(om9_core::changes::ChangeCause::Edit);
         }
         Ok(count)
     }

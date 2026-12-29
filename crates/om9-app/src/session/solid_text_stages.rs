@@ -1888,6 +1888,15 @@ impl Controller {
             }
             return Some(result);
         }
+        #[cfg(feature = "occt-brep")]
+        {
+            let picked = self.selected_ordered();
+            if (pending.feature != "OM9-SOLID-003" || picked.len() > 1)
+                && let Err(error) = self.ready_boolean_solids(&picked) {
+                self.solid_pending = Some(pending);
+                return Some(Err(error));
+            }
+        }
         if pending.feature == "OM9-SOLID-003" {
             #[cfg(feature = "occt-brep")]
             if self.background_boolean_union_enabled {
@@ -2398,6 +2407,14 @@ impl Controller {
                 "choose Union, Difference, ReverseDifference, Intersection or InversionIntersection",
             )));
         };
+        #[cfg(feature = "occt-brep")]
+        {
+            let picked = self.selected_ordered();
+            if picked.len() == 2 && let Err(error) = self.ready_boolean_solids(&picked) {
+                self.solid_pending = Some(pending);
+                return Some(Err(error));
+            }
+        }
         if let Some(preview) = &pending.boolean_two_preview {
             if preview
                 .sources
@@ -2654,6 +2671,11 @@ impl Controller {
                 ) {
                     pending.sphere_sources.clear();
                     pending.sphere_edge = None;
+                }
+                // Rhino's Tangent: two curves and a radius, or three curves (the add-on's).
+                if kind == "Tangent" && self.icon_addon("SolidSphereTangenttoCurves").is_some() {
+                    let label = self.addon_command_label("SolidSphereTangenttoCurves").unwrap_or_else(|| "Sphere".into());
+                    return Some(self.start_addon_session("SolidSphereTangenttoCurves", &label));
                 }
                 if kind == "AroundCurve" || kind == "Tangent" {
                     let curves: Vec<_> = self

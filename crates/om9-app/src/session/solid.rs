@@ -1929,7 +1929,33 @@ impl Controller {
         }
     }
 
+    /// Starts a solid command; faces and edges already picked (Ctrl+Shift+click) are its first
+    /// picks, as in Rhino.
     pub fn dispatch_solid(&mut self, feature: &str) -> Result<()> {
+        let parts = self.picked_parts_for(static_feature(feature));
+        self.dispatch_solid_command(feature)?;
+        self.give_picked_parts(parts);
+        Ok(())
+    }
+
+    fn picked_parts_for(&self, feature: &str) -> Vec<super::SelectedSubobject> {
+        if matches!(feature, "OM9-SOLID-006" | "SolidExtractSurfaceCopy" | "OM9-SOLID-007" | "OM9-SOLID-029") {
+            self.subselection().to_vec()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn give_picked_parts(&mut self, parts: Vec<super::SelectedSubobject>) {
+        for part in parts {
+            // A part of another kind (an edge for Shell) is simply not a pick of this command.
+            let _ = if self.solid_fillet_needs_edge() { self.solid_fillet_pick_edge(part) }
+                else if self.solid_face_needs_pick() { self.solid_extract_pick_face(part) }
+                else { Ok(()) };
+        }
+    }
+
+    fn dispatch_solid_command(&mut self, feature: &str) -> Result<()> {
         let feature = static_feature(feature);
         if feature == "SolidGVDMultiPipe" {
             self.clear_subselection();
@@ -1977,6 +2003,19 @@ impl Controller {
             "OM9-SOLID-001" | "OM9-SOLID-002" | "OM9-SOLID-003" | "OM9-SOLID-005"
         ) {
             self.solid_pending = SolidPending::start(feature);
+            // Two solids selected before the command are its two sets, in the order they were
+            // picked: the first is kept, the second cuts it.
+            if matches!(feature, "OM9-SOLID-001" | "OM9-SOLID-002")
+                && let [first, second] = self.selected_ordered().as_slice()
+                && self.boolean_takes(*first) && self.boolean_takes(*second)
+            {
+                let (first, second) = (*first, *second);
+                self.ready_boolean_solids(&[first, second])?;
+                let targets = self.difference_capture_targets(&[first])?;
+                self.select_objects(&[second])?;
+                if let Some(pending) = self.solid_pending.as_mut() { pending.difference_targets = Some(targets); }
+                return self.submit_solid_text("").unwrap_or(Ok(()));
+            }
             return Ok(());
         }
         if matches!(
@@ -3527,11 +3566,13 @@ impl Controller {
         if args.is_empty()
             && let Some(pending) = SolidPending::start(feature)
         {
+            let parts = self.picked_parts_for(feature);
             if matches!(feature, "OM9-SOLID-006" | "OM9-SOLID-007" | "OM9-SOLID-011") {
                 self.command_run = self.command_run.wrapping_add(1);
                 self.clear_subselection();
             }
             self.solid_pending = Some(pending);
+            self.give_picked_parts(parts);
             if feature == "OM9-SOLID-021" { self.boss_take_selection(); }
             return Some(Ok(()));
         }
@@ -5964,16 +6005,16 @@ impl Controller {
         // Factor out a non-rigid frame only when each relative rigid placement
         // reconstructs the original placement exactly.
         let common_placement = if multi_union { self.common_boolean_affine(selected.iter().copied())? } else { None };
-        let mut brep = self.boolean_group_brep(selected[0], common_placement)?;
         let deflection = self.solid_output_deflection(selected[0])?;
-        for id in &selected[1..] {
+        let mut brep = if multi_union {
+            let mut parts = Vec::with_capacity(selected.len());
+            for id in &selected { parts.push(self.boolean_group_brep(*id, common_placement)?); }
+            super::mesh_solids::union_all(parts, deflection, self.coordinator.limits())?
+        } else { self.boolean_group_brep(selected[0], common_placement)? };
+        for id in selected[1..].iter().filter(|_| !multi_union) {
             let operand = self.boolean_group_brep(*id, common_placement)?;
             let outcome =
-                (if multi_union {
-                    editing::boolean_checked_certified_union(&brep, &operand, deflection, self.coordinator.limits())
-                } else {
-                    editing::boolean_checked(&brep, &operand, op, deflection, self.coordinator.limits())
-                })
+                editing::boolean_checked(&brep, &operand, op, deflection, self.coordinator.limits())
                     .map_err(|error| Error::Io(format!("solid boolean: {error}")))?;
             brep = match outcome {
                 editing::BooleanOutcome::Body(body) => body,
@@ -6013,6 +6054,17 @@ impl Controller {
         }
     }
 
+    /// A single surface (an extruded or revolved curve, before anything joins it) as an exact
+    /// one-face body in its own coordinates. None for other objects and for trimmed surfaces.
+    fn open_surface_face(&self, id: om9_core::identity::ObjectId) -> Result<Option<om9_core::brep::Brep>> {
+        let entity = self.document().entities.get(&id).ok_or(Error::Missing("surface"))?;
+        let Geometry::Surface(surface) = &entity.geometry else { return Ok(None) };
+        if entity.extensions.contains_key(om9_core::model::TRIM_SURFACE_EXTENSION_SLOT) { return Ok(None); }
+        om9_kernel::measurement::surface_to_face(surface, om9_core::geometry::Transform::identity(),
+            om9_kernel::creation::DEFAULT_DEFLECTION_MM, self.coordinator.limits())
+            .map(Some).map_err(|error| Error::Io(format!("surface: {error}")))
+    }
+
     pub(super) fn solid_cap(&mut self, feature: &'static str) -> Result<()> {
         let ids = self.selected_ordered();
         if ids.is_empty() {
@@ -6036,8 +6088,12 @@ impl Controller {
             mutations.try_reserve_exact(ids.len()).map_err(|_| Error::Budget("cap inputs"))?;
             for id in &ids {
                 let source = self.document().stamp(*id)?;
-                let brep = self.solid_brep(*id)?;
-                let capped = editing::cap_planar(brep, 1e-7, self.solid_output_deflection(*id)?, self.coordinator.limits())
+                let face;
+                let (brep, deflection): (&dyn om9_core::brep::BrepSourceAccess, f64) = match self.open_surface_face(*id)? {
+                    Some(surface) => { face = surface; (&face, om9_kernel::creation::DEFAULT_DEFLECTION_MM) }
+                    None => (self.solid_brep(*id)?, self.solid_output_deflection(*id)?),
+                };
+                let capped = editing::cap_planar(brep, 1e-7, deflection, self.coordinator.limits())
                     .map_err(|error| Error::Io(format!("cap planar: {error}")))?;
                 let bytes = capped.storage_usage(self.coordinator.limits())?.bytes;
                 let mut guard = self.coordinator.reserve_external_memory_with_held(MemoryClass::Kernel, bytes, physical, held)?;

@@ -83,17 +83,17 @@ impl Default for BeadOnCurveParams {
         Self {
             start_fraction: 0.0,
             end_fraction: 1.0,
-            spacing_mm: 0.5,
+            spacing_mm: 0.05,
             count: None,
-            start_size_mm: 0.4,
-            end_size_mm: 0.4,
+            start_size_mm: 0.6,
+            end_size_mm: 0.6,
             taper_gems: false,
             roll_deg: 0.0,
             z_offset_mm: 0.0,
             mirror: false,
             direction: BeadDirection::F4,
             size_is_offset: false,
-            gap_spacing: false,
+            gap_spacing: true,
             flip: false,
             gem_tops: false,
         }
@@ -111,7 +111,8 @@ impl BeadOnCurveParams {
             return Err(Error::Invalid("bead start/end position"));
         }
         let min_ok = if self.gap_spacing {
-            self.spacing_mm >= 0.0
+            // Milgrain beads may run into each other, but not past each other's centre.
+            self.spacing_mm > -0.5 * self.start_size_mm.min(if self.taper_gems { self.end_size_mm } else { self.start_size_mm })
         } else {
             self.spacing_mm > 0.0
         };
@@ -196,44 +197,61 @@ pub fn bead_on_curve(
     if !span.is_finite() || span <= 0.0 {
         return Err(Error::Invalid("bead start/end position"));
     }
-    let spacing = match params.count {
-        // An explicit count spans the run end to end, so the first and last bead sit on the
-        // start and end fractions and the pitch is derived.
-        Some(count) => span / (count as f64 - 1.0),
-        None => params.spacing_mm,
-    };
-    let mut distances: Vec<f64> = Vec::new();
-    let mut distance = 0.0;
-    while distance <= span + 1.0e-9 {
-        distances.push(distance);
-        if distances.len() > MAX_INSTANCES {
-            return Err(Error::Budget("bead count"));
+    // Both ends are at the start size when mirrored, the end size is then in the middle.
+    let size_at = |distance: f64| {
+        if !params.taper_gems {
+            return params.start_size_mm;
         }
-        let step = if params.count.is_none() && params.gap_spacing {
-            let t = (distance / span).clamp(0.0, 1.0);
-            let dia = if params.taper_gems {
-                params.start_size_mm + (params.end_size_mm - params.start_size_mm) * t
-            } else {
-                params.start_size_mm
-            };
-            let approx_next_t = ((distance + dia + params.spacing_mm) / span).clamp(0.0, 1.0);
-            let next_dia = if params.taper_gems {
-                params.start_size_mm + (params.end_size_mm - params.start_size_mm) * approx_next_t
-            } else {
-                dia
-            };
-            (0.5 * (dia + next_dia) + params.spacing_mm).max(1.0e-3)
-        } else {
-            spacing
-        };
-        distance += step;
+        let t = (distance / span).clamp(0.0, 1.0);
+        let t = if params.mirror { 1.0 - (2.0 * t - 1.0).abs() } else { t };
+        params.start_size_mm + (params.end_size_mm - params.start_size_mm) * t
+    };
+    // A run round a whole closed curve ends one step before its first bead.
+    let loops = span >= total * (1.0 - 1.0e-9) && curve_ops::is_closed(curve, 1.0e-6, limits)?;
+    let step = |distance: f64| {
+        if !params.gap_spacing {
+            return params.spacing_mm;
+        }
+        let size = size_at(distance);
+        let next = size_at(distance + size + params.spacing_mm);
+        (0.5 * (size + next) + params.spacing_mm).max(1.0e-3)
+    };
+    let mut distances = vec![0.0];
+    let mut reach = 0.0;
+    let mut wanted = params.count.map(|count| if loops { count } else { count - 1 });
+    let spacing = match wanted {
+        Some(gaps) => span / gaps as f64,
+        None => {
+            // The spacing is a minimum: the beads spread to fill the run from end to end.
+            let mut gaps = 0;
+            loop {
+                let next = reach + step(reach);
+                if next > span + 1.0e-9 {
+                    break;
+                }
+                reach = next;
+                gaps += 1;
+                distances.push(reach);
+                if distances.len() > MAX_INSTANCES {
+                    return Err(Error::Budget("bead count"));
+                }
+            }
+            if !params.taper_gems {
+                wanted = Some(gaps).filter(|gaps| *gaps > 0);
+            } else if reach > 0.0 {
+                for distance in &mut distances {
+                    *distance *= span / reach;
+                }
+            }
+            span / gaps.max(1) as f64
+        }
+    };
+    if let Some(gaps) = wanted {
+        distances = (0..=gaps).map(|k| spacing * k as f64).collect();
     }
-    if params.mirror {
-        let mirrored: Vec<f64> = distances.iter().map(|value| span - value).collect();
-        distances.extend(mirrored);
+    if loops && distances.len() > 1 {
+        distances.pop();
     }
-    distances.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    distances.dedup_by(|a, b| (*a - *b).abs() <= 1.0e-9);
     let mut beads = Vec::with_capacity(distances.len());
     for (index, distance) in distances.iter().enumerate() {
         let fraction = curve_ops::parameter_at_length(curve, start_length + distance, limits)?;
@@ -243,12 +261,7 @@ pub fn bead_on_curve(
             axis = mul(axis, -1.0);
         }
         let tangent = curve_ops::tangent_at(curve, fraction, limits)?;
-        let diameter = if params.taper_gems && span > 0.0 {
-            let t = (*distance / span).clamp(0.0, 1.0);
-            params.start_size_mm + (params.end_size_mm - params.start_size_mm) * t
-        } else {
-            params.start_size_mm
-        };
+        let diameter = size_at(*distance);
         if !diameter.is_finite() || diameter <= 0.0 {
             return Err(Error::Invalid("bead size"));
         }
@@ -439,7 +452,8 @@ mod tests {
     fn beads_are_spaced_by_the_requested_pitch() {
         let limits = Limits::default();
         let curve = line_curve(&limits);
-        let row = bead_on_curve(&curve, &BeadOnCurveParams::default(), &limits).unwrap();
+        let pitch = BeadOnCurveParams { gap_spacing: false, spacing_mm: 0.5, ..BeadOnCurveParams::default() };
+        let row = bead_on_curve(&curve, &pitch, &limits).unwrap();
         // 10 mm at 0.5 mm, inclusive of both ends.
         assert_eq!(row.beads.len(), 21);
         assert!((row.span_length_mm - 10.0).abs() < 1.0e-6);
@@ -521,34 +535,43 @@ mod tests {
     }
 
     #[test]
-    fn a_mirrored_run_is_symmetric_about_the_span_middle() {
+    fn a_mirrored_taper_has_its_end_size_in_the_middle() {
         let limits = Limits::default();
         let curve = line_curve(&limits);
-        let row = bead_on_curve(
-            &curve,
-            &BeadOnCurveParams {
-                mirror: true,
-                spacing_mm: 1.0,
-                ..BeadOnCurveParams::default()
-            },
-            &limits,
-        )
-        .unwrap();
-        assert_eq!(row.beads.len(), 11);
-        for bead in &row.beads {
-            let has_mirror = row
-                .beads
-                .iter()
-                .any(|other| (other.center[0] - (10.0 - bead.center[0])).abs() < 1.0e-6);
-            assert!(has_mirror, "no mirror for {}", bead.center[0]);
+        let params = BeadOnCurveParams { mirror: true, taper_gems: true, start_size_mm: 0.4, end_size_mm: 1.0, ..Default::default() };
+        let row = bead_on_curve(&curve, &params, &limits).unwrap();
+        let sizes: Vec<f64> = row.beads.iter().map(|bead| bead.diameter_mm).collect();
+        assert!((sizes[0] - 0.4).abs() < 1.0e-9 && (sizes[sizes.len() - 1] - 0.4).abs() < 1.0e-9);
+        assert!(sizes.iter().fold(0.0_f64, |a, b| a.max(*b)) > 0.93);
+        assert!((row.beads[sizes.len() - 1].center[0] - 10.0).abs() < 1.0e-6);
+        for pair in row.beads.windows(2) {
+            assert!(pair[1].center[0] - pair[0].center[0] > 0.49 * (pair[0].diameter_mm + pair[1].diameter_mm));
         }
+    }
+
+    #[test]
+    fn beads_fill_a_line_from_end_to_end_and_a_loop_without_a_double_bead() {
+        let limits = Limits::default();
+        let row = bead_on_curve(&line_curve(&limits), &BeadOnCurveParams::default(), &limits).unwrap();
+        // 0.65 mm fits 15 times into 10 mm; what is left over is shared out.
+        assert_eq!(row.beads.len(), 16);
+        assert!((row.beads[15].center[0] - 10.0).abs() < 1.0e-6);
+        assert!((row.spacing_mm - 10.0 / 15.0).abs() < 1.0e-9);
+        let circle = Curve::Circle {
+            center: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 1.0, 0.0], radius: 9.0,
+            domain: [0.0, std::f64::consts::TAU], angle_domain: None,
+        };
+        let ring = bead_on_curve(&circle, &BeadOnCurveParams::default(), &limits).unwrap();
+        assert_eq!(ring.beads.len(), 86);
+        let gap = |a: usize, b: usize| norm(sub(ring.beads[a].center, ring.beads[b].center));
+        assert!((gap(0, 85) - gap(0, 1)).abs() < 1.0e-6);
     }
 
     #[test]
     fn a_negative_spacing_is_refused() {
         assert_eq!(
             BeadOnCurveParams {
-                spacing_mm: -0.1,
+                spacing_mm: -0.4,
                 ..BeadOnCurveParams::default()
             }
             .validate()

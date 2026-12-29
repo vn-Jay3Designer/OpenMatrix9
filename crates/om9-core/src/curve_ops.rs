@@ -14,7 +14,7 @@ use crate::{
     Error, Result,
     budget::Limits,
     curve_build::{KnotMode, insert_knot, interpolate_any},
-    evaluation::{Parameter, evaluate_curve},
+    evaluation::{CurveEvaluator, Parameter, evaluate_curve},
     geometry::{Curve, NurbsCurve, Point3, Transform, finite},
 };
 
@@ -300,6 +300,11 @@ pub fn length_between(curve: &Curve, from: f64, to: f64, limits: &Limits) -> Res
         };
         return polycurve_length(segments, from, to, limits);
     }
+    if let Curve::Nurbs(nurbs) = curve {
+        return LengthTable::with(curve, nurbs, limits, |table, speed| {
+            Ok((table.length_to(speed, to)? - table.length_to(speed, from)?).max(0.0))
+        });
+    }
     let fa = speed(curve, from, limits)?;
     let fb = speed(curve, to, limits)?;
     let middle = 0.5 * (from + to);
@@ -307,6 +312,142 @@ pub fn length_between(curve: &Curve, from: f64, to: f64, limits: &Limits) -> Res
     let whole = simpson(from, to, fa, fm, fb);
     let tolerance = 1e-10 * (1.0 + whole.abs());
     adaptive(curve, from, to, fa, fm, fb, whole, tolerance, 18, limits)
+}
+
+/// The length of a NURBS curve from its start to every knot. Rows of stones, divisions and
+/// flows ask for hundreds of places along one curve; between two knots the speed is smooth, so
+/// each question is one short Gauss integral instead of a new integration of the whole curve.
+struct LengthTable {
+    curve: NurbsCurve,
+    /// The knots as fractions, 0 and 1 included.
+    breaks: Vec<f64>,
+    /// The length from the start to each break.
+    lengths: Vec<f64>,
+}
+
+type Speed<'a> = dyn Fn(f64) -> Result<f64> + 'a;
+
+impl LengthTable {
+    /// Runs `ask` with the table of `nurbs` (the curve inside `curve`), kept for the next question.
+    fn with<T>(curve: &Curve, nurbs: &NurbsCurve, limits: &Limits, ask: impl FnOnce(&Self, &Speed<'_>) -> Result<T>) -> Result<T> {
+        const KEPT: usize = 16;
+        thread_local! {
+            static TABLES: std::cell::RefCell<std::collections::VecDeque<std::rc::Rc<LengthTable>>> = const {
+                std::cell::RefCell::new(std::collections::VecDeque::new())
+            };
+        }
+        let evaluator = CurveEvaluator::capture(curve, limits)?;
+        let at = |fraction: f64| match evaluator.evaluate(Parameter::Fraction(fraction), 1, identity()) {
+            Ok(jet) => {
+                let value = jet.get(1).map(|d| dot(*d, *d).sqrt()).filter(|value| value.is_finite());
+                value.ok_or(Error::Invalid("curve speed"))
+            }
+            Err(Error::Unsupported(_)) => speed(curve, fraction, limits),
+            Err(error) => Err(error),
+        };
+        let known = TABLES.with_borrow_mut(|tables| {
+            let place = tables.iter().position(|table| table.curve == *nurbs)?;
+            let table = tables.remove(place)?;
+            tables.push_front(table.clone());
+            Some(table)
+        });
+        let table = match known {
+            Some(table) => table,
+            None => {
+                let table = std::rc::Rc::new(Self::build(nurbs, &at)?);
+                TABLES.with_borrow_mut(|tables| {
+                    tables.push_front(table.clone());
+                    tables.truncate(KEPT);
+                });
+                table
+            }
+        };
+        ask(&table, &at)
+    }
+
+    fn build(nurbs: &NurbsCurve, speed: &Speed<'_>) -> Result<Self> {
+        let [first, last] = nurbs.domain;
+        let span = last - first;
+        let mut breaks = vec![0.0, 1.0];
+        let origin = nurbs.seam.map(|seam| (seam - first) / span);
+        for knot in nurbs.knots.iter().copied().chain(origin.map(|_| first)) {
+            if knot < first || knot > last { continue; }
+            let along = (knot - first) / span;
+            let fraction = match (origin, nurbs.reversed) {
+                (Some(origin), false) => (along - origin).rem_euclid(1.0),
+                (Some(origin), true) => (origin - along).rem_euclid(1.0),
+                (None, false) => along,
+                (None, true) => 1.0 - along,
+            };
+            breaks.push(fraction.clamp(0.0, 1.0));
+        }
+        breaks.sort_by(f64::total_cmp);
+        breaks.dedup_by(|next, kept| *next - *kept < 1.0e-12);
+        if let Some(end) = breaks.last_mut() { *end = 1.0; }
+        let mut lengths = vec![0.0];
+        let mut total = 0.0;
+        for pair in breaks.windows(2) {
+            total += gauss_length(speed, pair[0], pair[1])?;
+            lengths.push(total);
+        }
+        Ok(Self { curve: nurbs.clone(), breaks, lengths })
+    }
+
+    fn length_to(&self, speed: &Speed<'_>, fraction: f64) -> Result<f64> {
+        let next = self.breaks.partition_point(|at| *at <= fraction);
+        if next >= self.breaks.len() { return Ok(self.lengths[self.breaks.len() - 1]); }
+        let from = next - 1;
+        Ok(self.lengths[from] + gauss_length(speed, self.breaks[from], fraction)?)
+    }
+
+    fn fraction_at(&self, speed: &Speed<'_>, length: f64) -> Result<f64> {
+        let next = self.lengths.partition_point(|at| *at <= length).clamp(1, self.breaks.len() - 1);
+        let (mut low, mut high) = (self.breaks[next - 1], self.breaks[next]);
+        let (start, end) = (self.lengths[next - 1], self.lengths[next]);
+        if end <= start { return Ok(low); }
+        // Newton from the last place, kept inside the bracket.
+        let (mut at, mut measured) = (low, start);
+        let mut guess = low + (high - low) * ((length - start) / (end - start)).clamp(0.0, 1.0);
+        for _ in 0..60 {
+            measured += if guess >= at { gauss_length(speed, at, guess)? } else { -gauss_length(speed, guess, at)? };
+            at = guess;
+            let error = measured - length;
+            if error > 0.0 { high = at } else { low = at }
+            if error.abs() <= 1.0e-14 * (1.0 + length) || high - low <= 1.0e-15 { break; }
+            let rate = speed(at)?;
+            let newton = at - error / rate;
+            guess = if newton.is_finite() && newton > low && newton < high { newton } else { 0.5 * (low + high) };
+            if guess == at { break; }
+        }
+        Ok(at)
+    }
+}
+
+/// The integral of a speed that is smooth between `a` and `b`: eight-point Gauss, halved until
+/// two halves agree with the whole.
+fn gauss_length(speed: &Speed<'_>, a: f64, b: f64) -> Result<f64> {
+    const NODES: [[f64; 2]; 4] = [
+        [0.183_434_642_495_649_8, 0.362_683_783_378_362],
+        [0.525_532_409_916_329, 0.313_706_645_877_887_3],
+        [0.796_666_477_413_626_7, 0.222_381_034_453_374_48],
+        [0.960_289_856_497_536_3, 0.101_228_536_290_376_26],
+    ];
+    fn once(speed: &Speed<'_>, a: f64, b: f64) -> Result<f64> {
+        let (middle, half) = (0.5 * (a + b), 0.5 * (b - a));
+        let mut sum = 0.0;
+        for [node, weight] in NODES {
+            sum += weight * (speed(middle - half * node)? + speed(middle + half * node)?);
+        }
+        Ok(sum * half)
+    }
+    fn halves(speed: &Speed<'_>, a: f64, b: f64, whole: f64, depth: usize) -> Result<f64> {
+        let middle = 0.5 * (a + b);
+        let (left, right) = (once(speed, a, middle)?, once(speed, middle, b)?);
+        if depth == 0 || (left + right - whole).abs() <= 1.0e-11 * (1.0 + whole.abs()) { return Ok(left + right); }
+        Ok(halves(speed, a, middle, left, depth - 1)? + halves(speed, middle, b, right, depth - 1)?)
+    }
+    if b <= a { return Ok(0.0); }
+    halves(speed, a, b, once(speed, a, b)?, 18)
 }
 
 /// Segment-wise length of a forward polycurve, so a corner never sits inside an
@@ -381,6 +522,9 @@ pub fn parameter_at_length(curve: &Curve, length: f64, limits: &Limits) -> Resul
             remaining -= segment_length;
         }
         return Err(Error::Invalid("polycurve length target"));
+    }
+    if let Curve::Nurbs(nurbs) = curve {
+        return LengthTable::with(curve, nurbs, limits, |table, speed| table.fraction_at(speed, length));
     }
     let (mut low, mut high) = (0.0, 1.0);
     for _ in 0..60 {

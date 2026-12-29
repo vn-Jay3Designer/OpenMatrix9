@@ -106,6 +106,23 @@ impl TransactionCoordinator {
         Ok(())
     }
 
+    /// Take the preparing step just before `entry` into it: one Undo then goes back to the bodies
+    /// as they were before the Boolean asked for their solid form.
+    pub(super) fn fold_solid_form(&mut self, entry: &mut UndoEntry, deferred: &mut DeferredUndoEvidence) {
+        let folds = self.undo.last().is_some_and(|last| last.label == super::SOLID_FORM_LABEL
+            && last.sculpt_delta.is_none() && entry.sculpt_delta.is_none()
+            && last.after.len() == entry.before.len()
+            && last.after.iter().all(|(id, document)| entry.before.get(id).is_some_and(|before| Arc::ptr_eq(before, document))));
+        if !folds { return; }
+        let Some(mut last) = self.undo.pop() else { return };
+        entry.before = std::mem::take(&mut last.before);
+        entry.validation_cache = Default::default();
+        entry.storage_cache = Default::default();
+        self.rehome_history_evidence(&mut last);
+        deferred.take(&mut last, &mut self.undo_evidence_upper, &mut self.undo_evidence_count);
+        self.undo_capture_generation = u64::MAX;
+    }
+
     /// The document changed only in metadata that is not an Undo step (project
     /// notes, display settings). Both stacks still describe the same edits, so
     /// their near ends are moved to the new document instead of being dropped.

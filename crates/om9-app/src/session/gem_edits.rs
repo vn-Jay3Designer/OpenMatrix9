@@ -475,6 +475,9 @@ impl GemEditsSession {
         self.plans.iter().find(|plan| plan.target == target)
     }
 
+    /// Whether the tool answers with a text (Gem Reporter, Gem Map) instead of an edit.
+    pub fn is_report(&self) -> bool { matches!(self.tool, GemEditsTool::Reporter | GemEditsTool::Map) }
+
     pub fn report_text(&self) -> String {
         if let Some(status) = &self.status {
             return status.clone();
@@ -504,7 +507,7 @@ pub(super) fn builtin_gem_attribute_store() -> Result<&'static GemStyleStore> {
 
 fn ensure_gem_style_store_path(path: &std::path::Path) -> Result<()> {
     if path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("mss")) {
-        return Err(Error::Unsupported("Matrix style builder mapping"));
+        return Err(Error::Unsupported("writing a Matrix .mss file; save the style as .om9s"));
     }
     Ok(())
 }
@@ -1296,8 +1299,8 @@ fn plan_saved_setting(controller: &Controller, session: &mut GemEditsSession,
         let (slot, payload, bodies) = match style {
             GemSettingStyle::Bezel { params, .. } => {
                 let result = bezel::build(&girdle, params)?;
-                let mut bodies = vec![("Bezel", result.mesh)];
-                if let Some(mesh) = result.finger_rail { bodies.push(("Finger Rail", mesh)); }
+                let mesh = controller.bezel_on_finger_rail(&girdle, params).map_or(result.mesh, |(mesh, _)| mesh);
+                let bodies = vec![("Bezel", mesh)];
                 (SETTINGS_BEZEL_SLOT, BezelPayload::new(&feature, &girdle.gem_id, params).extension()?, bodies)
             }
             GemSettingStyle::Scallop { params, .. } => {
@@ -1309,9 +1312,9 @@ fn plan_saved_setting(controller: &Controller, session: &mut GemEditsSession,
             GemSettingStyle::Head { params, level, seats, .. } => {
                 let result = head::build(&girdle, params)?;
                 let mut bodies = Vec::new();
-                bodies.extend(result.prongs.into_iter().map(|item| ("Prong", item.mesh)));
+                let label = result.prong_label();
+                bodies.extend(result.prongs.into_iter().map(|item| (label, item.mesh)));
                 bodies.extend(result.rails.into_iter().map(|item| ("Gallery Rail", item.mesh)));
-                if let Some(band) = result.half_bezel { bodies.push(("Half Bezel", band.mesh)); }
                 let mut payload = HeadPayload::new(&feature, &girdle.gem_id, params, *level);
                 payload.seat_params = seats.clone();
                 if let Some(seats) = seats.as_ref().filter(|seats| seats.depth_mm > 0.) {
@@ -1576,8 +1579,8 @@ fn plan_matching_settings(controller: &Controller, session: &mut GemEditsSession
             let (slot, payload, bodies) = match &params {
                 Parameters::Bezel(params) => {
                     let setting = bezel::build(&girdle, params)?;
-                    let mut bodies = vec![("Bezel", setting.mesh)];
-                    if let Some(mesh) = setting.finger_rail { bodies.push(("Finger Rail", mesh)); }
+                    let mesh = controller.bezel_on_finger_rail(&girdle, params).map_or(setting.mesh, |(mesh, _)| mesh);
+                    let bodies = vec![("Bezel", mesh)];
                     (SETTINGS_BEZEL_SLOT, BezelPayload::new(&feature, &girdle.gem_id, params).extension()?, bodies)
                 }
                 Parameters::Scallop(params) => {
@@ -1588,9 +1591,9 @@ fn plan_matching_settings(controller: &Controller, session: &mut GemEditsSession
                 Parameters::Head(params, level, seat_params) => {
                     let setting = head::build(&girdle, params)?;
                     let mut bodies = Vec::new();
-                    bodies.extend(setting.prongs.into_iter().map(|item| ("Prong", item.mesh)));
+                    let label = setting.prong_label();
+                    bodies.extend(setting.prongs.into_iter().map(|item| (label, item.mesh)));
                     bodies.extend(setting.rails.into_iter().map(|item| ("Gallery Rail", item.mesh)));
-                    if let Some(band) = setting.half_bezel { bodies.push(("Half Bezel", band.mesh)); }
                     let mut payload = HeadPayload::new(&feature, &girdle.gem_id, params, *level);
                     payload.seat_params = seat_params.clone();
                     if let Some(seat_params) = seat_params.as_ref().filter(|seat| seat.depth_mm > 0.) {
@@ -2433,9 +2436,16 @@ pub fn apply(controller: &mut Controller, session: &GemEditsSession) -> Result<(
                     let entity = controller.document().resolve(source)?;
                     controller.ensure_layer_writable(entity.attributes.layer)?;
                     mutations.push(Mutation::Placement { source: *source, placement: *placement });
-                    if let Some((_, frame)) = pave {
+                    // A stone turned by hand leaves the row it was placed with; the row keeps the rest.
+                    let in_row = entity.extension(GEM_PLACEMENT_EXTENSION_SLOT).is_some()
+                        || entity.extension(om9_core::model::GEM_CURVE_ROW_SLOT).is_some();
+                    if pave.is_some() || in_row {
                         let mut extensions = entity.extensions.clone();
-                        extensions.insert(om9_core::model::GEM_PAVE_FRAME_SLOT.to_owned(), frame.with_pose(entity.placement, *placement)?.to_extension()?);
+                        extensions.remove(GEM_PLACEMENT_EXTENSION_SLOT);
+                        extensions.remove(om9_core::model::GEM_CURVE_ROW_SLOT);
+                        if let Some((_, frame)) = pave {
+                            extensions.insert(om9_core::model::GEM_PAVE_FRAME_SLOT.to_owned(), frame.with_pose(entity.placement, *placement)?.to_extension()?);
+                        }
                         mutations.push(Mutation::Extensions { source: *source, extensions });
                     }
                     let existing = controller.document().history.owner(source.object);
@@ -2945,19 +2955,21 @@ pub fn editable_gem(entity: &Entity) -> Option<GemRecord> {
 
 /// Resolve the unique Pavé owner and relative frame, if this gem has one.
 pub(super) fn ensure_gem_control_target(controller: &Controller, id: ObjectId) -> Result<Option<(SourceStamp, om9_core::gem_pave::PaveGemFrame)>> {
-    ensure_gem_pave_target(controller, id, true)
+    ensure_gem_pave_target(controller, id, true, true)
 }
 
 pub(super) fn ensure_gem_follow_pave_target(controller: &Controller, id: ObjectId) -> Result<Option<(SourceStamp, om9_core::gem_pave::PaveGemFrame)>> {
-    ensure_gem_pave_target(controller, id, true)
+    ensure_gem_pave_target(controller, id, true, false)
 }
 
-fn ensure_gem_pave_target(controller: &Controller, id: ObjectId, allow_settings: bool) -> Result<Option<(SourceStamp, om9_core::gem_pave::PaveGemFrame)>> {
+/// `leaves_row`: the caller takes the stone out of the row it was placed with (Gem Control moves
+/// one stone on its own), so a row link is no obstacle.
+fn ensure_gem_pave_target(controller: &Controller, id: ObjectId, allow_settings: bool, leaves_row: bool) -> Result<Option<(SourceStamp, om9_core::gem_pave::PaveGemFrame)>> {
     let document = controller.document();
     let entity = document.entities.get(&id).ok_or(Error::Stale("gem control target"))?;
     let record = editable_gem(entity).ok_or(Error::Invalid("select an editable gem"))?;
-    if entity.extension(GEM_PLACEMENT_EXTENSION_SLOT).is_some()
-        || entity.extension(om9_core::model::GEM_CURVE_ROW_SLOT).is_some() {
+    if !leaves_row && (entity.extension(GEM_PLACEMENT_EXTENSION_SLOT).is_some()
+        || entity.extension(om9_core::model::GEM_CURVE_ROW_SLOT).is_some()) {
         return Err(Error::Unsupported("gem control on linked gems is not yet supported"));
     }
     if let Some(owner) = document.history.owner(id) {
@@ -4108,7 +4120,23 @@ impl Controller {
         self.gem_edits.as_ref().map(prompt)
     }
 
+    /// Gem Control's own words: `Culet` and `North` ask for the guide object, and once there is
+    /// one, `Z` and `X` turn the culets or the north sides towards it or away from it.
+    fn gem_control_word(&mut self, word: &str) -> Option<Result<()>> {
+        let session = self.gem_edits.as_ref().filter(|session| session.tool == GemEditsTool::Control)?;
+        let (mut culet, mut north, axis) = (session.control_culet, session.control_north, session.control_axis);
+        match word {
+            "z" if culet.is_some() => culet.iter_mut().for_each(|guide| guide.away = !guide.away),
+            "x" if north.is_some() => north.iter_mut().for_each(|guide| guide.away = !guide.away),
+            "z" | "culet" => return Some(self.gem_control_request_pick(GemControlPick::Culet)),
+            "x" | "north" => return Some(self.gem_control_request_pick(GemControlPick::North)),
+            _ => return None,
+        }
+        Some(self.gem_control_set_guides(culet, north, axis))
+    }
+
     fn gem_edits_option(&mut self, text: &str) -> Result<()> {
+        if let Some(result) = self.gem_control_word(&text.to_ascii_lowercase()) { return result; }
         let mut session = self
             .gem_edits
             .clone()

@@ -226,7 +226,10 @@ fn revolve_is_an_exact_cylinder() {
         vec![Input::Enter],
     );
     let s = Srf::of(&r.create[0]).unwrap();
-    assert!((s.at_st(1.0, 0.3)[2] - 3.0).abs() < 1e-9);
+    // The curve is the first direction, and the surface faces out of a closed curve.
+    assert!((s.at_st(0.3, 1.0)[2] - 3.0).abs() < 1e-9);
+    let (p, n) = (s.at_st(0.1, 0.5), s.normal_st(0.1, 0.5));
+    assert!(p[0] * n[0] + p[1] * n[1] > 0.0);
 }
 
 #[test]
@@ -748,10 +751,9 @@ fn revolve_follows_rhino5_prompts_and_options() {
     steps.push(pt([0.0, 5.0, 0.0]));
     let r = run(REVOLVE, vec![prof()], json!({}), steps);
     assert!((angle_of(&r.create[0]) - 90.0).abs() < 1e-6);
-    // FullCircle wins over a typed angle; StartAngle turns the start.
+    // FullCircle asks for no angle; StartAngle turns the start.
     let mut steps = axis();
     steps.insert(0, opt("FullCircle", Some("Yes")));
-    steps.push(text("45"));
     let r = run(REVOLVE, vec![prof()], json!({}), steps);
     let s = Srf::of(&r.create[0]).unwrap();
     assert!(dist(s.at_st(0.0, 0.0), s.at_st(1.0, 0.0)) < 1e-9, "full turn");
@@ -1419,6 +1421,30 @@ fn blend_srf_follows_rhino5() {
         assert!(ends.iter().any(|p| (p[0] - 4.0).abs() < 1e-6 && p[2].abs() < 1e-6), "{ends:?}");
         assert!(ends.iter().any(|p| (p[0] - 6.0).abs() < 1e-6 && (p[2] - 1.0).abs() < 1e-6), "{ends:?}");
     }
+}
+
+/// The surfaces picked one after the other: each click names its surface and the edge on it.
+#[test]
+fn blend_srf_takes_one_surface_at_a_time() {
+    let a = flat("a", 0.0, 4.0, 0.0, 4.0, 0.0);
+    let b = flat("b", 6.0, 10.0, 0.0, 4.0, 1.0);
+    let mut e = event(BLEND, Input::Start, vec![], json!({}));
+    e.state = Value::Null;
+    let mut state = Surfaces::step(&e).unwrap().state;
+    let mut last = None;
+    for (picked, at) in [(vec![a.clone()], [3.5, 2.0, 0.0]), (vec![a.clone(), b.clone()], [6.5, 2.0, 1.0])] {
+        let mut e = event(BLEND, Input::Selection, picked, json!({}));
+        e.state = state;
+        e.pick = Some(at);
+        let r = Surfaces::step(&e).unwrap();
+        state = r.state.clone();
+        last = Some(r);
+    }
+    let r = last.unwrap();
+    assert!(!r.preview.is_empty(), "{} {:?}", r.prompt, r.error);
+    let s = Srf::of(&r.preview[0]).unwrap();
+    let x: Vec<f64> = [(0.0, 0.5), (1.0, 0.5), (0.5, 0.0), (0.5, 1.0)].iter().map(|(u, v)| s.at_st(*u, *v)[0]).collect();
+    assert!(x.iter().any(|x| (x - 4.0).abs() < 1e-6) && x.iter().any(|x| (x - 6.0).abs() < 1e-6), "{x:?}");
 }
 
 /// Rhino 5 MatchSrf: a click near the edge to change, a click near the target edge, then

@@ -482,6 +482,7 @@ pub fn reduce_mesh_feature_aware(
     Ok((compact(vertices, faces), report))
 }
 
+mod collapse;
 pub mod reduction;
 
 fn collapse_to(

@@ -600,10 +600,11 @@ pub(super) fn nautilus(e: &Event) -> Reply {
                     spiral_pts.push(plane.at(cx + r * a.cos(), cy + r * a.sin(), z0));
                 }
 
-                let mut create = vec![Geo::Polyline {
-                    points: spiral_pts,
-                    closed: false,
-                }];
+                let smooth = |points: Vec<Vec3>| {
+                    om9_addon_geom::deform::smooth_with_corners(&points, false, 180.0)
+                        .unwrap_or(Geo::Polyline { points, closed: false })
+                };
+                let mut create = vec![smooth(spiral_pts)];
 
                 for m in 0..chambers {
                     let u_out = (m as f64 + 0.5) / (chambers as f64 + 0.5) * (1.0 - 1.0 / turns.max(1.2)).clamp(0.15, 0.9);
@@ -628,10 +629,7 @@ pub(super) fn nautilus(e: &Event) -> Reply {
                             )
                         })
                         .collect();
-                    create.push(Geo::Polyline {
-                        points: rib,
-                        closed: false,
-                    });
+                    create.push(smooth(rib));
                 }
 
                 let rad_dir = unit(add(

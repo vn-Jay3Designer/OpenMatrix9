@@ -5,6 +5,20 @@ use crate::session::{Controller, DispatchOutcome, InvocationOrigin};
 use om9_core::identity::ObjectId;
 use serde_json::{Value, json};
 
+/// What to use in place of a menu command that opens a dialog or works in the window.
+fn window_only(feature: &str) -> Option<&'static str> {
+    Some(match feature {
+        "FileNew" => "use om9_new",
+        "FileOpen" => "use om9_open with the path",
+        "FileSave" | "FileSaveAs" | "FileSaveSmall" | "FileSaveSmallAs" => "use om9_save with the path",
+        "" => "this command opens a file dialog; use om9_new, om9_open, om9_save or om9_export_stl with a path",
+        "FileImport" => "Import asks for a file in the OM9 window; om9_open opens a file by its path",
+        "FileUserLibrary" | "FileUserLibraryAdd" | "FileNotes" | "FilePrint" | "ViewBackgroundBitmapPictureFrame" | "ClayooCreationBlueprint"
+        | "ViewManager" => "this command works in the OM9 window only; it changes no geometry",
+        _ => return None,
+    })
+}
+
 impl Server {
     pub(super) fn controller(&mut self) -> Result<&mut Controller, String> {
         self.controller.as_mut().ok_or_else(|| NO_DOCUMENT.into())
@@ -13,21 +27,34 @@ impl Server {
     pub(super) fn command(&mut self, text: &str) -> Result<Value, String> {
         let outcome = {
             let controller = self.controller()?;
-            controller.submit_effect(text)
+            // The gem report and the gem map are the result of their command: a window shows
+            // them, a client gets their text when the command ends.
+            let report = controller.gem_edits_session().filter(|session| session.is_report()).map(|session| session.report_text());
+            if let Some(why) = controller.unknown_native_option(text) {
+                return Ok(json!({"result": {"ok": false, "error": why}, "state": self.snapshot(50)}));
+            }
+            let accepts = text.split_once('=').and_then(|(name, _)| {
+                controller.native_parameters().into_iter().find(|p| p.option.eq_ignore_ascii_case(name.trim()))
+            }).filter(|p| !p.choices.is_empty());
+            let outcome = controller.submit_effect(text).map_err(|error| match accepts {
+                Some(p) => format!("{error}; {} accepts: {}", p.option, p.choices.join(", ")),
+                None => error.to_string(),
+            });
+            (outcome, report.filter(|text| !text.is_empty() && controller.gem_edits_session().is_none()))
         };
+        let (outcome, report) = outcome;
+        self.drop_file_dialog(&outcome);
         let events = self.drain_events();
         let result = match outcome {
+            Ok(DispatchOutcome::Command) if report.is_some() => json!({"ok": true, "report": report}),
             Ok(DispatchOutcome::Command) => json!({"ok": true}),
             Ok(DispatchOutcome::Top11(result)) => json!({"ok": true, "message": result.message()}),
-            Ok(DispatchOutcome::File(_)) => json!({
-                "ok": true,
-                "file": "file commands need a dialog; use om9_open / om9_save / om9_report"
-            }),
+            Ok(DispatchOutcome::File(_)) => json!({"ok": false, "error": window_only("").unwrap_or_default()}),
             Ok(DispatchOutcome::StlExport) => json!({
                 "ok": true,
                 "stl": "selection ready; call om9_export_stl with a destination path"
             }),
-            Err(error) => json!({"ok": false, "error": error.to_string()}),
+            Err(error) => json!({"ok": false, "error": error}),
         };
         Ok(json!({"result": result, "events": events, "state": self.snapshot(50)}))
     }
@@ -47,14 +74,35 @@ impl Server {
         };
         let outcome = {
             let controller = self.controller()?;
-            controller.dispatch_effect(&feature, origin)
+            if origin == InvocationOrigin::Menu {
+                controller.dispatch_menu_icon(&feature)
+            } else {
+                controller.dispatch_effect(&feature, origin)
+            }
         };
+        self.drop_file_dialog(&outcome);
         let events = self.drain_events();
         let result = match outcome {
+            Ok(DispatchOutcome::File(_)) => json!({"ok": false, "error": window_only(&feature).unwrap_or_default()}),
+            Ok(DispatchOutcome::StlExport) => json!({"ok": true, "stl": "selection ready; call om9_export_stl with a destination path"}),
             Ok(_) => json!({"ok": true}),
+            Err(om9_core::Error::Unsupported(why)) => {
+                json!({"ok": false, "error": window_only(&feature).map_or_else(|| format!("unsupported {why}"), str::to_owned)})
+            }
             Err(error) => json!({"ok": false, "error": error.to_string()}),
         };
         Ok(json!({"result": result, "events": events, "state": self.snapshot(50)}))
+    }
+
+    /// A file command waits for a file dialog. There is none here, so it ends at once instead of
+    /// holding up every command after it.
+    fn drop_file_dialog<E>(&mut self, outcome: &Result<DispatchOutcome, E>) {
+        if let Ok(DispatchOutcome::File(_)) = outcome
+            && let Some(controller) = self.controller.as_mut()
+            && let Some(token) = controller.file_operation().map(|operation| operation.token())
+        {
+            let _ = controller.cancel_file_operation(token);
+        }
     }
 
     pub(super) fn point(&mut self, args: &Value) -> Result<Value, String> {
@@ -64,7 +112,7 @@ impl Server {
             .ok_or("`point` must be three finite numbers [x, y, z]")?;
         let outcome = {
             let controller = self.controller()?;
-            controller.accept_world_point(point)
+            controller.command_surface_point(point).unwrap_or_else(|| controller.accept_world_point(point))
         };
         let events = self.drain_events();
         let result = match outcome {
@@ -96,9 +144,36 @@ impl Server {
         if clear_sub {
             self.controller()?.clear_subselection();
         }
+        let at = match args.get("at") {
+            None | Some(Value::Null) => None,
+            Some(value) => Some(point3(value).ok_or("`at` must be three finite numbers [x, y, z]")?),
+        };
+        let remove = args.get("remove").and_then(Value::as_bool).unwrap_or(false);
+        // While a command waits for an object, a pick is a click on it: the command takes it,
+        // as it does from a viewport. Otherwise it is an ordinary selection.
+        let mut result = Ok(());
         if has_object_target {
             let ids = self.selection_ids(args)?;
-            self.controller()?.select_objects(&ids).map_err(message)?;
+            let controller = self.controller()?;
+            let taken = ids.first().and_then(|id| controller.command_pick(*id, None, at, remove));
+            if let Some(first) = taken {
+                result = first;
+                for id in &ids[1..] {
+                    if result.is_err() { break; }
+                    result = controller.command_pick(*id, None, at, remove)
+                        .unwrap_or(Err(om9_core::Error::Invalid("the command takes no more objects at this step")));
+                }
+            } else if remove {
+                controller.remove_objects(&ids).map_err(message)?;
+            } else {
+                controller.note_session_pick(at);
+                // A running command keeps what it already has: a click never empties it.
+                if controller.addon_collects_objects() || controller.addon_session().is_some() {
+                    controller.add_objects(&ids).map_err(message)?;
+                } else {
+                    controller.select_objects(&ids).map_err(message)?;
+                }
+            }
         }
         if let Some(items) = subobjects {
             let append = args
@@ -113,14 +188,30 @@ impl Server {
                 }
             }
             let controller = self.controller()?;
-            if !append {
-                controller.clear_subselection();
-            }
+            let mut started = false;
             for (root, subset) in resolved {
-                controller.select_subobject(root, subset).map_err(message)?;
+                match controller.command_pick(root, Some(&subset), at, remove) {
+                    Some(Ok(())) => {}
+                    Some(Err(error)) => { result = Err(error); break; }
+                    None => {
+                        if !append && !started { controller.clear_subselection(); }
+                        started = true;
+                        controller.note_session_pick(at);
+                        if controller.addon_session().is_some() { controller.add_objects(&[root]).map_err(message)?; }
+                        controller.select_subobject(root, subset).map_err(message)?;
+                    }
+                }
             }
         }
-        Ok(self.snapshot(50))
+        self.controller()?.refresh_addon_session();
+        if result.is_ok() { result = self.controller()?.poll_annotation_selection(); }
+        let events = self.drain_events();
+        let mut state = self.snapshot(50);
+        match result {
+            Ok(()) => state["events"] = json!(events),
+            Err(error) => return Err(format!("{error}")),
+        }
+        Ok(state)
     }
 
     pub(super) fn selection_ids(&self, args: &Value) -> Result<Vec<ObjectId>, String> {

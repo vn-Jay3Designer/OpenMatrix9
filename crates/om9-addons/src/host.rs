@@ -1512,6 +1512,14 @@ impl Host {
         Ok(reply)
     }
 
+    /// The command's help page shipped with its add-on (`commands/<menu>/<code>.md`).
+    pub fn command_help(&self, code: &str) -> Option<String> {
+        let inst = self.installed.get(self.bindings.get(code)?)?;
+        std::fs::read_dir(inst.dir.join("commands")).ok()?
+            .flatten()
+            .find_map(|menu| std::fs::read_to_string(menu.path().join(format!("{code}.md"))).ok())
+    }
+
     /// A bound command's declaration and its owner's settings (schema + effective values),
     /// for the builder (command-line options and builder panel).
     pub fn command_info(&self, code: &str) -> Option<CommandInfo> {

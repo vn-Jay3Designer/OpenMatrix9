@@ -1079,6 +1079,7 @@ impl Controller {
         let mut guard_storage = None;
         #[cfg(feature = "occt-brep")]
         let mut proofs = Vec::new();
+        #[cfg(feature = "occt-brep")]
         let document = self.document;
         let mut mutations = Vec::new();
         let mut gem_ids = Vec::with_capacity(session.accents.len());
@@ -1643,12 +1644,14 @@ impl Controller {
                         _ => return Err(Error::Invalid("only cluster has a prong height")),
                     },
                     "count" => {
-                        let count = value
-                            .parse::<usize>()
-                            .map_err(|_| Error::Invalid("gem layout count"))?;
+                        let count = if value == "auto" {
+                            None
+                        } else {
+                            Some(value.parse::<usize>().map_err(|_| Error::Invalid("gem layout count"))?)
+                        };
                         match &mut session.kind {
-                            LayoutKind::Halo(params) => params.count = Some(count),
-                            LayoutKind::Cluster(params) => params.count = Some(count),
+                            LayoutKind::Halo(params) => params.count = count,
+                            LayoutKind::Cluster(params) => params.count = count,
                             LayoutKind::Channel(_) => {
                                 return Err(Error::Invalid("channel has no count"));
                             }

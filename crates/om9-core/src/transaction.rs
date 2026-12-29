@@ -782,6 +782,9 @@ impl DeferredUndoEvidence {
         if let Some(evidence) = entry.evidence.take() { self.take_item(evidence, upper, count); }
     }
 }
+/// Label of the step that gives mesh bodies their exact solid form for a Boolean. It belongs to
+/// the step that follows and folds into it.
+pub const SOLID_FORM_LABEL: &str = "Solid form";
 
 #[derive(Debug, Clone, PartialEq)]
 struct UndoEntry {
@@ -6649,6 +6652,8 @@ impl TransactionCoordinator {
             drop(old);
             let _ = self.refresh_undo_memory_inventory_with_reservations(external, reservations, held);
         } else if recording {
+            let mut entry = entry;
+            self.fold_solid_form(&mut entry, deferred);
             self.undo.push(entry);
             self.note_undo_memory_growth();
             while let Some(mut old) = self.redo.pop() {

@@ -1691,6 +1691,8 @@ impl Controller {
                         if session.tool == GemTool::Loader { session.profile = None; }
                         session.shape = shape;
                         session.size_index = 0;
+                        // A round stone has one diameter: it keeps the width of the stone it replaces.
+                        if shape.is_round() { session.dimensions[0] = session.dimensions[1]; }
                         session.corner_mm = shape.default_corner_ratio()
                             * session.dimensions[1].min(session.dimensions[0]);
                     }

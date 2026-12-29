@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! Metal from Gems (`OM9-L3-04-15-004`): a metal profile swept along the shared gem row.
 //!
-//! The sheet defines six open-row modes (Outside, Inside, Curve, Top, Round Corners, Pinched
-//! Ends, Outside Center) and three closed-loop modes (Closed Outside/Inside/Top). This module
-//! models the modes that are a swept section of the row envelope; `Curve` mode orients objects
-//! to a picked curve and is a typed [`Error::Unsupported`] here instead of silently building a
-//! different body.
+//! An open row has six modes: Outside, Round Corners and Pinched Ends are one rim round the whole
+//! row, Outside Center is that rim with a floor, Inside is a bar the stones sit in and Top is the
+//! cutter for metal they are already in. A closed row has its outer and inner rim (Closed
+//! Outside), its bar and its cutter. `Curve` follows a picked curve instead of the row.
 //!
-//! Every mode maps to one closed **section polygon** in the plane normal to the row
-//! (`side`, `normal`), swept by the shared sweep helper. Two-sided modes emit two bodies;
-//! merging them is the kernel owner's Boolean job, so the result keeps them separate and
-//! reports both volumes. The builder never mixes a cutter (`Top`) into the metal body: the
+//! The metal follows the smooth rail through the stones ([`RowRail`]); its sections stand square
+//! to the rail, so the swept faces are smooth from stone to stone. The builder never mixes a cutter (`Top`) into the metal body: the
 //! mode records `is_cutter` and the caller decides which output slot it lands in.
 use crate::{
     Error, Result,
@@ -18,9 +15,10 @@ use crate::{
     curve_ops,
     geometry::{Curve, Mesh, Point3},
     settings::{
-        MAX_INSTANCES, Station, add, cross, dot, inspect_solid, mul, norm, sub, unit,
+        MAX_INSTANCES, Station, add, cross, inspect_solid, mul, norm, sub, unit,
     },
-    settings::{channel_border::ChannelBorder, gems::GemRow},
+    cutters::row::{Past, RowRail},
+    settings::{channel_border::{ChannelBorder, ChannelExtension}, gems::GemRow},
 };
 
 /// One Metal from Gems mode.
@@ -126,11 +124,14 @@ pub struct MetalPieceParams {
     pub depth_mm: f64,
     /// Floor thickness of the Inside/Outside Center modes.
     pub floor_mm: f64,
-    /// Width of the profile at a rounded/pinched end.
+    /// Thickness of the wall across the ends of the row; 0 is as thick as the side walls.
     pub profile_end_width_mm: f64,
     pub top_profile: MetalCap,
     pub profile_offset_mm: f64,
+    /// How far a rounded or pinched end bends out past its half circle.
     pub end_curvature_mm: f64,
+    /// How the metal goes on past the end stones of a bent row.
+    pub extension: ChannelExtension,
     /// Emit the second side wall for callers constructing a single-sided sweep.
     pub mirror: bool,
     /// Apply the first end edits symmetrically to the far end of an open row.
@@ -160,6 +161,7 @@ impl Default for MetalPieceParams {
             top_profile: MetalCap::Flat,
             profile_offset_mm: 0.,
             end_curvature_mm: 0.,
+            extension: ChannelExtension::Line,
             tweak_corners: false,
             use_border: false,
         }
@@ -192,7 +194,7 @@ impl MetalPieceParams {
         }
         if !self.profile_offset_mm.is_finite() || !self.end_curvature_mm.is_finite() {return Err(Error::Invalid("metal profile position"));}
         if !self.profile_end_width_mm.is_finite()
-            || !(0.0..=self.wall_mm).contains(&self.profile_end_width_mm)
+            || !(0.0..=10.0).contains(&self.profile_end_width_mm)
         {
             return Err(Error::Invalid("metal piece end width"));
         }
@@ -213,9 +215,40 @@ pub struct MetalPiece {
     pub on_border: bool,
     /// The walls were built on a picked curve (the sheet's `Curve` mode, no border needed).
     pub on_curve: bool,
+    /// Outside Center: the floor that closes the rim. It runs into the walls, to be joined.
+    pub floor: Option<Mesh>,
+    /// Per side of the row, where in the bodies the sections the handles sit on begin: the one
+    /// in the middle and the two at the ends, as `(body, first vertex)`.
+    pub handles: Vec<[(usize, usize); 3]>,
 }
 
 impl MetalPiece {
+    /// Corner `k` of the section in the middle of the wall on side `side`.
+    pub fn middle_corner(&self, side: usize, k: usize) -> Option<Point3> {
+        self.corner(self.handles.get(side)?[0], k)
+    }
+
+    /// Corner `k` of the section at one end of the wall on side `side`.
+    pub fn end_corner(&self, side: usize, end: usize, k: usize) -> Option<Point3> {
+        self.corner(*self.handles.get(side)?.get(1 + end)?, k)
+    }
+
+    fn corner(&self, (body, first): (usize, usize), k: usize) -> Option<Point3> {
+        self.bodies.get(body)?.vertices.get(first + k).copied()
+    }
+
+    /// The sections the handles sit on when each wall is a body of its own.
+    fn wall_handles(bodies: &[Mesh], ring: usize) -> Vec<[(usize, usize); 3]> {
+        bodies
+            .iter()
+            .enumerate()
+            .map(|(body, mesh)| {
+                let count = mesh.vertices.len() / ring;
+                [(body, count / 2 * ring), (body, 0), (body, (count - 1) * ring)]
+            })
+            .collect()
+    }
+
     pub fn summary(&self) -> String {
         format!(
             "{} {} bodies, {:.3} mm3{}{}",
@@ -234,65 +267,15 @@ impl MetalPiece {
     }
 }
 
-/// The sweep stations of a row: one per stone, with the terminal stations pushed out by the
-/// end offset for an open row.
-fn stations(row: &GemRow, params: &MetalPieceParams) -> Result<Vec<Station>> {
-    let mut frames: Vec<(Point3, Point3, Point3)> = Vec::with_capacity(row.len() + 2);
-    for index in 0..row.len() {
-        frames.push((
-            row.stone(index)?.center,
-            row.side_at(index)?,
-            row.normal_at(index)?,
-        ));
-    }
-    if !row.is_closed() && params.gem_end_offset_mm != 0.0 {
-        let offset = params.gem_end_offset_mm;
-        let first_tangent = row.tangent_at(0)?;
-        frames.insert(
-            0,
-            (
-                add(frames[0].0, mul(first_tangent, -offset)),
-                frames[0].1,
-                frames[0].2,
-            ),
-        );
-        let last = frames.len() - 1;
-        let last_tangent = row.tangent_at(row.len() - 1)?;
-        frames.push((
-            add(frames[last].0, mul(last_tangent, offset)),
-            frames[last].1,
-            frames[last].2,
-        ));
-    }
-    if frames.len() > MAX_INSTANCES {
-        return Err(Error::Budget("metal piece stations"));
-    }
-    frames
-        .into_iter()
-        .map(|(origin, side, normal)| Station::new(origin, side, normal))
-        .collect()
-}
-
-/// The closed 2D section of a mode, in `(side, normal)` coordinates. A positive `side` is the
-/// left of travel, so the outside wall is at `+half`.
-fn section(mode: MetalPieceMode, params: &MetalPieceParams, gem_radius: f64) -> Vec<(f64, f64)> {
-    let half = gem_radius + params.gem_offset_mm;
+/// The closed 2D section of a mode that runs along the row, in `(across, up)` coordinates about
+/// the rail, `half` being half the stone with its offset.
+fn section(mode: MetalPieceMode, params: &MetalPieceParams, half: f64) -> Vec<(f64, f64)> {
     let wall = params.wall_mm;
     let height = params.height_mm;
     let depth = params.depth_mm;
     let floor = params.floor_mm.min(depth * 0.9);
     let outline = match mode {
-        MetalPieceMode::Outside
-        | MetalPieceMode::Top
-        | MetalPieceMode::RoundCorners
-        | MetalPieceMode::PinchedEnds
-        | MetalPieceMode::ClosedOutside
-        | MetalPieceMode::ClosedTop => vec![
-            (half, -depth),
-            (half + wall, -depth),
-            (half + wall, height),
-            (half, height),
-        ],
+        // The stones sit in a bar; its walls end at the girdle.
         MetalPieceMode::Inside | MetalPieceMode::ClosedInside => vec![
             (-(half + wall), -depth),
             (half + wall, -depth),
@@ -303,20 +286,29 @@ fn section(mode: MetalPieceMode, params: &MetalPieceParams, gem_radius: f64) -> 
             (-half, 0.0),
             (-(half + wall), 0.0),
         ],
-        MetalPieceMode::OutsideCenter => vec![
-            (-(half + wall), -depth),
+        // The cutter: as wide as the stones below the girdle, wider above it.
+        MetalPieceMode::Top | MetalPieceMode::ClosedTop => {
+            return [
+                (-half, -depth),
+                (half, -depth),
+                (half, 0.0),
+                (half + wall, 0.0),
+                (half + wall, height),
+                (-(half + wall), height),
+                (-(half + wall), 0.0),
+                (-half, 0.0),
+            ]
+            .map(|(x, z)| (x, z - params.profile_offset_mm))
+            .to_vec();
+        }
+        _ => vec![
+            (half, -depth),
             (half + wall, -depth),
             (half + wall, height),
             (half, height),
-            (half, -depth + floor),
-            (-half, -depth + floor),
-            (-half, height),
-            (-(half + wall), height),
         ],
-        // Curve mode is refused before a section is built.
-        MetalPieceMode::Curve => Vec::new(),
     };
-    cap_section(&outline,params)
+    cap_section(&outline, params)
 }
 
 /// Insert the top contour on each wall before sweeping. U sections have two top edges.
@@ -336,48 +328,265 @@ fn cap_section(outline: &[(f64, f64)], params: &MetalPieceParams) -> Vec<(f64, f
     result
 }
 
-fn end_taper(mode: MetalPieceMode, params: &MetalPieceParams) -> f64 {
-    match mode {
-        MetalPieceMode::RoundCorners | MetalPieceMode::PinchedEnds => {
-            (1.0 - params.profile_end_width_mm / params.wall_mm).clamp(0.05, 1.0)
-        }
-        _ => 1.0,
+/// One place of a rim that runs round the row: where its inner and its outer face stand, as
+/// `(along, across)` on the rail, and how much of each end edit it takes.
+#[derive(Clone)]
+struct RimPlace {
+    inner: [f64; 2],
+    outer: [f64; 2],
+    ends: [[f64; 2]; 2],
+}
+
+/// Segments of a rounded end.
+const END_SEGMENTS: usize = 24;
+
+fn past(params: &MetalPieceParams, length: f64) -> Past {
+    match params.extension {
+        ChannelExtension::Line => Past::Line,
+        ChannelExtension::Arc => Past::Arc,
+        ChannelExtension::Smooth => Past::Smooth(length),
     }
 }
 
-/// The turn angle at a station, in degrees (0 for a straight row).
-fn turn_deg(stations: &[Station], index: usize, closed: bool) -> f64 {
-    let count = stations.len();
-    if count < 3 {
-        return 0.0;
+/// A place on the rail mapped into space: `along` mm from the first stone, `across` to its left.
+fn on_rail(rail: &RowRail, params: &MetalPieceParams, along: f64, across: f64, up: f64) -> Result<Point3> {
+    let reach = rail.ends_mm[0].max(rail.ends_mm[1]) + params.wall_mm;
+    Ok(rail.station(along, past(params, reach))?.point(0.0, across, up))
+}
+
+/// How much wider the metal is at `s` when Tweak Corners is on: up to a tenth at a right angle,
+/// so that a sharp turn does not pinch it.
+fn corner_room(rail: &RowRail, params: &MetalPieceParams, s: f64) -> f64 {
+    if !params.tweak_corners {
+        return 1.0;
     }
-    let previous = if index == 0 {
-        if closed {
-            Some(count - 1)
-        } else {
-            None
+    let turn = (0..rail.len())
+        .filter(|&k| (rail.place(k) - s).abs() < 1.0e-9)
+        .map(|k| rail.turn_at(k).to_degrees())
+        .fold(0.0, f64::max);
+    if turn > 15.0 { 1.0 + 0.1 * (turn / 90.0).min(1.0) } else { 1.0 }
+}
+
+/// The rim round an open row: along one side, across the end, back along the other side.
+fn rim_places(rail: &RowRail, params: &MetalPieceParams) -> Result<(Vec<RimPlace>, [[usize; 3]; 2])> {
+    let round = matches!(params.mode, MetalPieceMode::RoundCorners | MetalPieceMode::PinchedEnds);
+    let pinched = params.mode == MetalPieceMode::PinchedEnds;
+    let end_wall = if params.profile_end_width_mm > 0.0 { params.profile_end_width_mm } else { params.wall_mm };
+    let length = rail.length();
+    let reach = rail.ends_mm.map(|end| end + params.gem_end_offset_mm);
+    let last = rail.len() - 1;
+    // Between an end stone and its neighbour a pinched wall leans in, clear of both stones.
+    let gaps: Vec<(f64, f64)> = if pinched {
+        let mut gaps = vec![(rail.place(0), rail.place(1))];
+        if last > 1 {
+            gaps.push((rail.place(last - 1), rail.place(last)));
         }
+        gaps
     } else {
-        Some(index - 1)
+        Vec::new()
     };
-    let next = if index + 1 == count {
-        if closed {
-            Some(0)
-        } else {
-            None
+    let half_at = |s: f64| -> Result<f64> {
+        let room = corner_room(rail, params, s);
+        let half = (rail.station(s, Past::Line)?.half_mm + params.gem_offset_mm) * room;
+        let mut lean = 0.0;
+        for &(a, b) in &gaps {
+            if s > a && s < b {
+                let step = b - a;
+                let deep = (step * step / (20.0 * half.max(0.05))).min(0.3 * half);
+                lean = deep * (std::f64::consts::PI * (s - a) / step).sin().powi(2);
+            }
         }
-    } else {
-        Some(index + 1)
+        Ok(half - lean)
     };
-    let (Some(previous), Some(next)) = (previous, next) else {
-        return 0.0;
+    let mut along = rail.places()?;
+    for &(a, b) in &gaps {
+        along.extend((1..12).map(|i| a + (b - a) * i as f64 / 12.0));
+    }
+    along.sort_by(f64::total_cmp);
+    along.dedup_by(|a, b| (*a - *b).abs() < 1.0e-6);
+    if !round {
+        // The corners of the rim take the place of its first and last side sections.
+        along.retain(|s| *s > -reach[0] + 1.0e-6 && *s < length + reach[1] - 1.0e-6);
+        if rail.is_plain() {
+            along = vec![length * 0.5];
+        }
+    }
+    let side = |s: f64, sign: f64| -> Result<RimPlace> {
+        let half = half_at(s)?;
+        Ok(RimPlace {
+            inner: [s, sign * half],
+            outer: [s, sign * (half + params.wall_mm * corner_room(rail, params, s))],
+            ends: [[0.0; 2]; 2],
+        })
     };
-    let incoming = sub(stations[index].origin, stations[previous].origin);
-    let outgoing = sub(stations[next].origin, stations[index].origin);
-    let (Ok(incoming), Ok(outgoing)) = (unit(incoming), unit(outgoing)) else {
-        return 0.0;
+    let end = |which: usize| -> Result<Vec<RimPlace>> {
+        // Walked from the left side to the right at the far end, the other way at the near one.
+        let (place, way) = if which == 1 { (length, 1.0) } else { (0.0, -1.0) };
+        let half = half_at(place)?;
+        if !round {
+            return Ok([way, -way]
+                .map(|sign| {
+                    let mut ends = [[0.0; 2]; 2];
+                    ends[which][usize::from(sign < 0.0)] = 1.0;
+                    RimPlace {
+                        inner: [place + way * reach[which], sign * half],
+                        outer: [place + way * (reach[which] + end_wall), sign * (half + params.wall_mm)],
+                        ends,
+                    }
+                })
+                .to_vec());
+        }
+        let deep = (reach[which] + params.end_curvature_mm).max(0.05);
+        Ok((1..END_SEGMENTS)
+            .map(|i| {
+                let (sin, cos) = (std::f64::consts::PI * i as f64 / END_SEGMENTS as f64).sin_cos();
+                let across = way * cos;
+                let mut ends = [[0.0; 2]; 2];
+                ends[which] = [sin * (1.0 + across) * 0.5, sin * (1.0 - across) * 0.5];
+                RimPlace {
+                    inner: [place + way * deep * sin, across * half],
+                    outer: [place + way * (deep + end_wall) * sin, across * (half + params.wall_mm)],
+                    ends,
+                }
+            })
+            .collect())
     };
-    dot(incoming, outgoing).clamp(-1.0, 1.0).acos().to_degrees()
+    if reach[0] + reach[1] + length < 0.1 {
+        return Err(Error::Invalid("metal piece end offset"));
+    }
+    let mut places: Vec<RimPlace> = along.iter().map(|&s| side(s, 1.0)).collect::<Result<_>>()?;
+    let left = places.len();
+    let far = end(1)?;
+    let spread = far.len();
+    places.extend(far);
+    for &s in along.iter().rev() {
+        places.push(side(s, -1.0)?);
+    }
+    let near = places.len();
+    places.extend(end(0)?);
+    let quarter = if round { spread / 4 } else { 0 };
+    // Sides are 0, left, and 1, right; the near end is walked from right to left.
+    let handles = [
+        [left / 2, near + spread - 1 - quarter, left + quarter],
+        [left + spread + left / 2, near + quarter, left + spread - 1 - quarter],
+    ];
+    Ok((places, handles))
+}
+
+/// The rim of Outside, Round Corners, Pinched Ends and Outside Center: one wall all the way round.
+fn rim(rail: &RowRail, params: &MetalPieceParams) -> Result<(Mesh, Vec<[(usize, usize); 3]>)> {
+    let profile = section(params.mode, params, 0.0);
+    let ring = profile.len();
+    let (places, handles) = rim_places(rail, params)?;
+    let mut vertices = Vec::with_capacity(places.len() * ring);
+    for place in &places {
+        for (k, &(x, z)) in profile.iter().enumerate() {
+            let [edit_x, edit_z] = params.profile_edits[k];
+            let (mut x, mut z, mut out) = (x + edit_x, z + edit_z, 0.0);
+            for (end, sides) in place.ends.iter().enumerate() {
+                let from = if params.mirror_ends { 0 } else { end };
+                for (side, share) in sides.iter().enumerate() {
+                    let edit = params.end_edits[from][side][k];
+                    x += edit[0] * share;
+                    z += edit[1] * share;
+                    out += edit[2] * share * if end == 0 { -1.0 } else { 1.0 };
+                }
+            }
+            let t = x / params.wall_mm;
+            let at = |i: usize| place.inner[i] + (place.outer[i] - place.inner[i]) * t;
+            vertices.push(on_rail(rail, params, at(0) + out, at(1), z)?);
+        }
+    }
+    let handles = handles.map(|of| of.map(|place| (0, place * ring))).to_vec();
+    Ok((outward(vertices, places.len(), ring, true), handles))
+}
+
+/// A bar along the row, square at both ends of an open row.
+fn bar(rail: &RowRail, params: &MetalPieceParams, sign: f64, side: usize) -> Result<Mesh> {
+    let reach = rail.ends_mm.map(|end| end + params.gem_end_offset_mm);
+    let mut along = rail.places()?;
+    if !rail.closed {
+        along.retain(|s| *s > -reach[0] + 1.0e-6 && *s < rail.length() + reach[1] - 1.0e-6);
+        if rail.is_plain() {
+            along.clear();
+        }
+        along.insert(0, -reach[0]);
+        along.push(rail.length() + reach[1]);
+        if along[along.len() - 1] - along[0] < 0.1 {
+            return Err(Error::Invalid("metal piece end offset"));
+        }
+    }
+    let count = along.len();
+    let mut ring = 0;
+    let mut vertices = Vec::new();
+    for (i, &s) in along.iter().enumerate() {
+        let room = corner_room(rail, params, s);
+        let half = rail.station(s, Past::Line)?.half_mm + params.gem_offset_mm;
+        let profile = section(params.mode, params, half);
+        ring = profile.len();
+        for (k, &(x, z)) in profile.iter().enumerate() {
+            let [mut dx, mut dz] = params.profile_edits[k];
+            let mut out = 0.0;
+            if !rail.closed && (i == 0 || i + 1 == count) {
+                let end = usize::from(i != 0);
+                let edit = params.end_edits[if params.mirror_ends { 0 } else { end }][side][k];
+                dx += edit[0];
+                dz += edit[1];
+                out = if end == 0 { -edit[2] } else { edit[2] };
+            }
+            vertices.push(on_rail(rail, params, s + out, sign * (x * room + dx), z + dz)?);
+        }
+    }
+    Ok(outward(vertices, count, ring, rail.closed))
+}
+
+/// The floor of Outside Center, from wall to wall; `into` is how far it runs into them.
+fn floor(rail: &RowRail, params: &MetalPieceParams, into: f64) -> Result<Mesh> {
+    let end_wall = if params.profile_end_width_mm > 0.0 { params.profile_end_width_mm } else { params.wall_mm };
+    let bottom = -params.depth_mm - params.profile_offset_mm;
+    let top = bottom + params.floor_mm.min(params.depth_mm * 0.9);
+    let reach = rail.ends_mm.map(|end| end + params.gem_end_offset_mm + end_wall * into);
+    let mut along = rail.places()?;
+    along.retain(|s| *s > -reach[0] + 1.0e-6 && *s < rail.length() + reach[1] - 1.0e-6);
+    if rail.is_plain() {
+        along.clear();
+    }
+    along.insert(0, -reach[0]);
+    along.push(rail.length() + reach[1]);
+    let mut vertices = Vec::with_capacity(along.len() * 4);
+    for &s in &along {
+        let half = rail.station(s, Past::Line)?.half_mm + params.gem_offset_mm + params.wall_mm * into;
+        for (x, z) in [(-half, bottom), (half, bottom), (half, top), (-half, top)] {
+            vertices.push(on_rail(rail, params, s, x, z)?);
+        }
+    }
+    Ok(outward(vertices, along.len(), 4, false))
+}
+
+/// The closed mesh of sections that follow one another, its faces looking out.
+fn outward(vertices: Vec<Point3>, count: usize, ring: usize, closed: bool) -> Mesh {
+    let mut faces: Vec<Vec<u32>> = Vec::with_capacity(count * ring + 2);
+    for station in 0..if closed { count } else { count - 1 } {
+        let next = (station + 1) % count;
+        for k in 0..ring {
+            let following = (k + 1) % ring;
+            faces.push(
+                [station * ring + k, station * ring + following, next * ring + following, next * ring + k]
+                    .map(|index| index as u32)
+                    .to_vec(),
+            );
+        }
+    }
+    if !closed {
+        faces.push((0..ring as u32).rev().collect());
+        faces.push((((count - 1) * ring) as u32..(count * ring) as u32).collect());
+    }
+    if crate::settings::signed_volume(&vertices, &faces) < 0.0 {
+        for face in &mut faces {
+            face.reverse();
+        }
+    }
+    Mesh { vertices, faces, normals: Vec::new(), colors: Vec::new(), corner_uvs: Vec::new() }
 }
 
 /// Build the metal piece of a row.
@@ -393,76 +602,43 @@ pub fn build(row: &GemRow, params: &MetalPieceParams) -> Result<MetalPiece> {
     if row.is_closed() != params.mode.wants_closed_row() {
         return Err(Error::Invalid("metal piece mode on row shape"));
     }
-    let stations = stations(row, params)?;
-    let has_end_caps = !row.is_closed() && params.gem_end_offset_mm != 0.0;
-    let taper = end_taper(params.mode, params);
-    let mirrored = matches!(
-        params.mode,
+    let rail = RowRail::along(row, 0.0)?;
+    let ring = section(params.mode, params, 1.0).len();
+    let mut floor_body = None;
+    let (bodies, handles) = match params.mode {
         MetalPieceMode::Outside
-            | MetalPieceMode::Top
-            | MetalPieceMode::RoundCorners
-            | MetalPieceMode::PinchedEnds
-            | MetalPieceMode::ClosedOutside
-            | MetalPieceMode::ClosedTop
-    );
-    let sides: Vec<f64> = if mirrored && params.mirror {
-        vec![1.0, -1.0]
-    } else {
-        vec![1.0]
-    };
-    let mut bodies = Vec::new();
-    let mut volume = 0.0;
-    for sign in sides {
-        let mut shaped: Vec<Vec<(f64, f64)>> = Vec::with_capacity(stations.len());
-        for index in 0..stations.len() {
-            let stone_idx = if has_end_caps {
-                index.saturating_sub(1).min(row.len() - 1)
-            } else {
-                index.min(row.len() - 1)
-            };
-            let stone_radius = row.stone(stone_idx)?.radius_mm();
-            let mut section = section(params.mode, params, stone_radius);
-            if section.len() < 3 {
-                return Err(Error::Invalid("metal piece section"));
+        | MetalPieceMode::RoundCorners
+        | MetalPieceMode::PinchedEnds
+        | MetalPieceMode::OutsideCenter => {
+            let (body, handles) = rim(&rail, params)?;
+            if params.mode == MetalPieceMode::OutsideCenter && params.floor_mm > 0.0 {
+                floor_body = Some((floor(&rail, params, 0.5)?, floor(&rail, params, 0.0)?));
             }
-            let mut corner = 1.0;
-            if params.tweak_corners {
-                let turn = turn_deg(&stations, index, row.is_closed());
-                if turn > 15.0 {
-                    // "the channel will get slightly larger at the corner to accommodate for
-                    // pinching": at most a 10 % widening at a 90° corner.
-                    corner = 1.0 + 0.1 * (turn / 90.0).min(1.0);
-                }
-            }
-            if taper < 1.0 && !row.is_closed() {
-                let nearest = index.min(stations.len() - 1 - index);
-                let factor = match nearest {
-                    0 => taper,
-                    1 => (1.0 + taper) * 0.5,
-                    _ => 1.0,
-                };
-                if params.mode == MetalPieceMode::RoundCorners && nearest == 0 {
-                    let smooth = factor * factor * (3.0 - 2.0 * factor);
-                    for point in &mut section {
-                        point.1 *= smooth * 0.5 + 0.5;
-                    }
-                }
-                for point in &mut section {
-                    point.0 *= factor;
-                }
-            }
-            for point in &mut section {
-                point.0 *= sign * corner;
-            }
-            shaped.push(section);
+            (vec![body], handles)
         }
-        let body = sweep_section_varying(&stations, &shaped, row.is_closed(), params, bodies.len(), sign)?;
-        let report = inspect_solid(&body)?;
-        volume += report.volume_mm3;
-        bodies.push(body);
+        MetalPieceMode::ClosedOutside => {
+            let mut bodies = vec![bar(&rail, params, 1.0, 0)?];
+            if params.mirror {
+                bodies.push(bar(&rail, params, -1.0, 1)?);
+            }
+            let handles = MetalPiece::wall_handles(&bodies, ring);
+            (bodies, handles)
+        }
+        _ => {
+            let bodies = vec![bar(&rail, params, 1.0, 0)?];
+            let handles = MetalPiece::wall_handles(&bodies, ring);
+            (bodies, handles)
+        }
+    };
+    let mut volume = 0.0;
+    for body in &bodies {
+        volume += inspect_solid(body)?.volume_mm3;
+    }
+    if let Some((_, between)) = &floor_body {
+        volume += inspect_solid(between)?.volume_mm3;
     }
     Ok(MetalPiece {
-        section_vertices: section(params.mode,params,1.).len(),
+        section_vertices: ring,
         mode: params.mode,
         bodies,
         volume_mm3: volume,
@@ -470,6 +646,8 @@ pub fn build(row: &GemRow, params: &MetalPieceParams) -> Result<MetalPiece> {
         closed_row: row.is_closed(),
         on_border: false,
         on_curve: false,
+        floor: floor_body.map(|(whole, _)| whole),
+        handles,
     })
 }
 
@@ -517,6 +695,8 @@ pub fn build_with_border(
     }
     Ok(MetalPiece {
         mode: params.mode,
+        handles: MetalPiece::wall_handles(&bodies, section.len()),
+        floor: None,
         bodies,
         volume_mm3: volume,
         is_cutter: params.mode.is_cutter(),
@@ -559,7 +739,8 @@ pub fn build_along_curve(
         .iter()
         .map(|stone| stone.diameter_mm)
         .fold(0.0_f64, f64::max)
-        .max(0.2);
+        .max(0.2)
+        * 0.5;
     let count = ((length / step).ceil() as usize).clamp(2, MAX_INSTANCES);
     let section = cap_section(&[
         (0.0, -params.depth_mm),
@@ -593,6 +774,8 @@ pub fn build_along_curve(
     }
     Ok(MetalPiece {
         mode: params.mode,
+        handles: MetalPiece::wall_handles(&bodies, section.len()),
+        floor: None,
         bodies,
         volume_mm3: volume,
         is_cutter: false,
@@ -686,54 +869,7 @@ fn sweep_section_varying(
             ));
         }
     }
-    let mut faces: Vec<Vec<u32>> = Vec::new();
-    let spans = if closed_path {
-        stations.len()
-    } else {
-        stations.len() - 1
-    };
-    for station in 0..spans {
-        let next = (station + 1) % stations.len();
-        for index in 0..ring {
-            let following = (index + 1) % ring;
-            faces.push(vec![
-                (station * ring + index) as u32,
-                (station * ring + following) as u32,
-                (next * ring + following) as u32,
-                (next * ring + index) as u32,
-            ]);
-        }
-    }
-    if !closed_path {
-        for (station, forward) in [(0usize, false), (stations.len() - 1, true)] {
-            let center = vertices.len() as u32;
-            let sum=vertices[station*ring..(station+1)*ring].iter().copied().fold([0.;3],add);
-            vertices.push(mul(sum,1./ring as f64));
-            for index in 0..ring {
-                let following = (index + 1) % ring;
-                let a = (station * ring + index) as u32;
-                let b = (station * ring + following) as u32;
-                if forward {
-                    faces.push(vec![center, a, b]);
-                } else {
-                    faces.push(vec![center, b, a]);
-                }
-            }
-        }
-    }
-    let mut mesh = Mesh {
-        vertices,
-        faces,
-        normals: Vec::new(),
-        colors: Vec::new(),
-        corner_uvs: Vec::new(),
-    };
-    if crate::settings::signed_volume(&mesh.vertices, &mesh.faces) < 0.0 {
-        for face in &mut mesh.faces {
-            face.reverse();
-        }
-    }
-    Ok(mesh)
+    Ok(outward(vertices, stations.len(), ring, closed_path))
 }
 
 /// The wall offset from the row centre, exposed for the viewport handle position.
@@ -849,20 +985,62 @@ mod tests {
         );
     }
 
+    fn piece(row: &GemRow, mode: MetalPieceMode) -> MetalPiece {
+        build(row, &MetalPieceParams { mode, ..MetalPieceParams::default() }).unwrap()
+    }
+
+    fn span(mesh: &Mesh, axis: usize) -> [f64; 2] {
+        mesh.vertices.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |[lo, hi], p| [lo.min(p[axis]), hi.max(p[axis])])
+    }
+
     #[test]
-    fn outside_mirrors_into_two_bodies_and_inside_is_one_u_channel() {
-        let outside = build(&open_row(), &MetalPieceParams::default()).unwrap();
-        assert_eq!(outside.bodies.len(), 2);
-        let inside = build(
-            &open_row(),
-            &MetalPieceParams {
-                mode: MetalPieceMode::Inside,
-                ..MetalPieceParams::default()
-            },
-        )
-        .unwrap();
+    fn outside_is_one_rim_that_holds_the_whole_end_stones() {
+        // Three 2 mm stones side by side: the opening is 6 by 2 mm, the wall 0.8 mm.
+        let outside = piece(&open_row(), MetalPieceMode::Outside);
+        assert_eq!(outside.bodies.len(), 1);
+        let x = span(&outside.bodies[0], 0);
+        assert!((x[1] - x[0] - 7.6).abs() < 1.0e-9, "{x:?}");
+        assert!((outside.volume_mm3 - (7.6 * 3.6 - 6.0 * 2.0) * 2.2).abs() < 1.0e-9);
+        let center = piece(&open_row(), MetalPieceMode::OutsideCenter);
+        assert!((center.volume_mm3 - outside.volume_mm3 - 6.0 * 2.0 * 0.6).abs() < 1.0e-9);
+        assert!(center.floor.is_some());
+        let inside = piece(&open_row(), MetalPieceMode::Inside);
         assert_eq!(inside.bodies.len(), 1);
         assert!(!inside.is_cutter);
+        assert!((inside.volume_mm3 - 6.0 * (3.6 * 1.2 - 2.0 * 0.6)).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn rounded_and_pinched_ends_go_round_the_end_stones() {
+        use std::f64::consts::PI;
+        let round = piece(&open_row(), MetalPieceMode::RoundCorners);
+        let expected = (4.0 * 1.6 + PI * (1.8 * 1.8 - 1.0)) * 2.2;
+        assert!((round.volume_mm3 - expected).abs() < expected * 0.01, "{} {expected}", round.volume_mm3);
+        let pinched = piece(&open_row(), MetalPieceMode::PinchedEnds);
+        // The wall leans in between the stones and never touches one.
+        let near = pinched.bodies[0].vertices.iter().map(|p| {
+            [0.0, 2.0, 4.0].map(|x: f64| (p[0] - x).hypot(p[1])).into_iter().fold(f64::INFINITY, f64::min)
+        }).fold(f64::INFINITY, f64::min);
+        assert!((0.999..1.001).contains(&near), "{near}");
+        let waist = pinched.bodies[0].vertices.iter().map(|p| p[1].abs()).fold(f64::INFINITY, f64::min);
+        assert!(waist < 0.85 || pinched.bodies[0].vertices.iter().any(|p| (p[0] - 1.0).abs() < 0.01 && p[1].abs() < 0.85));
+        let longer = build(&open_row(), &MetalPieceParams { mode: MetalPieceMode::RoundCorners, end_curvature_mm: 0.5, ..Default::default() }).unwrap();
+        let (a, b) = (span(&round.bodies[0], 0), span(&longer.bodies[0], 0));
+        assert!((b[1] - a[1] - 0.5).abs() < 1.0e-9 && (a[0] - b[0] - 0.5).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn a_closed_row_gives_smooth_round_walls() {
+        let outside = piece(&closed_row(), MetalPieceMode::ClosedOutside);
+        assert_eq!(outside.bodies.len(), 2);
+        // Eight stones only, yet the walls are circles: the inner face of the outer one is at 11.
+        let reach = |mesh: &Mesh| mesh.vertices.iter().map(|p| p[0].hypot(p[1])).fold([f64::INFINITY, 0.0_f64], |[lo, hi], r| [lo.min(r), hi.max(r)]);
+        let mut walls = [reach(&outside.bodies[0]), reach(&outside.bodies[1])];
+        walls.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        for (have, want) in walls.iter().flatten().zip([8.2, 9.0, 11.0, 11.8]) {
+            assert!((have - want).abs() < 0.03, "{walls:?}");
+        }
+        assert!(outside.bodies[0].vertices.len() > 8 * 4 * 4);
     }
 
     #[test]
@@ -1002,7 +1180,7 @@ mod tests {
     }
 
     #[test]
-    fn the_end_treatment_narrows_the_terminal_station() {
+    fn the_end_wall_has_its_own_thickness() {
         let pinched = build(
             &open_row(),
             &MetalPieceParams {

@@ -980,8 +980,11 @@ fn channel_gem(
         let (negative, positive) = if dot(x, tangent) >= 0.0 { (first, last) } else { (last, first) };
         let wide = negative.max(positive);
         let narrow = negative.min(positive);
-        let aspects = params.aspects_pct.as_deref().ok_or(Error::Missing("channel aspects"))?;
-        let ratio = nearest_choice(aspects, 100.0 * narrow / wide)? / 100.0;
+        let ratio = match params.aspects_pct.as_deref() {
+            Some(aspects) => nearest_choice(aspects, 100.0 * narrow / wide)? / 100.0,
+            None if narrow >= wide - 1.0e-6 => 1.0,
+            None => narrow / wide,
+        };
         let width = wide.min(narrow / ratio).min(2.0 * gap / (1.0 + ratio));
         if ratio == 1.0 {
             params.section.clone().set_girdle_mm(length_mm, width)?
@@ -1105,7 +1108,10 @@ pub fn baguette_channel(
     };
     let gems = fit_channel_choices(usable, params, full_loop, |leading_edge, length| {
         let fraction = station(leading_edge + length * 0.5);
-        let end_gaps = if params.aspects_pct.is_some() && !params.straight {
+        // A baguette with no listed aspect follows the walls exactly: each end is as wide as they
+        // are apart there, so it touches both and crosses neither.
+        let follows_walls = params.section.shape == crate::gem::GemShape::Baguette && params.taper >= 1.0;
+        let end_gaps = if (params.aspects_pct.is_some() || follows_walls) && !params.straight {
             let first = channel_point(a, b, station(leading_edge), limits)?.4;
             let last = channel_point(a, b, station(leading_edge + length), limits)?.4;
             Some((first, last))
@@ -1588,7 +1594,7 @@ fn build_domed_prong(
     } else {
         profile.push((0.0, z_top));
     }
-    let mut mesh = crate::settings::revolve_profile(&profile, 16)?;
+    let mut mesh = crate::settings::revolve_profile(&profile, 24)?;
     let frame = crate::settings::Frame::from_axis(position, axis, [1.0, 0.0, 0.0])?;
     for v in &mut mesh.vertices {
         *v = frame.point(*v)?;

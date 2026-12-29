@@ -294,7 +294,7 @@ handler = "om9_addon_session"
 interactive = true
 builder = true
 mesh_data = true
-aliases = ["MeshReducer"]
+aliases = ["MeshReducer", "EmbossDecimator", "Decimator"]
 summary = "Giảm số tam giác của lưới theo %."
 steps = ["Chọn lưới.", "Chỉnh %.", "Enter."]
 
@@ -341,6 +341,172 @@ mesh_data = true
 aliases = ["CenterLine"]
 summary = "Dựng đường giữa trên mặt theo hai đường dẫn."
 steps = ["Chọn mặt và hai đường hở trên mặt.", "Enter."]
+
+[[commands]]
+id = "AnalyzeEdgeToolsShowEdges"
+label = "Show Edges"
+handler = "om9_addon_session"
+interactive = true
+brep_data = true
+mesh_data = true
+aliases = ["ShowEdges"]
+summary = "Hiện các cạnh hở, cạnh không hợp lệ hoặc mọi cạnh."
+steps = ["Chọn vật hoặc cạnh theo câu nhắc.", "Enter."]
+
+[[commands]]
+id = "AnalyzeEdgeToolsSplitEdge"
+label = "Split Edge"
+handler = "om9_addon_session"
+interactive = true
+brep_data = true
+aliases = ["SplitEdge"]
+summary = "Tách một cạnh tại các điểm bấm."
+steps = ["Chọn vật hoặc cạnh theo câu nhắc.", "Enter."]
+
+[[commands]]
+id = "AnalyzeEdgeToolsMergeEdge"
+label = "Merge Edge"
+handler = "om9_addon_session"
+interactive = true
+brep_data = true
+aliases = ["MergeEdge"]
+summary = "Gộp các cạnh hở nối tiếp nhau thành một."
+steps = ["Chọn vật hoặc cạnh theo câu nhắc.", "Enter."]
+
+[[commands]]
+id = "AnalyzeEdgeToolsJoin2NakedEdges"
+label = "Join 2 Naked Edges"
+handler = "om9_addon_session"
+interactive = true
+brep_data = true
+aliases = ["JoinEdge"]
+summary = "Nối hai cạnh hở dù cách nhau quá dung sai."
+steps = ["Chọn vật hoặc cạnh theo câu nhắc.", "Enter."]
+
+[[commands]]
+id = "AnalyzeEdgeToolsUnjoinEdge"
+label = "Unjoin Edge"
+handler = "om9_addon_session"
+interactive = true
+brep_data = true
+aliases = ["UnjoinEdge"]
+summary = "Tách rời các mặt tại những cạnh đã chọn."
+steps = ["Chọn vật hoặc cạnh theo câu nhắc.", "Enter."]
+
+[[commands]]
+id = "AnalyzeDiagnosticsSelectBadObjects"
+label = "Select Bad Objects"
+handler = "om9_addon_session"
+interactive = true
+aliases = ["SelBadObjects"]
+summary = "Chọn mọi vật bị hỏng trong bản vẽ."
+steps = ["Chọn vật hoặc cạnh theo câu nhắc.", "Enter."]
+
+[[commands]]
+id = "AnalyzeDiagnosticsCheck"
+label = "Check"
+handler = "om9_addon_session"
+interactive = true
+aliases = ["Check"]
+summary = "Kiểm tra vật có hợp lệ không và báo lý do."
+steps = ["Chọn vật hoặc cạnh theo câu nhắc.", "Enter."]
+
+[[commands]]
+id = "OthersExtractBadSurface"
+label = "Extract Bad Surface"
+handler = "om9_addon_session"
+interactive = true
+brep_data = true
+aliases = ["ExtractBadSrf"]
+summary = "Tách các mặt hỏng khỏi khối."
+steps = ["Chọn vật hoặc cạnh theo câu nhắc.", "Enter."]
+
+[[commands]]
+id = "AnalyzeCenterPoint"
+label = "Center Object"
+handler = "om9_addon_session"
+interactive = true
+aliases = ["CenterObject"]
+summary = "Đưa vật về giữa trục hoặc đặt điểm ở tâm vật."
+steps = ["Chọn vật hoặc cạnh theo câu nhắc.", "Enter."]
+
+[[commands]]
+id = "EditGroupsGroup"
+label = "Group"
+handler = "om9_addon_session"
+interactive = true
+aliases = ["Group"]
+summary = "Nhóm các vật đã chọn."
+steps = ["Chọn vật hoặc cạnh theo câu nhắc.", "Enter."]
+
+[[commands]]
+id = "EditGroupsUnGroup"
+label = "Ungroup"
+handler = "om9_addon_session"
+interactive = true
+aliases = ["Ungroup"]
+summary = "Bỏ nhóm."
+steps = ["Chọn vật hoặc cạnh theo câu nhắc.", "Enter."]
+
+[[commands]]
+id = "MeshMeshRepairToolsFillHole"
+label = "Fill Hole"
+handler = "om9_addon_session"
+interactive = true
+mesh_data = true
+aliases = ["FillMeshHole"]
+summary = "Vá lỗ của lưới gần chỗ bấm."
+steps = ["Chọn vật hoặc cạnh theo câu nhắc.", "Enter."]
+
+[[commands]]
+id = "MeshMeshRepairToolsFillHoles"
+label = "Fill Holes"
+handler = "om9_addon_session"
+interactive = true
+mesh_data = true
+aliases = ["FillMeshHoles"]
+summary = "Vá mọi lỗ của lưới."
+steps = ["Chọn vật hoặc cạnh theo câu nhắc.", "Enter."]
+
+[[commands]]
+id = "MeshMeshRepairToolsAlignMeshVertices"
+label = "Align Mesh Vertices"
+handler = "om9_addon_session"
+interactive = true
+mesh_data = true
+aliases = ["AlignMeshVertices"]
+summary = "Kéo các đỉnh lưới gần nhau về một chỗ."
+steps = ["Chọn vật hoặc cạnh theo câu nhắc.", "Enter."]
+
+[[commands]]
+id = "MeshMeshEditToolsExtractRenderMesh"
+label = "Extract Render Mesh"
+handler = "om9_addon_session"
+interactive = true
+mesh_data = true
+aliases = ["ExtractRenderMesh"]
+summary = "Lấy lưới hiển thị của vật thành lưới riêng."
+steps = ["Chọn vật hoặc cạnh theo câu nhắc.", "Enter."]
+
+[[commands]]
+id = "MeshApplyMeshUVN"
+label = "Apply Mesh UVN"
+handler = "om9_addon_session"
+interactive = true
+brep_data = true
+mesh_data = true
+aliases = ["ApplyMeshUVN"]
+summary = "Phủ lưới và điểm lên một mặt."
+steps = ["Chọn vật hoặc cạnh theo câu nhắc.", "Enter."]
+
+[[commands]]
+id = "DimensionMake2DDrawing"
+label = "Make 2-D Drawing"
+handler = "om9_addon_session"
+interactive = true
+aliases = ["Make2D"]
+summary = "Vẽ vật thành bản vẽ phẳng: nét thấy, nét khuất, một hình hoặc bốn hình."
+steps = ["Chọn vật.", "Chọn bố cục và loại nét.", "Enter."]
 
 [[settings]]
 key = "rr_size_system"

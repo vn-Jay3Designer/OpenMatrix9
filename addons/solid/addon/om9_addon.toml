@@ -155,6 +155,15 @@ summary = "Tạo khối cầu."
 steps = ["Bấm tâm.", "Gõ/bấm bán kính."]
 
 [[commands]]
+id = "SolidSphereTangenttoCurves"
+label = "Sphere - Tangent to Curves"
+handler = "om9_addon_session"
+interactive = true
+aliases = ["SphereTangent"]
+summary = "Như Sphere > Tangent Rhino 5: cầu tiếp xúc hai đường cong với bán kính cho trước, hoặc ba đường cong."
+steps = ["Chọn đường cong thứ nhất, thứ hai.", "Gõ bán kính, hoặc chọn đường cong thứ ba.", "Bấm gần tâm cầu."]
+
+[[commands]]
 id = "SolidEllipsoidFromCenter"
 label = "Ellipsoid"
 handler = "om9_addon_session"
@@ -327,6 +336,7 @@ label = "Solid Points On"
 handler = "om9_addon_session"
 interactive = true
 mesh_data = true
+brep_data = true
 aliases = ["SolidPtOnCmd"]
 summary = "Bật điểm của khối (đỉnh lưới, điểm điều khiển NURBS) để sửa: bấm điểm, bấm chỗ mới, lặp lại."
 steps = ["Chọn khối.", "Bấm điểm cần dời.", "Bấm (hoặc gõ) vị trí mới. Lặp lại.", "Enter."]

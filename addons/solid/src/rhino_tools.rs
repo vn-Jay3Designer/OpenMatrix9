@@ -295,9 +295,70 @@ fn cast(m: &SelectedMesh, o: Vec3, dir: Vec3) -> Option<f64> {
         .min_by(|a, b| a.total_cmp(b))
 }
 
+/// The two selections of Rhino's Rib and MakeHole: first the curves, then the surface or
+/// polysurface they work on; then the command goes on with both. Selected together before
+/// the command (Matrix's way) they are taken at once.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct TwoPicks {
+    curves: Vec<Selected>,
+    target: Option<Selected>,
+    curves_done: bool,
+    ready: bool,
+    inner: serde_json::Value,
+}
+
+fn two_picks(e: &Event, prompts: [&str; 2], run: fn(&Event) -> Reply) -> Reply {
+    let mut st: TwoPicks = load(e);
+    if !st.ready {
+        for s in &e.selection {
+            if s.kind == "curve" {
+                if !st.curves_done && st.curves.iter().all(|c| c.id != s.id) {
+                    st.curves.push(s.clone());
+                }
+            } else if s.mesh.as_ref().is_some_and(|m| !m.triangles.is_empty()) {
+                st.target = Some(s.clone());
+            }
+        }
+        if !st.curves.is_empty() && matches!(e.input, Input::Start | Input::Enter) {
+            st.curves_done = true;
+        }
+        st.ready = st.curves_done && st.target.is_some();
+    }
+    let started = !st.ready || st.inner.is_null();
+    if !st.ready {
+        let step = usize::from(st.curves_done);
+        let mut r = Reply::ask(prompts[step], save(&st)).want(Want::Objects);
+        r.pick = [vec!["curve"], vec!["surface", "polysurface", "mesh"]][step].iter().map(|k| (*k).to_owned()).collect();
+        return match e.input {
+            Input::Enter if step == 0 || !e.selection.iter().any(|s| s.kind == "curve") => r.refuse(prompts[step]),
+            Input::Start | Input::Selection | Input::Hover { .. } | Input::Enter => r,
+            _ => r.refuse(prompts[step]),
+        };
+    }
+    let mut ev = e.clone();
+    ev.selection = st.curves.iter().cloned().chain(st.target.clone()).collect();
+    ev.state = st.inner.clone();
+    if started {
+        ev.input = Input::Start;
+    }
+    let mut r = run(&ev);
+    st.inner = r.state.take();
+    r.state = save(&st);
+    r
+}
+
+pub(crate) fn make_hole(e: &Event) -> Reply {
+    two_picks(e, ["Select closed curves for the hole. Press Enter when done", "Select a surface or polysurface to put the hole in"], make_hole_in)
+}
+
+pub(crate) fn rib(e: &Event) -> Reply {
+    two_picks(e, ["Select planar curves to rib. Press Enter when done", "Select a boundary object"], rib_to)
+}
+
 /// Rhino 5 MakeHole: closed curves and the solid, then the depth point (Enter: through).
 /// Direction X / Y / Z / NormalToCurve / CPlaneNormal; BothSides; DeleteInput.
-pub(crate) fn make_hole(e: &Event) -> Reply {
+fn make_hole_in(e: &Event) -> Reply {
     let flow = Flow::new("Make Hole")
         .select_prompt("Select closed curves and the surface or polysurface")
         .value("Depth point. Press Enter to cut through", 0.0)
@@ -405,7 +466,7 @@ fn faces_solid(m: &SelectedMesh, ring: &[Vec3], dir: Vec3) -> bool {
 /// boundary) or NormalToCurvePlane (seen from the side: run on in its plane, against the
 /// CPlane normal, to the boundary, and thickened across its plane); Distance (thickness);
 /// Mode Straight / Tapered with DraftAngle (the walls lean out by the angle).
-pub(crate) fn rib(e: &Event) -> Reply {
+fn rib_to(e: &Event) -> Reply {
     let flow = Flow::new("Rib")
         .select_prompt("Select planar curves to rib and the boundary")
         .confirm("Press Enter to make the rib, or change an option")

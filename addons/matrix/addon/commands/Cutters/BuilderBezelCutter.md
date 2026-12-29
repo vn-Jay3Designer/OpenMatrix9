@@ -6,7 +6,7 @@ Dao cắt răng cưa (scallop) quanh vành bezel.
 - **Vị trí:** menu Settings, ô số 5
 - **Icon:** `Resources/icons/settings-minimal/BuilderBezelCutter.svg`
 - **Gọi bằng dòng lệnh:** `BuilderBezelCutter`, `gvBezelCutter`, `ScallopBezel`
-- **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
+- **Cách chạy:** lệnh có sẵn của OM9 (khối chính xác bằng lõi B-Rep); bản không có lõi dùng lệnh của add-on
 
 ## Cách dùng
 

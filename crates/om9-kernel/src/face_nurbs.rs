@@ -55,6 +55,8 @@ pub struct FaceNurbs {
     /// counter-clockwise, holes clockwise in its parameters), whatever `reversed` says. Empty:
     /// the face is its whole surface (bounded by the surface's own sides, seam and poles).
     pub loops: Vec<Vec<NurbsCurveData>>,
+    /// The outline of a whole surface (`loops` is empty) with a side split into several edges.
+    pub sides: Vec<Vec<NurbsCurveData>>,
 }
 
 /// The faces of `brep` as exact NURBS (see the module notes).
@@ -159,7 +161,7 @@ fn curve<'a>(w: &mut impl Iterator<Item = &'a str>, max: usize, budget: &mut usi
 }
 
 /// Read the bridge's text: `F n`, then per face `S du dv nu nv reversed`, the u and v knots,
-/// the poles (x y z w …), `W loops`, and per loop `L curves` with each curve as `C degree
+/// the poles (x y z w …), `W loops` (`N` for the split sides of a whole surface), and per loop `L curves` with each curve as `C degree
 /// poles`, its knots and its poles.
 #[doc(hidden)]
 pub fn parse(text: &str, limits: &Limits) -> Result<Vec<FaceNurbs>, &'static str> {
@@ -211,7 +213,11 @@ pub fn parse(text: &str, limits: &Limits) -> Result<Vec<FaceNurbs>, &'static str
         let ku: Vec<f64> = (0..nu + du + 1).map(|_| real(&mut words)).collect::<Result<_, _>>()?;
         let kv: Vec<f64> = (0..nv + dv + 1).map(|_| real(&mut words)).collect::<Result<_, _>>()?;
         let (poles, weights) = poles_of(&mut words, nu * nv)?;
-        expect(&mut words, "W")?;
+        let natural = match next(&mut words)? {
+            "W" => false,
+            "N" => true,
+            _ => return Err("unexpected tag"),
+        };
         let wires = count(&mut words, max)?;
         let mut loops = Vec::with_capacity(wires);
         for _ in 0..wires {
@@ -224,7 +230,8 @@ pub fn parse(text: &str, limits: &Limits) -> Result<Vec<FaceNurbs>, &'static str
             }
             loops.push(lp);
         }
-        out.push(FaceNurbs { degree: [du, dv], size: [nu, nv], knots: [ku, kv], poles, weights, reversed, loops });
+        let (loops, sides) = if natural { (Vec::new(), loops) } else { (loops, Vec::new()) };
+        out.push(FaceNurbs { degree: [du, dv], size: [nu, nv], knots: [ku, kv], poles, weights, reversed, loops, sides });
     }
     if words.next().is_some() {
         return Err("trailing data");

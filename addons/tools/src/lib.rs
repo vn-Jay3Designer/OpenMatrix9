@@ -29,6 +29,7 @@ pub mod profiles;
 pub mod pullback;
 pub mod rails;
 pub mod resizer;
+pub mod utilities;
 
 pub use mesh_repair::repair;
 pub use profiles::{
@@ -104,6 +105,23 @@ impl Interactive for Tools {
         CONVERT_MESH,
         CURVE_TRANSFORM,
         CENTER_LINE,
+        utilities::SHOW_EDGES,
+        utilities::SPLIT_EDGE,
+        utilities::MERGE_EDGE,
+        utilities::JOIN_EDGES,
+        utilities::UNJOIN_EDGE,
+        utilities::BAD_OBJECTS,
+        utilities::CHECK,
+        utilities::BAD_SURFACE,
+        utilities::CENTER,
+        utilities::GROUP,
+        utilities::UNGROUP,
+        utilities::FILL_HOLE,
+        utilities::FILL_HOLES,
+        utilities::ALIGN_VERTICES,
+        utilities::RENDER_MESH,
+        utilities::MESH_UVN,
+        utilities::MAKE_2D,
     ];
     fn step(e: &Event) -> Result<Reply, String> {
         Ok(match e.command.as_str() {
@@ -136,6 +154,23 @@ impl Interactive for Tools {
             CONVERT_MESH => to_mesh_command(e),
             CURVE_TRANSFORM => curve_transform(e),
             CENTER_LINE => mapping::center_line(e),
+            utilities::SHOW_EDGES => utilities::show_edges(e),
+            utilities::SPLIT_EDGE => utilities::split_edge(e),
+            utilities::MERGE_EDGE => utilities::merge_edge(e),
+            utilities::JOIN_EDGES => utilities::join_edges(e),
+            utilities::UNJOIN_EDGE => utilities::unjoin_edge(e),
+            utilities::BAD_OBJECTS => utilities::bad_objects(e),
+            utilities::CHECK => utilities::check(e),
+            utilities::BAD_SURFACE => utilities::bad_surface(e),
+            utilities::CENTER => utilities::center(e),
+            utilities::GROUP => utilities::group(e),
+            utilities::UNGROUP => utilities::ungroup(e),
+            utilities::FILL_HOLE => utilities::fill_hole(e),
+            utilities::FILL_HOLES => utilities::fill_holes(e),
+            utilities::ALIGN_VERTICES => utilities::align_vertices(e),
+            utilities::RENDER_MESH => utilities::render_mesh(e),
+            utilities::MAKE_2D => utilities::make_2d(e),
+            utilities::MESH_UVN => utilities::mesh_uvn(e),
             other => return Err(format!("unknown command {other}")),
         })
     }
@@ -488,18 +523,10 @@ fn profile_merge(e: &Event) -> Reply {
             {
                 return Err("profiles must share a plane".into());
             }
-            let out: Vec<Geo> = outline_boolean(
-                &cs.iter().map(|c| c.points.clone()).collect::<Vec<_>>(),
-                n,
-                Op::Union,
-            )
-            .into_iter()
-            .filter(|(_, closed)| *closed)
-            .map(|(p, _)| {
-                om9_addon_geom::deform::smooth_with_corners(&p, true, 25.0)
-                    .unwrap_or(Geo::Polyline { points: p, closed: true })
-            })
-            .collect();
+            let mut joined = e.clone();
+            let f = Frame::new(o, n, sub(cs[0].points[0], o));
+            joined.plane = om9_addon_abi::session::Plane { origin: o, x: f.x, y: f.y };
+            let out = om9_curve_tools::merged_outlines(&joined);
             if out.len() != 1 {
                 return Err("profiles must overlap in a single outline".into());
             }
@@ -806,9 +833,9 @@ pub fn join_curves(pieces: &[Vec<Vec3>], tol: f64) -> Vec<(Vec<Vec3>, bool)> {
 // The add-on ABI cannot publish a dependency recipe. Interactive OM9 dispatch
 // intercepts this command before invoking the package (Controller::create_join_history).
 fn join(e: &Event) -> Reply {
-    let prompt = "Join History requires the OM9 History controller";
-    let r = Reply::ask(prompt, json!({})).want(Want::Objects);
-    if matches!(e.input, Input::Start) { r } else { r.refuse(prompt) }
+    // OM9 joins the curves itself (the result follows them): this step only asks for them.
+    let r = Reply::ask("Select two or more curves to join. Press Enter when done", json!({})).want(Want::Objects);
+    if matches!(e.input, Input::Enter) { r.refuse("Join History requires the OM9 History controller") } else { r }
 }
 
 // ---- metal weights ---------------------------------------------------------------------------
@@ -1304,6 +1331,54 @@ pub fn reduce(m: &SelectedMesh, cell: f64) -> Mesh {
     }
 }
 
+/// Fewer triangles by collapsing the edges that matter least: the shape, its sharp edges and,
+/// on a closed mesh, its closedness are kept.
+fn collapse(m: &SelectedMesh, triangles: usize) -> Option<Mesh> {
+    use om9_core::mesh_repair::reduction::{Options, reduce};
+    let m = shapes::weld(&to_mesh(m), 1e-7);
+    let source = om9_core::geometry::Mesh {
+        vertices: m.vertices.clone(),
+        faces: m.triangles.iter().map(|t| t.to_vec()).collect(),
+        normals: Vec::new(),
+        colors: Vec::new(),
+        corner_uvs: Vec::new(),
+    };
+    let options = Options { triangles, feature_angle: 30.0, accuracy: 8 };
+    let (made, _) = reduce(
+        &source,
+        None,
+        options,
+        &om9_core::budget::Limits::default(),
+        &om9_core::transaction::Cancellation::default(),
+    )
+    .ok()?;
+    let triangles = made
+        .faces
+        .iter()
+        .flat_map(|f| (1..f.len().saturating_sub(1)).map(|i| [f[0], f[i], f[i + 1]]))
+        .collect();
+    Some(Mesh { vertices: made.vertices, triangles })
+}
+
+/// The clustered form, for a mesh whose edges cannot be collapsed.
+fn cluster(m: &SelectedMesh, want: f64) -> Mesh {
+    let b = to_mesh(m).bbox();
+    let diag = dist(b[0], b[1]).max(1e-6);
+    let (mut lo, mut hi) = (diag * 1e-5, diag / 4.0);
+    let mut best = to_mesh(m);
+    for _ in 0..30 {
+        let mid = (lo * hi).sqrt();
+        let r = reduce(m, mid);
+        if (r.triangles.len() as f64) > want {
+            lo = mid
+        } else {
+            hi = mid;
+            best = r;
+        }
+    }
+    best
+}
+
 fn mesh_reducer(e: &Event) -> Reply {
     let target = e.number("mred_percent", 50.0) / 100.0;
     let mut reply = built(e, "Mesh Reducer", "select source meshes, Enter", || {
@@ -1323,21 +1398,7 @@ fn mesh_reducer(e: &Event) -> Reply {
             .map(|s| {
                 let m = s.mesh.as_ref().unwrap();
                 let want = ((m.triangles.len() as f64) * target).max(8.0);
-                let b = to_mesh(m).bbox();
-                let diag = dist(b[0], b[1]).max(1e-6);
-                // Search the cell size that gives about the wanted triangle count.
-                let (mut lo, mut hi) = (diag * 1e-5, diag / 4.0);
-                let mut best = to_mesh(m);
-                for _ in 0..30 {
-                    let mid = (lo * hi).sqrt();
-                    let r = reduce(m, mid);
-                    if (r.triangles.len() as f64) > want {
-                        lo = mid
-                    } else {
-                        hi = mid;
-                        best = r;
-                    }
-                }
+                let best = collapse(m, want as usize).unwrap_or_else(|| cluster(m, want));
                 what.push(format!("{} → {}", m.triangles.len(), best.triangles.len()));
                 best.geo(&s.name, None, None)
             })

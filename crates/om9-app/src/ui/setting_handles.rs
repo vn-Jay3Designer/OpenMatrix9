@@ -56,8 +56,13 @@ impl Handles<'_> {
                 params,
                 border,
             } => {
-                self.path(&border.left_points, border.closed);
-                self.path(&border.right_points, border.closed);
+                if border.closed {
+                    self.path(&border.left_points, true);
+                    self.path(&border.right_points, true);
+                } else {
+                    let round: Vec<_> = border.left_points.iter().chain(border.right_points.iter().rev()).copied().collect();
+                    self.path(&round, true);
+                }
                 let i = row.len() / 2;
                 let (Ok(side), Ok(z), Ok(stone)) = (row.side_at(i), row.normal_at(i), row.stone(i))
                 else {
@@ -147,7 +152,7 @@ impl Handles<'_> {
                 let middle = &row.beads[row.beads.len() / 2];
                 if let Ok(t) = curve_ops::tangent_at(curve, middle.fraction, limits) {
                     self.arrow(
-                        if params.gap_spacing { "gap" } else { "spacing" },
+                        if params.gap_spacing { "spacing" } else { "pitch" },
                         "Spacing",
                         middle.center,
                         t,
@@ -202,15 +207,12 @@ impl Handles<'_> {
                 level,
                 ..
             } => {
-                for body in &piece.bodies {
+                for body in piece.bodies.iter().chain(&piece.floor) {
                     self.wire(body);
                 }
                 if (1..=7).contains(level) {
                     let ring = piece.section_vertices;
-                    for (wall, body) in piece.bodies.iter().enumerate() {
-                        let count =
-                            (body.vertices.len() - if piece.closed_row { 0 } else { 2 }) / ring;
-                        let section = (count / 2) * ring;
+                    for wall in 0..piece.handles.len() {
                         let side_sign = if wall == 0 { 1. } else { -1. };
                         let middle = row.len() / 2;
                         let (Ok(side), Ok(z)) = (row.side_at(middle), row.normal_at(middle)) else {
@@ -222,10 +224,11 @@ impl Handles<'_> {
                             }
                             let axis = usize::from(*level == 1);
                             for k in 0..ring {
+                                let Some(tip) = piece.middle_corner(wall, k) else { continue };
                                 self.arrow(
                                     &format!("profile.{k}.{axis}"),
                                     "Profile corner",
-                                    body.vertices[section + k],
+                                    tip,
                                     if axis == 1 { z } else { side },
                                     params.profile_edits[k][axis],
                                     1.,
@@ -254,8 +257,7 @@ impl Handles<'_> {
                                     {
                                         continue;
                                     }
-                                    let tip = body.vertices
-                                        [(if end == 0 { 0 } else { count - 1 }) * ring + k];
+                                    let Some(tip) = piece.end_corner(wall, end, k) else { continue };
                                     for (a, dir) in axes
                                         .into_iter()
                                         .enumerate()
@@ -338,7 +340,7 @@ impl Handles<'_> {
                     && let Ok(end) = row.stone(0)
                     && let Ok(t) = row.tangent_at(0)
                 {
-                    let cap = offset(end.center, t, -params.gem_end_offset_mm);
+                    let cap = offset(end.center, t, -(end.reach_mm(t) + params.gem_end_offset_mm));
                     if *level == 8 {
                         self.arrow(
                             "endoffset",
@@ -354,20 +356,25 @@ impl Handles<'_> {
                     if *level == 0
                         && matches!(
                             params.mode,
-                            MetalPieceMode::RoundCorners | MetalPieceMode::PinchedEnds
+                            MetalPieceMode::Outside
+                                | MetalPieceMode::OutsideCenter
+                                | MetalPieceMode::RoundCorners
+                                | MetalPieceMode::PinchedEnds
                         )
                     {
                         self.arrow(
                             "endwidth",
                             "Profile End Width",
-                            offset(cap, side, end.radius_mm()),
-                            side,
+                            offset(cap, t, -params.profile_end_width_mm),
+                            scale(t, -1.),
                             params.profile_end_width_mm,
                             1.,
                             ORANGE,
                         );
                     }
-                    if *level == 9 && params.mode == MetalPieceMode::RoundCorners {
+                    if *level == 9
+                        && matches!(params.mode, MetalPieceMode::RoundCorners | MetalPieceMode::PinchedEnds)
+                    {
                         self.arrow(
                             "endcurvature",
                             "End Curvature",
@@ -549,6 +556,10 @@ impl Handles<'_> {
                     "roll" => next.clamp(-180., 180.),
                     "headanglex" => next.clamp(0., 60.),
                     "topangle" => next.clamp(0., 90.),
+                    "xinside" | "xoutside" | "yinside" | "youtside" | "cutterlength" => {
+                        next.clamp(om9_core::cutters::MIN_CUTTER_MM, 50.)
+                    }
+                    "cutterangle" => next.clamp(-85., 85.),
                     _ => next,
                 };
                 self.cmd = Some(format!("{key}={next}"));
@@ -798,7 +809,6 @@ impl Handles<'_> {
                     return;
                 };
                 let ((ri, xi, zi, yi), (ro, xo, zo, yo)) = d.ends();
-                let factor = 100. / d.scale_2d_percent;
                 for (i, (key, label, v, r, t, z, axis, gain)) in [
                     (
                         "xinside",
@@ -808,7 +818,7 @@ impl Handles<'_> {
                         xi * 0.5,
                         zi,
                         0,
-                        2. * factor,
+                        2.,
                     ),
                     (
                         "xoutside",
@@ -818,7 +828,7 @@ impl Handles<'_> {
                         xo * 0.5,
                         zo,
                         0,
-                        2. * factor,
+                        2.,
                     ),
                     (
                         "yinside",
@@ -828,7 +838,7 @@ impl Handles<'_> {
                         0.,
                         zi + yi,
                         2,
-                        factor,
+                        2.,
                     ),
                     (
                         "youtside",
@@ -838,7 +848,7 @@ impl Handles<'_> {
                         0.,
                         zo + yo,
                         2,
-                        factor,
+                        2.,
                     ),
                     (
                         "cutterlength",
@@ -868,9 +878,7 @@ impl Handles<'_> {
                 .into_iter()
                 .enumerate()
                 {
-                    let fraction = (i as f64 + d.position.start_fraction()) / f64::from(d.count)
-                        + d.x_offset_mm / g.outline_length_mm();
-                    let Ok(p) = g.point_at_fraction(fraction) else {
+                    let Ok(p) = g.point_at_fraction(d.fraction(i, g.outline_length_mm())) else {
                         continue;
                     };
                     let Ok(out) = g.outward_at(p) else { continue };
@@ -903,12 +911,11 @@ impl Handles<'_> {
                 for prong in &setting.prongs {
                     let f = &prong.frame;
                     let ends = p.prong_ends.get(&prong.index).copied().unwrap_or_default();
-                    let base = ends[0].point(g, f.origin, f.x);
-                    let tip = ends[1].point(
-                        g,
-                        offset(f.origin, f.z, prong.height_mm + p.head_drop_mm),
-                        f.x,
-                    );
+                    let (base, tip) = (f.origin, prong.tip);
+                    let half = p.mode == HeadMode::HalfBezel;
+                    // Straight out from the stone and along it, level with the girdle.
+                    let along = unit(cross(g.normal, f.x));
+                    let out = unit(cross(along, g.normal));
                     if *level != HeadLevel::Overall
                         && (*level == HeadLevel::Individual || prong.index == 0)
                     {
@@ -923,8 +930,8 @@ impl Handles<'_> {
                     if level.number() >= 3 {
                         let top = usize::from(!matches!(element, Some(HeadElement::ProngBase(_))));
                         let end = ends[top];
-                        let ex = end.direction(g.normal, f.x);
-                        let ey = end.direction(g.normal, f.y);
+                        let ex = end.direction(g.normal, out);
+                        let ey = end.direction(g.normal, along);
                         let at = if top == 1 { tip } else { base };
                         let x = end
                             .x_mm
@@ -1001,7 +1008,7 @@ impl Handles<'_> {
                             offset(f.origin, f.x, -prong.diameter_mm / 2.),
                             scale(f.x, -1.),
                             p.head_angle_x_deg,
-                            114.59 / (prong.height_mm + p.head_drop_mm),
+                            57.2958 / (prong.height_mm + p.head_drop_mm),
                             Color32::WHITE,
                         );
                         self.arrow(
@@ -1017,7 +1024,7 @@ impl Handles<'_> {
                             self.section(
                                 g,
                                 0.25,
-                                rail.size_mm,
+                                rail.middle_mm + rail.size_mm * 0.5,
                                 -rail.drop_mm,
                                 true,
                                 "raildrop",
@@ -1035,6 +1042,17 @@ impl Handles<'_> {
                             p.head_drop_mm,
                             1.,
                             GOLD,
+                        );
+                    }
+                    if half && let Some(edge) = prong.half_bezel_end() {
+                        self.arrow(
+                            "span",
+                            "Half Bezel",
+                            edge,
+                            along,
+                            p.half_bezel.span_deg,
+                            720. / g.outline_length_mm(),
+                            Color32::WHITE,
                         );
                     }
                     if *level != HeadLevel::Individual {
@@ -1059,8 +1077,8 @@ impl Handles<'_> {
                         self.arrow(
                             "nudge",
                             "Prong Nudge",
-                            f.origin,
-                            f.x,
+                            offset(tip, out, -diameter / 2.),
+                            scale(out, -1.),
                             p.prong_nudge,
                             1. / prong.diameter_mm,
                             VIOLET,
@@ -1100,7 +1118,7 @@ impl Handles<'_> {
                         self.section(
                             g,
                             0.5,
-                            offset,
+                            rail.middle_mm,
                             -rail.drop_mm,
                             false,
                             "selectedrailoffset",
@@ -1113,34 +1131,14 @@ impl Handles<'_> {
                         self.section(
                             g,
                             0.3,
-                            offset,
-                            -rail.drop_mm + y,
+                            rail.middle_mm,
+                            -rail.drop_mm + y * 0.5,
                             true,
                             "selectedraily",
                             "Rail Y Size",
                             y,
-                            1.,
+                            2.,
                             GOLD,
-                        );
-                    }
-                }
-                if let Some(band) = &setting.half_bezel {
-                    if let Ok(tip) = g.point_at_fraction((band.start_deg + band.span_deg) / 360.)
-                        && let Ok(out) = g.outward_at(tip)
-                    {
-                        let (key, v) = if level.number() < 3 {
-                            ("span", band.span_deg)
-                        } else {
-                            ("position", band.start_deg)
-                        };
-                        self.arrow(
-                            key,
-                            "Half Bezel",
-                            tip,
-                            unit(cross(g.normal, out)),
-                            v,
-                            360. / g.outline_length_mm(),
-                            Color32::WHITE,
                         );
                     }
                 }

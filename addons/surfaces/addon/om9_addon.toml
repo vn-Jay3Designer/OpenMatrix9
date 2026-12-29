@@ -199,14 +199,14 @@ steps = ["Chọn ring rail và bốn profile.", "Enter."]
 
 [[commands]]
 id = "SurfaceSweepSweepMultiRail"
-label = "Sweep Multi Rail"
+label = "Sweep Multi"
 handler = "om9_addon_session"
 interactive = true
 builder = true
-aliases = ["SweepMultiRail"]
-summary = "Quét qua ba ray trở lên: tiết diện đi qua mọi ray."
-steps = ["Chọn các ray theo thứ tự quanh tiết diện.", "Enter."]
-options = ["Closed: tiết diện kín."]
+aliases = ["SweepMultiRail", "SweepMulti"]
+summary = "Quét theo 2 đến 4 ray qua từ hai profile trở lên; mọi ray đều kéo tiết diện."
+steps = ["Chọn 2, 3 hoặc 4 ray, Enter.", "Chọn từ 2 profile trở lên, Enter.", "Không chọn profile: tiết diện đi qua 3 ray trở lên."]
+options = ["Closed: tiết diện kín (khi không có profile)."]
 
 [[commands]]
 id = "SurfaceTweenSurfaces"
@@ -322,9 +322,27 @@ label = "Heightfield from Image"
 handler = "om9_addon_session"
 interactive = true
 builder = true
-aliases = ["Heightfield"]
+aliases = ["Heightfield", "EmbossHeightfieldImage"]
 summary = "Mặt nổi theo độ sáng ảnh (PNG, BMP, PGM)."
 steps = ["Chọn tệp ảnh, kích thước.", "Bấm góc dưới trái."]
+
+[[commands]]
+id = "EmbossClayEmboss"
+label = "Emboss"
+handler = "om9_addon_session"
+interactive = true
+aliases = ["Emboss", "ClayEmboss"]
+summary = "Hoa văn nổi từ đường kín hoặc ảnh: mỗi lớp thêm, trừ hoặc thay lớp trước, ra khối kín."
+steps = ["Chọn đường kín, Enter.", "Chỉnh Profile, Height, Style; AddOperation để thêm lớp.", "Enter."]
+
+[[commands]]
+id = "EmbossMatrixArt"
+label = "Matrix Art"
+handler = "om9_addon_session"
+interactive = true
+aliases = ["MatrixArt"]
+summary = "Hoa văn nổi theo layer: đường kín ở layer cao nằm trên layer thấp."
+steps = ["Vẽ đường kín, xếp mỗi độ cao vào một layer.", "Chọn hết đường, Enter.", "Chọn Layer, chỉnh Profile, Height, Relationship.", "Enter."]
 
 [[commands]]
 id = "SurfaceSurfaceEditToolsSplitatIsocurve"

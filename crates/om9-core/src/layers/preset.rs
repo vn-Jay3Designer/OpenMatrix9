@@ -2,7 +2,8 @@
 //! Approved local OM9 defaults ported from rust/src/layers.rs, without its FFI.
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
-const NAMES: [&str; 32] = [
+/// The standard layers in the order of the layer list.
+pub const NAMES: [&str; 32] = [
     "Metal 01", "Metal 02", "Metal 03", "Metal 04", "Gem 01", "Gem 02", "Gem 03", "Gem 04",
     "User 01", "User 02", "User 03", "User 04", "Heads", "Finger", "Cutting", "Creation",
     "User 17", "User 18", "User 19", "User 20", "User 25", "User 26", "User 27", "User 28",

@@ -6,7 +6,7 @@ Dao cắt lỗ đá theo kiểu có sẵn: Setting, Azure (thủng), Straight, B
 - **Vị trí:** menu Cutters, ô số 2
 - **Icon:** `Resources/icons/cutters-minimal/BuilderGemCutterLibrary.svg`
 - **Gọi bằng dòng lệnh:** `BuilderGemCutterLibrary`, `GemCutterLibrary`
-- **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
+- **Cách chạy:** lệnh có sẵn của OM9 (khối chính xác bằng lõi B-Rep); bản không có lõi dùng lệnh của add-on
 
 ## Cách dùng
 

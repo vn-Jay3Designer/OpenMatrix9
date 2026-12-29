@@ -493,6 +493,7 @@ impl Controller {
                     "Angle" => CommandValue::Number(Some(p.record.rotation_degrees)),
                     "Text" => CommandValue::Text(p.record.text.clone()),
                     "Position" => CommandValue::Point(Some(p.record.text_point)),
+                    "Continue" => CommandValue::Flag(p.chains()),
                     _ => CommandValue::None,
                 }
             }
@@ -1544,119 +1545,123 @@ impl Controller {
         };
         let owner = "row_cutters";
         let mut opts = Vec::new();
+        use om9_core::cutters::{
+            channel::{ChannelEnd, ChannelExtType},
+            microprong::MicroProngMode,
+        };
+        use super::channel_cutters::RowTool;
+        let ends = |opts: &mut Vec<CommandOption>, start: f64, end: f64, mirror: bool, flip: bool| {
+            opts.push(self.cutter_number_opt(owner, "Start", "Start=", start));
+            if !mirror {
+                opts.push(self.cutter_number_opt(owner, "End", "End=", end));
+            }
+            opts.push(self.cutter_toggle_opt(owner, "Mirror", mirror, "Mirror=Yes", "Mirror=No"));
+            if !mirror {
+                opts.push(self.cutter_toggle_opt(owner, "FlipAB", flip, "FlipAB=Yes", "FlipAB=No"));
+            }
+        };
         match s.tool {
-            super::channel_cutters::RowTool::ChannelBuilder => {
-                opts.push(self.cutter_number_opt(owner, "Width", "Width=", s.channel.width_mm));
-                opts.push(self.cutter_number_opt(owner, "Depth", "Depth=", s.channel.depth_mm));
-                opts.push(self.cutter_number_opt(owner, "Height", "Height=", s.channel.height_mm));
-                opts.push(self.cutter_number_opt(
-                    owner,
-                    "ZOffset",
-                    "ZOffset=",
-                    s.channel.z_offset_mm,
-                ));
-                opts.push(self.cutter_choice_opt(
-                    owner,
-                    "CapA",
-                    s.channel.start.label(),
-                    "CapA=",
-                ));
-                opts.push(self.cutter_choice_opt(
-                    owner,
-                    "CapB",
-                    s.channel.end.label(),
-                    "CapB=",
-                ));
-                opts.push(self.cutter_toggle_opt(
-                    owner,
-                    "Closed",
-                    s.channel.closed,
-                    "Closed=Yes",
-                    "Closed=No",
-                ));
-            }
-            super::channel_cutters::RowTool::MicroProng => {
-                let next_mode = match s.microprong.mode {
-                    om9_core::cutters::microprong::MicroProngMode::Standard => "Mode=Middle",
-                    om9_core::cutters::microprong::MicroProngMode::Middle => "Mode=Basic",
-                    om9_core::cutters::microprong::MicroProngMode::Basic => "Mode=Standard",
+            RowTool::ChannelBuilder => {
+                let c = &s.channel;
+                let cap = |end: ChannelEnd, b: bool| match (end, b) {
+                    (ChannelEnd::Square, false) => "CapA=Sharp",
+                    (ChannelEnd::Sharp, false) => "CapA=Flat",
+                    (ChannelEnd::Flat, false) => "CapA=Round",
+                    (ChannelEnd::Round, false) => "CapA=Square",
+                    (ChannelEnd::Square, true) => "CapB=Sharp",
+                    (ChannelEnd::Sharp, true) => "CapB=Flat",
+                    (ChannelEnd::Flat, true) => "CapB=Round",
+                    (ChannelEnd::Round, true) => "CapB=Square",
                 };
-                opts.push(self.cutter_choice_opt(
-                    owner,
-                    "Mode",
-                    s.microprong.mode.label(),
-                    next_mode,
-                ));
-                opts.push(self.cutter_number_opt(owner, "Drop", "Drop=", s.microprong.drop_mm));
-                opts.push(self.cutter_number_opt(
-                    owner,
-                    "MiddleWidth",
-                    "MiddleWidth=",
-                    s.microprong.middle_width_mm,
-                ));
-                opts.push(self.cutter_number_opt(
-                    owner,
-                    "Length",
-                    "Length=",
-                    s.microprong.length_mm,
-                ));
-                opts.push(self.cutter_number_opt(
-                    owner,
-                    "Start",
-                    "Start=",
-                    s.microprong.start_width_mm,
-                ));
-                opts.push(self.cutter_number_opt(owner, "End", "End=", s.microprong.end_width_mm));
+                let ext = |kind: ChannelExtType, b: bool| match (kind, b) {
+                    (ChannelExtType::Line, false) => "ExtTypeA=Arc",
+                    (ChannelExtType::Arc, false) => "ExtTypeA=Smooth",
+                    (ChannelExtType::Smooth, false) => "ExtTypeA=Line",
+                    (ChannelExtType::Line, true) => "ExtTypeB=Arc",
+                    (ChannelExtType::Arc, true) => "ExtTypeB=Smooth",
+                    (ChannelExtType::Smooth, true) => "ExtTypeB=Line",
+                };
+                opts.push(self.cutter_number_opt(owner, "Width", "Width=", c.width_percent));
+                opts.push(self.cutter_number_opt(owner, "Height", "Height=", c.height_percent));
+                opts.push(self.cutter_number_opt(owner, "ZOffset", "ZOffset=", c.z_offset_mm));
+                if c.mirror {
+                    opts.push(self.cutter_number_opt(owner, "Extension", "Extension=", c.extension_a_mm));
+                    opts.push(self.cutter_number_opt(owner, "CapLength", "CapLength=", c.cap_length_a_mm));
+                    opts.push(self.cutter_number_opt(owner, "CapScale", "CapScale=", c.cap_scale_a_percent));
+                } else {
+                    for (name, command, value) in [
+                        ("ExtensionA", "ExtensionA=", c.extension_a_mm),
+                        ("ExtensionB", "ExtensionB=", c.extension_b_mm),
+                        ("CapLengthA", "CapLengthA=", c.cap_length_a_mm),
+                        ("CapLengthB", "CapLengthB=", c.cap_length_b_mm),
+                        ("CapScaleA", "CapScaleA=", c.cap_scale_a_percent),
+                        ("CapScaleB", "CapScaleB=", c.cap_scale_b_percent),
+                    ] {
+                        opts.push(self.cutter_number_opt(owner, name, command, value));
+                    }
+                }
+                opts.push(self.cutter_choice_opt(owner, "CapA", c.cap_a.label(), cap(c.cap_a, false)));
+                if !c.mirror {
+                    opts.push(self.cutter_choice_opt(owner, "CapB", c.cap_b.label(), cap(c.cap_b, true)));
+                }
+                opts.push(self.cutter_choice_opt(owner, "ExtTypeA", c.ext_type_a.label(), ext(c.ext_type_a, false)));
+                if !c.mirror {
+                    opts.push(self.cutter_choice_opt(owner, "ExtTypeB", c.ext_type_b.label(), ext(c.ext_type_b, true)));
+                }
+                opts.push(self.cutter_toggle_opt(owner, "Mirror", c.mirror, "Mirror=Yes", "Mirror=No"));
+                if !c.mirror {
+                    opts.push(self.cutter_toggle_opt(owner, "FlipAB", c.flip, "FlipAB=Yes", "FlipAB=No"));
+                }
+                opts.push(self.cutter_number_opt(owner, "CornerAngle", "CornerAngle=", c.corner_angle));
+                opts.push(self.cutter_toggle_opt(owner, "TweakCorners", c.tweak_corners, "TweakCorners=Yes", "TweakCorners=No"));
+                opts.push(self.cutter_toggle_opt(owner, "MiddleProfile", c.middle_profile, "MiddleProfile=Yes", "MiddleProfile=No"));
+                opts.push(self.cutter_toggle_opt(owner, "Closed", c.closed, "Closed=Yes", "Closed=No"));
             }
-            super::channel_cutters::RowTool::BrightCutChannel => {
-                opts.push(self.cutter_number_opt(owner, "Depth", "Depth=", s.bright.depth_mm));
-                opts.push(self.cutter_number_opt(
-                    owner,
-                    "CutHeight",
-                    "CutHeight=",
-                    s.bright.height_mm,
-                ));
-                opts.push(self.cutter_number_opt(
-                    owner,
-                    "Outside",
-                    "Outside=",
-                    s.bright.outside_mm,
-                ));
-                opts.push(self.cutter_number_opt(
-                    owner,
-                    "Spacing",
-                    "Spacing=",
-                    s.bright.spacing_mm,
-                ));
-                opts.push(self.cutter_number_opt(owner, "Taper", "Taper=", s.bright.taper_mm));
+            RowTool::MicroProng => {
+                let m = &s.microprong;
+                let next = match m.mode {
+                    MicroProngMode::Standard => "Mode=Middle",
+                    MicroProngMode::Middle => "Mode=Basic",
+                    MicroProngMode::Basic => "Mode=Standard",
+                };
+                opts.push(self.cutter_choice_opt(owner, "Mode", m.mode.label(), next));
+                for (name, command, value) in [
+                    ("Drop", "Drop=", m.drop_mm),
+                    ("MiddleWidth", "MiddleWidth=", m.middle_width_mm),
+                    ("WidthAdjustment", "WidthAdjustment=", m.width_adjustment_mm),
+                    ("Height", "Height=", m.height_mm),
+                    ("Bend", "Bend=", m.bend_mm),
+                    ("Length", "Length=", m.length_mm),
+                ] {
+                    opts.push(self.cutter_number_opt(owner, name, command, value));
+                }
+                ends(&mut opts, m.start_mm, m.end_mm, m.mirror, m.flip);
             }
-            super::channel_cutters::RowTool::BrightCutter => {
-                opts.push(self.cutter_number_opt(
-                    owner,
-                    "Rotation",
-                    "Rotation=",
-                    s.bright.rotation_deg,
-                ));
-                opts.push(self.cutter_number_opt(
-                    owner,
-                    "CutAngle",
-                    "CutAngle=",
-                    s.bright.angle_deg,
-                ));
-                opts.push(self.cutter_number_opt(owner, "Depth", "Depth=", s.bright.depth_mm));
-                opts.push(self.cutter_number_opt(
-                    owner,
-                    "CutHeight",
-                    "CutHeight=",
-                    s.bright.height_mm,
-                ));
-                opts.push(self.cutter_number_opt(owner, "Length", "Length=", s.bright.length_mm));
-                opts.push(self.cutter_number_opt(
-                    owner,
-                    "Scale2D",
-                    "Scale2D=",
-                    s.bright.scale_2d_percent,
-                ));
+            RowTool::BrightCutChannel => {
+                let b = &s.bright;
+                for (name, command, value) in [
+                    ("Height", "Height=", b.height_mm),
+                    ("Spacing", "Spacing=", b.spacing_mm),
+                    ("Taper", "Taper=", b.taper_mm),
+                    ("Depth", "Depth=", b.depth_mm),
+                    ("Outside", "Outside=", b.outside_mm),
+                ] {
+                    opts.push(self.cutter_number_opt(owner, name, command, value));
+                }
+                ends(&mut opts, b.start_mm, b.end_mm, b.mirror, b.flip);
+            }
+            RowTool::BrightCutter => {
+                let b = &s.bright;
+                for (name, command, value) in [
+                    ("Angle", "Angle=", b.rotation_deg),
+                    ("CutAngle", "CutAngle=", b.cut_angle_deg),
+                    ("Depth", "Depth=", b.depth_mm),
+                    ("Height", "Height=", b.height_mm),
+                    ("Length", "Length=", b.length_mm),
+                    ("2DScale", "2DScale=", b.scale_2d_percent),
+                ] {
+                    opts.push(self.cutter_number_opt(owner, name, command, value));
+                }
             }
         }
         opts.push(self.cutter_choice_opt(
@@ -1728,12 +1733,6 @@ impl Controller {
                     "Size",
                     "Size=",
                     s.plane_cube.params.size_mm,
-                ));
-                opts.push(self.cutter_number_opt(
-                    owner,
-                    "Thickness",
-                    "Thickness=",
-                    s.plane_cube.params.plane_thickness_mm,
                 ));
                 opts.push(self.cutter_toggle_opt(
                     owner,
@@ -1850,11 +1849,42 @@ impl Controller {
             return Vec::new();
         };
         let owner = "bezel_cutter";
-        let mut opts = vec![
-            self.cutter_number_opt(owner, "Count", "Count=", params.count as f64),
-            self.cutter_number_opt(owner, "Depth", "Depth=", params.depth_mm),
-            self.cutter_number_opt(owner, "Offset", "Offset=", params.offset_mm),
-            self.cutter_number_opt(owner, "Angle", "Angle=", params.angle_deg),
+        let mut opts = vec![self.cutter_number_opt(owner, "Count", "Count=", params.count as f64)];
+        if let Some(dims) = &params.dims {
+            use om9_core::cutters::bezel::CutterPosition;
+            let next = |names: &[&'static str]| {
+                let at = names.iter().position(|name| name[8..].eq_ignore_ascii_case(&params.profile));
+                names[at.map_or(0, |at| (at + 1) % names.len())]
+            };
+            let profile = ["Round", "Chamfer", "Step", "Knife"].into_iter()
+                .find(|name| name.eq_ignore_ascii_case(&params.profile)).unwrap_or("Custom");
+            opts.push(self.cutter_choice_opt(owner, "Position", dims.position.label(), match dims.position {
+                CutterPosition::Odd => "Position=Even",
+                CutterPosition::Even => "Position=Odd",
+            }));
+            opts.push(self.cutter_choice_opt(owner, "Profile", profile,
+                next(&["Profile=Round", "Profile=Chamfer", "Profile=Step", "Profile=Knife"])));
+            for (name, submit, value) in [
+                ("XInside", "XInside=", dims.x_inside_mm),
+                ("XOutside", "XOutside=", dims.x_outside_mm),
+                ("YInside", "YInside=", dims.y_inside_mm),
+                ("YOutside", "YOutside=", dims.y_outside_mm),
+                ("CutterLength", "CutterLength=", dims.cutter_length_mm),
+                ("CutterAngle", "CutterAngle=", dims.cutter_angle_deg),
+                ("XOffset", "XOffset=", dims.x_offset_mm),
+                ("YOffset", "YOffset=", dims.y_offset_mm),
+                ("ZOffset", "ZOffset=", dims.z_offset_mm),
+            ] {
+                opts.push(self.cutter_number_opt(owner, name, submit, value));
+            }
+        } else {
+            opts.extend([
+                self.cutter_number_opt(owner, "Depth", "Depth=", params.depth_mm),
+                self.cutter_number_opt(owner, "Offset", "Offset=", params.offset_mm),
+                self.cutter_number_opt(owner, "Angle", "Angle=", params.angle_deg),
+            ]);
+        }
+        opts.extend([
             self.cutter_choice_opt(
                 owner,
                 "Boolean",
@@ -1878,7 +1908,7 @@ impl Controller {
             self.cutter_action_opt(owner, "Surface", "Surface"),
             self.cutter_action_opt(owner, "Reset", "Reset"),
             self.cutter_action_opt(owner, "Apply", "Enter"),
-        ];
+        ]);
         assign_shortcuts(&mut opts);
         opts
     }

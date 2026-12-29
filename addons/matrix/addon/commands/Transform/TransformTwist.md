@@ -10,6 +10,11 @@ Xoắn vật quanh một trục.
 
 ## Cách dùng
 
-1. Chọn vật cần biến đổi (hoặc chọn sau khi gọi lệnh, Enter).
+1. Chọn vật, Enter.
 2. Bấm đầu và cuối trục.
-3. Gõ góc xoắn ở cuối trục.
+3. Gõ góc xoắn.
+
+## Tuỳ chọn (lệnh phụ)
+
+- Copy, Rigid.
+- Infinite: xoắn tiếp ngoài hai đầu trục.

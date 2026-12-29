@@ -1214,19 +1214,32 @@ pub(super) fn raised(e: &Event) -> Reply {
                 band(r, 96, &|_| profile(&shank_profile, w, h))
             }
             .ok_or("band")?;
-            // Use the font outlines as separate exact cutting tools on a standard band.
-            // Surface-mapped text and the staged Update Text / Ring path retain their own input.
-            if raised_h < 0.0 && !pick_surface && !flat_preview && legacy_top_w.is_none()
-                && legacy_top_t.is_none() && !show_guide && e.selection.iter().all(|s| s.kind != "curve" || s.closed)
+            // Font lettering on a standard band is exact: every letter is wrapped onto the band and
+            // stands on it (or cuts into it) as a solid of its own. Surface-mapped text and the
+            // staged Update Text / Ring path retain their own input.
+            if raised_h.abs() >= 1e-3 && !text.trim().is_empty() && !pick_surface && !flat_preview
+                && legacy_top_w.is_none() && legacy_top_t.is_none() && !show_guide && (center_text || raised_h < 0.0)
+                && curves(e).iter().all(|c| !c.closed || finger_rail(&c.points, r))
             {
-                // Keep a cylindrical engraving land across the entire glyph height.
-                // A rounded shank alone leaves the outer strokes outside the solid.
-                let land = (w - 2.0 * edge_offset).max(0.6);
-                if h + raised_h < 0.5 {
+                let avail = (w - 2.0 * edge_offset).max(0.6);
+                let sunk = raised_h < 0.0;
+                if sunk && h + raised_h < 0.5 {
                     return Err("engraving must leave at least 0.5 mm of band".into());
                 }
-                let shoulder = (h * 0.25).max(0.1).min(h - 0.5);
-                let section = raised_band_section(w, h - shoulder, land + 0.2, shoulder, &shank_profile);
+                // A flat text surface is a cylindrical land across the entire glyph height; on a
+                // rounded one the feet of raised letters reach down to the band at its edges.
+                let land = sunk || text_profile == "flat";
+                let (section, foot) = if land {
+                    let shoulder = (h * 0.25).max(0.1).min(if sunk { h - 0.5 } else { h * 0.25 });
+                    (raised_band_section(w, h - shoulder, avail + 0.2, shoulder, &shank_profile), 0.0)
+                } else {
+                    let section = profile(&shank_profile, w, h);
+                    let foot = h - outer_height(&section, avail / 2.0);
+                    if foot + 0.12 > h {
+                        return Err("the text is too tall for this band profile: raise Text Edge Offset".into());
+                    }
+                    (section, foot)
+                };
                 let shown = band(r, 160, &|_| section.clone()).ok_or("Raised band")?
                     .geo("Raised band", None, None);
                 let enter = matches!(e.input, Input::Enter);
@@ -1237,14 +1250,19 @@ pub(super) fn raised(e: &Event) -> Reply {
                     text: text.clone(), font: installed_font(&rb_font), bold: rb_bold,
                     italic: rb_italic, height: 1.0, spacing: 0.0, small_caps: None,
                 };
-                let (tools, lines) = band_font_text(&spec, (w - 2.0 * edge_offset).max(0.6),
-                    r + h, TAU * (r + h) * 0.92, raised_h, 0.10, enter)?;
-                let mut create = vec![band];
-                create.extend(tools);
-                return Ok(super::BuiltReply {
-                    create, preview_extra: lines, handles: Vec::new(), delete: Vec::new(),
-                    summary: "Engraving cutters for Boolean Difference".into(),
-                });
+                let near = if sunk { 0.10 } else { -0.12 - foot };
+                let made = band_font_text(&spec, avail, r + h, TAU * (r + h) * 0.92, raised_h, near, enter);
+                // Without an installed font the raised text falls back to strokes below.
+                if sunk || made.is_ok() || crate::fonts::layout_text(&text, &rb_font, rb_bold, rb_italic, 1.0, 0.2).is_some() {
+                    let (letters, lines) = made?;
+                    let mut create = vec![band];
+                    create.extend(letters);
+                    return Ok(super::BuiltReply {
+                        create, preview_extra: lines, handles: Vec::new(), delete: Vec::new(),
+                        summary: if sunk { "Engraving cutters for Boolean Difference" }
+                            else { "Raised letters standing in the band" }.into(),
+                    });
+                }
             }
             let combined_band = base_band;
 
@@ -1320,9 +1338,7 @@ pub(super) fn raised(e: &Event) -> Reply {
                 for c in sel_curves {
                     if c.closed && c.points.len() >= 3 {
                         // A supplied finger rail is a sizing reference, never lettering.
-                        if c.points.len() >= 16 && c.points.iter().all(|p|
-                            p[1].abs() < 0.15 && (p[0].hypot(p[2]) - r).abs() < 0.15)
-                        { continue; }
+                        if finger_rail(&c.points, r) { continue; }
                         let pts2: Vec<[f64; 2]> = c
                             .points
                             .iter()
@@ -1926,7 +1942,7 @@ impl WithUnion for Reply {
 /// The font picked from the panel's list, or, when this computer lacks it (the list holds
 /// the usual Windows fonts), the nearest common sans font it has. A name typed in "Other
 /// installed font" is used as typed (a missing one is refused by the text layout).
-fn installed_font(name: &str) -> String {
+pub(super) fn installed_font(name: &str) -> String {
     use om9_solid::text::{find, installed};
     if find(name, false, false).is_some() {
         return name.to_owned();
@@ -1984,6 +2000,24 @@ fn band_font_text(
         outlines.extend(lines);
     }
     Ok((letters, outlines))
+}
+
+/// Whether a closed curve is the ring's own finger rail.
+fn finger_rail(points: &[Vec3], r: f64) -> bool {
+    points.len() >= 16
+        && points.iter().all(|p| p[1].abs() < 0.15 && (p[0].hypot(p[2]) - r).abs() < 0.15)
+}
+
+/// The outer height of a band section `x` away from its middle.
+fn outer_height(section: &[[f64; 2]], x: f64) -> f64 {
+    let n = section.len();
+    (0..n)
+        .filter_map(|i| {
+            let (a, b) = (section[i], section[(i + 1) % n]);
+            let (lo, hi) = (a[0].min(b[0]), a[0].max(b[0]));
+            (hi > lo && x >= lo && x <= hi).then(|| a[1] + (b[1] - a[1]) * (x - a[0]) / (b[0] - a[0]))
+        })
+        .fold(0.0, f64::max)
 }
 
 fn raised_band_section(

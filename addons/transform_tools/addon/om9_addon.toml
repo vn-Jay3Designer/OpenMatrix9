@@ -68,20 +68,23 @@ id = "TransformSymmetry"
 label = "Symmetry"
 handler = "om9_addon_session"
 interactive = true
+brep_data = true
+mesh_data = true
 aliases = ["Symmetry"]
-summary = "Tạo bản đối xứng của vật qua trục X, Y của CPlane (hoặc cả hai)."
-steps = ["Chọn vật cần biến đổi (hoặc chọn sau khi gọi lệnh, Enter).", "Chọn Axis.", "Bấm tâm đối xứng hoặc Enter để lấy gốc CPlane."]
-options = ["Axis: X, Y, XY."]
+summary = "Lấy đối xứng một đường hoặc mặt và cho hai nửa nối mượt vào nhau."
+steps = ["Bấm gần đầu đường cong hoặc cạnh mặt.", "Bấm điểm đầu và điểm cuối của mặt phẳng đối xứng."]
+options = ["Continuity: Smooth (nối mượt, mặc định), Position (chỉ chạm), None (không sửa hình, dùng được cho mọi vật)."]
 
 [[commands]]
 id = "TransformOrientRemaptoCPlane"
 label = "Remap to CPlane"
 handler = "om9_addon_session"
 interactive = true
+mesh_data = true
 aliases = ["RemapCPlane"]
-summary = "Đưa vật từ mặt phẳng Top của thế giới lên CPlane đang dùng."
-steps = ["Chọn vật cần biến đổi (hoặc chọn sau khi gọi lệnh, Enter).", "Enter."]
-options = ["Copy: giữ bản gốc."]
+summary = "Đưa vật từ mặt phẳng vẽ này sang mặt phẳng vẽ khác, giữ nguyên tương quan."
+steps = ["Chọn vật, Enter.", "Bấm vào khung nhìn có mặt phẳng cần đưa tới (hoặc chọn CPlane=Top/Front/Right)."]
+options = ["Copy: giữ bản gốc.", "CPlane: chọn mặt phẳng theo tên thay cho bấm."]
 
 [[commands]]
 id = "TransformMoveUVN"
@@ -98,9 +101,11 @@ id = "BuilderMakeDownFacing"
 label = "Make Down Facing"
 handler = "om9_addon_session"
 interactive = true
+brep_data = true
+mesh_data = true
 aliases = ["gvMakeDownFacing", "MakeDownFacing"]
-summary = "Lật úp từng viên đá quanh gờ của chính nó."
-steps = ["Chọn đá.", "Enter."]
+summary = "Xoay vật để mặt được chọn nằm úp xuống đáy, phẳng trên mặt phẳng vẽ. Đá đang chọn thì lật úp."
+steps = ["Bấm vào mặt cần đưa xuống đáy."]
 
 [[commands]]
 id = "TransformBend"
@@ -110,8 +115,9 @@ interactive = true
 brep_data = true
 mesh_data = true
 aliases = ["Bend"]
-summary = "Uốn cong vật theo một trục (gân), trục thành cung tròn cùng chiều dài."
-steps = ["Chọn vật cần biến đổi (hoặc chọn sau khi gọi lệnh, Enter).", "Bấm đầu và cuối trục uốn.", "Gõ góc uốn (về phía pháp tuyến CPlane)."]
+summary = "Uốn cong vật theo một đoạn sống."
+steps = ["Chọn vật, Enter.", "Bấm đầu và cuối đoạn sống.", "Bấm điểm để uốn tới, hoặc gõ góc."]
+options = ["Copy, Rigid.", "LimitToSpine: chỉ uốn phần nằm trên đoạn sống.", "Symmetric: uốn cả hai phía của điểm đầu."]
 
 [[commands]]
 id = "TransformTaper"
@@ -121,8 +127,9 @@ interactive = true
 brep_data = true
 mesh_data = true
 aliases = ["Taper"]
-summary = "Vuốt nhỏ dần vật dọc một trục."
-steps = ["Chọn vật cần biến đổi (hoặc chọn sau khi gọi lệnh, Enter).", "Bấm đầu và cuối trục.", "Gõ tỉ lệ ở đầu và ở cuối."]
+summary = "Làm vật thuôn dần dọc một trục."
+steps = ["Chọn vật, Enter.", "Bấm đầu và cuối trục.", "Gõ hoặc bấm khoảng cách đầu và khoảng cách cuối: tỉ lệ là cuối chia đầu."]
+options = ["Copy, Rigid.", "Flat: chỉ thuôn theo một hướng trong mặt phẳng vẽ.", "Infinite: thuôn tiếp ngoài hai đầu trục."]
 
 [[commands]]
 id = "TransformTwist"
@@ -133,7 +140,8 @@ brep_data = true
 mesh_data = true
 aliases = ["Twist"]
 summary = "Xoắn vật quanh một trục."
-steps = ["Chọn vật cần biến đổi (hoặc chọn sau khi gọi lệnh, Enter).", "Bấm đầu và cuối trục.", "Gõ góc xoắn ở cuối trục."]
+steps = ["Chọn vật, Enter.", "Bấm đầu và cuối trục.", "Gõ góc xoắn."]
+options = ["Copy, Rigid.", "Infinite: xoắn tiếp ngoài hai đầu trục."]
 
 [[commands]]
 id = "TransformStretch"
@@ -143,8 +151,9 @@ interactive = true
 brep_data = true
 mesh_data = true
 aliases = ["Stretch"]
-summary = "Kéo giãn vật dọc một trục."
-steps = ["Chọn vật cần biến đổi (hoặc chọn sau khi gọi lệnh, Enter).", "Bấm đầu và cuối trục.", "Bấm điểm kéo tới."]
+summary = "Kéo giãn phần vật nằm giữa hai điểm, phần còn lại giữ nguyên cỡ."
+steps = ["Chọn vật, Enter.", "Bấm đầu và cuối đoạn kéo.", "Bấm điểm kéo tới hoặc gõ hệ số."]
+options = ["Copy, Rigid."]
 
 [[commands]]
 id = "TransformMaelstrom"
@@ -154,8 +163,9 @@ interactive = true
 brep_data = true
 mesh_data = true
 aliases = ["Maelstrom"]
-summary = "Xoáy vật quanh một tâm, mạnh ở tâm và giảm dần tới bán kính."
-steps = ["Chọn vật cần biến đổi (hoặc chọn sau khi gọi lệnh, Enter).", "Bấm tâm.", "Gõ bán kính và góc."]
+summary = "Xoáy vật quanh một tâm, mạnh nhất ở vòng thứ nhất và hết ở vòng thứ hai."
+steps = ["Chọn vật, Enter.", "Bấm tâm.", "Gõ hoặc bấm hai bán kính.", "Gõ góc xoáy."]
+options = ["Copy, Rigid."]
 
 [[commands]]
 id = "TransformSoftMove"
@@ -165,8 +175,9 @@ interactive = true
 brep_data = true
 mesh_data = true
 aliases = ["SoftMove"]
-summary = "Dời mềm: điểm gần nhất dời hết, xa dần dời ít (theo bán kính)."
-steps = ["Chọn vật cần biến đổi (hoặc chọn sau khi gọi lệnh, Enter).", "Gõ bán kính ảnh hưởng.", "Bấm điểm gốc và điểm đích."]
+summary = "Dời mềm: điểm gốc dời hết, càng xa dời càng ít, ngoài bán kính đứng yên."
+steps = ["Chọn vật, Enter.", "Bấm điểm gốc.", "Gõ hoặc bấm bán kính ảnh hưởng.", "Bấm điểm dời tới."]
+options = ["Vertical: chỉ dời vuông góc mặt phẳng vẽ.", "Copy: giữ bản gốc."]
 
 [[commands]]
 id = "TransformSetPoints"
@@ -176,9 +187,9 @@ interactive = true
 brep_data = true
 mesh_data = true
 aliases = ["SetPt", "SetPoints"]
-summary = "Đặt X, Y hoặc Z (theo CPlane) của mọi điểm của vật về cùng một giá trị."
-steps = ["Chọn vật cần biến đổi (hoặc chọn sau khi gọi lệnh, Enter).", "Bật X/Y/Z cần đặt.", "Bấm điểm lấy giá trị."]
-options = ["X, Y, Z: trục được đặt."]
+summary = "Đưa mọi điểm của vật về cùng một giá trị X, Y hoặc Z."
+steps = ["Chọn vật, Enter.", "Bật SetX, SetY, SetZ cần đặt.", "Bấm điểm lấy giá trị."]
+options = ["SetX, SetY, SetZ: trục được đặt.", "AlignTo: theo trục thế giới hoặc mặt phẳng vẽ."]
 
 [[commands]]
 id = "TransformProjecttoCPlane"
@@ -200,8 +211,8 @@ brep_data = true
 mesh_data = true
 aliases = ["Flow", "FlowAlongCurve"]
 summary = "Uốn vật từ đường cong gốc sang đường cong đích."
-steps = ["Chọn vật, đường gốc (gần vật) và đường đích.", "Enter."]
-options = ["Stretch: kéo giãn theo chiều dài đường đích.", "Rigid: chỉ dời/xoay từng vật, không uốn."]
+steps = ["Chọn vật, Enter.", "Bấm đường gốc gần một đầu.", "Bấm đường đích gần đầu tương ứng."]
+options = ["Copy: giữ bản gốc.", "Rigid: chỉ dời và xoay từng vật, không uốn.", "Line: bấm hai điểm làm đường gốc.", "Stretch: kéo giãn vừa hết đường đích."]
 
 [[commands]]
 id = "TransformFlowAlongSurface"
@@ -211,8 +222,9 @@ interactive = true
 brep_data = true
 mesh_data = true
 aliases = ["FlowAlongSrf"]
-summary = "Đắp vật từ CPlane lên mặt (giữ độ cao so với mặt)."
-steps = ["Chọn vật và mặt đích.", "Enter."]
+summary = "Uốn vật từ mặt gốc sang mặt đích."
+steps = ["Chọn vật, Enter.", "Bấm mặt gốc gần một góc.", "Bấm mặt đích gần góc tương ứng."]
+options = ["Copy: giữ bản gốc.", "Rigid: chỉ dời và xoay từng vật.", "Plane: bấm hai góc làm mặt gốc phẳng."]
 
 [[commands]]
 id = "TransformSplop"
@@ -222,8 +234,9 @@ interactive = true
 brep_data = true
 mesh_data = true
 aliases = ["Splop"]
-summary = "Đắp vật lên mặt tại điểm bấm, có xoay và co giãn."
-steps = ["Chọn vật và mặt đích.", "Bấm điểm trên mặt (nhìn từ trên CPlane).", "Gõ góc xoay và tỉ lệ."]
+summary = "Dán vật lên mặt tại điểm bấm, có xoay và đổi cỡ, dán được nhiều bản."
+steps = ["Chọn vật, Enter.", "Bấm tâm và bán kính quả cầu tham chiếu quanh vật.", "Bấm mặt cần dán.", "Bấm từng điểm trên mặt, Enter khi xong."]
+options = ["Size: bán kính quả cầu tham chiếu trên mặt (0 = giữ cỡ).", "Rotate: góc xoay.", "Copy, Rigid, Flip."]
 
 [[commands]]
 id = "gvSmartFlow"
@@ -233,48 +246,53 @@ interactive = true
 brep_data = true
 mesh_data = true
 aliases = ["gvSmartFlow", "SmartFlow"]
-summary = "Uốn thiết kế nằm dọc trục X lên ring rail (hoặc đường cong bất kỳ)."
-steps = ["Chọn thiết kế và ring rail (đường dài nhất là đích).", "Enter."]
-options = ["Stretch: kéo giãn kín vòng rail."]
+summary = "Vật đặt trên mặt gốc phẳng tự hiện trên mặt đích và tự cập nhật khi sửa."
+steps = ["Cách nhanh: chọn mặt đích, gọi lệnh, bấm Autobase để tạo mặt gốc.", "Hoặc: gọi lệnh, bấm mặt gốc rồi mặt đích.", "Đặt vật lên mặt gốc."]
+options = ["Autobase: tạo mặt gốc phẳng đúng cỡ mặt đích.", "Around: No thì giữ vật trong mép mặt đích.", "BoundingBoxAddX/Y: vật được lệch ra ngoài mặt gốc bao nhiêu mm.", "Tolerance: sai số cho phép."]
 
 [[commands]]
 id = "gvSmartFlowRigid"
 label = "Smart Flow Rigid"
 handler = "om9_addon_session"
 interactive = true
+mesh_data = true
 aliases = ["SmartFlowRigid"]
-summary = "Như Smart Flow nhưng chỉ dời/xoay từng vật theo rail, không uốn."
-steps = ["Chọn vật và rail.", "Enter."]
-options = ["Stretch."]
+summary = "Bật hoặc tắt trạng thái cứng: vật trên mặt gốc sang mặt đích mà không bị uốn. Đá luôn cứng."
+steps = ["Chọn vật trên mặt gốc, Enter."]
 
 [[commands]]
 id = "gvSmartFlowBreak"
 label = "Smart Flow Break"
 handler = "om9_addon_session"
 interactive = true
+brep_data = true
+mesh_data = true
 aliases = ["SmartFlowBreak"]
-summary = "Ngắt liên kết Smart Flow (OM9 không giữ lịch sử Smart Flow nên vật đã độc lập)."
-steps = ["Gọi lệnh: báo tình trạng."]
+summary = "Tạm ngừng cập nhật mặt đích, vật đã có giữ nguyên. Chạy lại Smart Flow để bật lại."
+steps = ["Bấm mặt đích."]
 
 [[commands]]
 id = "gvSmartFlowPullDownCurves"
 label = "Smart Flow Pull Down Curves"
 handler = "om9_addon_session"
 interactive = true
+brep_data = true
 mesh_data = true
 aliases = ["SmartFlowPullDown"]
-summary = "Kéo các đường cong xuống bám lên mặt (theo pháp tuyến CPlane)."
-steps = ["Chọn đường cong và mặt.", "Enter."]
+summary = "Đưa bản sao đường cong trên mặt đích về mặt gốc để canh mẫu."
+steps = ["Bấm mặt đích.", "Chọn đường cong trên đó, Enter."]
 
 [[commands]]
 id = "TransformSmartPattern"
 label = "Smart Pattern"
 handler = "om9_addon_session"
 interactive = true
+brep_data = true
+mesh_data = true
 aliases = ["SmartPattern"]
-summary = "Rải bản sao của vật dọc đường cong."
-steps = ["Chọn vật và đường cong.", "Gõ số lượng."]
-options = ["Orient: xoay theo đường cong."]
+summary = "Rải bản sao dọc đường cong, vật gốc là cái đầu tiên."
+steps = ["Chọn vật, Enter.", "Bấm đường cong gần đầu bắt đầu.", "Đặt số lượng hoặc khoảng cách, Enter."]
+options = ["Method: theo số lượng (Items) hoặc khoảng cách (Distance).", "Orientation: Freeform xoay theo đường, Roadlike giữ thẳng đứng, NoRotation không xoay.", "Basepoint: bấm điểm trên vật sẽ nằm trên đường, khi vật không ở sẵn đầu đường."]
 
 [[commands]]
 id = "TransformCageEditingCreateCage"
@@ -301,52 +319,59 @@ id = "TransformArrayAlongCurve"
 label = "Array Along Curve"
 handler = "om9_addon_session"
 interactive = true
+brep_data = true
+mesh_data = true
 aliases = ["ArrayCrv"]
-summary = "Mảng bản sao dọc đường cong."
-steps = ["Chọn vật và đường cong.", "Gõ số lượng."]
-options = ["Orient: xoay theo đường cong."]
+summary = "Rải bản sao dọc đường cong, vật gốc là cái đầu tiên."
+steps = ["Chọn vật, Enter.", "Bấm đường cong gần đầu bắt đầu.", "Đặt số lượng hoặc khoảng cách, Enter."]
+options = ["Method: theo số lượng (Items) hoặc khoảng cách (Distance).", "Orientation: Freeform xoay theo đường, Roadlike giữ thẳng đứng, NoRotation không xoay.", "Basepoint: bấm điểm trên vật sẽ nằm trên đường, khi vật không ở sẵn đầu đường."]
 
 [[commands]]
 id = "TransformArrayAlongSurface"
 label = "Array Along Surface"
 handler = "om9_addon_session"
 interactive = true
+brep_data = true
 mesh_data = true
 aliases = ["ArraySrf"]
-summary = "Mảng bản sao trên mặt theo lưới, đứng vuông góc mặt."
-steps = ["Chọn vật và mặt.", "Gõ số theo X và Y."]
+summary = "Rải bản sao đều theo hai hướng của mặt, đứng vuông góc mặt."
+steps = ["Chọn vật, Enter.", "Bấm điểm gốc của vật, bấm hướng đứng hoặc Enter.", "Bấm mặt.", "Gõ số theo hướng U và V."]
 
 [[commands]]
 id = "TransformArrayAlongCurveonSurface"
 label = "Array Along Curve on Surface"
 handler = "om9_addon_session"
 interactive = true
+brep_data = true
 mesh_data = true
 aliases = ["ArrayCrvOnSrf"]
-summary = "Mảng bản sao dọc đường cong nằm trên mặt, vuông góc mặt."
-steps = ["Chọn vật, đường cong và mặt.", "Gõ số lượng."]
+summary = "Rải bản sao dọc đường cong nằm trên mặt, đứng vuông góc mặt."
+steps = ["Chọn vật, Enter.", "Bấm điểm gốc của vật.", "Bấm đường cong, rồi mặt.", "Bấm từng điểm dọc đường, hoặc đặt Divide / Multiple, Enter."]
+options = ["Divide: số bản chia đều.", "Multiple: khoảng cách giữa các bản."]
 
 [[commands]]
 id = "TransformOrientOnSurface"
 label = "Orient on Surface"
 handler = "om9_addon_session"
 interactive = true
+brep_data = true
 mesh_data = true
 aliases = ["OrientOnSrf"]
-summary = "Đặt vật đứng vuông góc lên mặt tại điểm bấm; Copy=Yes rải liên tục nhiều bản cho tới Enter."
-steps = ["Chọn vật và mặt.", "Bấm điểm trên mặt (nhìn từ trên CPlane); mỗi lần bấm đặt thêm một bản.", "Enter khi xong (Undo bỏ bản vừa đặt)."]
-options = ["Copy: Yes = rải nhiều bản liên tục, No = dời vật gốc một lần.", "Flip: lật vật sang mặt kia.", "Undo: bỏ bản vừa đặt."]
+summary = "Đặt vật đứng vuông góc lên mặt tại điểm bấm."
+steps = ["Chọn vật, Enter.", "Bấm điểm gốc và điểm chỉ hướng của vật.", "Bấm mặt.", "Bấm từng điểm trên mặt, Enter khi xong."]
+options = ["Scale, Rotation: đổi cỡ và góc xoay.", "Rigid: No thì uốn vật theo mặt.", "Copy: Yes đặt nhiều bản, No dời vật gốc một lần.", "Flip: lật sang mặt kia."]
 
 [[commands]]
 id = "TransformOrientPerpendiculartoCurve"
 label = "Orient Perpendicular to Curve"
 handler = "om9_addon_session"
 interactive = true
+brep_data = true
 mesh_data = true
 aliases = ["OrientPerpToCrv"]
-summary = "Đặt vật vuông góc với đường cong tại điểm gần nhất; Copy=Yes rải liên tục nhiều bản cho tới Enter."
-steps = ["Chọn vật và đường cong.", "Bấm điểm gần đường cong; mỗi lần bấm đặt thêm một bản.", "Enter khi xong."]
-options = ["Copy: Yes = rải nhiều bản liên tục, No = dời vật gốc một lần.", "Flip: đảo chiều theo đường cong.", "Undo: bỏ bản vừa đặt."]
+summary = "Đặt vật vuông góc với đường cong, dùng đặt tiết diện lên ray."
+steps = ["Chọn vật, Enter.", "Bấm điểm gốc trên vật.", "Bấm đường cong.", "Bấm từng điểm trên đường, Enter khi xong."]
+options = ["Copy, XFlip, YFlip.", "Rotate: góc xoay quanh đường."]
 
 [[commands]]
 id = "TransformSolidPtOn"
@@ -354,6 +379,7 @@ label = "Solid Points ON"
 handler = "om9_addon_session"
 interactive = true
 mesh_data = true
+brep_data = true
 aliases = ["TransformSolidPoints"]
 summary = "Bật điểm điều khiển của khối để sửa: bấm điểm, bấm chỗ mới, lặp lại."
 steps = ["Chọn khối.", "Bấm điểm cần dời.", "Bấm (hoặc gõ) vị trí mới. Lặp lại.", "Enter."]

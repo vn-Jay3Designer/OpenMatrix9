@@ -139,8 +139,34 @@ pub struct Swept {
 }
 
 impl Swept {
+    /// The surface; round a closed section its normals point out, as in Rhino, so that a closed
+    /// sweep is a body with its metal inside.
     pub fn geo(&self) -> om9_addon_abi::session::Geo {
-        exact::surface(&self.rows, self.degree, self.knots.clone())
+        if !self.inside_out() {
+            return exact::surface(&self.rows, self.degree, self.knots.clone());
+        }
+        let rows: Vec<Vec<H>> = self.rows.iter().map(|r| r.iter().rev().copied().collect()).collect();
+        let v = &self.knots[1];
+        let sum = v[0] + v[v.len() - 1];
+        let turned = v.iter().rev().map(|k| sum - k).collect();
+        exact::surface(&rows, self.degree, [self.knots[0].clone(), turned])
+    }
+
+    fn inside_out(&self) -> bool {
+        let net: Vec<Vec<Vec3>> = self.rows.iter().map(|r| r.iter().map(|p| euclid(*p)).collect()).collect();
+        let closed = |r: &Vec<Vec3>| r.len() > 2 && dist(r[0], r[r.len() - 1]) < 1e-6;
+        if net.len() < 2 || !net.iter().all(closed) {
+            return false;
+        }
+        let mut out = 0.0;
+        for (a, b) in net.iter().zip(&net[1..]) {
+            let n = a.len() - 1;
+            let c = scale(a[..n].iter().fold([0.0; 3], |s, p| add(s, *p)), 1.0 / n as f64);
+            for j in 0..n {
+                out += dot(cross(sub(b[j], a[j]), sub(a[j + 1], a[j])), sub(a[j], c));
+            }
+        }
+        out < 0.0
     }
 }
 
@@ -1127,6 +1153,215 @@ fn sweep2_impl(rail_a: &Nc, rail_b: &Nc, sections: &[Nc], o: &Options2,
 }
 
 
+/// The rail parameter where a section stands: where the rail passes through the section's plane
+/// (nearest to the section, which need not touch it), else where the two come nearest.
+fn stand(rail: &Nc, s: &Nc) -> f64 {
+    let ring: Vec<Vec3> = (0..48).map(|i| s.eval(i as f64 / 47.0)).collect();
+    let Some((c, n)) = crate::shapes::loop_plane(&ring) else {
+        return touch(rail, s).0;
+    };
+    let size = ring.iter().map(|p| dist(*p, c)).fold(0.0, f64::max);
+    if ring.iter().any(|p| dot(sub(*p, c), n).abs() > 1e-3 * size.max(1e-9)) {
+        return touch(rail, s).0;
+    }
+    let height = |u: f64| dot(sub(rail.eval(u), c), n);
+    let mut best: Option<(f64, f64)> = None;
+    let steps = 256;
+    for i in 0..steps {
+        let (mut lo, mut hi) = (i as f64 / steps as f64, (i + 1) as f64 / steps as f64);
+        let (h0, h1) = (height(lo), height(hi));
+        if h0 * h1 > 0.0 {
+            continue;
+        }
+        for _ in 0..60 {
+            let mid = (lo + hi) / 2.0;
+            if height(mid) * h0 > 0.0 { lo = mid } else { hi = mid }
+        }
+        let u = if h0 == 0.0 { i as f64 / steps as f64 } else { (lo + hi) / 2.0 };
+        let d = dist(rail.eval(u), c);
+        if best.is_none_or(|b| d < b.1) {
+            best = Some((u, d));
+        }
+    }
+    best.filter(|b| b.1 < 3.0 * size.max(1e-9)).map_or_else(|| touch(rail, s).0, |b| b.0)
+}
+
+/// Matrix Sweep Multi with three or four rails: sections (two or more) carried along all the
+/// rails at once. In each section's plane the rails give its frame, so between two sections the
+/// shape is pulled by every rail: three rails move it affinely, a fourth also skews it, and at
+/// a section the surface is that section exactly.
+pub fn sweep_multi(rails: &[Nc], sections: &[Nc], tol: f64) -> Result<Swept, String> {
+    if rails.len() == 2 {
+        let closed = rails[0].closed(1e-6) && sections.len() >= 2;
+        return sweep2(&rails[0], &rails[1], sections, &Options2 { closed, tol, ..Default::default() });
+    }
+    if !(3..=4).contains(&rails.len()) {
+        return Err("select two, three or four rails".into());
+    }
+    if sections.len() < 2 {
+        return Err("select two or more profiles".into());
+    }
+    let wrap = rails.iter().all(|r| r.closed(1e-6));
+    if !wrap && rails.iter().any(|r| r.closed(1e-6)) {
+        return Err("the rails must be all closed or all open".into());
+    }
+    let mut rs: Vec<Nc> = rails.to_vec();
+    if wrap {
+        rs[0] = rs[0].with_seam(stand(&rs[0], &sections[0]));
+        let probe = rs[0].eval(0.05);
+        for r in rs.iter_mut().skip(1) {
+            *r = r.with_seam(stand(r, &sections[0]));
+            let near = r.closest(probe);
+            if near > 0.5 {
+                *r = r.reversed();
+                *r = r.with_seam(stand(r, &sections[0]));
+            }
+        }
+    } else {
+        for i in 1..rs.len() {
+            let (a, b) = (&rs[0], &rs[i]);
+            if dist(a.start(), b.start()) + dist(a.end(), b.end()) > dist(a.start(), b.end()) + dist(a.end(), b.start()) {
+                rs[i] = rs[i].reversed();
+            }
+        }
+    }
+    let arcs: Vec<Arc> = rs.iter().map(Arc::of).collect();
+    // Every section's place on every rail, in order along the first.
+    let mut spots: Vec<(Vec<f64>, usize)> = sections
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (rs.iter().zip(&arcs).map(|(r, a)| a.s_of(stand(r, c))).collect(), i))
+        .collect();
+    if wrap {
+        spots[0].0.fill(0.0);
+    }
+    spots.sort_by(|x, y| x.0[0].total_cmp(&y.0[0]));
+    if spots.windows(2).any(|w| (0..rs.len()).any(|i| w[1].0[i] < w[0].0[i] + 1e-6)) {
+        return Err("the profiles cross each other between the rails".into());
+    }
+    let at: Vec<f64> = spots.iter().map(|p| p.0[0]).collect();
+    // Matching places on the rails between the sections.
+    let maps: Vec<Vec<f64>> = (0..rs.len())
+        .map(|i| {
+            let mut m: Vec<f64> = spots.iter().map(|p| p.0[i]).collect();
+            if wrap {
+                m.push(1.0);
+            } else {
+                m.insert(0, 0.0);
+                m.push(1.0);
+            }
+            m
+        })
+        .collect();
+    // The rails in order round the profile, so the first and the last are not opposite.
+    let on = |t: f64| -> Vec<Vec3> {
+        (0..rs.len()).map(|i| rs[i].eval(arcs[i].u_of(lookup(&maps[0], &maps[i], t)))).collect()
+    };
+    let first = on(at[0]);
+    let order: Vec<usize> = if rs.len() == 4 {
+        // The corner farthest from the first across the quadrilateral: the one whose diagonal
+        // splits the other two.
+        let far = (1..4)
+            .find(|&k| {
+                let o: Vec<usize> = (1..4).filter(|j| *j != k).collect();
+                let d = sub(first[k], first[0]);
+                let (p, q) = (cross(d, sub(first[o[0]], first[0])), cross(d, sub(first[o[1]], first[0])));
+                let e = sub(first[o[1]], first[o[0]]);
+                let (r, s) = (cross(e, sub(first[0], first[o[0]])), cross(e, sub(first[k], first[o[0]])));
+                dot(p, q) < 0.0 && dot(r, s) < 0.0
+            })
+            .ok_or("the four rails must stand at the corners of the profile")?;
+        let o: Vec<usize> = (1..4).filter(|j| *j != far).collect();
+        vec![0, o[0], o[1], far]
+    } else {
+        vec![0, 1, 2]
+    };
+    struct Cage { o: Vec3, a: Vec3, b: Vec3, n: Vec3, far: Option<Vec3> }
+    let cage = |t: f64| -> Cage {
+        let p = on(t);
+        let (o, a, b) = (p[order[0]], sub(p[order[1]], p[order[0]]), sub(p[order[2]], p[order[0]]));
+        let c = cross(a, b);
+        Cage { o, a, b, n: scale(c, 1.0 / norm(c).max(1e-300)), far: order.get(3).map(|k| p[*k]) }
+    };
+    let coords = |c: &Cage, p: Vec3| -> Vec3 {
+        let d = sub(p, c.o);
+        let area = dot(cross(c.a, c.b), c.n);
+        [dot(cross(d, c.b), c.n) / area, dot(cross(c.a, d), c.n) / area, dot(d, c.n)]
+    };
+    let flat = |c: &Cage| norm(cross(c.a, c.b)) < 1e-6 * (norm(c.a) * norm(c.b)).max(1e-12);
+    if (0..=64).any(|i| flat(&cage(i as f64 / 64.0))) {
+        return Err("three rails run in one line across the profile: use Sweep 2 with the outer two".into());
+    }
+    let mut locals: Vec<Nc> = spots
+        .iter()
+        .map(|p| {
+            let c = cage(p.0[0]);
+            let s = &sections[p.1];
+            Nc {
+                degree: s.degree,
+                points: s.points.iter().map(|q| {
+                    let l = coords(&c, euclid(*q));
+                    [l[0] * q[3], l[1] * q[3], l[2] * q[3], q[3]]
+                }).collect(),
+                knots: s.knots.clone(),
+            }
+        })
+        .collect();
+    let corners: Vec<Vec3> = spots.iter().map(|p| { let c = cage(p.0[0]); c.far.map_or([0.0; 3], |q| coords(&c, q)) }).collect();
+    let closed: Vec<bool> = locals.iter().map(|c| c.closed(1e-6)).collect();
+    if closed.iter().any(|c| *c != closed[0]) {
+        return Err("the profiles must be all closed or all open".into());
+    }
+    if closed[0] {
+        exact::align_sections(&mut locals, true);
+    } else {
+        let lead = locals[0].clone();
+        for l in locals.iter_mut().skip(1) {
+            if dist(lead.start(), l.start()) + dist(lead.end(), l.end()) > dist(lead.start(), l.end()) + dist(lead.end(), l.start()) {
+                *l = l.reversed();
+            }
+        }
+    }
+    exact::make_compatible(&mut locals);
+    let (p, sec_knots) = (locals[0].degree, locals[0].knots.clone());
+    let m = locals.len();
+    // The two sections round a place, and how far it is from one to the other.
+    let between = |t: f64| -> (usize, usize, f64) {
+        for k in 0..m - 1 {
+            if t >= at[k] && t <= at[k + 1] {
+                return (k, k + 1, smooth((t - at[k]) / (at[k + 1] - at[k])));
+            }
+        }
+        if wrap {
+            return (m - 1, 0, smooth(((t - at[m - 1]) / (1.0 - at[m - 1]).max(1e-12)).clamp(0.0, 1.0)));
+        }
+        if t < at[0] { (0, 0, 0.0) } else { (m - 1, m - 1, 0.0) }
+    };
+    let placed = |t: f64| -> Vec<H> {
+        let c = cage(t);
+        let (i, j, f) = between(t);
+        let mix = |x: Vec3, y: Vec3| add(x, scale(sub(y, x), f));
+        let world = |l: Vec3| add(c.o, add(scale(c.a, l[0]), add(scale(c.b, l[1]), scale(c.n, l[2]))));
+        // What the fourth rail pulls beyond the other three, shared out over the profile.
+        let corner = mix(corners[i], corners[j]);
+        let pull = c.far.map(|q| (scale(sub(q, world(corner)), 1.0 / (corner[0] * corner[1]))));
+        locals[i].points.iter().zip(&locals[j].points).map(|(x, y)| {
+            let w = x[3] + (y[3] - x[3]) * f;
+            let l = mix(euclid(*x), euclid(*y));
+            let mut q = world(l);
+            if let Some(d) = pull {
+                q = add(q, scale(d, l[0] * l[1]));
+            }
+            [q[0] * w, q[1] * w, q[2] * w, w]
+        }).collect()
+    };
+    let mut initial = at.clone();
+    for (r, (a, m)) in rs.iter().zip(arcs.iter().zip(&maps)) {
+        initial.extend(r.knots.iter().map(|k| lookup(m, &maps[0], a.s_of(*k))));
+    }
+    fit_stations(&placed, 0.0, 1.0, wrap, initial, p, &sec_knots, tol, 400)
+}
+
 /// Rhino 5 RailRevolve, exact: the profile turns about the axis and scales out from it so
 /// the point where it meets the rail follows the rail; along the axis it moves with the rail
 /// (or, with `scale_height`, scales from the axis origin). Around the axis this is the
@@ -1624,6 +1859,58 @@ mod tests {
             let foot = srf_eval(&s, i as f64 / 40.0, 1.0);
             assert!(dist(top, tilted.eval(tilted.closest(top))) < 1e-9, "the meeting point follows the rail");
             assert!(foot[2].abs() < 1e-9, "the profile's foot at the origin's height stays there");
+        }
+    }
+
+    #[test]
+    fn sweep_multi_holds_its_profiles_and_follows_four_rails() {
+        // Four circles round a finger: the outer two are oval, so the band is thicker on top.
+        let oval = |y: f64, rx: f64, rz: f64| {
+            let c = circle([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 1.0);
+            let points = c.points.iter().map(|p| [p[0] * rx, y * p[3], p[2] * rz, p[3]]).collect();
+            Nc { points, ..c }
+        };
+        let rails = [oval(-2.0, 9.0, 9.0), oval(2.0, 9.0, 9.0), oval(-1.5, 10.5, 12.0), oval(1.5, 10.5, 12.0)];
+        // Closed four-sided profiles whose corners stand on the rails, at the top and the bottom.
+        let quad = |s: f64| {
+            let p = [[0.0, -2.0, 9.0 * s], [0.0, 2.0, 9.0 * s], [0.0, 1.5, 12.0 * s], [0.0, -1.5, 12.0 * s], [0.0, -2.0, 9.0 * s]];
+            Nc::from_geo(&Geo::Polyline { points: p[..4].to_vec(), closed: true }).unwrap()
+        };
+        let secs = [quad(1.0), quad(-1.0)];
+        let s = sweep_multi(&rails, &secs, 1e-3).unwrap();
+        for i in 0..=80 {
+            let row = Nc { degree: s.degree[1], points: iso(&s.rows, s.degree[0], &s.knots[0], i as f64 / 80.0), knots: s.knots[1].clone() };
+            for r in &rails {
+                // Each rail runs along the band's own edge.
+                let d = row.knots.iter().map(|k| row.eval(*k))
+                    .map(|q| dist(r.eval(r.closest(q)), q)).fold(f64::MAX, f64::min);
+                assert!(d < 1e-3, "rail {d} at {i}");
+            }
+            for k in 0..=60 {
+                let q = row.eval(k as f64 / 60.0);
+                assert!(q[2] <= 12.0 + 2e-3 && q[2] >= -12.0 - 2e-3 && q[0].abs() <= 10.5 + 5e-3, "{q:?}");
+            }
+        }
+        // Metal inside: the volume the surface holds is positive.
+        
+        let held = s.geo();
+        let srf = crate::nurbs::Srf::of(&held).unwrap();
+        let mut volume = 0.0;
+        for i in 0..80 { for j in 0..40 {
+            let at = |a: usize, b: usize| srf.at_st(a as f64 / 80.0, b as f64 / 40.0);
+            let (p, q, r, t) = (at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1));
+            volume += (dot(p, cross(q, r)) + dot(p, cross(r, t))) / 6.0;
+        } }
+        assert!(volume > 400.0, "{volume}");
+        // Two sections of a tube along three straight rails: a cylinder stays one.
+        let ring = |z: f64| circle([0.0, 0.0, z], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 1.0);
+        let line = |x: f64, y: f64| Nc::from_geo(&Geo::Line { start: [x, y, 0.0], end: [x, y, 8.0] }).unwrap();
+        let s = sweep_multi(&[line(1.0, 0.0), line(0.0, 1.0), line(-1.0, 0.0)], &[ring(1.0), ring(7.0)], 1e-3).unwrap();
+        for i in 0..=20 {
+            for j in 0..=20 {
+                let p = srf_eval(&s, i as f64 / 20.0, j as f64 / 20.0);
+                assert!((p[0].hypot(p[1]) - 1.0).abs() < 1e-6, "{p:?}");
+            }
         }
     }
 

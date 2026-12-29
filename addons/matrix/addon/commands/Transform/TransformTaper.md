@@ -1,6 +1,6 @@
 # Taper
 
-Vuốt nhỏ dần vật dọc một trục.
+Làm vật thuôn dần dọc một trục.
 
 - **Mã lệnh:** `TransformTaper`
 - **Vị trí:** menu Transform, ô số 32
@@ -10,6 +10,12 @@ Vuốt nhỏ dần vật dọc một trục.
 
 ## Cách dùng
 
-1. Chọn vật cần biến đổi (hoặc chọn sau khi gọi lệnh, Enter).
+1. Chọn vật, Enter.
 2. Bấm đầu và cuối trục.
-3. Gõ tỉ lệ ở đầu và ở cuối.
+3. Gõ hoặc bấm khoảng cách đầu và khoảng cách cuối: tỉ lệ là cuối chia đầu.
+
+## Tuỳ chọn (lệnh phụ)
+
+- Copy, Rigid.
+- Flat: chỉ thuôn theo một hướng trong mặt phẳng vẽ.
+- Infinite: thuôn tiếp ngoài hai đầu trục.

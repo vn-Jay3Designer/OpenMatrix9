@@ -1,6 +1,6 @@
 # Smart Pattern
 
-Rải bản sao của vật dọc đường cong.
+Rải bản sao dọc đường cong, vật gốc là cái đầu tiên.
 
 - **Mã lệnh:** `TransformSmartPattern`
 - **Vị trí:** menu Transform, ô số 15
@@ -10,9 +10,12 @@ Rải bản sao của vật dọc đường cong.
 
 ## Cách dùng
 
-1. Chọn vật và đường cong.
-2. Gõ số lượng.
+1. Chọn vật, Enter.
+2. Bấm đường cong gần đầu bắt đầu.
+3. Đặt số lượng hoặc khoảng cách, Enter.
 
 ## Tuỳ chọn (lệnh phụ)
 
-- Orient: xoay theo đường cong.
+- Method: theo số lượng (Items) hoặc khoảng cách (Distance).
+- Orientation: Freeform xoay theo đường, Roadlike giữ thẳng đứng, NoRotation không xoay.
+- Basepoint: bấm điểm trên vật sẽ nằm trên đường, khi vật không ở sẵn đầu đường.

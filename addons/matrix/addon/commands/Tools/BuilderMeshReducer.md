@@ -5,7 +5,7 @@ Giảm số tam giác của lưới theo %.
 - **Mã lệnh:** `BuilderMeshReducer`
 - **Vị trí:** menu Tools, ô số 27
 - **Icon:** `Resources/icons/tools-minimal/BuilderMeshReducer.svg`
-- **Gọi bằng dòng lệnh:** `BuilderMeshReducer`, `MeshReducer`
+- **Gọi bằng dòng lệnh:** `BuilderMeshReducer`, `MeshReducer`, `EmbossDecimator`, `Decimator`
 - **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
 
 ## Cách dùng

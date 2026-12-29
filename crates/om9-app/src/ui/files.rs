@@ -1293,7 +1293,7 @@ impl MatrixApp {
     /// Open this file in the first frame, as if it were dropped on the window.
     pub fn open_at_startup(&mut self, path: PathBuf) { self.startup_open = Some(path); }
 
-    fn open_dropped(&mut self, ctx: &egui::Context, path: PathBuf) {
+    pub(super) fn open_dropped(&mut self, ctx: &egui::Context, path: PathBuf) {
         self.dropped_open = Some(path);
         let result = self.controller.begin_file_operation(FileKind::Open);
         if result.is_err() { self.dropped_open = None; }

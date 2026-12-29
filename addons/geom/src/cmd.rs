@@ -124,6 +124,15 @@ pub enum Need {
     Value(String, f64),
     /// A curve picked by a click (its id and where on it), with its prompt.
     Curve(String),
+    /// A surface picked by a click (its id and where on it), with its prompt.
+    Surface(String),
+    /// A curve or a surface picked by a click (kept as [`Answer::Surface`]).
+    Object(String),
+    /// An edge picked by a click on a surface or solid (kept as [`Answer::Surface`]): a second
+    /// edge may be on the same object.
+    Edge(String),
+    /// Any number of clicked or typed points until Enter (places for copies), with its prompt.
+    Places(String),
     /// Enter to accept what the preview shows (options may change first), with its prompt.
     Confirm(String),
 }
@@ -135,6 +144,8 @@ pub enum Answer {
     Number(f64),
     /// A picked curve and the parameter of the click on it (`None`: preselected).
     Curve(crate::pick::CurveRef, Option<f64>),
+    /// A picked surface, and where the click landed on it.
+    Surface(String, Option<Vec3>),
     /// Enter at a [`Need::Confirm`].
     Done,
 }
@@ -144,7 +155,14 @@ pub enum Answer {
 pub struct Collected {
     pub selected: bool,
     pub answers: Vec<Answer>,
+    /// What was selected when the command went on to its own questions: the objects it works
+    /// on. Curves and surfaces picked later as targets are not among them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub objects: Vec<String>,
     pub options: std::collections::BTreeMap<String, String>,
+    /// The points given at a [`Need::Places`] step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub places: Vec<Vec3>,
     /// A number option clicked or typed without a value: the next number sets it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending: Option<String>,
@@ -155,6 +173,34 @@ pub struct Collected {
 }
 
 impl Collected {
+    /// The line of sight a place was clicked along (origin, unit direction).
+    pub fn place_sight(&self, p: Vec3) -> Option<(Vec3, Vec3)> {
+        self.sights.iter().find(|(q, ..)| *q == p).map(|&(_, o, d)| (o, d))
+    }
+    /// The objects the command works on, without the curves and surfaces picked as targets.
+    pub fn objects<'a>(&self, e: &'a Event) -> Vec<&'a Selected> {
+        e.selection.iter().filter(|s| self.objects.contains(&s.id)).collect()
+    }
+    /// The k-th picked surface and where the click landed on it.
+    pub fn surface<'a>(&self, e: &'a Event, k: usize) -> Option<(&'a Selected, Option<Vec3>)> {
+        let (id, at) = self.answers.iter().filter_map(|a| match a {
+            Answer::Surface(id, at) => Some((id, *at)),
+            _ => None,
+        }).nth(k)?;
+        e.selection.iter().find(|s| s.id == *id).map(|s| (s, at))
+    }
+    /// The selected object a picked curve is.
+    pub fn picked_curve<'a>(&self, e: &'a Event, k: usize) -> Option<(&'a Selected, Option<f64>)> {
+        let (c, t) = self.curve(k)?;
+        e.selection.iter().find(|s| s.id == c.id).map(|s| (s, t))
+    }
+    fn taken(&self) -> Vec<&str> {
+        self.objects.iter().map(String::as_str).chain(self.answers.iter().filter_map(|a| match a {
+            Answer::Curve(c, _) => Some(c.id.as_str()),
+            Answer::Surface(id, _) => Some(id.as_str()),
+            _ => None,
+        })).collect()
+    }
     /// The k-th picked curve and where it was picked.
     pub fn curve(&self, k: usize) -> Option<(&crate::pick::CurveRef, Option<f64>)> {
         self.answers
@@ -293,12 +339,39 @@ impl Flow {
         self
     }
     /// A curve picked by clicking it (Matrix: `Select first curve to fillet`). Flows that pick
-    /// curves do not select objects first.
+    /// curves do not select objects first, unless [`Flow::objects_first`] says so.
     pub fn curve(mut self, prompt: &str) -> Flow {
         self.needs.push(Need::Curve(prompt.to_owned()));
-        self.select = false;
+        if self.select_prompt.is_none() {
+            self.select = false;
+        }
         self.plain = true;
         self
+    }
+    /// A surface picked by clicking it (`Target surface - select near matching corner`).
+    pub fn surface(mut self, prompt: &str) -> Flow {
+        self.needs.push(Need::Surface(prompt.to_owned()));
+        self
+    }
+    /// A curve or a surface picked by clicking it (`Select curve end or surface edge`).
+    pub fn object(mut self, prompt: &str) -> Flow {
+        self.needs.push(Need::Object(prompt.to_owned()));
+        self
+    }
+    /// An edge picked by clicking it (`Select edge to split`).
+    pub fn edge(mut self, prompt: &str) -> Flow {
+        self.needs.push(Need::Edge(prompt.to_owned()));
+        self
+    }
+    /// Points until Enter; with an option `Copy` set to No the first one ends the command.
+    pub fn places(mut self, prompt: &str) -> Flow {
+        self.needs.push(Need::Places(prompt.to_owned()));
+        self
+    }
+    /// Objects are selected first, then the curves or surfaces to put them on.
+    pub fn objects_first(mut self, prompt: &str) -> Flow {
+        self.select = true;
+        self.select_prompt(prompt)
     }
     /// Wait for Enter with this prompt (the preview shows the result; options may change).
     pub fn confirm(mut self, prompt: &str) -> Flow {
@@ -405,6 +478,7 @@ impl Flow {
                 return Reply::ask(prompt, save(&c)).with_options(self.tokens(&c)).want(Want::Objects);
             }
             c.selected = true;
+            c.objects = e.selection.iter().map(|s| s.id.clone()).collect();
             // Enter after picking: a command that needs nothing more runs now.
             if matches!(e.input, Input::Start | Input::Enter) {
                 let entered = matches!(e.input, Input::Enter) && self.needs.is_empty();
@@ -435,21 +509,14 @@ impl Flow {
         if let Some(Need::Curve(_)) = next
             && matches!(e.input, Input::Start | Input::Selection | Input::Point { .. } | Input::Enter)
         {
-            let taken: Vec<&str> = (0..)
-                .map_while(|k| c.curve(k))
-                .map(|(cr, _)| cr.id.as_str())
-                .collect();
+            let taken = c.taken();
             if let Some((cr, t)) = crate::pick::CurveRef::picked(e, &taken) {
                 let t = if matches!(e.input, Input::Start) { None } else { t };
                 c.answers.push(Answer::Curve(cr, t));
                 // Preselection may answer several curve needs at once.
                 if matches!(e.input, Input::Start) {
                     while let Some(Need::Curve(_)) = self.needs.get(c.answers.len()) {
-                        let taken: Vec<String> = (0..)
-                            .map_while(|k| c.curve(k))
-                            .map(|(cr, _)| cr.id.clone())
-                            .collect();
-                        let taken: Vec<&str> = taken.iter().map(String::as_str).collect();
+                        let taken = c.taken();
                         match crate::pick::CurveRef::picked(e, &taken) {
                             Some((cr, _)) => c.answers.push(Answer::Curve(cr, None)),
                             None => break,
@@ -462,6 +529,33 @@ impl Flow {
                 let why = format!("{}: nothing is selected", self.label);
                 return self.ask(e, c, None, Some(why), false, show, finish);
             }
+        }
+        // A surface to pick: the one just clicked (or the only other one selected).
+        if let Some(need @ (Need::Surface(_) | Need::Edge(_) | Need::Object(_))) = next
+            && matches!(e.input, Input::Start | Input::Selection | Input::Point { .. } | Input::Enter)
+        {
+            let taken = c.taken();
+            // An edge is always clicked: which object it is on is not enough.
+            let clicked = !matches!(need, Need::Edge(_)) || (e.pick.is_some() && !matches!(e.input, Input::Start | Input::Enter));
+            let found = e.selection.iter().filter(|_| clicked)
+                .filter(|s| !taken.contains(&s.id.as_str()) && (matches!(need, Need::Object(_)) || s.mesh.is_some() || matches!(s.exact, Some(Geo::Surface { .. } | Geo::Trimmed { .. } | Geo::Brep { .. }))))
+                .map(|s| s.id.clone()).next_back();
+            // The same object clicked again, somewhere else.
+            let found = found.or_else(|| match (need, c.answers.last(), e.pick) {
+                (Need::Edge(_), Some(Answer::Surface(id, at)), Some(p)) if *at != Some(p) && e.selection.iter().any(|s| s.id == *id) => Some(id.clone()),
+                _ => None,
+            });
+            let error = match found {
+                Some(id) => {
+                    c.answers.push(Answer::Surface(id, if matches!(e.input, Input::Start) { None } else { e.pick }));
+                    None
+                }
+                None if matches!(e.input, Input::Enter) => Some(format!("{}: nothing is selected", self.label)),
+                None if matches!(e.input, Input::Selection) && e.selection.iter().any(|s| !taken.contains(&s.id.as_str())) =>
+                    Some(format!("{}: that is not a surface", self.label)),
+                None => None,
+            };
+            return self.ask(e, c, None, error, false, show, finish);
         }
         match &e.input {
             Input::Point { point } => match next {
@@ -494,9 +588,18 @@ impl Flow {
                         },
                     }
                 }
-                Some(Need::Curve(_) | Need::Confirm(_)) | None => {}
+                Some(Need::Places(_)) => {
+                    c.sights.retain(|(q, ..)| q != point);
+                    if let Some((o, d)) = e.view_ray() {
+                        c.sights.push((*point, o, d));
+                    }
+                    c.places.push(*point);
+                    if self.only_one(&c) { c.answers.push(Answer::Done); }
+                }
+                Some(Need::Curve(_) | Need::Surface(_) | Need::Edge(_) | Need::Object(_) | Need::Confirm(_)) | None => {}
             },
             Input::Hover { point } => hover = Some(*point),
+            Input::Undo if c.places.pop().is_some() => {}
             Input::Undo => {
                 c.answers.pop();
             }
@@ -534,12 +637,30 @@ impl Flow {
                     }
                     None => error = Some(format!("{text}: select a curve")),
                 },
-                Some(Need::Confirm(_)) => error = Some(format!("{text}: press Enter or pick an option")),
+                Some(Need::Places(_)) => {
+                    let number_option = self.options.iter().find(|o| o.1.is_empty()).map(|o| o.0.clone());
+                    match om9_addon_abi::session::parse_point(text, &e.plane, c.places.last().copied()) {
+                        Some(p) => {
+                            c.sights.retain(|(q, ..)| *q != p);
+                            c.places.push(p);
+                            if self.only_one(&c) { c.answers.push(Answer::Done); }
+                        }
+                        None => match number_option {
+                            Some(name) if om9_addon_abi::session::parse_number(text).is_some() => error = self.set_number(&mut c, &name, text).err(),
+                            _ => error = Some(format!("{text}: type a point (x,y or @dx,dy)")),
+                        },
+                    }
+                }
+                Some(Need::Surface(_) | Need::Edge(_) | Need::Object(_)) => error = Some(format!("{text}: select a surface")),
+                Some(Need::Confirm(_)) => match self.options.iter().find(|o| o.1.is_empty()).map(|o| o.0.clone()) {
+                    Some(name) if om9_addon_abi::session::parse_number(text).is_some() => error = self.set_number(&mut c, &name, text).err(),
+                    _ => error = Some(format!("{text}: press Enter or pick an option")),
+                },
                 None => {}
             },
             Input::Option { name, value } => {
                 if name.eq_ignore_ascii_case("Undo") {
-                    c.answers.pop();
+                    if c.places.pop().is_none() { c.answers.pop(); }
                 } else if let Some(o) = self
                     .options
                     .iter()
@@ -579,14 +700,18 @@ impl Flow {
             }
             Input::Enter => match next {
                 Some(Need::Number(_, d) | Need::Value(_, d)) => c.answers.push(Answer::Number(*d)),
-                Some(Need::Confirm(_)) => c.answers.push(Answer::Done),
-                Some(Need::Point(p) | Need::Curve(p)) => error = Some(format!("{}: {}", self.label, p)),
+                Some(Need::Confirm(_) | Need::Places(_)) => c.answers.push(Answer::Done),
+                Some(Need::Point(p) | Need::Curve(p) | Need::Surface(p) | Need::Edge(p) | Need::Object(p)) => error = Some(format!("{}: {}", self.label, p)),
                 None => {}
             },
             _ => {}
         }
         let entered = matches!(e.input, Input::Enter);
         self.ask(e, c, hover, error, entered, show, finish)
+    }
+
+    fn only_one(&self, c: &Collected) -> bool {
+        self.options.iter().any(|o| o.0 == "Copy") && !c.yes(self, "Copy")
     }
 
     /// Set a number (or pair) option from typed text.
@@ -632,6 +757,7 @@ impl Flow {
                     let mut c = c;
                     if !self.needs.is_empty() {
                         c.answers.pop();
+                        if matches!(self.needs.last(), Some(Need::Places(_))) { c.places.pop(); }
                     }
                     return self.ask(e, c, None, Some(why), false, show, finish);
                 }
@@ -645,8 +771,8 @@ impl Flow {
             };
         }
         let (prompt, want) = match self.needs.get(c.answers.len().min(self.needs.len().saturating_sub(1))) {
-            Some(Need::Point(p)) => (p.clone(), Want::Point),
-            Some(Need::Curve(p)) => (p.clone(), Want::Objects),
+            Some(Need::Point(p) | Need::Places(p)) => (p.clone(), Want::Point),
+            Some(Need::Curve(p) | Need::Surface(p) | Need::Edge(p) | Need::Object(p)) => (p.clone(), Want::Objects),
             Some(Need::Confirm(p)) => (p.clone(), Want::Nothing),
             Some(Need::Number(p, d)) => (format!("{p} <{}>", om9_addon_abi::session::fmt(*d)), Want::Number),
             Some(Need::Value(p, d)) => (format!("{p} <{}>", om9_addon_abi::session::fmt(*d)), Want::Point),
@@ -657,7 +783,7 @@ impl Flow {
             },
         };
         let mut options = self.tokens(&c);
-        if !c.answers.is_empty() {
+        if !c.answers.is_empty() || !c.places.is_empty() {
             options.push(OptionToken::action("Undo"));
         }
         let mut shown = show(&c, hover);
@@ -677,6 +803,11 @@ impl Flow {
             .preview(shown.geo)
             .rubber(shown.rubber.or_else(|| c.points().last().copied()));
         r.preview_transforms = shown.transforms;
+        match self.needs.get(c.answers.len()) {
+            Some(Need::Curve(_)) if self.select => r = r.pick(&["curve"]),
+            Some(Need::Surface(_) | Need::Edge(_)) => r = r.pick(&["surface", "polysurface"]),
+            _ => {}
+        }
         match error {
             Some(why) => r.refuse(why),
             None => r,

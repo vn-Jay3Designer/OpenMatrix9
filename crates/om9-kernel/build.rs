@@ -51,6 +51,7 @@ fn main() {
         .file("src/editing_bridge.cpp")
         .file("src/transform_bridge.cpp")
         .file("src/intersect_bridge.cpp")
+        .file("src/object_curves_bridge.cpp")
         .file("src/measurement_bridge.cpp")
         .file("src/face_nurbs_bridge.cpp")
         .file("src/metal_bridge.cpp")
@@ -183,12 +184,14 @@ fn main() {
     println!("cargo:rerun-if-changed=src/face_nurbs_bridge.cpp");
     println!("cargo:rerun-if-changed=src/brep_bridge.cpp");
     println!("cargo:rerun-if-changed=src/brep_snapshot.hxx");
+    println!("cargo:rerun-if-changed=src/boolean_sectors.hxx");
     println!("cargo:rerun-if-changed=src/axis_box_certificate.hxx");
     println!("cargo:rerun-if-changed=src/creation_bridge.cpp");
     println!("cargo:rerun-if-changed=src/extrusion_bridge.cpp");
     println!("cargo:rerun-if-changed=src/editing_bridge.cpp");
     println!("cargo:rerun-if-changed=src/transform_bridge.cpp");
     println!("cargo:rerun-if-changed=src/intersect_bridge.cpp");
+    println!("cargo:rerun-if-changed=src/object_curves_bridge.cpp");
     println!("cargo:rerun-if-changed=src/measurement_bridge.cpp");
     println!("cargo:rerun-if-changed=src/metal_bridge.cpp");
     println!("cargo:rerun-if-changed=src/display_normals_bridge.cpp");

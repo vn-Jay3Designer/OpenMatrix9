@@ -165,7 +165,7 @@ fn three_channel_offsets_drag_preview_and_commit_once() {
         }
         assert_eq!(p.app.controller.document().entities, before);
         p.cmd("Enter");
-        assert_eq!(p.app.controller.document().entities.len(), before.len() + 2);
+        assert_eq!(p.app.controller.document().entities.len(), before.len() + 1);
         p.app.controller.undo().unwrap();
         assert_eq!(p.app.controller.document().entities, before);
     });
@@ -261,7 +261,8 @@ fn bezel_and_dimensional_cutter_drags_change_separate_previews() {
                 )
             };
             let before = snapshot(&p);
-            p.drag(key, egui::vec2(7., -7.));
+            // Not along a diagonal, where the first cutter sits.
+            p.drag(key, egui::vec2(7., -3.));
             let after = snapshot(&p);
             assert_ne!(before.0, after.0, "{key} input");
             assert_ne!(before.1, after.1, "{key} geometry");
@@ -317,11 +318,18 @@ fn metal_end_and_profile_drags_respect_mirror_and_level() {
         assert_eq!(before[0], after[0]);
         p.cmd("mirror=off");
         p.cmd("level=7");
-        let before = body(&p);
+        let corner = |p: &Pointer, end: usize| {
+            let SettingsDraft::Metal { piece, .. } =
+                &p.app.controller.settings_pending().unwrap().draft
+            else {
+                panic!()
+            };
+            piece.end_corner(0, end, 2).unwrap()
+        };
+        let before = [corner(&p, 0), corner(&p, 1)];
         p.drag("end.1.0.2.1", egui::vec2(0., -15.));
-        let after = body(&p);
-        assert_eq!(before[..4], after[..4]);
-        assert_ne!(before[10], after[10]);
+        assert_eq!(before[0], corner(&p, 0));
+        assert_ne!(before[1], corner(&p, 1));
         p.cmd("Enter");
         p.app.controller.undo().unwrap();
         assert!(labels(&p.app.controller, "Metal Piece").is_empty());
@@ -478,11 +486,12 @@ fn selecting_a_head_and_clicking_pull_to_rail_in_f6_stages_the_move() {
         assert!(
             matches!(p.app.controller.settings_pending().map(|p|&p.draft),Some(SettingsDraft::Pull{targets,..}) if targets==&[id])
         );
-        let before = p.app.controller.document().entities[&id].placement;
+        // The head keeps its place at the top and only its foot goes down to the rail.
+        let before = p.app.controller.document().entities[&id].clone();
         p.cmd("Enter");
-        assert_ne!(before, p.app.controller.document().entities[&id].placement);
+        assert_ne!(before.geometry, p.app.controller.document().entities[&id].geometry);
         p.app.controller.undo().unwrap();
-        assert_eq!(before, p.app.controller.document().entities[&id].placement);
+        assert_eq!(before.geometry, p.app.controller.document().entities[&id].geometry);
     });
 }
 

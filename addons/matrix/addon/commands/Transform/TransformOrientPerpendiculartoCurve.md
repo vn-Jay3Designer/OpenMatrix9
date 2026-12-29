@@ -1,6 +1,6 @@
 # Orient Perpendicular to Curve
 
-Đặt vật vuông góc với đường cong tại điểm gần nhất; Copy=Yes rải liên tục nhiều bản cho tới Enter.
+Đặt vật vuông góc với đường cong, dùng đặt tiết diện lên ray.
 
 - **Mã lệnh:** `TransformOrientPerpendiculartoCurve`
 - **Vị trí:** menu Transform, ô số 17
@@ -10,12 +10,12 @@
 
 ## Cách dùng
 
-1. Chọn vật và đường cong.
-2. Bấm điểm gần đường cong; mỗi lần bấm đặt thêm một bản.
-3. Enter khi xong.
+1. Chọn vật, Enter.
+2. Bấm điểm gốc trên vật.
+3. Bấm đường cong.
+4. Bấm từng điểm trên đường, Enter khi xong.
 
 ## Tuỳ chọn (lệnh phụ)
 
-- Copy: Yes = rải nhiều bản liên tục, No = dời vật gốc một lần.
-- Flip: đảo chiều theo đường cong.
-- Undo: bỏ bản vừa đặt.
+- Copy, XFlip, YFlip.
+- Rotate: góc xoay quanh đường.

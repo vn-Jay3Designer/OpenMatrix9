@@ -90,6 +90,9 @@ mod selection_audit;
 mod top11;
 mod viewport_audit;
 mod viewport_menu;
+mod file_menu;
+mod view_pictures;
+mod view_tools;
 mod view_capture;
 mod curve_direction;
 use serde::Deserialize;
@@ -509,6 +512,10 @@ pub struct MatrixApp {
     cmd_horizontal_offset: f32,
     cmd_ime_composing: bool,
     pub view_rects: BTreeMap<ViewId, Rect>,
+    file_menu: file_menu::FileMenu,
+    view_pictures: view_pictures::ViewPictures,
+    view_tools: view_tools::ViewTools,
+    pixels_per_point: f32,
     /// Matrix 9 Clayoo hot keys (SubD > HUD > Hot Keys): A/S/D/F, W/E/R, Tab.
     clay_hotkeys: bool,
     /// Undo (false) / Redo (true) presses waiting for the running history step.
@@ -1319,6 +1326,10 @@ impl MatrixApp {
             cmd_horizontal_offset: 0.,
             cmd_ime_composing: false,
             view_rects: BTreeMap::new(),
+            file_menu: Default::default(),
+            view_pictures: Default::default(),
+            view_tools: Default::default(),
+            pixels_per_point: 1.0,
             clay_hotkeys: false,
             history_queue: Default::default(),
             keyboard: Default::default(),
@@ -2224,6 +2235,7 @@ impl MatrixApp {
     }
     fn apply_view_command(&mut self, name: &str) -> Option<Result<()>> {
         let command = Controller::view_command(name)?;
+        if let Some(result) = self.view_tool_command(command) { return Some(result); }
         let active = self.controller.workspace.active;
         let aspect = self
             .view_rects
@@ -2244,6 +2256,8 @@ impl MatrixApp {
             crate::session::ZOOM_SELECTED => self.controller.zoom_selected(aspect),
             crate::session::VIEW_HOME => self.controller.view_home(),
             crate::session::VIEW_CENTER => self.controller.view_center(),
+            crate::session::VIEW_RESTORE => self.controller.restore_viewports(),
+            crate::session::VIEW_SYNCHRONIZE => self.controller.synchronize_views(),
             crate::session::VIEW_FOUR => {
                 self.controller.workspace.maximized = None;
                 Ok(())
@@ -3045,6 +3059,7 @@ impl MatrixApp {
             && (self.named_view_command(&draft) || self.toggle_grid_command(&draft)) {
             self.transcript.record_command(&draft);
             self.transcript.set_draft("");
+            self.focus_cmd = true;
             return;
         }
         if self.open_workspace_section(&draft) {
@@ -3190,7 +3205,7 @@ impl MatrixApp {
         }
         if draft.trim().eq_ignore_ascii_case("ZoomSelectedAll") {
             let result = self.zoom_selected_all();
-            if result.is_ok() { self.transcript.record_command(&draft); self.transcript.set_draft(""); }
+            if result.is_ok() { self.transcript.record_command(&draft); self.transcript.set_draft(""); self.focus_cmd = true; }
             self.feedback(result);
             return;
         }
@@ -3201,6 +3216,8 @@ impl MatrixApp {
                     self.transcript.append_history(&format!("[{command}]"));
                 }
                 self.transcript.set_draft("");
+                // The next command is typed right after it.
+                self.focus_cmd = true;
             }
             self.feedback(result);
             return;
@@ -4737,6 +4754,14 @@ impl MatrixApp {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
             }
         }
+        if let Err(error) = self.controller.poll_annotation_selection() { self.feedback(Err(error)); }
+        if !ui.input(|input| input.pointer.any_down()) && self.gumball_session.is_none() && self.grip_drag.is_none() {
+            match self.controller.update_smart_flow() {
+                Ok(0) => {}
+                Ok(_) => ui.ctx().request_repaint(),
+                Err(error) => self.feedback(Err(error)),
+            }
+        }
         if self.controller.join_history_worker_pending() {
             if ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
                 self.controller.cancel_join_history_worker();
@@ -5825,6 +5850,9 @@ impl MatrixApp {
                         for (id, rect, response) in panes {
                             self.viewport_ui(ui, id, rect, response);
                         }
+                        self.view_tools_ui(ui);
+                        self.file_menu_ui(&ui.ctx().clone());
+                        self.view_pictures_ui(&ui.ctx().clone());
                         self.navigation_frame_finished(ui, render_started);
                     }
                     Err(error) => {
@@ -8783,10 +8811,10 @@ impl MatrixApp {
                     self.sub_object = None;
                     let collecting = self.controller.addon_collects_objects();
                     let result = match (picked, ctrl) {
-                        (Some(id), true) => self.controller.toggle_selection(id),
+                        (Some(id), toggle) => self.controller.select_clicked(id, shift || collecting, toggle),
                         // Inside an add-on command a click on empty space keeps the picks.
                         (None, _) if collecting => Ok(()),
-                        _ => self.controller.select_root(picked, shift || collecting),
+                        (None, _) => self.controller.select_root(None, shift),
                     };
                     self.feedback(result);
                     if !collecting && !self.controller.is_running() && self.controller.addon_session().is_none() {
@@ -11375,6 +11403,7 @@ impl eframe::App for MatrixApp {
         self.service_file_close_probe(ui.ctx(), frame);
         self.service_native_file_picker(ui.ctx(), frame);
         self.service_three_dm_picker(ui.ctx(), frame);
+        self.service_picture_picker(frame);
         self.service_project_background(ui.ctx());
         self.service_project_file_picker(frame);
         self.service_stl_picker(ui.ctx(), frame);
@@ -11405,6 +11434,7 @@ impl eframe::App for MatrixApp {
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         value_drag::filter_raw(ctx, raw);
+        self.view_tool_input(ctx, raw);
         self.sequence_typed_input(ctx, raw);
         if self.space_mouse.owns_wheel(std::time::Instant::now()) {
             raw.events.retain(|event| !matches!(event, egui::Event::MouseWheel { .. }));

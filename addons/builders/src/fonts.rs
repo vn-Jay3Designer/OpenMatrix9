@@ -301,6 +301,7 @@ fn partition_contours(contours: &[Vec<[f64; 2]>]) -> Vec<(Vec<[f64; 2]>, Vec<Vec
 
 #[derive(Clone, Debug)]
 pub struct GlyphOutlines {
+    pub ch: char,
     pub parts: Vec<(Vec<[f64; 2]>, Vec<Vec<[f64; 2]>>)>,
     pub contours: Vec<Vec<[f64; 2]>>,
     pub advance: f64,
@@ -362,6 +363,7 @@ pub fn layout_text(
             glyphs.push((
                 x,
                 GlyphOutlines {
+                    ch: *ch,
                     parts,
                     contours: scaled_contours,
                     advance: adv,

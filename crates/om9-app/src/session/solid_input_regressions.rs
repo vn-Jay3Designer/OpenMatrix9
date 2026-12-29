@@ -711,8 +711,9 @@ fn shell_centimeter_thickness_matches_source_in_direct_and_picked_paths() {
             if mode == 2 { c.submit("Thickness=0.1").unwrap(); }
             let reference = super::SelectedSubobject { root: id, path: vec![], subset: om9_scene::scene::Subelement::BrepFace(key),
                 source: c.document().stamp(id).unwrap(), world_epoch: c.coordinator().epoch() };
-            c.solid_extract_pick_face(reference).unwrap(); c.submit("").unwrap();
-            if mode == 3 { c.submit("0.1").unwrap(); }
+            c.solid_extract_pick_face(reference).unwrap();
+            if mode == 3 { c.submit("Thickness=0.1").unwrap(); }
+            c.submit("").unwrap();
         }
         let Geometry::Brep(result) = &c.document().entities[&id].geometry else { panic!() };
         let volume = om9_kernel::creation::measure(result, &limits).unwrap().volume_mm3;
@@ -1622,6 +1623,7 @@ fn create_solid_forms_regions_from_faces_and_honors_delete_input() {
         } else {
             c.dispatch("SolidCreateSolid", InvocationOrigin::Menu)
                 .unwrap();
+            c.submit("DeleteInput=No").unwrap();
         }
         assert_eq!(c.document(), &before);
         assert_eq!(c.coordinator.undo_len(), 0);
@@ -2515,11 +2517,10 @@ fn shell_stages_two_faces_and_commits_atomically() {
         c.solid_extract_pick_face(reference).unwrap();
     }
     assert_eq!(c.coordinator.undo_len(), 0);
-    c.submit("").unwrap();
-    assert!(!c.solid_face_needs_pick());
     assert!(c.submit("0").is_err());
     assert_eq!(c.document(), &before);
-    c.submit("1").unwrap();
+    // Enter takes the thickness shown in the prompt, 1 mm.
+    c.submit("").unwrap();
     let Geometry::Brep(shell) = &c.document().entities[&id].geometry else { panic!() };
     let measure = om9_kernel::creation::measure(shell, c.coordinator().limits()).unwrap();
     assert!(measure.closed && (measure.volume_mm3 - 360.0).abs() < 1e-5, "{}", measure.volume_mm3);
@@ -3273,8 +3274,8 @@ fn difference_common_affine_multiple_targets_and_cutters() {
         let mut fixtures = crate::session::TestBreps::default();
         for body in local { let mut entity = om9_core::model::Entity::new("body", fixtures.body(body), None); entity.placement = placement; ids.push(entity.id); doc.entities.insert(entity.id, entity); }
         let mut c = fixtures.controller(doc, limits).unwrap();
-        c.select_objects(&ids[..2]).unwrap(); let before = c.document().clone();
-        c.submit("BooleanDifference").unwrap(); c.submit("").unwrap();
+        let before = c.document().clone();
+        c.submit("BooleanDifference").unwrap(); c.select_objects(&ids[..2]).unwrap(); c.submit("").unwrap();
         c.solid_difference_pick(ids[2], false).unwrap(); c.solid_difference_pick(ids[3], false).unwrap(); c.submit("").unwrap();
         let output = c.document().entities.iter().find(|(id, _)| !ids.contains(id)).unwrap().1;
         assert_eq!(output.placement, placement);
@@ -4210,10 +4211,10 @@ fn difference_uses_one_preselected_object_as_target() {
 fn difference_inline_option_cannot_bypass_selection_stages() {
     use crate::command_options::{CommandOptionInterface, CommandValue};
     let (mut c, ids) = difference_group_controller();
-    c.select_objects(&ids[..2]).unwrap();
     let before = c.document().clone();
     assert!(c.dispatch_solid_args("OM9-SOLID-001", &[]).is_err());
     c.submit("BooleanDifference DeleteInput=Yes").unwrap();
+    c.select_objects(&ids[..2]).unwrap();
     assert!(c.solid_difference_needs_object());
     assert_eq!(c.document(), &before);
     assert_eq!(c.selected_ordered(), ids[..2]);
@@ -4226,6 +4227,7 @@ fn difference_inline_option_cannot_bypass_selection_stages() {
         CommandValue::Flag(true)
     );
     c.cancel();
+    c.select_objects(&[]).unwrap();
     assert!(c.submit("BooleanDifference unexpected").is_err());
     assert!(c.solid_difference_needs_object());
     assert_eq!(c.document(), &before);

@@ -58,6 +58,8 @@
 #include <BRepLib.hxx>
 #include <Geom_Circle.hxx>
 #include <Geom_CylindricalSurface.hxx>
+#include <Geom_SurfaceOfRevolution.hxx>
+#include <Geom_ConicalSurface.hxx>
 #include <Geom_Plane.hxx>
 #include <Geom_SurfaceOfLinearExtrusion.hxx>
 #include <BRepOffsetAPI_MakeFilling.hxx>
@@ -549,6 +551,103 @@ static RoundPatch round_patch(const Handle(Geom_BSplineSurface)& surface) {
  return {};
 }
 
+// A patch turned round an axis (the side of a prong, a stone seat, a dome) as the cone or the
+// surface of revolution it is. OCCT meets a circle with such a surface thousands of times faster
+// than with the rational NURBS patch of the same shape. Null when the patch is not turned.
+struct TurnedPatch {
+ Handle(Geom_Surface) surface;
+ double u0 = 0.0, u1 = 0.0, v0 = 0.0, v1 = 0.0;
+ bool reversed = false;
+};
+static TurnedPatch turned_patch(const Handle(Geom_BSplineSurface)& surface) {
+ for (const bool along_u : {true, false}) {
+  if ((along_u ? surface->VDegree() : surface->UDegree()) < 2) continue;
+  const int rows = along_u ? surface->NbUPoles() : surface->NbVPoles();
+  const int n = along_u ? surface->NbVPoles() : surface->NbUPoles();
+  const auto pole = [&](int row, int j) { return along_u ? surface->Pole(row, j) : surface->Pole(j, row); };
+  const auto weight = [&](int row, int j) { return along_u ? surface->Weight(row, j) : surface->Weight(j, row); };
+  Standard_Real u0, u1, v0, v1;
+  surface->Bounds(u0, u1, v0, v1);
+  // The circle of the wider end; the other rows must be the same arc, larger or smaller.
+  int wide = 1;
+  for (const int row : {1, rows})
+   if (pole(row, 1).Distance(pole(row, (n + 1) / 2)) > pole(wide, 1).Distance(pole(wide, (n + 1) / 2))) wide = row;
+  const double end = wide == 1 ? (along_u ? u0 : v0) : (along_u ? u1 : v1);
+  const Handle(Geom_Curve) arc = along_u ? surface->UIso(end) : surface->VIso(end);
+  const double a = arc->FirstParameter(), b = arc->LastParameter();
+  const gp_Pnt p = arc->Value(a), q = arc->Value(a + (b - a) / 3.0), r = arc->Value(a + (b - a) * 2.0 / 3.0);
+  const gp_Vec pq(p, q), pr(p, r), across = pq.Crossed(pr);
+  const double twice = across.Magnitude();
+  if (!(twice > 1.0e-6 * pq.Magnitude() * pr.Magnitude()) || !(twice > 1.0e-12)) continue;
+  const gp_Vec to = (across.Crossed(pq) * pr.SquareMagnitude() + pr.Crossed(across) * pq.SquareMagnitude()) / (2.0 * twice * twice);
+  const gp_Pnt centre = p.Translated(to);
+  const double radius = to.Magnitude();
+  if (!(radius < 1.0e5) || !(radius > 1.0e-5)) continue;
+  const gp_Dir axis(across);
+  double swept = 0.0;
+  gp_Vec last(centre, p);
+  bool round = true;
+  for (int k = 1; k <= 64 && round; ++k) {
+   const gp_Vec now(centre, arc->Value(a + (b - a) * k / 64.0));
+   round = std::abs(now.Magnitude() - radius) < 1.0e-8 && std::abs(now.Dot(gp_Vec(axis))) < 1.0e-8;
+   swept += last.AngleWithRef(now, gp_Vec(axis));
+   last = now;
+  }
+  if (!round || !(swept > 1.0e-3) || swept > 2.0 * M_PI + 1.0e-6) continue;
+  if (swept > 2.0 * M_PI - 1.0e-6) swept = 2.0 * M_PI;
+  const gp_Vec start = gp_Vec(centre, p) / radius;
+  std::vector<double> radii(size_t(rows) + 1), heights(size_t(rows) + 1);
+  for (int row = 1; row <= rows && round; ++row) {
+   heights[size_t(row)] = gp_Vec(centre, pole(row, 1)).Dot(gp_Vec(axis));
+   const gp_Pnt middle = centre.Translated(gp_Vec(axis) * heights[size_t(row)]);
+   radii[size_t(row)] = gp_Vec(middle, pole(row, 1)).Dot(start);
+   round = radii[size_t(row)] > -1.0e-9;
+   for (int j = 1; j <= n && round; ++j) {
+    const gp_Vec shape = gp_Vec(centre, pole(wide, j)) / radius;
+    round = pole(row, j).Distance(middle.Translated(shape * radii[size_t(row)])) < 1.0e-8 &&
+            std::abs(weight(row, j) * weight(wide, 1) - weight(wide, j) * weight(row, 1)) < 1.0e-10;
+   }
+  }
+  if (!round) continue;
+  TurnedPatch out;
+  out.u1 = swept;
+  if ((along_u ? surface->UDegree() : surface->VDegree()) == 1 && rows == 2) {
+   const double rise = heights[2] - heights[1], widen = radii[2] - radii[1];
+   // Flat rings and walls have their own forms.
+   if (std::abs(rise) < 1.0e-6 || std::abs(widen) < 1.0e-6) continue;
+   const int from = rise > 0.0 ? 1 : 2;
+   const gp_Pnt foot = centre.Translated(gp_Vec(axis) * heights[size_t(from)]);
+   const double angle = std::atan((radii[size_t(3 - from)] - radii[size_t(from)]) / std::abs(rise));
+   if (radii[size_t(from)] < 0.0) radii[size_t(from)] = 0.0;
+   out.surface = new Geom_ConicalSurface(gp_Ax3(foot, axis, gp_Dir(start)), angle, radii[size_t(from)]);
+   out.v1 = std::hypot(rise, widen);
+  } else {
+   const Handle(Geom_Curve) line = along_u ? surface->VIso(v0) : surface->UIso(u0);
+   out.surface = new Geom_SurfaceOfRevolution(line, gp_Ax1(centre, axis));
+   out.v0 = line->FirstParameter();
+   out.v1 = line->LastParameter();
+  }
+  const auto normal = [](const Handle(Geom_Surface)& of, double u, double v, gp_Pnt& at) {
+   gp_Vec du, dv;
+   of->D1(u, v, at, du, dv);
+   return du.Crossed(dv);
+  };
+  gp_Pnt at, same;
+  const gp_Vec have = normal(surface, (u0 + u1) / 2.0, (v0 + v1) / 2.0, at);
+  // The patch's middle on the new surface; halves of a circle keep their middle.
+  double best = 1.0e9;
+  gp_Vec now;
+  for (int k = 0; k <= 32; ++k) {
+   gp_Pnt found;
+   const gp_Vec there = normal(out.surface, swept / 2.0, out.v0 + (out.v1 - out.v0) * k / 32.0, found);
+   if (found.Distance(at) < best) { best = found.Distance(at); same = found; now = there; }
+  }
+  out.reversed = have.Dot(now) < 0.0;
+  return out;
+ }
+ return {};
+}
+
 // A whole surface as a face: a flat patch in its plane, a round one on its cylinder, another
 // wall (a curve moved straight) as an extrusion, anything else as the NURBS surface it is.
 static TopoDS_Face whole_face(const Handle(Geom_BSplineSurface)& surface) {
@@ -560,6 +659,10 @@ static TopoDS_Face whole_face(const Handle(Geom_BSplineSurface)& surface) {
   }
  }
  if (const RoundPatch patch = round_patch(surface); !patch.surface.IsNull()) {
+  BRepBuilderAPI_MakeFace made(patch.surface, patch.u0, patch.u1, patch.v0, patch.v1, Precision::Confusion());
+  if (made.IsDone()) return patch.reversed ? TopoDS::Face(made.Face().Reversed()) : made.Face();
+ }
+ if (const TurnedPatch patch = turned_patch(surface); !patch.surface.IsNull()) {
   BRepBuilderAPI_MakeFace made(patch.surface, patch.u0, patch.u1, patch.v0, patch.v1, Precision::Confusion());
   if (made.IsDone()) return patch.reversed ? TopoDS::Face(made.Face().Reversed()) : made.Face();
  }

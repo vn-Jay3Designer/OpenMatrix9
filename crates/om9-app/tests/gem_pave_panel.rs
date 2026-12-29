@@ -2195,7 +2195,6 @@ fn springs_resizes_linked_head_and_retains_rebuild_parameters() {
     let rebuilt = head::build(&GemGirdle::from_spec(&spec, &entity.placement).unwrap(), &payload.params).unwrap();
     let mut meshes: Vec<_> = rebuilt.prongs.into_iter().map(|part| part.mesh).collect();
     meshes.extend(rebuilt.rails.into_iter().map(|part| part.mesh));
-    meshes.extend(rebuilt.half_bezel.into_iter().map(|part| part.mesh));
     assert_eq!(bodies.len(), meshes.len());
     for id in bodies {
         let body = &controller.document().entities[&id];

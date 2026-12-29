@@ -10,10 +10,13 @@ Uốn vật từ đường cong gốc sang đường cong đích.
 
 ## Cách dùng
 
-1. Chọn vật, đường gốc (gần vật) và đường đích.
-2. Enter.
+1. Chọn vật, Enter.
+2. Bấm đường gốc gần một đầu.
+3. Bấm đường đích gần đầu tương ứng.
 
 ## Tuỳ chọn (lệnh phụ)
 
-- Stretch: kéo giãn theo chiều dài đường đích.
-- Rigid: chỉ dời/xoay từng vật, không uốn.
+- Copy: giữ bản gốc.
+- Rigid: chỉ dời và xoay từng vật, không uốn.
+- Line: bấm hai điểm làm đường gốc.
+- Stretch: kéo giãn vừa hết đường đích.

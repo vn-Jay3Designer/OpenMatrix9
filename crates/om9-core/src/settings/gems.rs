@@ -34,6 +34,9 @@ pub struct GemStone {
     /// Optional per-stone "north" axis in the girdle plane (used by Gem North prong modes).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub north: Option<Point3>,
+    /// Size of a stone that is not round, square to `north`; `diameter_mm` is its size along it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length_mm: Option<f64>,
 }
 
 impl GemStone {
@@ -49,6 +52,7 @@ impl GemStone {
             diameter_mm,
             axis,
             north: None,
+            length_mm: None,
         };
         stone.validate()?;
         Ok(stone)
@@ -60,6 +64,15 @@ impl GemStone {
         let projected = sub(north, mul(self.axis, dot(north, self.axis)));
         self.north = Some(unit(projected)?);
         Ok(self)
+    }
+
+    /// Half the size of the stone in one direction of its girdle plane.
+    pub fn reach_mm(&self, direction: Point3) -> f64 {
+        let (Some(length), Some(north)) = (self.length_mm, self.north) else {
+            return self.radius_mm();
+        };
+        let along = cross(north, self.axis);
+        (dot(along, direction) * length * 0.5).hypot(dot(north, direction) * self.diameter_mm * 0.5)
     }
 
     pub fn radius_mm(&self) -> f64 {
@@ -132,6 +145,19 @@ impl GemRow {
 
     pub fn is_closed(&self) -> bool {
         self.shape == RowShape::Closed
+    }
+
+    /// Whether the last stone sits next to the first one, as in an eternity row or a halo.
+    pub fn goes_round(&self) -> bool {
+        let n = self.stones.len();
+        let gap = |a: usize, b: usize| norm(sub(self.stones[a].center, self.stones[b].center));
+        n >= 3 && gap(n - 1, 0) <= 1.6 * (1..n).map(|k| gap(k - 1, k)).fold(0.0, f64::max)
+    }
+
+    /// The same stones as a loop when they go all the way round.
+    pub fn round_when_it_goes_round(self) -> Self {
+        let shape = if self.goes_round() { RowShape::Closed } else { self.shape };
+        Self { shape, ..self }
     }
 
     /// Refuse a row the settings commands cannot consume: an empty row, a closed "loop" with

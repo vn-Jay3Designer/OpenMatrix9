@@ -1,6 +1,6 @@
 # Stretch
 
-Kéo giãn vật dọc một trục.
+Kéo giãn phần vật nằm giữa hai điểm, phần còn lại giữ nguyên cỡ.
 
 - **Mã lệnh:** `TransformStretch`
 - **Vị trí:** menu Transform, ô số 31
@@ -10,6 +10,10 @@ Kéo giãn vật dọc một trục.
 
 ## Cách dùng
 
-1. Chọn vật cần biến đổi (hoặc chọn sau khi gọi lệnh, Enter).
-2. Bấm đầu và cuối trục.
-3. Bấm điểm kéo tới.
+1. Chọn vật, Enter.
+2. Bấm đầu và cuối đoạn kéo.
+3. Bấm điểm kéo tới hoặc gõ hệ số.
+
+## Tuỳ chọn (lệnh phụ)
+
+- Copy, Rigid.

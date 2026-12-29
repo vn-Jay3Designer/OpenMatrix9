@@ -1672,7 +1672,7 @@ fn gem_attribute_store_does_not_overwrite_a_matrix_style_archive() {
     controller.select_objects(&ids(&controller)).unwrap();
     controller.dispatch(SAVE_STYLE, InvocationOrigin::Cmd).unwrap();
     let error = controller.submit(&format!("File={}", path.display())).unwrap_err();
-    assert_eq!(error, om9_core::Error::Unsupported("Matrix style builder mapping"));
+    assert_eq!(error, om9_core::Error::Unsupported("writing a Matrix .mss file; save the style as .om9s"));
     assert_eq!(std::fs::read(&path).unwrap(), b"existing Matrix archive");
     controller.submit("Cancel").unwrap();
     std::fs::remove_file(path).unwrap();
@@ -3075,7 +3075,7 @@ fn match_head_does_not_overwrite_existing_seat_history() {
     target.extensions.insert(SETTINGS_HEAD_SEAT_SLOT.into(), previous.extension().unwrap());
     let mut incoming = HeadPayload::new("incoming", &format!("gem:{}", gem_record(&source).unwrap().gem_id.object()), &HeadParams::basket(4), HeadLevel::Overall);
     incoming.seat_count = 4;
-    incoming.seat_params = Some(SeatParams::default());
+    incoming.seat_params = Some(SeatParams { depth_mm: 0.1, ..Default::default() });
     let mut body = Entity::new("source head", Geometry::Point([0.;3]), None);
     body.extensions.insert(SETTINGS_HEAD_SLOT.into(), incoming.extension().unwrap());
     let mut controller = controller_with(vec![source, target, body]);
@@ -4358,7 +4358,7 @@ fn match_picker_can_deselect_an_incompatible_style_and_apply_the_rest() {
     let previous = HeadPayload::new("existing", "gem:previous", &HeadParams::basket(4), HeadLevel::Overall);
     target.extensions.insert(SETTINGS_HEAD_SEAT_SLOT.into(), previous.extension().unwrap());
     let mut incoming = HeadPayload::new("incoming", &source_gem, &HeadParams::basket(4), HeadLevel::Overall);
-    incoming.seat_count = 4; incoming.seat_params = Some(SeatParams::default());
+    incoming.seat_count = 4; incoming.seat_params = Some(SeatParams { depth_mm: 0.1, ..Default::default() });
     let mut head = Entity::new("head", Geometry::Point([0.;3]), None);
     head.extensions.insert(SETTINGS_HEAD_SLOT.into(), incoming.extension().unwrap());
     let mut params = BezelParams::default(); params.boolean = false;

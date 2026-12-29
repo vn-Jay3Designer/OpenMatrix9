@@ -205,7 +205,9 @@ impl Annotation {
             Kind::Angular => 3,
             _ => 2,
         };
-        if self.points.len() != expected {
+        // A leader has its tip and any number of bends; the last place is the text's.
+        let right = if self.kind == Kind::Leader { !self.points.is_empty() } else { self.points.len() == expected };
+        if !right {
             return Err(Error::Invalid("annotation witness count"));
         }
         let mut lines = Vec::new();
@@ -216,11 +218,9 @@ impl Annotation {
         match self.kind {
             Kind::Text => {}
             Kind::Leader => {
-                lines.extend([
-                    [self.points[0], self.points[1]],
-                    [self.points[1], self.text_point],
-                ]);
-                arrows.push((self.points[0], unit(sub(self.points[1], self.points[0]))?));
+                let path: Vec<Point3> = self.points.iter().copied().chain([self.text_point]).collect();
+                lines.extend(path.windows(2).map(|w| [w[0], w[1]]));
+                arrows.push((path[0], unit(sub(path[1], path[0]))?));
             }
             Kind::Angular => {
                 let p = self.points[0];

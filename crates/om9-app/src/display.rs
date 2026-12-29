@@ -365,6 +365,15 @@ pub struct DisplayPreferences {
     pub hide_working_curves: bool,
     pub hide_cutters: bool,
     pub gem_cues: bool,
+    /// The camera positions saved in View Manager.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named_views: Vec<NamedView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NamedView {
+    pub name: String,
+    pub camera: om9_scene::camera::Camera,
 }
 
 impl Default for DisplayPreferences {
@@ -378,6 +387,7 @@ impl Default for DisplayPreferences {
             hide_working_curves: false,
             hide_cutters: false,
             gem_cues: true,
+            named_views: Vec::new(),
         }
     }
 }
@@ -423,6 +433,7 @@ impl DisplayPreferences {
                 hide_working_curves: value.hide_working_curves,
                 hide_cutters: value.hide_cutters,
                 gem_cues: defaults.gem_cues && value.gem_cues,
+                named_views: value.named_views,
             },
             None,
         )

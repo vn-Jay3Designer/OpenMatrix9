@@ -87,6 +87,8 @@ pub(crate) enum Stage {
     Settings,
     Render,
 }
+/// Pixels across a printed drawing: 250 per inch on a full A4 width.
+const PRINT_WIDTH: u32 = 2800;
 #[derive(Clone)]
 pub(crate) struct Session {
     pub id: uuid::Uuid,
@@ -102,6 +104,17 @@ pub(crate) struct Session {
     /// Include the current Gem Map labels in the rendered viewport image.
     pub gem_map: bool,
     pub print: bool,
+    /// A printed drawing (File > Print): its size on paper and its ink.
+    pub sheet: Option<PrintSheet>,
+    /// A picture OM9 takes for itself: it leaves the user's capture settings alone.
+    pub own: bool,
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PrintSheet {
+    /// Height of the image on paper in millimetres; `None` fills the page.
+    pub height_mm: Option<f64>,
+    /// Lines in black, as Rhino prints light colours on white paper.
+    pub black: bool,
 }
 impl Session {
     pub fn prompt(&self) -> String {
@@ -124,7 +137,8 @@ impl Session {
                     flag(s.transparent)
                 )
             }
-            Stage::Render => if self.print { "Preparing Gem Map for printing…".into() } else { "Saving viewport image…".into() },
+            Stage::Render => if self.print && self.gem_map { "Preparing Gem Map for printing…".into() }
+                else if self.print { "Preparing the drawing for printing…".into() } else { "Saving viewport image…".into() },
         }
     }
     pub fn accept_path(&mut self, path: PathBuf) -> Result<()> {
@@ -218,6 +232,61 @@ impl crate::session::Controller {
         Ok(())
     }
 
+    /// Print one viewport: the visible drawing fitted, or the viewport as it is. `scale` is paper
+    /// millimetres for a model millimetre (parallel views); without it the image fills the page.
+    pub(crate) fn start_view_print(
+        &mut self,
+        view_id: ViewId,
+        extents: bool,
+        scale: Option<f64>,
+        black: bool,
+        aspect: f64,
+    ) -> Result<()> {
+        if !cfg!(windows) {
+            return Err(Error::Unsupported("printing: this build prints on Windows; use ViewCaptureToFile here"));
+        }
+        let mut view = self.workspace.views.get(&view_id).ok_or(Error::Missing("viewport to print"))?.clone();
+        if extents {
+            let (center, radius) = self.world_bounds(false)?;
+            view.camera.fit_bounds(center, radius, aspect, 1.02)?;
+        }
+        if black {
+            view.mode = om9_scene::workspace::DisplayMode::Wireframe;
+        }
+        let height_mm = match (scale, &view.camera.projection) {
+            (Some(scale), om9_scene::camera::Projection::Orthographic { vertical_span_mm }) => Some(vertical_span_mm * scale),
+            _ => None,
+        };
+        self.start_capture(true, false)?;
+        let capture = self.view_capture.as_mut().expect("capture just started");
+        capture.view_id = view_id;
+        capture.view = view;
+        capture.print = true;
+        capture.own = true;
+        capture.sheet = Some(PrintSheet { height_mm, black });
+        capture.settings = Settings {
+            width: Some(PRINT_WIDTH),
+            height: Some((f64::from(PRINT_WIDTH) / aspect.clamp(0.2, 5.0)).round() as u32),
+            transparent: true,
+            grid: false,
+            world_axes: false,
+            cplane_axes: false,
+            ..Settings::default()
+        };
+        capture.stage = Stage::Render;
+        Ok(())
+    }
+
+    /// The preview picture of a design going into the user's library.
+    pub(crate) fn accept_library_picture(&mut self, path: PathBuf) -> Result<()> {
+        let capture = self.view_capture.as_mut().ok_or(Error::Missing("library picture"))?;
+        capture.accept_path(path)?;
+        capture.own = true;
+        capture.settings = Settings { grid: false, world_axes: false, cplane_axes: false, ..Settings::default() };
+        capture.stage = Stage::Render;
+        Ok(())
+    }
+
     fn start_capture(&mut self, scripted: bool, gem_map: bool) -> Result<()> {
         if self.view_capture.is_some() || (self.is_running() && !gem_map) {
             return Err(Error::Busy);
@@ -242,6 +311,8 @@ impl crate::session::Controller {
             scripted,
             gem_map,
             print: false,
+            sheet: None,
+            own: false,
         });
         Ok(())
     }

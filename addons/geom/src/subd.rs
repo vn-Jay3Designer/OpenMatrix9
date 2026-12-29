@@ -17,6 +17,7 @@ pub mod selection;
 pub mod from_lines;
 pub mod sharp;
 pub mod limit;
+pub mod patches;
 pub mod ts;
 
 pub type Edge = (u32, u32);
@@ -645,44 +646,115 @@ pub fn insert_loop(p: &Poly, e: Edge, t: f64) -> Poly {
     out
 }
 
-/// Fill each open border loop with one face (a cap).
+/// Close a loop of points with quads (one triangle when their number is odd): a grid laid across
+/// it, its four corners where the loop turns most. A cage holds no face of more than four sides.
+pub fn cap(p: &mut Poly, ring: &[u32]) {
+    let mut ring = ring.to_vec();
+    if ring.len() <= 4 {
+        p.faces.push(ring);
+        return;
+    }
+    let at = |p: &Poly, v: u32| p.verts[v as usize];
+    let turn = |p: &Poly, ring: &[u32], k: usize| {
+        let n = ring.len();
+        let (a, b, c) = (at(p, ring[(k + n - 1) % n]), at(p, ring[k % n]), at(p, ring[(k + 1) % n]));
+        let (d, e) = (sub(b, a), sub(c, b));
+        let size = (dot(d, d) * dot(e, e)).sqrt();
+        if size > 1.0e-18 { (dot(d, e) / size).clamp(-1.0, 1.0).acos() } else { 0.0 }
+    };
+    if ring.len() % 2 == 1 {
+        let k = (0..ring.len()).max_by(|a, b| turn(p, &ring, *a).total_cmp(&turn(p, &ring, *b))).unwrap_or(0);
+        let n = ring.len();
+        p.faces.push(vec![ring[(k + n - 1) % n], ring[k], ring[(k + 1) % n]]);
+        ring.remove(k);
+        if ring.len() == 4 {
+            p.faces.push(ring);
+            return;
+        }
+    }
+    let n = ring.len();
+    let wide = n / 4;
+    let high = n / 2 - wide;
+    let corners = |from: usize| [from, from + wide, from + wide + high, from + 2 * wide + high];
+    let sum = |from: usize| corners(from).iter().map(|k| turn(p, &ring, *k)).sum::<f64>();
+    // The first of equal starts, so a round outline is always divided alike.
+    let mut from = 0;
+    for k in 1..n {
+        if sum(k) > sum(from) + 1.0e-9 {
+            from = k;
+        }
+    }
+    ring.rotate_left(from);
+    // rows[j][i]: i along the first side, j along the second.
+    let mut rows = vec![vec![0_u32; wide + 1]; high + 1];
+    for (i, v) in rows[0].iter_mut().enumerate() {
+        *v = ring[i];
+    }
+    for (i, v) in rows[high].iter_mut().enumerate() {
+        *v = ring[2 * wide + high - i];
+    }
+    for (j, row) in rows.iter_mut().enumerate() {
+        row[wide] = ring[wide + j];
+        row[0] = ring[(n - j) % n];
+    }
+    let corner = [at(p, rows[0][0]), at(p, rows[0][wide]), at(p, rows[high][0]), at(p, rows[high][wide])];
+    for j in 1..high {
+        for i in 1..wide {
+            let (u, v) = (i as f64 / wide as f64, j as f64 / high as f64);
+            let mix = |a: Vec3, b: Vec3, t: f64| add(scale(a, 1.0 - t), scale(b, t));
+            let across = mix(at(p, rows[j][0]), at(p, rows[j][wide]), u);
+            let up = mix(at(p, rows[0][i]), at(p, rows[high][i]), v);
+            let flat = mix(mix(corner[0], corner[1], u), mix(corner[2], corner[3], u), v);
+            p.verts.push(sub(add(across, up), flat));
+            rows[j][i] = p.verts.len() as u32 - 1;
+        }
+    }
+    for j in 0..high {
+        for i in 0..wide {
+            p.faces.push(vec![rows[j][i], rows[j][i + 1], rows[j + 1][i + 1], rows[j + 1][i]]);
+        }
+    }
+}
+
+/// Fill each open border loop with quads (a cap).
 pub fn fill_holes(p: &Poly) -> Poly {
-    let naked = p.naked_edges();
-    // Directed border edges (as the faces run them), reversed for the caps.
-    let mut next: HashMap<u32, u32> = HashMap::new();
-    let naked_set: BTreeSet<Edge> = naked.iter().copied().collect();
+    let mut out = p.clone();
+    for ring in open_loops(p) {
+        cap(&mut out, &ring);
+    }
+    out
+}
+
+/// The open border loops, each running the way a face that closes it would.
+pub fn open_loops(p: &Poly) -> Vec<Vec<u32>> {
+    let naked: BTreeSet<Edge> = p.naked_edges().iter().copied().collect();
+    let mut next = BTreeMap::<u32, u32>::new();
     for f in &p.faces {
         for k in 0..f.len() {
             let (a, b) = (f[k], f[(k + 1) % f.len()]);
-            if naked_set.contains(&edge(a, b)) {
+            if naked.contains(&edge(a, b)) {
                 next.insert(b, a);
             }
         }
     }
-    let mut out = p.clone();
     let mut done = BTreeSet::new();
-    for &start in next.keys().copied().collect::<Vec<_>>().iter() {
-        if done.contains(&start) {
+    let mut loops = Vec::new();
+    for &start in next.keys() {
+        if !done.insert(start) {
             continue;
         }
-        let mut lp = vec![start];
-        done.insert(start);
-        let mut cur = start;
-        while let Some(&n) = next.get(&cur) {
-            if n == start || lp.len() > 100_000 {
-                break;
-            }
+        let mut ring = vec![start];
+        while let Some(&n) = next.get(&ring[ring.len() - 1]) {
             if !done.insert(n) {
                 break;
             }
-            lp.push(n);
-            cur = n;
+            ring.push(n);
         }
-        if lp.len() >= 3 {
-            out.faces.push(lp);
+        if ring.len() >= 3 {
+            loops.push(ring);
         }
     }
-    out
+    loops
 }
 
 /// Vertex normals (area weighted).

@@ -99,11 +99,11 @@ fn the_half_bezel_toggle_replaces_the_prongs_and_keeps_rails() {
         HeadDraft::Head { setting, .. } => setting.clone(),
         other => panic!("unexpected draft {other:?}"),
     };
-    assert!(draft.prongs.is_empty());
+    assert_eq!(draft.prongs.len(), 4);
     assert!(draft.prong_profile_ignored);
     assert_eq!(draft.rails.len(), 2);
     controller.submit("Enter").expect("commit");
-    assert_eq!(labels(&controller, "Half Bezel").len(), 1);
+    assert_eq!(labels(&controller, "Half Bezel").len(), 4);
     assert!(labels(&controller, "Prong").is_empty());
 }
 
@@ -116,14 +116,15 @@ fn a_level_four_edit_changes_only_its_prong_in_the_preview() {
     controller.submit("Level=4").expect("level");
     controller.submit("Prong=2").expect("element");
     controller.submit("Size=1.3").expect("size");
-    let (first, second) = match &staged(&controller).draft {
-        HeadDraft::Head { setting, .. } => (
+    let (first, second, size) = match &staged(&controller).draft {
+        HeadDraft::Head { setting, feature, .. } => (
             setting.prongs[0].diameter_mm,
             setting.prongs[1].diameter_mm,
+            feature.params.prong_size_mm,
         ),
         other => panic!("unexpected draft {other:?}"),
     };
-    assert!((first - 0.9).abs() < 1.0e-9);
+    assert!((first - size).abs() < 1.0e-9);
     assert!((second - 1.3).abs() < 1.0e-9);
     controller.submit("Enter").expect("commit");
     assert_eq!(labels(&controller, "Prong").len(), 4);
@@ -160,18 +161,41 @@ fn the_three_bezel_modes_build_and_the_boolean_cuts_a_finger_rail() {
             "below" => assert!(lowest < 0.0, "{option} sits below the girdle"),
             _ => assert!(lowest <= 0.0),
         }
-        // The manual default Boolean=ON subtracts the finger rail, committed as its own body.
-        assert_eq!(labels(&controller, "Finger Rail").len(), 1, "{option} rail");
     }
+}
 
-    // Boolean=Off keeps the solid ring: no finger rail body and more metal.
-    let (mut controller, _gem) = gem_controller(6.0);
-    controller
-        .dispatch(BEZEL_BUILDER, InvocationOrigin::Menu)
-        .expect("bezel builder");
-    controller.submit("Boolean=Off").expect("boolean off");
-    controller.submit("Enter").expect("commit");
-    assert!(labels(&controller, "Finger Rail").is_empty());
+/// Boolean=On cuts the finger size of the ring out of the bezel; without a ring there is no cut.
+#[test]
+fn the_bezel_boolean_cuts_the_ring_rail_away() {
+    let volume = |boolean: &str, rail: bool| {
+        let (mut controller, gem) = gem_controller(6.0);
+        if rail {
+            let mut document = controller.document().clone();
+            let curve = om9_core::geometry::Curve::Circle {
+                center: [0.0, 0.0, -11.0],
+                x: [1.0, 0.0, 0.0],
+                y: [0.0, 0.0, 1.0],
+                radius: 10.0,
+                domain: [0.0, 1.0],
+                angle_domain: None,
+            };
+            let entity = om9_core::model::Entity::new("Ring Rail", Geometry::Curve(curve), None);
+            document.entities.insert(entity.id, entity);
+            controller = Controller::new(document, Default::default()).expect("controller");
+            controller.select_objects(&[gem]).expect("select gem");
+        }
+        controller.dispatch(BEZEL_BUILDER, InvocationOrigin::Menu).expect("bezel builder");
+        controller.submit(boolean).expect("boolean");
+        controller.submit("Enter").expect("commit");
+        let bodies = labels(&controller, "Bezel");
+        assert_eq!(bodies.len(), 1);
+        let Geometry::Mesh(mesh) = &controller.document().entities[&bodies[0]].geometry else {
+            panic!("bezel mesh")
+        };
+        om9_core::settings::inspect_solid(mesh).expect("closed bezel").volume_mm3
+    };
+    assert_eq!(volume("Boolean=On", false), volume("Boolean=Off", false));
+    assert!(volume("Boolean=On", true) < volume("Boolean=Off", true) - 0.1);
 }
 
 #[test]
@@ -217,7 +241,7 @@ fn the_bezier_profile_is_saved_and_resolved_by_name() {
         other => panic!("unexpected draft {other:?}"),
     };
     controller
-        .submit("Profile=Bezier:0,0;0.5,0.1;0.55,0.8;0,1")
+        .submit("Profile=Bezier:0,0;0.8,0.1;1,0.8;0,1")
         .expect("bezier profile");
     let draft = match &staged(&controller).draft {
         HeadDraft::Head { feature, setting, .. } => (feature.params.clone(), setting.volume_mm3),
@@ -327,10 +351,10 @@ fn phase1_head_new_cli_options_and_reset_work() {
     assert!(!feature.params.shear_rails);
 
     controller.submit("Reset").expect("reset");
-    let HeadDraft::Head { feature, .. } = &staged(&controller).draft else {
+    let HeadDraft::Head { feature, girdle, .. } = &staged(&controller).draft else {
         panic!("head draft");
     };
-    assert_eq!(feature.params, om9_core::settings::head::HeadParams::default());
+    assert_eq!(feature.params, om9_core::settings::head::HeadParams::for_gem(girdle, 4));
     controller.submit("Enter").expect("commit");
     assert_eq!(labels(&controller, "Prong").len(), 4);
 }

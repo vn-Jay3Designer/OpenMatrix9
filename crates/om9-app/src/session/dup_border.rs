@@ -32,10 +32,79 @@ pub(super) fn closed_surface_axis(surface: &om9_core::geometry::NurbsSurface, ax
     }))
 }
 
+type Item = (&'static str, Geometry, om9_core::geometry::Transform);
+
+/// Pieces that meet end to end become one curve, in the order of their first pieces. A piece
+/// that joins nothing stays as it is.
+pub(super) fn join_ends(curves: Vec<Curve>, tolerance: f64, limits: &om9_core::budget::Limits) -> Vec<Curve> {
+    use om9_core::{curve_ops::curve_endpoints, model::Entity};
+    let ends: Vec<_> = curves.iter().map(|curve| curve_endpoints(curve, limits).ok()).collect();
+    let near = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt() <= tolerance;
+    let mut group: Vec<usize> = (0..curves.len()).collect();
+    for i in 0..curves.len() {
+        for j in 0..i {
+            let (Some(a), Some(b)) = (ends[i], ends[j]) else { continue };
+            if group[i] != group[j] && a.iter().any(|a| b.iter().any(|b| near(*a, *b))) {
+                let (from, to) = (group[i], group[j]);
+                for g in &mut group { if *g == from { *g = to; } }
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(curves.len());
+    for of in 0..curves.len() {
+        let pieces: Vec<Entity> = curves.iter().zip(&group).filter(|(_, g)| **g == of)
+            .map(|(curve, _)| Entity::new("piece", Geometry::Curve(curve.clone()), None)).collect();
+        if pieces.is_empty() { continue; }
+        match om9_core::top11::join_curve_entities(&pieces.iter().collect::<Vec<_>>(), tolerance, limits) {
+            Ok(joined) => out.push(joined),
+            Err(_) => out.extend(pieces.into_iter().filter_map(|piece| match piece.geometry {
+                Geometry::Curve(curve) => Some(curve),
+                _ => None,
+            })),
+        }
+    }
+    out
+}
+
+/// One curve round every border, as in Rhino: a surface has one, and one more for each hole.
+fn join_borders(items: Vec<Item>, tolerance: f64, limits: &om9_core::budget::Limits) -> Vec<Item> {
+    let mut placements = Vec::new();
+    for item in &items { if !placements.contains(&item.2) { placements.push(item.2); } }
+    placements.into_iter().flat_map(|placement| {
+        let curves = items.iter().filter(|item| item.2 == placement).filter_map(|item| match &item.1 {
+            Geometry::Curve(curve) => Some(curve.clone()),
+            _ => None,
+        }).collect();
+        join_ends(curves, tolerance, limits).into_iter()
+            .map(move |curve| ("DupBorder", Geometry::Curve(curve), placement)).collect::<Vec<_>>()
+    }).collect()
+}
+
+const CLOSED: &str = "the object is closed: it has no border to duplicate";
+
 impl Controller {
-    pub fn dispatch_dup_border(&mut self) -> Result<(), Error> {
+    fn commit_borders(&mut self, items: Vec<Item>, join: bool) -> Result<(), Error> {
+        if !join { return self.commit_placed_geometries(DUP_BORDER, "DupBorder", items.into_iter()); }
+        let limits = *self.coordinator.limits();
+        let tolerance = self.document().effective_tolerance().map_or(1e-3, |t| t.absolute_mm);
+        self.commit_placed_geometries(DUP_BORDER, "DupBorder", join_borders(items, tolerance, &limits).into_iter())
+    }
+
+    /// The border edges of the selected objects, each a curve of its own.
+    pub fn dispatch_dup_border(&mut self) -> Result<(), Error> { self.duplicate_borders(false) }
+
+    /// `join`: one curve round each border instead of one per edge.
+    pub(super) fn duplicate_borders(&mut self, join: bool) -> Result<(), Error> {
+        self.borders(join).map_err(|error| match &error {
+            Error::Io(text) if text.contains("no boundary edges") || text.contains("degenerate edge") => Error::Invalid(CLOSED),
+            Error::Invalid("B-Rep has no boundary" | "closed surface has no boundary") => Error::Invalid(CLOSED),
+            _ => error,
+        })
+    }
+
+    fn borders(&mut self, join: bool) -> Result<(), Error> {
         if self.selection.len() > 1 {
-            return self.duplicate_multiple_borders();
+            return self.duplicate_multiple_borders(join);
         }
         let id = self
             .selection
@@ -50,13 +119,13 @@ impl Controller {
             .ok_or(Error::Missing("selected surface"))?;
         #[cfg(feature = "occt-brep")]
         if matches!(entity.geometry, Geometry::NativeBrep(_)) {
-            return self.duplicate_multiple_borders();
+            return self.duplicate_multiple_borders(join);
         }
         if matches!(entity.geometry, Geometry::Surface(_)) && entity.extensions.contains_key(om9_core::model::TRIM_SURFACE_EXTENSION_SLOT) {
-            return self.duplicate_trimmed_surface_border(id);
+            return self.duplicate_trimmed_surface_border(id, join);
         }
         if matches!(entity.geometry, Geometry::Surface(_)) {
-            return self.duplicate_multiple_borders();
+            return self.duplicate_multiple_borders(join);
         }
         let geometry = entity.geometry.clone();
         let placement = entity.placement;
@@ -93,19 +162,18 @@ impl Controller {
                 let mut items = Vec::new();
                 items.try_reserve_exact(curves.len()).map_err(|_| Error::Budget("DupBorder outputs"))?;
                 for curve in curves {
-                    items.push(("DupBorder", Geometry::Curve(om9_core::top11::bake_curve(&curve, placement)?)));
+                    items.push(("DupBorder", Geometry::Curve(om9_core::top11::bake_curve(&curve, placement)?), om9_core::geometry::Transform::identity()));
                 }
                 admit(output_bytes, 0)?;
                 drop(admit);
-                self.commit_geometries(DUP_BORDER, "DupBorder", items)?;
-                Ok(())
+                self.commit_borders(items, join)
                 }
             }
             _ => Err(Error::Invalid("surface or B-Rep selection")),
         }
     }
 
-    fn duplicate_multiple_borders(&mut self) -> Result<(), Error> {
+    fn duplicate_multiple_borders(&mut self, join: bool) -> Result<(), Error> {
         use om9_core::budget::{Usage, memory::MemoryClass};
         let source = self.coordinator.capture_tracked_document(self.document)?;
         let scene = self.scene.as_ref().ok_or(Error::Missing("DupBorder scene"))?;
@@ -208,10 +276,10 @@ impl Controller {
             retained.set(retained.get().checked_add(additional).ok_or(Error::Overflow("DupBorder outputs"))?); admit(0,0)?;
         }
         drop(admit);
-        self.commit_placed_geometries(DUP_BORDER,"DupBorder",items.into_iter())
+        self.commit_borders(items, join)
     }
 
-    fn duplicate_trimmed_surface_border(&mut self, id: om9_core::identity::ObjectId) -> Result<(), Error> {
+    fn duplicate_trimmed_surface_border(&mut self, id: om9_core::identity::ObjectId, join: bool) -> Result<(), Error> {
         use om9_core::budget::memory::MemoryClass;
         let source = self.coordinator.capture_tracked_document(self.document)?;
         let entity = source.entities.get(&id).ok_or(Error::Stale("DupBorder source"))?;
@@ -238,7 +306,7 @@ impl Controller {
         let mut items = Vec::new();
         super::wireframe::append_trimmed_surface_edges(entity, &mut items, "DupBorder", &limits, source.tolerance().map_or(1e-6,|t|t.absolute_mm.min(1e-6)), &retained, &mut admit)?;
         drop(admit);
-        self.commit_placed_geometries(DUP_BORDER, "DupBorder", items.into_iter())
+        self.commit_borders(items, join)
     }
 }
 

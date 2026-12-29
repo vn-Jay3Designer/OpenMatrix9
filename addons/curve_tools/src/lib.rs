@@ -6,7 +6,7 @@
 //! divide, curve boolean, tween, duplicate edge/border, cross sections, sketches, curves on
 //! surfaces, curve to lines, section, match, silhouette, wireframe and soft edit.
 use om9_addon_abi::session::{
-    Event, Geo, Input, Interactive, Plane, Replacement, Reply, Selected, Vec3, Want,
+    CurveFind, Event, FindWith, Geo, Input, Interactive, Plane, Replacement, Reply, Selected, Vec3, Want,
     add, cross, dist, dot, fmt, norm, scale, sub, unit,
 };
 use om9_addon_geom::pick::CurveRef;
@@ -72,7 +72,10 @@ mod fillet;
 mod objects;
 mod offset;
 mod regions;
+mod isocurve;
 mod sections;
+
+pub use regions::merged_outlines;
 
 pub struct CurveTools;
 
@@ -289,22 +292,26 @@ fn chains_to_geo(chains: Vec<(Vec<Vec3>, bool)>) -> Vec<Geo> {
 /// Rhino 5 Intersect / IntersectTwoSets: points where curves cross curves or surfaces,
 /// curves where surfaces / solids / meshes cross each other. `pairs` are the selection
 /// index pairs to test.
-fn intersect_objects(sel: &[&Selected], pairs: &[(usize, usize)]) -> Vec<Geo> {
+fn intersect_objects(label: &str, sel: &[&Selected], pairs: &[(usize, usize)]) -> Result<Reply, String> {
     let mut points: Vec<Vec3> = Vec::new();
-    let mut out = Vec::new();
+    let mut finds = Vec::new();
+    let find = |s: &Selected, other: &Selected, instead| CurveFind {
+        id: s.id.clone(),
+        with: FindWith::Object { id: other.id.clone() },
+        instead,
+    };
+    let spots = |points: Vec<Vec3>| points.into_iter().map(|point| Geo::Point { point }).collect::<Vec<_>>();
     let solid = |s: &Selected| s.kind != "curve" && s.mesh.as_ref().is_some_and(|m| !m.triangles.is_empty());
     for &(i, j) in pairs {
         let (a, b) = (sel[i], sel[j]);
         match (CurveRef::of(a), CurveRef::of(b)) {
             (Some(ca), Some(cb)) => points.extend(curve_curve_points(&ca, &cb)),
-            (Some(c), None) if solid(b) => points.extend(curve_mesh_points(&c, b)),
-            (None, Some(c)) if solid(a) => points.extend(curve_mesh_points(&c, a)),
-            (None, None) if solid(a) && solid(b) => {
-                out.extend(chains_to_geo(section::mesh_intersection(
-                    a.mesh.as_ref().unwrap(),
-                    b.mesh.as_ref().unwrap(),
-                )));
-            }
+            (Some(c), None) if solid(b) => finds.push(find(b, a, spots(curve_mesh_points(&c, b)))),
+            (None, Some(c)) if solid(a) => finds.push(find(a, b, spots(curve_mesh_points(&c, a)))),
+            (None, None) if solid(a) && solid(b) => finds.push(find(a, b, chains_to_geo(section::mesh_intersection(
+                a.mesh.as_ref().unwrap(),
+                b.mesh.as_ref().unwrap(),
+            )))),
             _ => {}
         }
     }
@@ -314,8 +321,12 @@ fn intersect_objects(sel: &[&Selected], pairs: &[(usize, usize)]) -> Vec<Geo> {
             kept.push(p);
         }
     }
-    out.extend(kept.into_iter().map(|point| Geo::Point { point }));
-    out
+    if finds.is_empty() {
+        return finish_curves(label, spots(kept));
+    }
+    let mut r = Reply::finish(spots(kept));
+    r.finds = finds;
+    Ok(r)
 }
 
 /// Where two curves meet (within 1e-6): close segment pairs of dense samples, refined by
@@ -403,7 +414,7 @@ fn intersection(e: &Event) -> Reply {
             let pairs: Vec<(usize, usize)> = (0..sel.len())
                 .flat_map(|i| (i + 1..sel.len()).map(move |j| (i, j)))
                 .collect();
-            finish_curves("Intersection", intersect_objects(&sel, &pairs))
+            intersect_objects("Intersection", &sel, &pairs)
         },
     )
 }
@@ -443,7 +454,7 @@ fn intersect_two_sets(e: &Event) -> Reply {
         .iter()
         .flat_map(|&i| second.iter().map(move |&j| (i, j)))
         .collect();
-    finish_curves("Intersect Two Sets", intersect_objects(&sel, &pairs))
+    intersect_objects("Intersect Two Sets", &sel, &pairs)
         .unwrap_or_else(|w| Reply::ask("Select second set of objects. Press Enter when done", save(&st)).want(Want::Objects).refuse(w))
 }
 
@@ -978,6 +989,20 @@ fn continue_curve(e: &Event) -> Reply {
         .rubber(Some(last))
 }
 
+/// The outlines of the selected surfaces and solids in the view the command is used in.
+fn silhouette(e: &Event, label: &str) -> Result<Reply, String> {
+    let mut r = Reply::finish(Vec::new());
+    for s in e.selection.iter().filter(|s| s.kind != "curve") {
+        let Some(m) = s.mesh.as_ref().filter(|m| !m.triangles.is_empty()) else { continue };
+        r.finds.push(CurveFind {
+            id: s.id.clone(),
+            with: FindWith::View,
+            instead: chains_to_geo(section::chain(&section::silhouette(m, e.plane.normal()), 1e-7)),
+        });
+    }
+    if r.finds.is_empty() { Err(format!("{label}: select surfaces, polysurfaces or meshes")) } else { Ok(r) }
+}
+
 /// Curves from meshes and surfaces: Duplicate Edge (sharp edges and borders), Duplicate
 /// Border, Silhouette (seen along the CPlane normal), Extract Wireframe.
 fn from_objects(e: &Event) -> Reply {
@@ -998,6 +1023,9 @@ fn from_objects(e: &Event) -> Reply {
         e,
         prompt,
         || {
+            if cmd == SILHOUETTE {
+                return silhouette(e, label);
+            }
             let mut out = Vec::new();
             for (_, s) in surfaces(e) {
                 match cmd {
@@ -1008,7 +1036,6 @@ fn from_objects(e: &Event) -> Reply {
                             out.push(s.isocurve(1, t));
                         }
                     }
-                    SILHOUETTE => {}
                     _ => {
                         for t in [0.0, 1.0] {
                             out.push(s.isocurve(0, t));
@@ -1026,7 +1053,6 @@ fn from_objects(e: &Event) -> Reply {
                 let segs = match cmd {
                     DUP_EDGE => section::feature_edges(m, 30.0, false),
                     DUP_BORDER => section::feature_edges(m, 0.0, true),
-                    SILHOUETTE => section::silhouette(m, e.plane.normal()),
                     _ => section::feature_edges(m, 10.0, false),
                 };
                 out.extend(chains_to_geo(section::chain(&segs, 1e-7)));
@@ -1242,7 +1268,7 @@ fn dispatch(e: &Event) -> Result<Reply, String> {
         OFFSET => offset::offset(e),
         OFFSET_ON_SRF => objects::offset_on_surface(e),
         OFFSET_NORMAL => objects::offset_normal(e),
-        ISOCURVE => objects::isocurve(e),
+        ISOCURVE => isocurve::run(e),
         ANGLE_ISO => isocurve(e),
         FILLET | CHAMFER => fillet::fillet(e, e.command == CHAMFER),
         FILLET_CORNERS => fillet::fillet_corners(e),

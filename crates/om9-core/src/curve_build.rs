@@ -89,6 +89,10 @@ pub fn basis(degree: usize, knots: &[f64], index: usize, t: f64) -> Result<f64> 
     if knots.len() < degree + 2 || index + degree + 1 >= knots.len() {
         return Err(Error::Invalid("basis index"));
     }
+    // Zero outside its own spans: most of a long row, without walking the recursion.
+    if t < knots[index] || t > knots[index + degree + 1] {
+        return Ok(0.0);
+    }
     if degree == 0 {
         // Half-open span, except the closed domain end: the final knot value belongs
         // to the last non-empty span so an interpolating endpoint is exact.

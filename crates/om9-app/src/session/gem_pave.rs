@@ -494,6 +494,11 @@ pub(super) fn cutter_instance_for(controller: &Controller, entity: &Entity) -> R
         placement: rigid, label: record.asset }))
 }
 
+/// Ring points this close outside the surface still belong to it: a stone set to the edge of a
+/// surface has a girdle that touches the edge, give or take the layout's own tolerance.
+#[cfg(feature = "occt-brep")]
+const AZURE_EDGE_SHARE: f64 = 0.02;
+
 #[cfg(feature = "occt-brep")]
 struct PaveSurfaceRay {
     affine: Option<(Point3, Point3, Point3, [f64; 2], [[f64; 2]; 2])>,
@@ -587,18 +592,30 @@ fn validate_azure_trim_ring(uv: &[[f64; 2]], trim: &om9_core::rhino_semantics::T
 }
 
 #[cfg(feature = "occt-brep")]
+fn ring_centre(ring: &[Point3]) -> Point3 {
+    std::array::from_fn(|i| ring.iter().map(|point| point[i]).sum::<f64>() / ring.len().max(1) as f64)
+}
+
+#[cfg(feature = "occt-brep")]
 fn project_azure_tops(plan: &mut AzurePlan, gems: &[GemInstance], source: &Entity,
     trim: Option<&om9_core::rhino_semantics::TrimmedSurface>, limits: &Limits) -> Result<()> {
     let ray = PaveSurfaceRay::new(source, limits)?;
     for (azure, gem) in plan.azures.iter_mut().zip(gems) {
         let axis = gem.basis()[2];
+        let centre = ring_centre(&azure.top);
         let mut uv = Vec::with_capacity(azure.top.len());
         for point in &mut azure.top {
             let mut candidates = Vec::new();
-            for sign in [-1.0, 1.0] {
-                let hits = ray.hits(source, *point, axis.map(|value| value * sign), limits)?;
-                candidates.extend(hits.into_iter().filter(|hit| trim.is_none_or(|trim|
-                    om9_core::rhino_semantics::classify_trim_uv(trim, hit.uv).ok() == Some(Some(true)))));
+            let mut inset = [0.0; 3];
+            for share in [0.0, AZURE_EDGE_SHARE] {
+                inset = std::array::from_fn(|i| (centre[i] - point[i]) * share);
+                let from = std::array::from_fn(|i| point[i] + inset[i]);
+                for sign in [-1.0, 1.0] {
+                    let hits = ray.hits(source, from, axis.map(|value| value * sign), limits)?;
+                    candidates.extend(hits.into_iter().filter(|hit| trim.is_none_or(|trim|
+                        om9_core::rhino_semantics::classify_trim_uv(trim, hit.uv).ok() == Some(Some(true)))));
+                }
+                if !candidates.is_empty() { break; }
             }
             candidates.sort_by(|a, b| a.distance.total_cmp(&b.distance));
             let hit = candidates.first().ok_or(Error::Invalid("azure top surface misses profile"))?;
@@ -607,7 +624,7 @@ fn project_azure_tops(plan: &mut AzurePlan, gems: &[GemInstance], source: &Entit
                 return Err(Error::Invalid("ambiguous azure top surface"));
             }
             uv.push(hit.uv);
-            *point = hit.point;
+            *point = std::array::from_fn(|i| hit.point[i] - inset[i]);
         }
         if let Some(trim) = trim { validate_azure_trim_ring(&uv, trim)?; }
     }
@@ -626,13 +643,20 @@ fn project_azure_bottoms(plan: &mut AzurePlan, gems: &[GemInstance], bottom: &En
     let ray = PaveSurfaceRay::new(bottom, limits)?;
     for (azure, gem) in plan.azures.iter_mut().zip(gems) {
         let axis = gem.basis()[2];
+        let centre = ring_centre(&azure.bottom);
         let mut uv = Vec::with_capacity(azure.bottom.len());
         for point in &mut azure.bottom {
-            let origin = std::array::from_fn(|i| point[i] + axis[i] * azure.depth_mm);
             let direction = axis.map(|v| -v);
-            let mut hits = ray.hits(bottom, origin, direction, limits)?;
-            if let Some(trim) = trim {
-                hits.retain(|hit| om9_core::rhino_semantics::classify_trim_uv(trim, hit.uv).ok() == Some(Some(true)));
+            let mut hits = Vec::new();
+            let mut inset = [0.0; 3];
+            for share in [0.0, AZURE_EDGE_SHARE] {
+                inset = std::array::from_fn(|i| (centre[i] - point[i]) * share);
+                let origin = std::array::from_fn(|i| point[i] + inset[i] + axis[i] * azure.depth_mm);
+                hits = ray.hits(bottom, origin, direction, limits)?;
+                if let Some(trim) = trim {
+                    hits.retain(|hit| om9_core::rhino_semantics::classify_trim_uv(trim, hit.uv).ok() == Some(Some(true)));
+                }
+                if !hits.is_empty() { break; }
             }
             hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
             let hit = hits.first().ok_or(Error::Invalid("azure bottom surface misses profile"))?;
@@ -640,7 +664,7 @@ fn project_azure_bottoms(plan: &mut AzurePlan, gems: &[GemInstance], bottom: &En
                 return Err(Error::Invalid("ambiguous azure bottom surface"));
             }
             uv.push(hit.uv);
-            *point = hit.point;
+            *point = std::array::from_fn(|i| hit.point[i] - inset[i]);
         }
         if let Some(trim) = trim {
             let is_point = uv.iter().all(|p| (p[0] - uv[0][0]).hypot(p[1] - uv[0][1]) <= 1e-10);
@@ -3187,8 +3211,6 @@ fn spring_scaled_scallop_payload(entity: &Entity, factor: f64) -> Result<super::
     p.offset_mm *= factor;
     p.depth_mm *= factor;
     if let Some(dims) = &mut p.dims {
-        dims.height_mm *= factor;
-        dims.length_mm *= factor;
         dims.cutter_length_mm *= factor;
         dims.x_inside_mm *= factor;
         dims.x_outside_mm *= factor;
@@ -3220,11 +3242,13 @@ fn spring_scale_head_payload(mut payload: super::head_commands::HeadPayload, fac
     p.head_drop_mm *= factor;
     p.prong_size_mm *= factor;
     p.rail_drop_mm *= factor;
-    p.rail_step_mm *= factor;
     p.rail_x_offset_mm *= factor;
     p.rail_size_mm *= factor;
-    p.half_bezel.thickness_mm *= factor;
-    p.half_bezel.height_mm *= factor;
+    let sizes = [&mut p.prong_x_size_mm, &mut p.prong_y_size_mm, &mut p.rail_y_size_mm].into_iter()
+        .chain(p.prong_ends.values_mut().flatten().flat_map(|end| [&mut end.x_mm, &mut end.y_mm]))
+        .chain(p.rail_dims.values_mut().flat_map(|rail| [&mut rail.x_mm, &mut rail.y_mm, &mut rail.offset_mm, &mut rail.drop_mm]));
+    for size in sizes.flatten() { *size *= factor; }
+    for end in p.prong_ends.values_mut().flatten() { end.radial_mm *= factor; }
     p.validate()?;
     if let Some(seat) = &mut payload.seat_params {
         seat.depth_mm *= factor;

@@ -6,7 +6,7 @@ Lật đối xứng một phần tư thiết kế ra ba góc phần tư còn l�
 - **Vị trí:** menu Cutters, ô số 10
 - **Icon:** `Resources/icons/cutters-minimal/BuilderQuadFlip.svg`
 - **Gọi bằng dòng lệnh:** `BuilderQuadFlip`, `QuadFlip`
-- **Cách chạy:** từng bước trên dòng lệnh; Enter để tạo, Esc để huỷ
+- **Cách chạy:** lệnh có sẵn của OM9 (khối chính xác bằng lõi B-Rep); bản không có lõi dùng lệnh của add-on
 
 ## Cách dùng
 

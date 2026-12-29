@@ -145,78 +145,60 @@ fn the_channel_options_reach_the_cutter_and_a_bad_width_is_refused() {
     controller
         .dispatch(CHANNEL_BUILDER, InvocationOrigin::Menu)
         .expect("channel builder");
-    controller.submit("Width=7.4").expect("wider");
-    controller.submit("Depth=1.2").expect("shallower");
-    controller.submit("Start=Taper").expect("tapered start");
-    controller.submit("End=Round").expect("rounded end");
-    controller.submit("Middle=Wide").expect("middle section");
+    controller.submit("Width=80").expect("narrower");
+    controller.submit("Height=60").expect("shallower");
+    controller.submit("CapA=Sharp").expect("sharp cap");
+    assert!(controller.row_cutter_session().expect("staged").channel.mirror);
+    controller.submit("CapB=Round").expect("rounded cap");
+    controller.submit("MiddleProfile=Yes").expect("middle profile");
     let staged = controller.row_cutter_session().expect("staged");
-    assert_eq!(staged.channel.width_mm, 7.4);
-    assert_eq!(staged.channel.start.label(), "Taper");
-    assert_eq!(staged.channel.end.label(), "Round");
+    assert_eq!(staged.channel.width_percent, 80.0);
+    assert!(!staged.channel.mirror, "an answer for end B parts the ends");
+    assert_eq!(staged.channel.cap_a.label(), "Sharp");
+    assert_eq!(staged.channel.cap_b.label(), "Round");
     assert_eq!(staged.cutters.len(), 1);
-    // A channel narrower than its stone would cut the stone: typed refusal, preview survives.
-    let error = controller
-        .submit("Width=2.0")
-        .expect_err("narrower than the stone");
+    let error = controller.submit("Width=0").expect_err("no width");
     assert!(format!("{error:?}").contains("channel width"), "{error:?}");
     assert_eq!(
-        controller.row_cutter_session().expect("still staged").channel.width_mm,
-        7.4
+        controller.row_cutter_session().expect("still staged").channel.width_percent,
+        80.0
     );
     controller.submit("Cancel").expect("cancel");
     assert!(controller.row_cutter_session().is_none());
 }
 
 #[test]
-fn micro_prong_builds_one_scallop_per_gap_and_records_the_count() {
+fn micro_prong_builds_one_cutter_per_stone_and_middle_one_per_gap() {
     let (mut controller, _) = row_controller(3);
-    controller
-        .dispatch(MICRO_PRONG, InvocationOrigin::Menu)
-        .expect("micro prong");
+    controller.dispatch(MICRO_PRONG, InvocationOrigin::Menu).expect("micro prong");
+    assert_eq!(controller.row_cutter_session().expect("staged").cutters.len(), 3);
+    controller.submit("Mode=Middle").expect("middle");
     assert_eq!(controller.row_cutter_session().expect("staged").cutters.len(), 2);
-    controller.submit("Count=4").expect("four scallops");
-    assert_eq!(controller.row_cutter_session().expect("staged").cutters.len(), 4);
-    controller.submit("Angle=25").expect("leaning scallops");
+    controller.submit("Bend=0.2").expect("bent");
     controller.submit("Enter").expect("commit");
     let cutters = labels(&controller, "Micro Prong Cutter");
-    assert_eq!(cutters.len(), 4);
+    assert_eq!(cutters.len(), 2);
     for id in &cutters {
-        let entity = controller.document().entities.get(id).expect("cutter");
-        assert_closed(entity, "micro prong scallop");
+        assert_closed(controller.document().entities.get(id).expect("cutter"), "micro prong cutter");
         assert_eq!(payload(&controller, *id).kind, "micro_prong_cutter");
     }
 }
 
 #[test]
-fn the_bright_cutter_rings_one_stone_and_the_channel_mirrors_the_row() {
+fn the_bright_cutter_takes_one_block_per_stone_and_the_channel_one_trough() {
     let (mut controller, _) = row_controller(1);
-    controller
-        .dispatch(BRIGHT_CUTTER, InvocationOrigin::Menu)
-        .expect("bright cutter");
-    controller.submit("Scale2D=140").expect("scale");
+    controller.dispatch(BRIGHT_CUTTER, InvocationOrigin::Menu).expect("bright cutter");
+    controller.submit("2DScale=140").expect("scale");
     controller.submit("Height=0.3").expect("height");
     controller.submit("Enter").expect("commit");
     let cutters = labels(&controller, "Bright Cutter");
-    assert!(!cutters.is_empty());
+    assert_eq!(cutters.len(), 1);
     assert_eq!(payload(&controller, cutters[0]).kind, "bright_cutter");
-    assert_eq!(labels(&controller, "Bright Cutter").len(), 6);
 
     let (mut controller, _) = row_controller(2);
-    controller
-        .dispatch(BRIGHT_CUT_CHANNEL, InvocationOrigin::Menu)
-        .expect("bright cut channel");
-    let one_side = controller
-        .row_cutter_session()
-        .expect("staged")
-        .cutters
-        .len();
-    assert_eq!(one_side, 4, "two stones, mirrored to both sides");
-    controller.submit("Mirror=off").expect("one side");
-    assert_eq!(
-        controller.row_cutter_session().expect("staged").cutters.len(),
-        2
-    );
+    controller.dispatch(BRIGHT_CUT_CHANNEL, InvocationOrigin::Menu).expect("bright cut channel");
+    assert_eq!(controller.row_cutter_session().expect("staged").cutters.len(), 1);
+    controller.submit("Spacing=1").expect("two sides");
     controller.submit("Enter").expect("commit");
     assert_eq!(labels(&controller, "Bright Cut Channel").len(), 2);
 }
@@ -243,14 +225,13 @@ fn the_interactive_boolean_cuts_every_selected_metal_body() {
 }
 
 #[test]
-fn a_boolean_without_a_metal_body_is_refused_and_keeps_the_preview() {
+fn a_boolean_without_a_metal_body_asks_for_the_surface() {
     let (mut controller, _) = row_controller(2);
     controller
         .dispatch(CHANNEL_BUILDER, InvocationOrigin::Menu)
         .expect("channel builder");
-    let error = controller.submit("Boolean=On").expect_err("no metal body");
-    assert!(format!("{error:?}").contains("cutter boolean surface"), "{error:?}");
-    assert!(controller.row_cutter_session().is_some());
+    controller.submit("Boolean=On").expect("asks for the surface");
+    assert!(controller.row_cutter_needs_pick());
     let error = controller
         .submit("Preserve=Remove")
         .expect_err("remove needs a boolean");
@@ -317,8 +298,8 @@ fn row_cutters_support_extended_options_empty_pick_and_reset() {
     c.submit("ExtensionA=0.3").unwrap();
     c.submit("ExtTypeA=Arc").unwrap();
     c.submit("TweakCorners=Yes").unwrap();
-    assert_eq!(c.row_cutter_session().unwrap().channel.start, ChannelEnd::Sharp);
-    assert_eq!(c.row_cutter_session().unwrap().channel.end, ChannelEnd::Flat);
+    assert_eq!(c.row_cutter_session().unwrap().channel.cap_a, ChannelEnd::Sharp);
+    assert_eq!(c.row_cutter_session().unwrap().channel.cap_b, ChannelEnd::Flat);
     c.submit("Reset").unwrap();
     assert_eq!(c.row_cutter_session().unwrap().channel.z_offset_mm, 0.0);
     c.cancel();

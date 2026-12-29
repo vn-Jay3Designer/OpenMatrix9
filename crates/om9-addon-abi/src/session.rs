@@ -233,6 +233,9 @@ pub enum Input {
 /// Set (`true`) in [`Event::settings`] by an OM9 that takes [`Geo::Cage`]; an older OM9
 /// leaves it out, and an add-on then sends its cages as triangle meshes.
 pub const HOST_CAGES: &str = "_om9_host_cages";
+/// The layers of the selected objects, for a command that goes by them (Matrix Art): by object
+/// id `[place, name]`, the place counted from the lowest layer (Creation) up.
+pub const HOST_LAYERS: &str = "_om9_layers";
 /// World-space displacement for one face extrusion, supplied only on the final drag event.
 pub const CAGE_DRAG_MM: &str = "_om9_cage_drag_mm";
 
@@ -523,10 +526,27 @@ pub struct Reply {
     /// keeps its id, layer and attributes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub replace: Vec<Replacement>,
+    /// With `done`: new objects made from selected ones (Flow with Copy=Yes): each takes the
+    /// name, layer and attributes of the object named by its `id`, which stays as it is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copies: Vec<Replacement>,
+    /// With `done`: a Smart Flow tie to make or change; the host keeps and follows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smart_flow: Option<SmartFlowOp>,
+    /// With `done`: something the host does with objects of the document (groups, checks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<HostOp>,
+    /// With `done`: how far apart (mm) edges of the new bodies may lie and still be one edge
+    /// (Join 2 Naked Edges); without it the document's own tolerance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sew_tolerance: Option<f64>,
     /// With `done`: exact changes to selected solids, made by the B-Rep kernel. The solid
     /// keeps its id, layer and attributes and stays one closed solid, or nothing changes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub edits: Vec<SolidEdit>,
+    /// With `done`: curves for the host to find on the exact selected objects, beside `create`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub finds: Vec<CurveFind>,
     /// With `done`: new `om9.gem` records (world frame) for selected objects, e.g. a material.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub records: Vec<RecordUpdate>,
@@ -546,11 +566,97 @@ pub struct Reply {
     pub pick: Vec<String>,
 }
 
+/// What the host does with objects of the document (by [`Selected::id`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostOp {
+    Group { ids: Vec<String> },
+    Ungroup { ids: Vec<String> },
+    /// Say whether each object's data is sound; without `ids` the whole document, the bad
+    /// objects left selected.
+    Check { ids: Option<Vec<String>> },
+    /// Draw the objects flat.
+    Make2D { ids: Vec<String>, with: Make2D },
+}
+
+/// How Make 2-D Drawing draws.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Make2D {
+    pub layout: DrawingLayout,
+    /// Edges between faces that run smoothly into each other.
+    pub tangents: bool,
+    pub hidden: bool,
+    /// On the layers of the objects instead of the drawing's own.
+    pub source_layers: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DrawingLayout {
+    /// The active view, on the world XY plane.
+    View,
+    /// The plan of the construction plane, on that plane.
+    CPlane,
+    /// Four views laid out as in the USA.
+    ThirdAngle,
+    /// Four views laid out as in Europe.
+    FirstAngle,
+}
+
+/// What a Smart Flow command changes (objects by [`Selected::id`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SmartFlowOp {
+    /// Objects on `base` appear on `dest`; without `base` it is the surface in [`Reply::create`].
+    Link { base: Option<String>, dest: String, options: SmartFlowLink },
+    /// Turn these objects' rigid state on or off.
+    Rigid { ids: Vec<String> },
+    /// Stop following changes on this Destination surface.
+    Break { dest: String },
+    /// Copies of curves on the Destination laid on its Base.
+    Pull { dest: String, curves: Vec<String> },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SmartFlowLink {
+    /// How far (mm) the middle of an object may lie off the Base and still flow.
+    pub add_x: f64,
+    pub add_y: f64,
+    pub tolerance: f64,
+    /// Overhang on the Base overhangs the Destination; otherwise it is held within it.
+    pub around: bool,
+}
+
 /// New geometry for one selected object.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Replacement {
     pub id: String,
     pub geo: Geo,
+}
+
+/// Curves where a selected object meets a plane or another one, its outline in the view, or a
+/// curve put onto it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CurveFind {
+    pub id: String,
+    pub with: FindWith,
+    /// What to create when the object has no exact faces (a mesh): the same, from its triangles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub instead: Vec<Geo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FindWith {
+    Plane { origin: Vec3, normal: Vec3 },
+    /// Another selected object: a surface, a solid or a curve.
+    Object { id: String },
+    /// The view the command is used in.
+    View,
+    /// Another selected curve or point (`id`) dropped onto the object, both ways along `direction`.
+    Projected { id: String, direction: Vec3 },
+    /// Another selected curve or point (`id`) moved to the closest points of the object.
+    Pulled { id: String },
 }
 
 /// Closed bodies ([`Geo::Brep`] with `solid`) joined to and cut out of a selected solid.

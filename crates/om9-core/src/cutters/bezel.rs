@@ -1,20 +1,12 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! Bezel Cutter Builder (`gvBezelCutter`, `OM9-L3-04-16-004`, manual book 2 pages 286-288).
 //!
-//! The Cutters chapter describes the same `gvBezelCutter` command the Settings chapter does,
-//! but with the *dimensional* controls: Height and Length in millimetres from the stone centre,
-//! a 2D scale, the overall Cutter Length, the X/Y Inside and Outside sizes of the tapered block,
-//! a Cutter Angle, X/Y offsets, the Number of Cutters and the Even/Odd position.
-//!
-//! This owner publishes that parameter contract and the block geometry. It does **not** own a
-//! second scallop service: the session that dispatches the command keeps the one `om9.settings.
-//! scallop` record, and the generated bodies are M07 cutters (`om9.cutter`).
-//!
-//! Geometry per cutter: a tapered block between the inner end (closest to the stone) and the
-//! outer end, placed on the girdle outline at one of `count` positions. The inner end is at
-//! `length - cutter_length` from the axis and the outer end at `length`; X sizes are the block's
-//! tangential widths, Y sizes its axial heights. A positive Cutter Angle lifts the outer end, so
-//! the block leans away from the stone.
+//! A ring of cutters round the stone that scallop a bezel. Each cutter runs outward from the
+//! girdle: its section is the Edge Profile, as wide and high as the X/Y Inside sizes at the end
+//! closest to the stone and the X/Y Outside sizes at the far end. Cutter Length is its length,
+//! Cutter Angle tilts the far end up, X Offset turns the cutters round the stone, Y Offset moves
+//! them away from it and Z Offset up or down. At offset 0 a cutter starts at the girdle outline,
+//! centred on the girdle plane (the top edge of a default bezel).
 use crate::{
     Error, Result,
     cutters::{MAX_CUTTERS, MIN_CUTTER_MM, volume_mm3},
@@ -28,9 +20,9 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CutterPosition {
-    /// A cutter sits at the top and bottom of the stone.
+    /// The metal left standing sits at the top and bottom of the stone.
     Odd,
-    /// The cutters are offset by half a step from the top and bottom.
+    /// The metal is offset from the top and bottom: a cutter sits there.
     Even,
 }
 
@@ -52,134 +44,112 @@ impl CutterPosition {
         }
     }
 
-    /// Start fraction of the first cutter around the outline.
-    pub fn start_fraction(self) -> f64 {
+    /// Steps from the top of the stone to the first cutter.
+    pub fn start_steps(self) -> f64 {
         match self {
-            Self::Odd => 0.0,
-            Self::Even => 0.5,
+            Self::Odd => 0.5,
+            Self::Even => 0.0,
         }
     }
 }
 
-/// The dimensional Bezel Cutter controls of the Cutters chapter.
+/// The Bezel Cutter controls of the Cutters chapter.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BezelCutterDims {
-    /// Height of the cutter above the stone, mm (the block's inner-end bottom).
-    pub height_mm: f64,
-    /// Distance from the stone centre to the cutter's outer end, mm.
-    pub length_mm: f64,
-    /// 2D scale on X and Y: `100` keeps the sizes as typed.
-    pub scale_2d_percent: f64,
-    /// Overall radial length of the cutter, mm.
+    /// Length of the cutter, mm.
     pub cutter_length_mm: f64,
-    /// Tangential width of the end closest to the stone, mm.
+    /// Width of the end closest to the stone, mm.
     pub x_inside_mm: f64,
-    /// Tangential width of the end farthest from the stone, mm.
+    /// Width of the end farthest from the stone, mm.
     pub x_outside_mm: f64,
-    /// Axial height of the end closest to the stone, mm.
+    /// Height of the end closest to the stone, mm.
     pub y_inside_mm: f64,
-    /// Axial height of the end farthest from the stone, mm.
+    /// Height of the end farthest from the stone, mm.
     pub y_outside_mm: f64,
-    /// Tilt of the cutter away from the radial direction, degrees.
+    /// Tilt of the cutter, degrees: positive lifts the far end.
     pub cutter_angle_deg: f64,
-    /// Tangential offset of the whole block, mm.
+    /// Turns the cutters around the stone, mm along the girdle.
     pub x_offset_mm: f64,
-    /// Radial offset of the whole block away from the stone, mm.
+    /// Moves the cutters away from the stone, mm.
     pub y_offset_mm: f64,
+    /// Moves the cutters up or down, mm.
+    pub z_offset_mm: f64,
     /// Number of cutters around the stone.
     pub count: u8,
     pub position: CutterPosition,
-    /// Axial shift of the whole pattern, mm.
-    pub z_offset_mm: f64,
 }
 
 impl Default for BezelCutterDims {
     fn default() -> Self {
         Self {
-            height_mm: 0.20,
-            length_mm: 4.20,
-            scale_2d_percent: 100.0,
-            cutter_length_mm: 1.20,
-            x_inside_mm: 1.10,
-            x_outside_mm: 1.60,
-            y_inside_mm: 0.80,
-            y_outside_mm: 1.20,
-            cutter_angle_deg: 12.0,
+            cutter_length_mm: 1.50,
+            x_inside_mm: 0.90,
+            x_outside_mm: 1.30,
+            y_inside_mm: 0.90,
+            y_outside_mm: 1.30,
+            cutter_angle_deg: 0.0,
             x_offset_mm: 0.0,
-            y_offset_mm: 0.0,
+            y_offset_mm: -0.30,
+            z_offset_mm: 0.0,
             count: 12,
             position: CutterPosition::Odd,
-            z_offset_mm: 0.0,
         }
     }
 }
 
 impl BezelCutterDims {
-    pub fn validate(&self) -> Result<()> {
-        for (value, name) in [
-            (self.height_mm, "bezel cutter height"),
-            (self.length_mm, "bezel cutter length"),
-            (self.scale_2d_percent, "bezel cutter 2d scale"),
-            (self.cutter_length_mm, "bezel cutter cutter length"),
-            (self.x_inside_mm, "bezel cutter x inside"),
-            (self.x_outside_mm, "bezel cutter x outside"),
-            (self.y_inside_mm, "bezel cutter y inside"),
-            (self.y_outside_mm, "bezel cutter y outside"),
-            (self.cutter_angle_deg, "bezel cutter angle"),
-            (self.x_offset_mm, "bezel cutter x offset"),
-            (self.y_offset_mm, "bezel cutter y offset"),
-            (self.z_offset_mm, "bezel cutter z offset"),
-        ] {
-            if !value.is_finite() {
-                return Err(Error::Invalid(name));
-            }
+    /// Round cutters that leave a little under half of the bezel standing between them.
+    pub fn for_girdle(girdle: &GemGirdle) -> Self {
+        let plain = Self::default();
+        let neat = |value: f64| (value * 100.0).round() / 100.0;
+        let length = girdle.outline_length_mm();
+        let step = length / f64::from(plain.count);
+        let radius = length / std::f64::consts::TAU;
+        if !step.is_finite() || step <= 0.0 {
+            return plain;
         }
+        let inside = neat((step * 0.55).max(0.1));
+        let outside = neat(inside * (radius + plain.cutter_length_mm + plain.y_offset_mm) / radius);
+        Self { x_inside_mm: inside, y_inside_mm: inside, x_outside_mm: outside, y_outside_mm: outside, ..plain }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let within = |value: f64, low: f64, high: f64, what: &'static str| {
+            if value.is_finite() && (low..=high).contains(&value) { Ok(()) } else { Err(Error::Invalid(what)) }
+        };
         if !(3..=(MAX_CUTTERS.min(u8::MAX as usize) as u8)).contains(&self.count) {
             return Err(Error::Invalid("bezel cutter count"));
         }
-        if !(10.0..=400.0).contains(&self.scale_2d_percent) {
-            return Err(Error::Invalid("bezel cutter 2d scale"));
-        }
-        if self.cutter_length_mm < MIN_CUTTER_MM {
-            return Err(Error::Invalid("bezel cutter cutter length"));
-        }
-        if self.length_mm <= self.cutter_length_mm {
-            return Err(Error::Invalid("bezel cutter length"));
-        }
-        for size in [
-            self.x_inside_mm,
-            self.x_outside_mm,
-            self.y_inside_mm,
-            self.y_outside_mm,
-        ] {
-            if size < MIN_CUTTER_MM {
-                return Err(Error::Invalid("bezel cutter end size"));
-            }
-        }
-        if !(-85.0..=85.0).contains(&self.cutter_angle_deg) {
-            return Err(Error::Invalid("bezel cutter angle"));
-        }
-        if !(-20.0..=20.0).contains(&self.z_offset_mm) {
-            return Err(Error::Invalid("bezel cutter z offset"));
-        }
-        Ok(())
+        within(self.cutter_length_mm, MIN_CUTTER_MM, 50.0, "bezel cutter cutter length")?;
+        within(self.x_inside_mm, MIN_CUTTER_MM, 50.0, "bezel cutter x inside")?;
+        within(self.x_outside_mm, MIN_CUTTER_MM, 50.0, "bezel cutter x outside")?;
+        within(self.y_inside_mm, MIN_CUTTER_MM, 50.0, "bezel cutter y inside")?;
+        within(self.y_outside_mm, MIN_CUTTER_MM, 50.0, "bezel cutter y outside")?;
+        within(self.cutter_angle_deg, -85.0, 85.0, "bezel cutter angle")?;
+        within(self.x_offset_mm, -50.0, 50.0, "bezel cutter x offset")?;
+        within(self.y_offset_mm, -20.0, 20.0, "bezel cutter y offset")?;
+        within(self.z_offset_mm, -20.0, 20.0, "bezel cutter z offset")
     }
 
-    /// The four (x, y) corners of the inner and outer ends in the block's local frame: tangential
-    /// `t` and axial `n`, both in mm.
+    /// Where cutter `index` stands around the outline, as a fraction from its +X end.
+    pub fn fraction(&self, index: usize, outline_mm: f64) -> f64 {
+        0.25 + (index as f64 + self.position.start_steps()) / f64::from(self.count)
+            + self.x_offset_mm / outline_mm.max(1.0e-6)
+    }
+
+    /// Both ends in the cutter's own frame: distance beyond the girdle, width, lowest point and
+    /// height, mm.
     pub fn ends(&self) -> ((f64, f64, f64, f64), (f64, f64, f64, f64)) {
-        let scale = self.scale_2d_percent / 100.0;
-        let inner_radius = (self.length_mm - self.cutter_length_mm).max(0.0);
-        let outer_radius = self.length_mm.max(inner_radius + MIN_CUTTER_MM);
-        let x_in = self.x_inside_mm * scale;
-        let x_out = self.x_outside_mm * scale;
-        let y_in = self.y_inside_mm * scale;
-        let y_out = self.y_outside_mm * scale;
-        let rise = self.cutter_length_mm * self.cutter_angle_deg.to_radians().tan();
-        let base = self.height_mm + self.z_offset_mm;
+        let (sin, cos) = self.cutter_angle_deg.to_radians().sin_cos();
         (
-            (inner_radius, x_in, base, y_in),
-            (outer_radius, x_out, base + rise, y_out),
+            (0.0, self.x_inside_mm, self.z_offset_mm - self.y_inside_mm * 0.5, self.y_inside_mm),
+            (
+                self.cutter_length_mm * cos,
+                self.x_outside_mm,
+                self.z_offset_mm + self.cutter_length_mm * sin - self.y_outside_mm * 0.5,
+                self.y_outside_mm,
+            ),
         )
     }
 }
@@ -220,76 +190,38 @@ pub fn build_with_profile(
     dims.validate()?;
     let ((r0, x_in, n0, y_in), (r1, x_out, n1, y_out)) = dims.ends();
     let count = dims.count as usize;
-    let perimeter = girdle.outline_length_mm().max(1.0e-6);
-    let ang_shift = dims.x_offset_mm / perimeter;
-    let symmetric_unit = profile.and_then(symmetric_edge_polygon);
+    let perimeter = girdle.outline_length_mm();
+    // A true round section: the library's rounded corner is meant for a bezel's edge.
+    let round: Vec<(f64, f64)> = (0..32)
+        .map(|k| {
+            let (sin, cos) = (std::f64::consts::TAU * f64::from(k) / 32.0).sin_cos();
+            (cos * 0.5, 0.5 + sin * 0.5)
+        })
+        .collect();
+    let section = match profile {
+        Some(points) => symmetric_edge_polygon(points).ok_or(Error::Invalid("bezel cutter edge profile"))?,
+        None => round,
+    };
     let mut cutters = Vec::with_capacity(count);
     let mut volumes = Vec::with_capacity(count);
     for index in 0..count {
-        let fraction = (index as f64 + dims.position.start_fraction()) / count as f64 + ang_shift;
-        let point = girdle.point_at_fraction(fraction)?;
+        let point = girdle.point_at_fraction(dims.fraction(index, perimeter))?;
         let outward = girdle.outward_at(point)?;
         let tangent = unit(cross(girdle.normal, outward))?;
         let centre = add(point, mul(outward, dims.y_offset_mm));
-        let place = |radius: f64, tangent_offset: f64, axial: f64| -> Point3 {
-            add(
-                add(
-                    add(centre, mul(outward, radius)),
-                    mul(tangent, tangent_offset),
-                ),
-                mul(girdle.normal, axial),
-            )
+        let place = |radius: f64, side: f64, axial: f64| -> Point3 {
+            add(add(add(centre, mul(outward, radius)), mul(tangent, side)), mul(girdle.normal, axial))
         };
-        let mesh = if let Some(unit_poly) = &symmetric_unit {
-            let k = unit_poly.len();
-            let mut corners = Vec::with_capacity(k * 2 + 2);
-            let mut sum_in = [0.0; 3];
-            let mut sum_out = [0.0; 3];
-            for &(u, v) in unit_poly {
-                let p = place(r0, u * x_in, n0 + v * y_in);
-                sum_in = [sum_in[0] + p[0], sum_in[1] + p[1], sum_in[2] + p[2]];
-                corners.push(p);
-            }
-            for &(u, v) in unit_poly {
-                let p = place(r1, u * x_out, n1 + v * y_out);
-                sum_out = [sum_out[0] + p[0], sum_out[1] + p[1], sum_out[2] + p[2]];
-                corners.push(p);
-            }
-            let c_in_idx = corners.len() as u32;
-            corners.push([sum_in[0] / k as f64, sum_in[1] / k as f64, sum_in[2] / k as f64]);
-            let c_out_idx = corners.len() as u32;
-            corners.push([sum_out[0] / k as f64, sum_out[1] / k as f64, sum_out[2] / k as f64]);
-            let mut faces: Vec<Vec<u32>> = Vec::with_capacity(k * 3);
-            let k32 = k as u32;
-            for j in 0..k32 {
-                let next = (j + 1) % k32;
-                faces.push(vec![j, next, k32 + next, k32 + j]);
-                faces.push(vec![c_in_idx, next, j]);
-                faces.push(vec![c_out_idx, k32 + j, k32 + next]);
-            }
-            crate::cutters::solid(corners, faces)?
-        } else {
-            // Two rectangles (inner and outer end) joined into one six-sided block.
-            let corners = vec![
-                place(r0, -x_in * 0.5, n0),
-                place(r1, -x_out * 0.5, n1),
-                place(r1, x_out * 0.5, n1),
-                place(r0, x_in * 0.5, n0),
-                place(r0, -x_in * 0.5, n0 + y_in),
-                place(r1, -x_out * 0.5, n1 + y_out),
-                place(r1, x_out * 0.5, n1 + y_out),
-                place(r0, x_in * 0.5, n0 + y_in),
-            ];
-            let faces = vec![
-                vec![0, 3, 2, 1], // axial low
-                vec![4, 5, 6, 7], // axial high
-                vec![0, 1, 5, 4], // tangential low
-                vec![1, 2, 6, 5], // outer end (+r)
-                vec![2, 3, 7, 6], // tangential high
-                vec![3, 0, 4, 7], // inner end (-r)
-            ];
-            crate::cutters::solid(corners, faces)?
-        };
+        let k = section.len() as u32;
+        let mut corners: Vec<Point3> = section.iter().map(|&(u, v)| place(r0, u * x_in, n0 + v * y_in)).collect();
+        corners.extend(section.iter().map(|&(u, v)| place(r1, u * x_out, n1 + v * y_out)));
+        let mut faces: Vec<Vec<u32>> = (0..k).map(|j| {
+            let next = (j + 1) % k;
+            vec![j, next, k + next, k + j]
+        }).collect();
+        faces.push((0..k).rev().collect());
+        faces.push((k..2 * k).collect());
+        let mesh = crate::cutters::solid(corners, faces)?;
         let volume = volume_mm3(&mesh)?;
         if volume <= 1.0e-9 {
             return Err(Error::Invalid("bezel cutter volume"));
@@ -299,10 +231,9 @@ pub fn build_with_profile(
     }
     let total = volumes.iter().sum::<f64>();
     let summary = format!(
-        "Bezel cutters: {} x {:.2} mm at {:.2} mm from the stone ({} position)",
+        "Bezel cutters: {} x {:.2} mm ({} position)",
         cutters.len(),
         dims.cutter_length_mm,
-        dims.length_mm,
         dims.position.label()
     );
     Ok(BezelCutterSet {
@@ -379,37 +310,43 @@ mod tests {
     }
 
     #[test]
-    fn odd_and_even_positions_start_at_different_fractions() {
-        assert!((CutterPosition::Odd.start_fraction() - 0.0).abs() < 1.0e-12);
-        assert!((CutterPosition::Even.start_fraction() - 0.5).abs() < 1.0e-12);
+    fn odd_leaves_metal_and_even_cuts_at_the_top_of_the_stone() {
+        let girdle = round_gem();
+        let nearest_top = |position| {
+            let dims = BezelCutterDims { position, ..BezelCutterDims::for_girdle(&girdle) };
+            build(&girdle, &dims).unwrap().cutters.iter().map(|mesh| {
+                let n = mesh.vertices.len() as f64;
+                let (x, y) = mesh.vertices.iter().fold((0.0, 0.0), |c, v| (c.0 + v[0] / n, c.1 + v[1] / n));
+                x.atan2(y).to_degrees().abs()
+            }).fold(f64::INFINITY, f64::min)
+        };
+        assert!((nearest_top(CutterPosition::Odd) - 15.0).abs() < 0.05);
+        assert!(nearest_top(CutterPosition::Even) < 0.05);
     }
 
     #[test]
-    fn the_2d_scale_grows_the_block() {
+    fn the_cutters_reach_through_a_default_bezel() {
+        use crate::settings::bezel::{BezelParams, build as build_bezel};
         let girdle = round_gem();
-        let plain = build(&girdle, &BezelCutterDims::default()).expect("plain");
-        let mut dims = BezelCutterDims::default();
-        dims.scale_2d_percent = 150.0;
-        let scaled = build(&girdle, &dims).expect("scaled");
-        assert!(scaled.total_volume_mm3 > plain.total_volume_mm3 * 1.5);
+        let bezel = build_bezel(&girdle, &BezelParams::default()).unwrap();
+        let reach = bezel.mesh.vertices.iter().map(|v| v[0].hypot(v[1])).fold(0.0, f64::max);
+        for mesh in build(&girdle, &BezelCutterDims::for_girdle(&girdle)).unwrap().cutters {
+            let radii = mesh.vertices.iter().map(|v| v[0].hypot(v[1]));
+            let (low, high) = radii.fold((f64::INFINITY, 0.0_f64), |b, r| (b.0.min(r), b.1.max(r)));
+            assert!(low < girdle.radius_mm() && high > reach, "{low} {high} {reach}");
+            assert!(crate::smooth_solid::smooth_faces(&mesh).unwrap().len() <= 4);
+        }
     }
 
     #[test]
     fn an_impossible_block_is_refused() {
         let girdle = round_gem();
-        let mut dims = BezelCutterDims::default();
-        dims.length_mm = 1.0;
-        dims.cutter_length_mm = 2.0;
-        assert_eq!(
-            build(&girdle, &dims).err(),
-            Some(Error::Invalid("bezel cutter length"))
-        );
-        let mut dims = BezelCutterDims::default();
-        dims.count = 0;
-        assert_eq!(
-            build(&girdle, &dims).err(),
-            Some(Error::Invalid("bezel cutter count"))
-        );
+        for (dims, what) in [
+            (BezelCutterDims { cutter_length_mm: 0.0, ..Default::default() }, "bezel cutter cutter length"),
+            (BezelCutterDims { count: 0, ..Default::default() }, "bezel cutter count"),
+        ] {
+            assert_eq!(build(&girdle, &dims).err(), Some(Error::Invalid(what)));
+        }
     }
 
     #[test]

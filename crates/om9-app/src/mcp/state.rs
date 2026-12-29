@@ -70,6 +70,7 @@ impl Server {
                     "selectable": entity.attributes.selectable,
                     "locked": entity.attributes.locked,
                     "placement": entity.placement,
+                    "bounds": bounds_view(document, entity),
                     "geometry": geometry_view(&entity.geometry, controller),
                     "extensions": extensions_view(&entity.extensions),
                 })
@@ -90,11 +91,13 @@ impl Server {
                 "path": self.path.as_ref().map(|path| path.display().to_string()),
             },
             "command": {
-                "running": controller.is_running(),
-                "feature": controller.running_feature(),
+                "running": controller.is_running() || controller.addon_session().is_some(),
+                "feature": controller.running_feature().map(str::to_owned)
+                    .or_else(|| controller.addon_session().map(|session| session.code.clone())),
                 "repeat": controller.repeat_slot(),
                 "phase": format!("{:?}", controller.phase()),
                 "prompt": controller.prompt_with_options(),
+                "parameters": super::menu::parameters(controller),
                 "options": command
                     .options
                     .iter()
@@ -134,7 +137,7 @@ impl Server {
             return Vec::new();
         };
         let log = controller.events();
-        let events: Vec<Value> = log
+        let mut events: Vec<Value> = log
             .events()
             .iter()
             .filter(|event| event.sequence > self.last_sequence)
@@ -150,6 +153,10 @@ impl Server {
             .collect();
         if let Some(last) = log.events().back() {
             self.last_sequence = last.sequence;
+        }
+        // What a command says in the history line (counts, reasons, measured values).
+        if let Some(controller) = self.controller.as_mut() {
+            events.extend(controller.take_addon_messages().into_iter().map(|text| json!({"kind": "message", "text": text})));
         }
         events
     }
@@ -266,4 +273,43 @@ fn extensions_view(extensions: &std::collections::BTreeMap<String, om9_core::mod
         map.insert(slot.clone(), entry);
     }
     Value::Object(map)
+}
+
+/// The object's box in the drawing. A stone is measured from its cut, not from its exact body:
+/// a pavé has hundreds of them and every answer lists them all.
+fn bounds_view(document: &om9_core::model::Document, entity: &om9_core::model::Entity) -> Option<Value> {
+    if let Some(gem) = om9_core::gem::gem_record(entity)
+        && let Ok(built) = om9_core::gem::build_mesh(&gem.spec)
+    {
+        let mut min = [f64::INFINITY; 3];
+        let mut max = [f64::NEG_INFINITY; 3];
+        for vertex in &built.mesh.vertices {
+            let point = entity.placement.point(*vertex).ok()?;
+            for axis in 0..3 {
+                min[axis] = min[axis].min(point[axis]);
+                max[axis] = max[axis].max(point[axis]);
+            }
+        }
+        return Some(json!({"min": min, "max": max}));
+    }
+    // Every answer lists every object; the exact box of a free-form body takes far longer to find
+    // than to say again, so it is kept while the body and its place stay the same.
+    use om9_core::geometry::Geometry;
+    type Known = std::collections::HashMap<om9_core::identity::ObjectId, (String, Option<Value>)>;
+    const MOST_KNOWN: usize = 20_000;
+    thread_local! { static KNOWN: std::cell::RefCell<Known> = std::cell::RefCell::default(); }
+    let measure = || crate::session::measure::world_bounds(document, &[entity.id]).ok()
+        .map(|bounds| json!({"min": bounds.min, "max": bounds.max}));
+    if !matches!(entity.geometry, Geometry::Surface(_) | Geometry::Brep(_) | Geometry::Mesh(_) | Geometry::Curve(_)) {
+        return measure();
+    }
+    let version = format!("{} {} {} {:?}", document.id.0, entity.generation, entity.geometry_revision, entity.placement.0);
+    KNOWN.with(|known| {
+        let mut known = known.borrow_mut();
+        if let Some((at, value)) = known.get(&entity.id) && *at == version { return value.clone(); }
+        if known.len() >= MOST_KNOWN { known.clear(); }
+        let value = measure();
+        known.insert(entity.id, (version, value.clone()));
+        value
+    })
 }

@@ -25,6 +25,7 @@ pub mod face_nurbs;
 pub mod gem;
 pub mod intersect;
 pub mod measurement;
+pub mod object_curves;
 pub mod metal;
 pub mod transform_ops;
 

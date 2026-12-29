@@ -95,6 +95,13 @@ pub fn reduce(
     }
     let triangles = crate::settings::triangulate_mesh(mesh)?;
     triangles.validate(limits)?;
+    // Nothing but the shape to carry (or a big mesh, whose shading normals are made again).
+    let plain = mesh.colors.is_empty() && mesh.corner_uvs.is_empty() && uv.is_none();
+    if plain && (mesh.normals.is_empty() || triangles.faces.len() > 4_000) && mesh.faces.iter().all(|f| f.len() == 3 || triangles.faces.len() > 4_000) {
+        let (vertices, faces) =
+            super::collapse::collapse(&triangles.vertices, &triangles.faces, options.triangles, options.feature_angle, cancel)?;
+        return Ok((super::compact(vertices, faces), None));
+    }
     let mut origins = Vec::with_capacity(triangles.faces.len());
     let mut offset = 0;
     for (f, face) in mesh.faces.iter().enumerate() {

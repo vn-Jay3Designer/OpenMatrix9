@@ -114,14 +114,14 @@ fn one_row_drives_every_setting_part() {
         om9_core::settings::inspect_solid(body).expect("closed metal");
     }
 
-    // Channel border: two valid guide curves, longer than the stone chain.
+    // Channel border: one closed guide curve round the whole row.
     let border = build_border(&row, &ChannelBorderParams::default(), &limits).expect("border");
-    border.left.validate(&limits).expect("left curve");
-    border.right.validate(&limits).expect("right curve");
-    // The border spans the chain from the first stone centre to the last one.
+    assert_eq!(border.curves.len(), 1);
+    border.curves[0].validate(&limits).expect("border curve");
+    assert!(om9_core::curve_ops::is_closed(&border.curves[0], 1.0e-9, &limits).expect("closed"));
     let straight_length = 3.0 * (2.0 + 0.1);
-    let left_length = om9_core::curve_ops::arc_length(&border.left, &limits).expect("length");
-    assert!(left_length >= straight_length - 1.0e-6);
+    let length = om9_core::curve_ops::arc_length(&border.curves[0], &limits).expect("length");
+    assert!(length >= 2.0 * straight_length);
 
     // Beads: the same row centreline could carry milgrain, and the bead bodies are closed.
     let centreline = Curve::Polycurve {
@@ -508,6 +508,7 @@ fn bead_count_and_spacing_are_alternatives_on_the_same_run() {
     assert!((run.spacing_mm - 2.5).abs() < 1.0e-9, "{}", run.spacing_mm);
     // Driving the run by spacing keeps the same endpoints and produces the documented 11 beads.
     params.count = None;
+    params.gap_spacing = false;
     params.spacing_mm = 1.0;
     let spaced = bead_on_curve(&curve, &params, &limits).expect("spaced run");
     assert_eq!(spaced.beads.len(), 11);

@@ -26,6 +26,46 @@ struct Half {
     tb: f64,
 }
 
+/// Where two curves cross near the parameters `t` and `u` (Newton's method); `None` when they
+/// only touch or the crossing is not found close by.
+fn meet(a: &CurveRef, t0: f64, b: &CurveRef, u0: f64, plane: &Plane) -> Option<(f64, f64)> {
+    let at = |c: &CurveRef, t: f64| -> P2 {
+        let l = plane.local(c.at(if c.closed { t.rem_euclid(1.0) } else { t.clamp(0.0, 1.0) }));
+        [l[0], l[1]]
+    };
+    let slope = |c: &CurveRef, t: f64| -> P2 {
+        let h = 1e-6;
+        let (lo, hi) = if c.closed { (t - h, t + h) } else { ((t - h).max(0.0), (t + h).min(1.0)) };
+        let d = sub2(at(c, hi), at(c, lo));
+        [d[0] / (hi - lo), d[1] / (hi - lo)]
+    };
+    let (mut t, mut u) = (t0, u0);
+    for _ in 0..12 {
+        let gap = sub2(at(b, u), at(a, t));
+        let (da, db) = (slope(a, t), slope(b, u));
+        let den = cross2(da, db);
+        if den.abs() < 1e-4 * norm2(da) * norm2(db) {
+            return None;
+        }
+        let (dt, du) = (cross2(gap, db) / den, cross2(gap, da) / den);
+        t += dt;
+        u += du;
+        if (t - t0).abs() > 0.01 || (u - u0).abs() > 0.01 {
+            return None;
+        }
+        if dt.abs() < 1e-14 && du.abs() < 1e-14 {
+            break;
+        }
+    }
+    if !a.closed {
+        t = t.clamp(0.0, 1.0);
+    }
+    if !b.closed {
+        u = u.clamp(0.0, 1.0);
+    }
+    (norm2(sub2(at(b, u), at(a, t))) < 1e-9).then_some((t, u))
+}
+
 /// The planar map of the curves and its regions.
 pub(crate) struct Map {
     verts: Vec<P2>,
@@ -409,6 +449,18 @@ impl Map {
                 }
             }
         }
+        // The map's corners lie on chords of the curves; the pieces end where the curves themselves
+        // cross, so neighbours share their end exactly.
+        if runs.len() > 1 {
+            for k in 0..runs.len() {
+                let m = (k + 1) % runs.len();
+                let (r, s) = (runs[k], runs[m]);
+                if let Some((t, u)) = meet(&curves[r.0], r.2, &curves[s.0], s.1, plane) {
+                    runs[k].2 = t;
+                    runs[m].1 = u;
+                }
+            }
+        }
         let mut pieces = Vec::new();
         for (ci, a, b) in runs {
             let c = &curves[ci];
@@ -468,6 +520,15 @@ fn yes() -> bool {
 }
 
 const DELETE: [&str; 3] = ["None", "All", "Used"];
+
+/// The outline of everything the selected closed curves enclose together, in `e.plane`: pieces
+/// of the curves themselves, so arcs stay arcs.
+pub fn merged_outlines(e: &Event) -> Vec<Geo> {
+    let curves = CurveRef::all(e);
+    let map = Map::build(&curves, &e.plane);
+    let all: Vec<usize> = (0..map.len()).collect();
+    map.loops(&all, true).iter().filter_map(|cyc| map.curve_of(cyc, &curves, &e.plane)).collect()
+}
 
 pub(crate) fn curve_boolean(e: &Event) -> Reply {
     let mut st: State = load(e);

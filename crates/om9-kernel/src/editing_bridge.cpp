@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
+#include <cstdlib>
+#include <chrono>
 // M03 OM9-L2-01-10 boolean / split / cap / fillet / offset / extract adapters.
 //
 // Every entry point takes canonical OCCT sources (or already-admitted typed data), performs one
 // complete OCCT construction, and returns one bounded B-Rep snapshot. Exceptions are contained;
 // no TopoDS_Shape or Handle crosses into safe Rust. Validation and result oracles stay in Rust.
 #include "brep_snapshot.hxx"
+#include "boolean_sectors.hxx"
 #include "face_iso_spans.hxx"
 #include "axis_box_certificate.hxx"
 #include <cstdint>
@@ -27,6 +30,7 @@
 #include <BRepBuilderAPI_MakeFace.hxx>
 #include <BRepBuilderAPI_MakePolygon.hxx>
 #include <BRepGProp.hxx>
+#include <ShapeFix_Wireframe.hxx>
 #include <GProp_GProps.hxx>
 #include <Geom_Plane.hxx>
 #include <Geom2dHatch_Hatcher.hxx>
@@ -451,9 +455,27 @@ extern "C" int om9_occt_trim_surface_plane(const char* source, size_t length,
  }
 }
 
+// Stage times on stderr with OM9_KERNEL_PROFILE, as the Rust side prints them.
+struct StageTime {
+ const char* stage;
+ std::chrono::steady_clock::time_point since = std::chrono::steady_clock::now();
+ ~StageTime() {
+  static const bool on = std::getenv("OM9_KERNEL_PROFILE") != nullptr;
+  if (on) std::fprintf(stderr, "[om9-prof] %s %.1f ms\n", stage,
+                       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - since).count());
+ }
+};
+
 // One OCCT check of a Boolean result (the same tests as the user Boolean commands), run in
 // parallel.
 static void check_boolean_result(const TopoDS_Shape& result) {
+ const StageTime time{"boolean full check"};
+ // Slivers show at once; the self-interference check after it is the slow part.
+ BRepAlgoAPI_Check edges;
+ edges.SetData(result, true, false);
+ edges.SetRunParallel(true);
+ edges.Perform();
+ if (!edges.IsValid()) throw std::runtime_error("boolean result failed OCCT validity checks: small edge detected");
  BRepAlgoAPI_Check check;
  check.SetData(result, true, true);
  check.SetRunParallel(true);
@@ -467,6 +489,136 @@ static void check_boolean_result(const TopoDS_Shape& result) {
  if (aborted) throw std::runtime_error("boolean result failed OCCT validity checks: self-interference check aborted");
  if (small_edge) throw std::runtime_error("boolean result failed OCCT validity checks: small edge detected");
  throw std::runtime_error("boolean result failed OCCT validity checks");
+}
+
+static bool point_behind(const TopoDS_Face& face, double depth, const Handle(IntTools_Context)& context, gp_Pnt& out);
+
+// The same body with every edge shorter than `size` taken into its neighbours; null when that
+// moves its volume by more than such an edge can.
+static TopoDS_Shape without_small_edges(const TopoDS_Shape& shape, double size) {
+ const Handle(ShapeFix_Wireframe) fix = new ShapeFix_Wireframe(shape);
+ fix->SetPrecision(size);
+ fix->SetMaxTolerance(size * 10.0);
+ fix->ModeDropSmallEdges() = true;
+ fix->FixSmallEdges();
+ const TopoDS_Shape made = fix->Shape();
+ if (made.IsNull() || !BRepCheck_Analyzer(made).IsValid()) return TopoDS_Shape();
+ GProp_GProps before, after, skin;
+ BRepGProp::VolumeProperties(shape, before, 1.0e-4, Standard_False, Standard_False);
+ BRepGProp::VolumeProperties(made, after, 1.0e-4, Standard_False, Standard_False);
+ BRepGProp::SurfaceProperties(shape, skin, 1.0e-3);
+ if (!(after.Mass() > 0.0) || std::abs(after.Mass() - before.Mass()) > skin.Mass() * size + 1.0e-4 * std::abs(before.Mass()))
+  return TopoDS_Shape();
+ return made;
+}
+
+// A Boolean that kept or dropped a part it must not: its topology can be faultless, so only
+// another try, never the check of the result, can save it.
+struct LostCrossing : std::runtime_error {
+ LostCrossing() : std::runtime_error("boolean result misses a crossing of the bodies") {}
+};
+
+// Whether a Boolean of two bodies is proven right without the self-interference check of its
+// result, which takes many times as long as the Boolean itself on swept and fitted faces.
+// OCCT splits both bodies into cells once; every operation only picks cells. That is right when
+//  - the common part and the result add up to the volumes of the operands,
+//  - a point inside every solid of the result, and of the common part, lies in the operands
+//    that solid belongs to, and
+//  - bodies said not to meet do not hold a point of each other's faces.
+// False says only that this could not be shown: the caller runs the full check then.
+static bool pair_proven(int op, BRepAlgoAPI_BooleanOperation& done, const TopoDS_Shape& a, const TopoDS_Shape& b,
+                        const TopoDS_Shape& result) {
+ BRepAlgoAPI_Check edges;
+ edges.SetData(result, true, false);
+ edges.SetRunParallel(true);
+ edges.Perform();
+ if (!edges.IsValid()) return false;
+ // The common part for a union or a difference; what the first body loses for an intersection.
+ BRepAlgoAPI_BooleanOperation other(*done.DSFiller());
+ TopTools_ListOfShape arguments, tools;
+ arguments.Append(a);
+ tools.Append(b);
+ other.SetArguments(arguments);
+ other.SetTools(tools);
+ other.SetOperation(op == 2 ? BOPAlgo_CUT : BOPAlgo_COMMON);
+ other.SetRunParallel(true);
+ other.Build();
+ if (!other.IsDone() || other.HasErrors()) return false;
+ const auto volume = [](const TopoDS_Shape& shape) {
+  if (shape.IsNull()) return 0.0;
+  GProp_GProps props;
+  BRepGProp::VolumeProperties(shape, props, 1.0e-4, Standard_False, Standard_False);
+  return props.Mass();
+ };
+ const double first = volume(a), second = volume(b), made = volume(result), rest = volume(other.Shape());
+ const double gap = op == 0 ? first + second - rest - made : first - rest - made;
+ if (!(first > 0.0) || !(second > 0.0) || !(made > 0.0) || rest < -1.0e-6 || std::abs(gap) > 1.0e-4 * std::max(first, second)) return false;
+ Handle(IntTools_Context) context = new IntTools_Context();
+ BRepClass3d_SolidClassifier in_a(a), in_b(b);
+ const auto holds = [](BRepClass3d_SolidClassifier& body, const gp_Pnt& p) { body.Perform(p, 1.0e-6); return body.State() == TopAbs_IN; };
+ // Every solid of a part on the side of both operands that it belongs to.
+ const auto sorted = [&](const TopoDS_Shape& part, const auto& belongs) {
+  if (part.IsNull()) return true;
+  for (TopExp_Explorer it(part, TopAbs_SOLID); it.More(); it.Next()) {
+   BRepClass3d_SolidClassifier own(it.Current());
+   bool found = false;
+   for (TopExp_Explorer f(it.Current(), TopAbs_FACE); f.More() && !found; f.Next())
+    for (const double depth : {1.0e-2, 1.0e-3, 1.0e-4}) {
+     gp_Pnt p;
+     if (!point_behind(TopoDS::Face(f.Current()), depth, context, p)) break;
+     if (!holds(own, p)) continue;
+     found = belongs(holds(in_a, p), holds(in_b, p));
+     break;
+    }
+   if (!found) return false;
+  }
+  return true;
+ };
+ const auto both = [](bool x, bool y) { return x && y; };
+ const auto either = [](bool x, bool y) { return x || y; };
+ const auto only = [](bool x, bool y) { return x && !y; };
+ const bool right = op == 0 ? sorted(result, either) && sorted(other.Shape(), both)
+                  : op == 1 ? sorted(result, only) && sorted(other.Shape(), both)
+                            : sorted(result, both) && sorted(other.Shape(), only);
+ if (!right) return false;
+ if (op != 2 && rest <= 1.0e-9) {
+  const auto apart = [&](const TopoDS_Shape& body, BRepClass3d_SolidClassifier& inside) {
+   TopTools_IndexedMapOfShape faces;
+   TopExp::MapShapes(body, TopAbs_FACE, faces);
+   const int step = std::max(1, (faces.Extent() + 31) / 32);
+   for (int f = 1; f <= faces.Extent(); f += step) {
+    gp_Pnt p;
+    if (point_behind(TopoDS::Face(faces(f)), 1.0e-3, context, p) && holds(inside, p)) return false;
+   }
+   return true;
+  };
+  if (!apart(a, in_b) || !apart(b, in_a)) return false;
+ }
+ // Volumes and one point in each solid agree also when OCCT lost most of a crossing: a point
+ // just inside the operands' own faces shows on which side of the result, and of the common
+ // part, it came out.
+ if (op != 2 && rest > 1.0e-9) {
+  std::vector<std::unique_ptr<BRepClass3d_SolidClassifier>> kept, common;
+  for (TopExp_Explorer it(result, TopAbs_SOLID); it.More(); it.Next()) kept.push_back(std::make_unique<BRepClass3d_SolidClassifier>(it.Current()));
+  for (TopExp_Explorer it(other.Shape(), TopAbs_SOLID); it.More(); it.Next()) common.push_back(std::make_unique<BRepClass3d_SolidClassifier>(it.Current()));
+  const auto in_any = [&](const auto& bodies, const gp_Pnt& p) { return std::any_of(bodies.begin(), bodies.end(), [&](const auto& body) { return holds(*body, p); }); };
+  const auto wrong = [&](const gp_Pnt& p) {
+   const bool x = holds(in_a, p), y = holds(in_b, p);
+   return in_any(kept, p) != (op == 0 ? x || y : x && !y) || in_any(common, p) != (x && y);
+  };
+  for (const TopoDS_Shape* body : {&a, &b}) {
+   TopTools_IndexedMapOfShape faces;
+   TopExp::MapShapes(*body, TopAbs_FACE, faces);
+   const int step = std::max(1, (faces.Extent() + 23) / 24);
+   for (int f = 1; f <= faces.Extent(); f += step) {
+    // Two depths: the classifier's ray now and then grazes an edge and answers wrongly once.
+    gp_Pnt near_face, deeper;
+    if (!point_behind(TopoDS::Face(faces(f)), 1.0e-3, context, near_face) || !point_behind(TopoDS::Face(faces(f)), 3.0e-3, context, deeper)) continue;
+    if (wrong(near_face) && wrong(deeper)) throw LostCrossing();
+   }
+  }
+ }
+ return true;
 }
 
 static int boolean_dispatch(int op, int require_solids, const char* source_a, size_t length_a,
@@ -492,45 +644,76 @@ static int boolean_dispatch(int op, int require_solids, const char* source_a, si
    replacement=om9_axis_box::make_operand(b);
    if (!replacement.IsNull()) b=replacement;
   }
-  TopTools_ListOfShape arguments, tools;
-  arguments.Append(a);
-  tools.Append(b);
+  if (op < 0 || op > 2) throw std::invalid_argument("boolean: unknown operation");
+  om9_sectors::Sectors parts;
+  a = parts.split(a, om9_sectors::USUAL);
+  b = parts.split(b, om9_sectors::USUAL);
+  static const char* const failed[] = {"boolean union failed", "boolean difference failed", "boolean intersection failed"};
+  const auto empty = [](const TopoDS_Shape& shape) {
+   return shape.IsNull() || !TopExp_Explorer(shape, TopAbs_FACE).More();
+  };
+  // One Boolean; true when its result is shown to be right.
+  const auto attempt = [&](double fuzzy, TopoDS_Shape& made) {
+   TopTools_ListOfShape arguments, tools;
+   arguments.Append(a);
+   tools.Append(b);
+   BRepAlgoAPI_BooleanOperation boolean;
+   boolean.SetOperation(op == 0 ? BOPAlgo_FUSE : op == 1 ? BOPAlgo_CUT : BOPAlgo_COMMON);
+   boolean.SetArguments(arguments);
+   boolean.SetTools(tools);
+   boolean.SetUseOBB(true);
+   boolean.SetRunParallel(true);
+   if (fuzzy > 0.0) boolean.SetFuzzyValue(fuzzy);
+   { const StageTime time{"boolean"}; boolean.Build(); }
+   if (!boolean.IsDone() || boolean.HasErrors()) throw std::runtime_error(failed[op]);
+   made = boolean.Shape();
+   const StageTime time{"boolean proof"};
+   return require_solids > 1 && !empty(made) && pair_proven(op, boolean, a, b, made);
+  };
   TopoDS_Shape result;
-  switch (op) {
-   case 0: {
-    BRepAlgoAPI_Fuse fuse;
-    fuse.SetArguments(arguments);
-    fuse.SetTools(tools);
-    fuse.SetUseOBB(true);
-    fuse.Build();
-    if (!fuse.IsDone() || fuse.HasErrors()) throw std::runtime_error("boolean union failed");
-    result = fuse.Shape();
-    break;
-   }
-   case 1: {
-    BRepAlgoAPI_Cut cut;
-    cut.SetArguments(arguments);
-    cut.SetTools(tools);
-    cut.SetUseOBB(true);
-    cut.Build();
-    if (!cut.IsDone() || cut.HasErrors()) throw std::runtime_error("boolean difference failed");
-    result = cut.Shape();
-    break;
-   }
-   case 2: {
-    BRepAlgoAPI_Common common;
-    common.SetArguments(arguments);
-    common.SetTools(tools);
-    common.SetUseOBB(true);
-    common.Build();
-    if (!common.IsDone() || common.HasErrors())
-     throw std::runtime_error("boolean intersection failed");
-    result = common.Shape();
-    break;
-   }
-   default:
-    throw std::invalid_argument("boolean: unknown operation");
+  bool lost = false, checked = false;
+  try {
+   checked = attempt(0.0, result) || require_solids <= 1 || empty(result);
+  } catch (const LostCrossing&) {
+   lost = true;
   }
+  if (!checked) {
+   // The conservative check costs many times the Boolean. A result it turns down is often a
+   // sliver where two edges pass within a hair of each other: the same Boolean, taking places
+   // that near for one, comes out clean, and is used only when shown to be right.
+   try {
+    if (lost) throw LostCrossing();
+    check_boolean_result(result);
+    checked = true;
+   } catch (const std::runtime_error&) {
+    for (const auto& [fuzzy, sectors] : {std::pair{0.0, 24}, {0.0, 72}, {1.0e-5, 48}, {1.0e-4, 48}, {5.0e-4, 48}}) {
+     parts = {};
+     a = parts.split(read_operand(source_a, length_a, "boolean argument"), sectors);
+     b = parts.split(read_operand(source_b, length_b, "boolean tool"), sectors);
+     TopoDS_Shape cleaner;
+     try {
+      checked = attempt(fuzzy, cleaner);
+     } catch (const std::runtime_error&) {
+      continue;
+     }
+     if (checked) { result = cleaner; break; }
+    }
+    for (const double size : {1.0e-5, 1.0e-4, 5.0e-4}) {
+     if (checked || lost) break;
+     try {
+      const TopoDS_Shape cleaner = without_small_edges(result, size);
+      if (cleaner.IsNull()) continue;
+      check_boolean_result(cleaner);
+      result = cleaner;
+      checked = true;
+     } catch (const std::exception&) {
+     } catch (const Standard_Failure&) {
+     }
+    }
+    if (!checked) throw;
+   }
+  }
+  result = parts.join(result);
   TopTools_IndexedMapOfShape faces;
   if (!result.IsNull()) TopExp::MapShapes(result, TopAbs_FACE, faces);
   // Status 3 is the typed "valid but empty" outcome (disjoint intersection); the Rust side maps it
@@ -549,7 +732,6 @@ static int boolean_dispatch(int op, int require_solids, const char* source_a, si
   // Value 2 requests the conservative publication check for user Boolean commands;
   // value 1 retains the existing behavior for construction operations such as Pipe.
   if (require_solids > 1) {
-   check_boolean_result(result);
    if (op == 2) {
     // OCCT Boolean may alter its in-memory operands: witnesses must classify the
     // canonical inputs, re-read from the still-live immutable source buffers.
@@ -623,8 +805,16 @@ static bool tools_touch(BRepAlgoAPI_Cut& cut) {
 // and nothing left just inside a tool's faces (a tool OCCT could not classify stays in the
 // body as a loose piece). The snapshot checks the topology of every result. The full self-interference check of every face pair
 // takes several times as long as the cut itself.
-static void check_separate_cut(const TopoDS_Shape& target, const TopTools_ListOfShape& tools,
+static void check_separate_cut(BRepAlgoAPI_Cut& cut, const TopTools_ListOfShape& arguments, const TopTools_ListOfShape& tools,
                                const TopoDS_Shape& result) {
+ const TopoDS_Shape& target = arguments.First();
+ BRepAlgoAPI_BooleanOperation shared(*cut.DSFiller());
+ shared.SetArguments(arguments);
+ shared.SetTools(tools);
+ shared.SetOperation(BOPAlgo_COMMON);
+ shared.SetRunParallel(true);
+ shared.Build();
+ if (!shared.IsDone() || shared.HasErrors()) throw std::runtime_error("boolean difference failed");
  const auto volume = [](const TopoDS_Shape& shape) {
   // The adaptive integral: the plain one is percents off on a face with many holes.
   GProp_GProps props;
@@ -638,7 +828,10 @@ static void check_separate_cut(const TopoDS_Shape& target, const TopTools_ListOf
   throw std::runtime_error("boolean difference removed a wrong volume");
  TopTools_IndexedMapOfShape solids;
  TopExp::MapShapes(result, TopAbs_SOLID, solids);
- std::vector<std::unique_ptr<BRepClass3d_SolidClassifier>> left;
+ std::vector<std::unique_ptr<BRepClass3d_SolidClassifier>> left, gone;
+ for (TopExp_Explorer it(shared.Shape(), TopAbs_SOLID); it.More(); it.Next()) gone.push_back(std::make_unique<BRepClass3d_SolidClassifier>(it.Current()));
+ BRepClass3d_SolidClassifier whole(target);
+ const auto holds = [](BRepClass3d_SolidClassifier& body, const gp_Pnt& p) { body.Perform(p, 1.0e-6); return body.State() == TopAbs_IN; };
  for (int i = 1; i <= solids.Extent(); ++i) left.push_back(std::make_unique<BRepClass3d_SolidClassifier>(solids(i)));
  Handle(IntTools_Context) context = new IntTools_Context();
  for (TopTools_ListOfShape::Iterator it(tools); it.More(); it.Next()) {
@@ -660,6 +853,12 @@ static void check_separate_cut(const TopoDS_Shape& target, const TopTools_ListOf
    if (face.Orientation() == TopAbs_FORWARD) normal.Reverse();
    // Two depths: the classifier's ray now and then grazes an edge and answers wrongly once.
    const gp_Pnt witness[2] = {p.Translated(normal * 1.0e-3), p.Translated(normal * 3.0e-3)};
+   // What is said to be cut away there must have been metal (a seat whose crossing with the
+   // body's own face was lost comes out as a hole of the whole tool).
+   if (std::all_of(std::begin(witness), std::end(witness), [&](const gp_Pnt& w) {
+        return holds(inside, w) && holds(whole, w) != std::any_of(gone.begin(), gone.end(), [&](const auto& body) { return holds(*body, w); });
+       }))
+    throw std::runtime_error("boolean difference missed a crossing of a cutting object");
    for (const auto& body : left) {
     bool remains = true;
     for (const gp_Pnt& w : witness) {
@@ -761,7 +960,7 @@ static bool overlapping_cut_proven(BRepAlgoAPI_Cut& cut, const TopTools_ListOfSh
      return c->State() == TopAbs_IN;
     });
    }
-   if (remains) return false;
+   if (remains) throw LostCrossing();
   }
  }
  return true;
@@ -784,8 +983,7 @@ static int cut_tools(bool allow_overlap,
   TopTools_IndexedMapOfShape solids;
   TopExp::MapShapes(target, TopAbs_SOLID, solids);
   if (solids.IsEmpty()) throw std::invalid_argument("boolean requires solid target");
-  TopTools_ListOfShape arguments, tools;
-  arguments.Append(target);
+  std::vector<TopoDS_Shape> solids_of_tools;
   std::vector<Bnd_Box> bounds;
   bounds.reserve(count);
    for (size_t i = 0; i < count; ++i) {
@@ -799,16 +997,52 @@ static int cut_tools(bool allow_overlap,
    for (const Bnd_Box& existing : bounds) overlap |= !box.IsOut(existing);
    if (overlap && !allow_overlap) return 4;
    bounds.push_back(box);
-   tools.Append(tool);
+   solids_of_tools.push_back(tool);
   }
-  BRepAlgoAPI_Cut cut;
-  cut.SetArguments(arguments);
-  cut.SetTools(tools);
-  cut.SetUseOBB(true);
-  cut.SetRunParallel(true);
-  cut.Build();
-  if (!cut.IsDone() || cut.HasErrors()) throw std::runtime_error("boolean difference failed");
-  const TopoDS_Shape result = cut.Shape();
+  // One cut of all tools, returned only when it is shown to be right.
+  const auto attempt = [&](double fuzzy, int sectors, TopoDS_Shape& result) {
+   TopTools_ListOfShape arguments, tools;
+   om9_sectors::Sectors parts;
+   const bool again = fuzzy > 0.0 || sectors != om9_sectors::USUAL;
+   arguments.Append(parts.split(again ? read_operand(source, source_len, "boolean argument") : target, sectors));
+   for (size_t i = 0; i < count; ++i) tools.Append(parts.split(again ? read_operand(tool_sources[i], lengths[i], "boolean tool") : solids_of_tools[i], sectors));
+   BRepAlgoAPI_Cut cut;
+   cut.SetArguments(arguments);
+   cut.SetTools(tools);
+   cut.SetUseOBB(true);
+   cut.SetRunParallel(true);
+   if (fuzzy > 0.0) cut.SetFuzzyValue(fuzzy);
+   cut.Build();
+   if (!cut.IsDone() || cut.HasErrors()) throw std::runtime_error("boolean difference failed");
+   result = cut.Shape();
+   if (result.IsNull() || !TopExp_Explorer(result, TopAbs_FACE).More()) return;
+   if (!tools_touch(cut)) check_separate_cut(cut, arguments, tools, result);
+   else if (!overlapping_cut_proven(cut, arguments, tools, result)) check_boolean_result(result);
+   result = parts.join(result);
+  };
+  TopoDS_Shape result;
+  try {
+   attempt(0.0, om9_sectors::USUAL, result);
+  } catch (const std::runtime_error&) {
+   // OCCT now and then loses a crossing of two curved faces. Taking places a hair apart for
+   // one finds it; that cut must pass the same proof.
+   bool made = false;
+   for (const auto& [fuzzy, sectors] : {std::pair{0.0, 24}, {0.0, 72}, {1.0e-5, 48}, {1.0e-4, 48}, {5.0e-4, 48}}) {
+    TopoDS_Shape again;
+    try {
+     attempt(fuzzy, sectors, again);
+    } catch (const std::runtime_error&) {
+     continue;
+    } catch (const Standard_Failure&) {
+     continue;
+    }
+    if (again.IsNull() || !TopExp_Explorer(again, TopAbs_FACE).More()) continue;
+    result = again;
+    made = true;
+    break;
+   }
+   if (!made) throw;
+  }
   TopTools_IndexedMapOfShape faces;
   if (!result.IsNull()) TopExp::MapShapes(result, TopAbs_FACE, faces);
   if (result.IsNull() || faces.IsEmpty()) {
@@ -817,14 +1051,12 @@ static int cut_tools(bool allow_overlap,
     BRep_Builder builder;
     TopoDS_Compound tool_group;
     builder.MakeCompound(tool_group);
-    for (TopTools_ListOfShape::Iterator it(tools); it.More(); it.Next()) builder.Add(tool_group, it.Value());
+    for (const TopoDS_Shape& tool : solids_of_tools) builder.Add(tool_group, tool);
     if (has_nonempty_witness(target, tool_group, false))
      throw std::runtime_error("boolean difference returned empty despite an interior witness");
    }
    return 3;
   }
-  if (!tools_touch(cut)) check_separate_cut(target, tools, result);
-  else if (!overlapping_cut_proven(cut, arguments, tools, result)) check_boolean_result(result);
   return emit(result, deflection, max_points, max_nodes, max_bytes, sink, context, message, capacity);
  } catch (const Standard_Failure& e) {
   if (message && capacity > 0) std::snprintf(message, capacity, "%s", e.what()); return 2;

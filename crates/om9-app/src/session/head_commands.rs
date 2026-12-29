@@ -270,7 +270,7 @@ impl HeadPending {
                 "Mode=, Profile=, Height=, Top=, Base=, Angle=, Seat=, Boolean=, or Enter"
             }
             HeadTool::BezelCutter => {
-                "Profile=, Count=, Position=, Angle=, Offset=, Depth=, Dims=, Boolean=, Preserve=, or Enter"
+                "Bezel Cutter: change the options, or Enter to create"
             }
         }
     }
@@ -419,7 +419,7 @@ impl Controller {
         &self,
     ) -> Result<(
         Option<GemGirdle>,
-        Option<(om9_core::identity::ObjectId, Mesh, Transform)>,
+        Option<(om9_core::identity::ObjectId, Option<Mesh>, Transform)>,
     )> {
         let mut gem = None;
         let mut target = None;
@@ -437,7 +437,7 @@ impl Controller {
                 continue;
             }
             if target.is_none()
-                && let Geometry::Mesh(mesh) = &entity.geometry
+                && let Some((mesh, _)) = super::gem_cutters::cut_target(&entity.geometry)
                 && entity.extension(CUTTER_EXTENSION_SLOT).is_none()
                 && entity.extension(SETTINGS_SCALLOP_SLOT).is_none()
             {
@@ -447,7 +447,7 @@ impl Controller {
                 {
                     gem = self.find_gem_by_label_id(&bezel_payload.gem_id);
                 }
-                target = Some((id, mesh.clone(), entity.placement));
+                target = Some((id, mesh, entity.placement));
             }
         }
         Ok((gem, target))
@@ -506,12 +506,7 @@ impl Controller {
         let draft = match tool {
             HeadTool::HeadBuilder => {
                 let (girdle, gem_object) = self.head_gem_from_selection()?;
-                let mut params = HeadParams::basket(4);
-                // Builder defaults follow the stone: the head base must stay above the culet and
-                // the rails must hang outside the pavilion cone.
-                params.head_drop_mm = (girdle.pavilion_depth_mm * 0.35).clamp(0.05, 0.9);
-                params.rail_drop_mm =
-                    (params.head_drop_mm + 0.5).min(girdle.pavilion_depth_mm * 0.9);
+                let params = HeadParams::for_gem(&girdle, 4);
                 let feature = HeadFeature::new(
                     format!("{HEAD_BUILDER}-{sequence:04}"),
                     girdle.gem_id.clone(),
@@ -549,13 +544,13 @@ impl Controller {
                 if girdle.is_none() && !self.selection.is_empty() {
                     return Err(Error::Missing("head gem selection"));
                 }
-                let params = ScallopParams::default();
+                let params = girdle.as_ref().map_or_else(ScallopParams::default, ScallopParams::for_girdle);
                 let scallop = match &girdle {
                     Some(g) => Some(build_scallop(g, &params)?),
                     None => None,
                 };
                 let (target, target_mesh, target_placement) = match target_info {
-                    Some((id, mesh, placement)) => (Some(id), Some(mesh), placement),
+                    Some((id, mesh, placement)) => (Some(id), mesh, placement),
                     None => (None, None, Transform::identity()),
                 };
                 HeadDraft::Scallop {
@@ -741,7 +736,7 @@ impl Controller {
                 element,
             } => {
                 if text.trim().eq_ignore_ascii_case("reset") {
-                    feature.params = HeadParams::default();
+                    feature.params = HeadParams::for_gem(girdle, 4);
                     *seat_params = SeatParams::default();
                     *level = HeadLevel::Overall;
                     *element = None;
@@ -835,17 +830,7 @@ impl Controller {
                 if let Some(value) = number(text, "span")? {
                     feature.params.half_bezel.span_deg = value;
                 }
-                if let Some(value) = number(text, "position")? {
-                    feature.params.half_bezel.position_deg = value;
-                }
-                if let Some(value) = number(text, "thickness")? {
-                    feature.params.half_bezel.thickness_mm = value;
-                }
-                if let Some(value) = number(text, "bezelheight")? {
-                    feature.params.half_bezel.height_mm = value;
-                }
                 if let Some(value) = number(text, "seatangle")? {
-                    feature.params.half_bezel.seat_angle_deg = value;
                     seat_params.seat_angle_deg = value;
                 }
                 if let Some(value) = count(text, "seats")? {
@@ -891,7 +876,9 @@ impl Controller {
                             "selectedrailx"=>d.x_mm=Some(v),
                             "selectedraily"=>d.y_mm=Some(v),
                             "selectedrailoffset"=>d.offset_mm=Some(v),
-                            _=>d.drop_mm=Some(v+if *level==HeadLevel::Grouped {(i as f64-index as f64)*feature.params.rail_step_mm} else {0.}),
+                            // Only the upper rail moves with the group; the lowest stays on the foot.
+                            _ if *level==HeadLevel::Grouped => {if i==0 {feature.params.rail_drop_mm=v;}}
+                            _=>d.drop_mm=Some(v),
                         }
                     }
                 }
@@ -1039,7 +1026,7 @@ impl Controller {
             } => {
                 let lower = text.trim().to_ascii_lowercase();
                 if lower == "reset" {
-                    *params = ScallopParams::default();
+                    *params = girdle.as_ref().map_or_else(ScallopParams::default, ScallopParams::for_girdle);
                     *boolean = BooleanMode::Off;
                     *keep = CutterKeep::Preserve;
                     *cut = None;
@@ -1088,10 +1075,13 @@ impl Controller {
                     params.depth_mm = value;
                 }
                 if let Some(value) = key_value(text, "boolean") {
-                    *boolean = BooleanMode::from_tag(value)?;
-                    if boolean.cuts() && target.is_none() {
-                        return Err(Error::Missing("cutter boolean surface"));
+                    let mode = BooleanMode::from_tag(value)?;
+                    if mode.cuts() && target.is_none() {
+                        // The builder now asks for the surface; picking it turns the Boolean on.
+                        *pick_surface = true;
+                        return Ok(());
                     }
+                    *boolean = mode;
                 }
                 if let Some(value) = key_value(text, "preserve") {
                     *keep = CutterKeep::from_tag(value)?;
@@ -1103,7 +1093,7 @@ impl Controller {
                 // chapter's `gvBezelCutter` controls, carried by this shared owner.
                 if let Some(value) = yes_no_value(text, "dims")? {
                     params.dims = if value {
-                        Some(Default::default())
+                        Some(girdle.as_ref().map(om9_core::cutters::bezel::BezelCutterDims::for_girdle).unwrap_or_default())
                     } else {
                         None
                     };
@@ -1118,15 +1108,6 @@ impl Controller {
                 }
                 if params.dims.is_some() {
                     let mut dims = params.dims.clone().unwrap_or_default();
-                    if let Some(value) = number(text, "height")? {
-                        dims.height_mm = value;
-                    }
-                    if let Some(value) = number(text, "length")? {
-                        dims.length_mm = value;
-                    }
-                    if let Some(value) = number(text, "scale2d")? {
-                        dims.scale_2d_percent = value;
-                    }
                     if let Some(value) = number(text, "cutterlength")? {
                         dims.cutter_length_mm = value;
                     }
@@ -1142,7 +1123,7 @@ impl Controller {
                     if let Some(value) = number(text, "youtside")? {
                         dims.y_outside_mm = value;
                     }
-                    if let Some(value) = number(text, "cutterangle")? {
+                    if let Some(value) = number(text, "cutterangle")?.or(number(text, "angle")?) {
                         dims.cutter_angle_deg = value;
                     }
                     if let Some(value) = number(text, "xoffset")? {
@@ -1166,7 +1147,8 @@ impl Controller {
                     return Err(Error::Missing("head gem selection"));
                 };
                 let built = build_scallop(g, params)?;
-                *cut = if boolean.cuts() {
+                // An exact solid is cut exactly when the command is accepted.
+                *cut = if boolean.cuts() && (target.is_none() || target_mesh.is_some()) {
                     let mesh = target_mesh
                         .as_ref()
                         .ok_or(Error::Missing("cutter boolean surface"))?;
@@ -1204,6 +1186,8 @@ impl Controller {
         let mut mutations = Vec::new();
         let mut volumes: Vec<(String, f64)> = Vec::new();
         let mut cutters: Vec<String> = Vec::new();
+        #[cfg(feature = "occt-brep")]
+        let mut brep_guards = Vec::new();
         let mut cutter_volumes: Vec<(String, f64)> = Vec::new();
         match &pending.draft {
             HeadDraft::Head {
@@ -1254,7 +1238,7 @@ impl Controller {
                 }
                 for prong in &setting.prongs {
                     let mut entity =
-                        Entity::new("Prong", Geometry::Mesh(prong.mesh.clone()), layer);
+                        Entity::new(setting.prong_label(), Geometry::Mesh(prong.mesh.clone()), layer);
                     entity
                         .extensions
                         .insert(SETTINGS_HEAD_SLOT.to_owned(), payload.extension()?);
@@ -1274,17 +1258,6 @@ impl Controller {
                         entity,
                     });
                 }
-                if let Some(band) = &setting.half_bezel {
-                    let mut entity =
-                        Entity::new("Half Bezel", Geometry::Mesh(band.mesh.clone()), layer);
-                    entity
-                        .extensions
-                        .insert(SETTINGS_HEAD_SLOT.to_owned(), payload.extension()?);
-                    mutations.push(Mutation::Insert {
-                        document: self.document,
-                        entity,
-                    });
-                }
                 volumes.push((feature.feature_id.clone(), setting.volume_mm3));
             }
             HeadDraft::Bezel {
@@ -1294,14 +1267,8 @@ impl Controller {
             } => {
                 let feature_id = format!("{BEZEL_BUILDER}-{:04}", self.head_sequence);
                 let payload = BezelPayload::new(&feature_id, &girdle.gem_id, params);
-                let (final_mesh, final_vol, rail_cut_applied) = if params.boolean
-                    && let Some((cut_mesh, cut_vol)) =
-                        self.subtract_document_finger_rail(girdle, params)
-                {
-                    (cut_mesh, cut_vol, true)
-                } else {
-                    (bezel.mesh.clone(), bezel.volume_mm3, false)
-                };
+                let (final_mesh, final_vol) = self.bezel_on_finger_rail(girdle, params)
+                    .unwrap_or_else(|| (bezel.mesh.clone(), bezel.volume_mm3));
                 let mut entity = Entity::new("Bezel", Geometry::Mesh(final_mesh), layer);
                 entity
                     .extensions
@@ -1310,17 +1277,6 @@ impl Controller {
                     document: self.document,
                     entity,
                 });
-                if !rail_cut_applied && let Some(rail) = &bezel.finger_rail {
-                    let mut entity =
-                        Entity::new("Finger Rail", Geometry::Mesh(rail.clone()), layer);
-                    entity
-                        .extensions
-                        .insert(SETTINGS_BEZEL_SLOT.to_owned(), payload.extension()?);
-                    mutations.push(Mutation::Insert {
-                        document: self.document,
-                        entity,
-                    });
-                }
                 volumes.push((feature_id, final_vol));
             }
             HeadDraft::Scallop {
@@ -1344,6 +1300,23 @@ impl Controller {
                 let feature_id = format!("{BEZEL_CUTTER}-{:04}", self.head_sequence);
                 let payload = ScallopPayload::new(&feature_id, &girdle.gem_id, params);
                 let removed = cut.as_ref().map(|c| c.removed_mm3);
+                #[cfg(feature = "occt-brep")]
+                if boolean.cuts() && let Some(target_id) = *target
+                    && let Some(entity) = self.document().entities.get(&target_id)
+                    && matches!(entity.geometry, Geometry::Brep(_)) {
+                    let limit = boolean.cutter_limit().unwrap_or(scallop.cutters.len()).min(scallop.cutters.len());
+                    let source = self.document().stamp(target_id)?;
+                    let mut extensions = entity.extensions.clone();
+                    let record = serde_json::json!({
+                        "version": PAYLOAD_VERSION, "kind": "bezel_cutter", "seat": params.profile,
+                        "applied": limit, "preserve": keep.label(),
+                    }).to_string();
+                    extensions.insert(CUTTER_CUT_EXTENSION_SLOT.to_owned(), Extension::new(PAYLOAD_VERSION, record)?);
+                    let (body, guard) = self.gem_cutter_brep_cut(target_id, &scallop.cutters[..limit])?;
+                    brep_guards.push(guard);
+                    mutations.push(Mutation::Geometry { source, geometry: Geometry::Brep(body) });
+                    mutations.push(Mutation::Extensions { source, extensions });
+                }
                 if let Some(cut) = cut {
                     let target_id = target.ok_or(Error::Missing("cutter boolean surface"))?;
                     let entity = self
@@ -1418,6 +1391,17 @@ impl Controller {
         if mutations.is_empty() {
             return Err(Error::Invalid("head settings commit"));
         }
+        #[cfg(feature = "occt-brep")]
+        if brep_guards.is_empty() {
+            self.commit_utility_mutations(pending.tool.label(), mutations)?;
+        } else {
+            let selected = self.selected_ordered();
+            let result = self.commit_solid_result_with_reserved_sources(pending.tool.feature(), pending.tool.label(),
+                mutations, Some(selected), &mut brep_guards);
+            if result.is_err() { self.coordinator.prune_orphaned_brep_representations(); }
+            result?;
+        }
+        #[cfg(not(feature = "occt-brep"))]
         self.commit_utility_mutations(pending.tool.label(), mutations)?;
         for (id, volume) in volumes {
             self.settings_volumes.push((id, volume));
@@ -1443,6 +1427,7 @@ impl Controller {
             scallop,
             boolean,
             keep,
+            target,
             target_mesh,
             target_placement,
             cut,
@@ -1456,7 +1441,8 @@ impl Controller {
             }
             if let Some(g) = girdle.as_ref() {
                 let built = build_scallop(g, params)?;
-                *cut = if boolean.cuts() {
+                // An exact solid is cut exactly when the command is accepted.
+                *cut = if boolean.cuts() && (target.is_none() || target_mesh.is_some()) {
                     let mesh = target_mesh
                         .as_ref()
                         .ok_or(Error::Missing("cutter boolean surface"))?;
@@ -1495,6 +1481,7 @@ impl Controller {
             return Err(Error::Missing("head settings session"));
         };
         if let HeadDraft::Scallop {
+            girdle,
             params,
             boolean,
             keep,
@@ -1502,7 +1489,7 @@ impl Controller {
             ..
         } = &mut pending.draft
         {
-            *params = ScallopParams::default();
+            *params = girdle.as_ref().map_or_else(ScallopParams::default, ScallopParams::for_girdle);
             *boolean = BooleanMode::Off;
             *keep = CutterKeep::Preserve;
             *cut = None;
@@ -1523,6 +1510,7 @@ impl Controller {
         };
         if let HeadDraft::Scallop {
             girdle,
+            params,
             target,
             target_mesh,
             target_placement,
@@ -1537,34 +1525,35 @@ impl Controller {
                     let mut g = GemGirdle::from_spec(&record.spec, &entity.placement)?;
                     g.gem_id = format!("gem:{}", record.gem_id.object());
                     g.validate()?;
+                    *params = ScallopParams::for_girdle(&g);
                     *girdle = Some(g);
                     *pick_gem = false;
-                } else if let Geometry::Mesh(mesh) = &entity.geometry
+                } else if let Some((mesh, _)) = super::gem_cutters::cut_target(&entity.geometry)
                     && let Some(ext) = entity.extension(SETTINGS_BEZEL_SLOT)
                     && let Some(bezel_payload) = BezelPayload::from_extension(ext)
                 {
                     let g = self
                         .find_gem_by_label_id(&bezel_payload.gem_id)
                         .ok_or(Error::Missing("head gem selection"))?;
+                    *params = ScallopParams::for_girdle(&g);
                     *girdle = Some(g);
                     *target = Some(id);
-                    *target_mesh = Some(mesh.clone());
+                    *target_mesh = mesh;
                     *target_placement = entity.placement;
                     *pick_gem = false;
                 } else {
                     return Err(Error::Invalid("select a gem or bezel"));
                 }
             } else if *pick_surface {
-                let Geometry::Mesh(mesh) = &entity.geometry else {
-                    return Err(Error::Invalid("select a bezel or metal mesh"));
-                };
+                let (mesh, _) = super::gem_cutters::cut_target(&entity.geometry)
+                    .ok_or(Error::Invalid("select a bezel or closed metal body"))?;
                 if entity.extension(CUTTER_EXTENSION_SLOT).is_some()
                     || entity.extension(SETTINGS_SCALLOP_SLOT).is_some()
                 {
                     return Err(Error::Invalid("cannot cut a cutter body"));
                 }
                 *target = Some(id);
-                *target_mesh = Some(mesh.clone());
+                *target_mesh = mesh;
                 *target_placement = entity.placement;
                 *pick_surface = false;
                 if !boolean.cuts() {
@@ -1590,8 +1579,8 @@ impl Controller {
             {
                 continue;
             }
-            if let Geometry::Mesh(mesh) = &entity.geometry {
-                found = Some((id, mesh.clone(), entity.placement));
+            if let Some((mesh, _)) = super::gem_cutters::cut_target(&entity.geometry) {
+                found = Some((id, mesh, entity.placement));
                 break;
             }
         }
@@ -1609,7 +1598,7 @@ impl Controller {
         } = &mut pending.draft
         {
             *target = Some(id);
-            *target_mesh = Some(mesh);
+            *target_mesh = mesh;
             *target_placement = placement;
             *pick_surface = false;
             if !boolean.cuts() {
@@ -1673,6 +1662,9 @@ fn head_message(pending: &HeadPending) -> String {
             params.scale,
             bezel.volume_mm3
         ),
+        HeadDraft::Scallop { pick_surface: true, pick_gem: false, .. } => {
+            format!("{}: select the metal to cut", pending.tool.label())
+        }
         HeadDraft::Scallop { scallop, cut, .. } => match scallop {
             Some(scallop) => {
                 let mut msg = format!(
@@ -1715,11 +1707,14 @@ pub fn updated_setting(
 }
 
 impl Controller {
-    fn subtract_document_finger_rail(
+    /// The bezel without what lies inside the ring's finger rail, when there is a finger rail
+    /// and it reaches the bezel (Matrix's Boolean option, on by default).
+    pub(crate) fn bezel_on_finger_rail(
         &self,
         girdle: &GemGirdle,
         params: &BezelParams,
     ) -> Option<(Mesh, f64)> {
+        if !params.boolean { return None; }
         let mut target_circle = None;
         for entity in self.document().entities.values() {
             let label = entity.label.to_ascii_lowercase();

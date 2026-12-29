@@ -1,6 +1,6 @@
 # Orient on Surface
 
-Đặt vật đứng vuông góc lên mặt tại điểm bấm; Copy=Yes rải liên tục nhiều bản cho tới Enter.
+Đặt vật đứng vuông góc lên mặt tại điểm bấm.
 
 - **Mã lệnh:** `TransformOrientOnSurface`
 - **Vị trí:** menu Transform, ô số 16
@@ -10,12 +10,14 @@
 
 ## Cách dùng
 
-1. Chọn vật và mặt.
-2. Bấm điểm trên mặt (nhìn từ trên CPlane); mỗi lần bấm đặt thêm một bản.
-3. Enter khi xong (Undo bỏ bản vừa đặt).
+1. Chọn vật, Enter.
+2. Bấm điểm gốc và điểm chỉ hướng của vật.
+3. Bấm mặt.
+4. Bấm từng điểm trên mặt, Enter khi xong.
 
 ## Tuỳ chọn (lệnh phụ)
 
-- Copy: Yes = rải nhiều bản liên tục, No = dời vật gốc một lần.
-- Flip: lật vật sang mặt kia.
-- Undo: bỏ bản vừa đặt.
+- Scale, Rotation: đổi cỡ và góc xoay.
+- Rigid: No thì uốn vật theo mặt.
+- Copy: Yes đặt nhiều bản, No dời vật gốc một lần.
+- Flip: lật sang mặt kia.

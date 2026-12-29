@@ -6,7 +6,7 @@ Dao rãnh chữ V chạy theo hàng đá (bright cut).
 - **Vị trí:** menu Cutters, ô số 5
 - **Icon:** `Resources/icons/cutters-minimal/BuilderBrightCutChannel.svg`
 - **Gọi bằng dòng lệnh:** `BuilderBrightCutChannel`, `gvBrightCutChannel`
-- **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
+- **Cách chạy:** lệnh có sẵn của OM9 (khối chính xác bằng lõi B-Rep); bản không có lõi dùng lệnh của add-on
 
 ## Cách dùng
 

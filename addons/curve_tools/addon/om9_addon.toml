@@ -160,6 +160,7 @@ label = "Extract Isocurve"
 handler = "om9_addon_session"
 interactive = true
 mesh_data = true
+brep_data = true
 aliases = ["ExtractIsocurve"]
 summary = "Lấy đường đẳng tham số của mặt tại các vị trí bấm (Rhino ExtractIsocurve)."
 steps = ["Select surface for isocurve extraction.", "Select isocurve location on surface (bấm nhiều lần).", "Enter để kết thúc."]

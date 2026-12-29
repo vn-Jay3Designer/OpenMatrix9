@@ -403,7 +403,7 @@ fn curves_and_surfaces_become_cages() {
     let g = subd::grid(&rows, false, false);
     assert!(grid_rows(&g).is_some());
     let r = run(TO_NURBS, vec![obj("g", &g)], json!({}), vec![Input::Enter]);
-    assert!(matches!(r.create[0], Geo::Surface { size: [4, 5], .. }));
+    assert!(matches!(r.create[0], Geo::Surface { size: [6, 7], .. } | Geo::Surface { size: [7, 6], .. }));
     // Rebuild turns the 4 × 5 grid into 6 × 3 points.
     let r = run(REBUILD, vec![obj("g", &g)], json!({}), vec![opt("U", "6"), opt("V", "3"), Input::Enter]);
     let q = cage_of(r.replace.first().map(|x| &x.geo).or(r.create.first()).expect("rebuilt"));

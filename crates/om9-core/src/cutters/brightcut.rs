@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-//! Bright cutter: the raised bright-cut facets around a stone (`BuilderBrightCutter`) and along a
-//! stone row (`BuilderBrightCutChannel`).
+//! Bright cutters (Matrix 8 book 2, pp. 283 to 286): the trough with sloping walls along a row of
+//! stones (`BuilderBrightCutChannel`) and the same cut round a single stone
+//! (`BuilderBrightCutter`).
 //!
-//! The manual gives the single-stone builder three controls — Height, Length and 2D Scale — plus
-//! the Count and Angle of the facet row. A facet is one closed block: its inner edge sits on the
-//! girdle, its outer edge is `Length` away, and the top face slopes from the inner height down to
-//! the outer height by `Angle`, which is the bright cut itself.
-//!
-//! The channel variant places the same facets along an ordered stone row, on one side or, with
-//! `Mirror=on`, on both sides of the channel.
+//! The floor of both is flush with the girdle of the stone until `Depth` says otherwise.
 
 use crate::{
     Error, Result,
-    cutters::{MAX_CUTTERS, MIN_CUTTER_MM, place, solid, volume_mm3},
+    cutters::{
+        MIN_CUTTER_MM, place,
+        row::{Past, RowRail, RowStone, Station},
+        solid, sweep, sweep_closed, volume_mm3,
+    },
     gem::GemSpec,
     geometry::{Mesh, Point3, Transform},
 };
@@ -20,9 +19,9 @@ use crate::{
 /// Which bright cutter is being built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BrightMode {
-    /// One ring of facets around a single stone.
+    /// One cutter for each stone.
     Single,
-    /// One row of facets along an ordered stone row.
+    /// One trough along the row.
     Channel,
 }
 
@@ -35,134 +34,88 @@ impl BrightMode {
     }
 }
 
-/// The typed parameters of the bright cutter.
+/// The typed parameters of both bright cutters.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct BrightParams {
-    /// How far the facet rises above the girdle plane, mm.
+    /// How far the cutter rises above the stone, mm.
     pub height_mm: f64,
-    /// How far the facet reaches outward from the girdle, mm.
-    pub length_mm: f64,
-    /// The 2D scale of Height and Length, percent.
-    pub scale_2d_percent: f64,
-    /// The number of facets around the stone (Single) or the number of facets along a side.
-    pub count: usize,
-    /// The slope of the bright cut, degrees.
-    pub angle_deg: f64,
-    /// How far the facet sinks below the girdle plane, mm.
+    /// How far the cutter goes below the girdle, mm; negative stops above it.
     pub depth_mm: f64,
-    /// Mirror the row: build the facets on both sides of the channel.
-    pub mirror: bool,
-    /// Ring segments of the inner edge (the facet is a block, so this only shapes its inner arc).
-    pub segments: usize,
-    /// Rotation of the single-stone pattern around the stone axis, degrees (`Angle`, p. 285).
-    #[serde(default)]
-    pub rotation_deg: f64,
-    /// Extra outward distance from the stone girdle, mm (`Outside`, p. 284).
-    #[serde(default)]
+    /// Channel: width outside the girdle on each side, mm.
     pub outside_mm: f64,
-    /// Gap trimmed between adjacent bright cutters along a channel, mm (`Spacing`, p. 284).
-    #[serde(default)]
+    /// Channel: distance between the cutters of the two sides, mm; 0 makes one trough.
     pub spacing_mm: f64,
-    /// Taper focal distance: positive values narrow the outer end of the channel facets, mm (`Taper`, p. 284).
-    #[serde(default)]
+    /// Channel: how far below the girdle the walls would meet, mm. The further, the steeper the
+    /// walls; 0 makes them upright.
     pub taper_mm: f64,
-    /// Start width adjustment along the channel row, mm (`Start`, p. 284).
-    #[serde(default)]
+    /// Channel: extra width on each side at the start and the end of the row, mm.
     pub start_mm: f64,
-    /// End width adjustment along the channel row, mm (`End`, p. 284).
-    #[serde(default)]
     pub end_mm: f64,
-    /// Flip A/B side when `mirror` is off (`Flip AB`, p. 285).
-    #[serde(default)]
+    /// Channel: the end takes the Start value.
+    pub mirror: bool,
+    /// Channel: Start and End change places.
     pub flip: bool,
+    /// Single: turn about the stone axis, degrees (`Angle`).
+    pub rotation_deg: f64,
+    /// Single: slope of the walls from upright, degrees (`Cut Angle`).
+    pub cut_angle_deg: f64,
+    /// Single: from the middle of the stone to the wall at the girdle, mm.
+    pub length_mm: f64,
+    /// Single: scale of the cutter in both directions of the girdle plane, percent.
+    pub scale_2d_percent: f64,
 }
 
 impl Default for BrightParams {
     fn default() -> Self {
         Self {
-            height_mm: 0.30,
-            length_mm: 1.20,
-            scale_2d_percent: 100.0,
-            count: 6,
-            angle_deg: 45.0,
-            depth_mm: 0.25,
-            mirror: true,
-            segments: 6,
-            rotation_deg: 0.0,
-            outside_mm: 0.0,
+            height_mm: 0.1,
+            depth_mm: 0.0,
+            outside_mm: 0.1,
             spacing_mm: 0.0,
-            taper_mm: 0.0,
+            taper_mm: 2.0,
             start_mm: 0.0,
             end_mm: 0.0,
+            mirror: true,
             flip: false,
+            rotation_deg: 0.0,
+            cut_angle_deg: 45.0,
+            length_mm: 1.0,
+            scale_2d_percent: 100.0,
         }
     }
 }
 
 impl BrightParams {
-    /// Defaults measured from the stone: the facet reaches 18% of the stone width outward.
+    /// Defaults measured from the stone.
     pub fn for_gem(spec: &GemSpec) -> Result<Self> {
-        let width = spec.width_mm.max(spec.length_mm);
-        if width <= 0.0 {
+        let size = spec.width_mm.max(spec.length_mm);
+        if size <= 0.0 {
             return Err(Error::Invalid("bright cutter gem"));
         }
-        let params = Self {
-            length_mm: (width * 0.18).max(MIN_CUTTER_MM * 4.0),
+        let neat = |value: f64| (value * 100.0).round() / 100.0;
+        Ok(Self {
+            length_mm: neat(spec.length_mm * 0.5 + 0.05),
+            taper_mm: neat(size),
             ..Self::default()
-        };
-        params.validate()?;
-        Ok(params)
-    }
-
-    /// The 2D scale as a factor.
-    pub fn scale(&self) -> f64 {
-        self.scale_2d_percent / 100.0
+        })
     }
 
     pub fn validate(&self) -> Result<()> {
-        let values = [
-            self.height_mm,
-            self.length_mm,
-            self.scale_2d_percent,
-            self.angle_deg,
-            self.depth_mm,
-            self.rotation_deg,
-            self.outside_mm,
-            self.spacing_mm,
-            self.taper_mm,
-            self.start_mm,
-            self.end_mm,
-        ];
-        if values.iter().any(|value| !value.is_finite()) {
-            return Err(Error::Invalid("bright cutter size"));
-        }
-        if self.height_mm < 0.0 || self.depth_mm < -5.0 || self.depth_mm > 20.0 {
-            return Err(Error::Invalid("bright cutter height"));
-        }
-        if self.outside_mm < -1.0 || self.spacing_mm < 0.0 || self.taper_mm < 0.0 {
-            return Err(Error::Invalid("bright cutter outside"));
-        }
-        if self.length_mm < MIN_CUTTER_MM * 2.0 {
-            return Err(Error::Invalid("bright cutter length"));
-        }
-        if !(10.0..=400.0).contains(&self.scale_2d_percent) {
-            return Err(Error::Invalid("bright cutter 2d scale"));
-        }
-        if !(3..=MAX_CUTTERS).contains(&self.count) {
-            return Err(Error::Invalid("bright cutter count"));
-        }
-        if self.angle_deg.abs() > 85.0 {
-            return Err(Error::Invalid("bright cutter angle"));
-        }
-        if !(3..=128).contains(&self.segments) {
-            return Err(Error::Invalid("bright cutter segments"));
-        }
-        Ok(())
-    }
-
-    /// The top-face drop across one facet, mm.
-    pub fn slope_mm(&self) -> f64 {
-        self.length_mm * self.angle_deg.to_radians().tan()
+        let within = |value: f64, low: f64, high: f64, what: &'static str| {
+            if value.is_finite() && (low..=high).contains(&value) { Ok(()) } else { Err(Error::Invalid(what)) }
+        };
+        within(self.height_mm, 0.0, 50.0, "bright cutter height")?;
+        within(self.depth_mm, -20.0, 20.0, "bright cutter depth")?;
+        within(self.outside_mm, -20.0, 20.0, "bright cutter outside")?;
+        within(self.spacing_mm, 0.0, 50.0, "bright cutter spacing")?;
+        within(self.taper_mm, 0.0, 1000.0, "bright cutter taper")?;
+        within(self.start_mm, -20.0, 20.0, "bright cutter start")?;
+        within(self.end_mm, -20.0, 20.0, "bright cutter end")?;
+        within(self.rotation_deg, -360.0, 360.0, "bright cutter angle")?;
+        within(self.cut_angle_deg, 0.0, 80.0, "bright cutter cut angle (0 to 80 degrees)")?;
+        within(self.length_mm, MIN_CUTTER_MM, 50.0, "bright cutter length")?;
+        within(self.scale_2d_percent, 1.0, 1000.0, "bright cutter 2D scale")
     }
 }
 
@@ -170,26 +123,30 @@ impl BrightParams {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BrightCutter {
     pub mode: BrightMode,
-    /// The stones the cutter was built for, in row order (stable provenance).
+    /// The stones in row order (stable provenance).
     pub gem_ids: Vec<String>,
-    /// One closed body per facet.
     pub bodies: Vec<Mesh>,
-    pub volumes_mm3: Vec<f64>,
     pub total_volume_mm3: f64,
     pub summary: String,
 }
 
-impl BrightCutter {
-    pub fn count(&self) -> usize {
-        self.bodies.len()
+fn finish(mode: BrightMode, gem_ids: Vec<String>, bodies: Vec<Mesh>) -> Result<BrightCutter> {
+    let mut total = 0.0;
+    for body in &bodies {
+        total += volume_mm3(body)?;
     }
-
-    pub fn is_cutter(&self) -> bool {
-        true
-    }
+    let summary = format!(
+        "Bright cut {} · {} cutter{} on {} stone{} · {total:.3} mm³",
+        mode.label().to_lowercase(),
+        bodies.len(),
+        if bodies.len() == 1 { "" } else { "s" },
+        gem_ids.len(),
+        if gem_ids.len() == 1 { "" } else { "s" },
+    );
+    Ok(BrightCutter { mode, gem_ids, bodies, total_volume_mm3: total, summary })
 }
 
-/// Build the bright cutter around one stone.
+/// Build the bright cutter of one stone: a block with four sloping walls, square to the stone.
 pub fn build_single(
     spec: &GemSpec,
     placement: &Transform,
@@ -198,197 +155,26 @@ pub fn build_single(
 ) -> Result<BrightCutter> {
     params.validate()?;
     placement.validate()?;
-    let radius = spec.length_mm.max(spec.width_mm) * 0.5;
-    if radius < MIN_CUTTER_MM {
-        return Err(Error::Invalid("bright cutter gem"));
+    let scale = params.scale_2d_percent / 100.0;
+    let x = params.length_mm * scale;
+    let y = x * (spec.width_mm / spec.length_mm);
+    let low = -params.depth_mm;
+    let high = spec.girdle_mm * 0.5 + spec.crown_height_mm + params.height_mm;
+    if high - low < MIN_CUTTER_MM {
+        return Err(Error::Invalid("bright cutter depth: nothing is left between the floor and the top"));
     }
-    let r0 = (radius + 0.02 + params.outside_mm).max(MIN_CUTTER_MM);
-    let scale = params.scale();
-    let r1 = r0 + params.length_mm * scale;
-    let half_width = (std::f64::consts::TAU * r0 / params.count as f64) * 0.34;
-    if half_width < MIN_CUTTER_MM {
-        return Err(Error::Invalid("bright cutter count"));
-    }
-    let girdle_half = spec.girdle_mm * 0.5;
-    let z_inner = girdle_half + params.height_mm * scale;
-    let z_outer = z_inner - params.slope_mm() * scale;
-    // The facet sinks below the girdle by Depth (negative Depth makes a shallower cut above
-    // the girdle base while still keeping a valid closed cutter beneath `z_outer`).
-    let z_bottom = (z_outer - MIN_CUTTER_MM).min(-params.depth_mm);
-    let mut bodies = Vec::with_capacity(params.count);
-    let mut volumes = Vec::with_capacity(params.count);
-    let rot_offset = params.rotation_deg.to_radians();
-    for index in 0..params.count {
-        let theta = rot_offset + std::f64::consts::TAU * index as f64 / params.count as f64;
-        let (sin, cos) = theta.sin_cos();
-        let radial = [cos, sin, 0.0];
-        let tangential = [-sin, cos, 0.0];
-        let local = block(
-            [0.0, 0.0, 0.0],
-            radial,
-            tangential,
-            r0,
-            r1,
-            half_width,
-            z_bottom,
-            z_inner,
-            z_outer,
-        )?;
-        let mesh = place(&local, placement)?;
-        volumes.push(volume_mm3(&mesh)?);
-        bodies.push(mesh);
-    }
-    let total = volumes.iter().sum();
-    let summary = format!(
-        "Bright Cutter {:.2} mm × {} on {gem_id} · {:.3} mm³",
-        params.length_mm * scale,
-        bodies.len(),
-        total
-    );
-    Ok(BrightCutter {
-        mode: BrightMode::Single,
-        gem_ids: vec![gem_id.to_owned()],
-        bodies,
-        volumes_mm3: volumes,
-        total_volume_mm3: total,
-        summary,
-    })
-}
-
-/// Build the bright-cut channel along an ordered stone row.
-pub fn build_channel(
-    stones: &[(String, GemSpec, Transform)],
-    params: &BrightParams,
-) -> Result<BrightCutter> {
-    if stones.is_empty() {
-        return Err(Error::Missing("bright cutter gems"));
-    }
-    params.validate()?;
-    let centres = stones
-        .iter()
-        .map(|(_, _, placement)| placement.point([0.0, 0.0, 0.0]))
-        .collect::<Result<Vec<_>>>()?;
-    let count = centres.len();
-    let chord_tangent = if count >= 2 {
-        crate::settings::unit(crate::settings::sub(centres[count - 1], centres[0]))?
-    } else {
-        [1.0, 0.0, 0.0]
-    };
-    let sides: &[f64] = if params.mirror {
-        &[1.0, -1.0]
-    } else if params.flip {
-        &[-1.0]
-    } else {
-        &[1.0]
-    };
-    let scale = params.scale();
-    let mut bodies = Vec::with_capacity(count * sides.len());
-    let mut volumes = Vec::with_capacity(count * sides.len());
-    for (index, (_, spec, _)) in stones.iter().enumerate() {
-        let centre = centres[index];
-        let tan = if count < 2 {
-            chord_tangent
-        } else {
-            let delta = if index == 0 {
-                crate::settings::sub(centres[1], centres[0])
-            } else if index + 1 == count {
-                crate::settings::sub(centres[count - 1], centres[count - 2])
-            } else {
-                crate::settings::sub(centres[index + 1], centres[index - 1])
-            };
-            crate::settings::unit(delta).unwrap_or(chord_tangent)
-        };
-        let mut across = crate::settings::cross([0.0, 0.0, 1.0], tan);
-        if crate::settings::norm(across) < 1.0e-9 {
-            across = [1.0, 0.0, 0.0];
+    let slope = params.cut_angle_deg.to_radians().tan();
+    let (sin, cos) = params.rotation_deg.to_radians().sin_cos();
+    let mut vertices = Vec::with_capacity(8);
+    for z in [low, high] {
+        let (x, y) = (x + slope * z, y + slope * z);
+        if x < MIN_CUTTER_MM || y < MIN_CUTTER_MM {
+            return Err(Error::Invalid("bright cutter depth: the walls meet above the floor"));
         }
-        let across = crate::settings::unit(across)?;
-        let radius = spec.length_mm.max(spec.width_mm) * 0.5;
-        let r0 = (radius + 0.02 + params.outside_mm).max(MIN_CUTTER_MM);
-        let taper_factor = if params.taper_mm > 0.0 {
-            (params.taper_mm / (params.taper_mm + params.length_mm * scale)).clamp(0.2, 1.0)
-        } else {
-            1.0
-        };
-        let r1 = r0 + params.length_mm * scale * taper_factor;
-        let extra = if index == 0 {
-            params.start_mm
-        } else if index + 1 == count {
-            params.end_mm
-        } else {
-            0.0
-        };
-        let half_width = ((spec.length_mm * 0.5) - params.spacing_mm * 0.5 + extra).max(MIN_CUTTER_MM);
-        let girdle_half = spec.girdle_mm * 0.5;
-        let z_inner = girdle_half + params.height_mm * scale;
-        let z_outer = z_inner - params.slope_mm() * scale;
-        let z_bottom = (z_outer - MIN_CUTTER_MM).min(-params.depth_mm);
-        for side in sides {
-            let radial = crate::settings::mul(across, *side);
-            let mesh = block(
-                centre,
-                radial,
-                tan,
-                r0,
-                r1,
-                half_width,
-                centre[2] + z_bottom,
-                centre[2] + z_inner,
-                centre[2] + z_outer,
-            )?;
-            volumes.push(volume_mm3(&mesh)?);
-            bodies.push(mesh);
+        for (a, b) in [(-x, -y), (x, -y), (x, y), (-x, y)] {
+            vertices.push([a * cos - b * sin, a * sin + b * cos, z]);
         }
     }
-    let total = volumes.iter().sum();
-    let summary = format!(
-        "Bright Cut Channel {:.2} mm × {} on {} stone{} · {:.3} mm³",
-        params.length_mm * scale,
-        bodies.len(),
-        count,
-        if count == 1 { "" } else { "s" },
-        total
-    );
-    Ok(BrightCutter {
-        mode: BrightMode::Channel,
-        gem_ids: stones.iter().map(|(id, _, _)| id.clone()).collect(),
-        bodies,
-        volumes_mm3: volumes,
-        total_volume_mm3: total,
-        summary,
-    })
-}
-
-/// One closed bright-cut facet block.
-#[allow(clippy::too_many_arguments)]
-fn block(
-    centre: Point3,
-    radial: Point3,
-    tangential: Point3,
-    r0: f64,
-    r1: f64,
-    half_width: f64,
-    z_bottom: f64,
-    z_inner: f64,
-    z_outer: f64,
-) -> Result<Mesh> {
-    let at = |radius: f64, side: f64, z: f64| -> Point3 {
-        [
-            centre[0] + radial[0] * radius + tangential[0] * side * half_width,
-            centre[1] + radial[1] * radius + tangential[1] * side * half_width,
-            z,
-        ]
-    };
-    let vertices = vec![
-        at(r0, -1.0, z_bottom),
-        at(r1, -1.0, z_bottom),
-        at(r1, 1.0, z_bottom),
-        at(r0, 1.0, z_bottom),
-        at(r0, -1.0, z_inner),
-        at(r1, -1.0, z_outer),
-        at(r1, 1.0, z_outer),
-        at(r0, 1.0, z_inner),
-    ];
     let faces = vec![
         vec![0, 3, 2, 1],
         vec![4, 5, 6, 7],
@@ -397,5 +183,65 @@ fn block(
         vec![2, 3, 7, 6],
         vec![3, 0, 4, 7],
     ];
-    solid(vertices, faces)
+    let body = place(&solid(vertices, faces)?, placement)?;
+    finish(BrightMode::Single, vec![gem_id.to_owned()], vec![body])
+}
+
+/// Build the bright cut channel along a row of stones.
+pub fn build_channel(stones: &[RowStone], params: &BrightParams) -> Result<BrightCutter> {
+    params.validate()?;
+    let rail = RowRail::new(stones, false, 0.0)?;
+    let (start, end) = if params.mirror {
+        (params.start_mm, params.start_mm)
+    } else if params.flip {
+        (params.end_mm, params.start_mm)
+    } else {
+        (params.start_mm, params.end_mm)
+    };
+    let total = rail.length();
+    let mut places = rail.places()?;
+    if !rail.closed {
+        // The trough ends as far outside the end stones as it lies outside their sides.
+        let first = -(rail.ends_mm[0] + params.outside_mm.max(0.0));
+        let last = total + rail.ends_mm[1] + params.outside_mm.max(0.0);
+        if rail.is_plain() {
+            places.clear();
+        }
+        places.insert(0, first);
+        places.push(last);
+    }
+    let gap = params.spacing_mm * 0.5;
+    let sides: &[f64] = if gap > 1.0e-6 { &[1.0, -1.0] } else { &[0.0] };
+    let mut bodies = Vec::new();
+    for side in sides {
+        let mut sections: Vec<Vec<Point3>> = Vec::with_capacity(places.len());
+        for s in &places {
+            let station: Station = rail.station(*s, Past::Line)?;
+            let t = if total > 0.0 { (s / total).clamp(0.0, 1.0) } else { 0.5 };
+            let extra = if rail.closed { 0.0 } else { start + (end - start) * t };
+            let outer = station.half_mm + params.outside_mm + extra;
+            let low = -params.depth_mm;
+            let high = station.crown_mm + params.height_mm;
+            let spread = |z: f64| if params.taper_mm > 0.0 { 1.0 + z / params.taper_mm } else { 1.0 };
+            if high - low < MIN_CUTTER_MM {
+                return Err(Error::Invalid("bright cutter depth: nothing is left between the floor and the top"));
+            }
+            if spread(low) < 0.02 {
+                return Err(Error::Invalid("bright cutter taper: the walls meet above the floor"));
+            }
+            if outer - gap < MIN_CUTTER_MM {
+                return Err(Error::Invalid("bright cutter spacing: wider than the channel"));
+            }
+            let (a, b) = if *side == 0.0 { (-outer, outer) } else { (side * gap, side * outer) };
+            sections.push(vec![
+                station.point(0.0, b * spread(high), high),
+                station.point(0.0, a * spread(high), high),
+                station.point(0.0, a * spread(low), low),
+                station.point(0.0, b * spread(low), low),
+            ]);
+        }
+        bodies.push(if rail.closed { sweep_closed(&sections)? } else { sweep(&sections)? });
+    }
+    let ids = rail.order.iter().map(|&i| stones[i].0.clone()).collect();
+    finish(BrightMode::Channel, ids, bodies)
 }

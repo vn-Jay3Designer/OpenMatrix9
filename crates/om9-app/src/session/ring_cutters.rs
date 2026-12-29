@@ -246,6 +246,8 @@ impl RingCutterSession {
     pub fn new(tool: RingCutterTool) -> Self {
         let mut quad_flip = QuadFlipState::default();
         quad_flip.replace_source = true;
+        // The four quarters are wanted as one watertight solid, the way the manual ends the command.
+        quad_flip.params.join_solid = true;
         Self {
             tool,
             pick_mode: RingCutterPickMode::None,
@@ -341,6 +343,30 @@ fn parse_num(value: &str, label: &'static str) -> Result<f64> {
         .ok_or(Error::Invalid(label))
 }
 
+/// Whether the exact-solid path or the mesh path can cut this object.
+fn takes_cut(geometry: &Geometry) -> bool {
+    super::gem_cutters::cut_target(geometry).is_some()
+}
+
+/// A cutting plane as a flat surface a Split takes, from the corners of its preview.
+fn plane_surface(mesh: &Mesh) -> Result<Geometry> {
+    let [a, b, c, d] = mesh.vertices[..] else {
+        return Err(Error::Invalid("cutting plane"));
+    };
+    let length = |p: Point3, q: Point3| -> f64 { (0..3).map(|i| (p[i] - q[i]).powi(2)).sum::<f64>().sqrt() };
+    let (u, v) = (length(a, b), length(a, d));
+    Ok(Geometry::Surface(om9_core::geometry::NurbsSurface {
+        degree: [1, 1],
+        size: [2, 2],
+        poles: vec![a, d, b, c],
+        weights: vec![1.0; 4],
+        knots: [vec![0.0, 0.0, u, u], vec![0.0, 0.0, v, v]],
+        domain: [[0.0, u], [0.0, v]],
+        periodic: [false, false],
+        reversed: false,
+    }))
+}
+
 fn world_mesh_for_entity(entity: &Entity) -> Result<Mesh> {
     let Geometry::Mesh(mesh) = &entity.geometry else {
         return Err(Error::Invalid("expected mesh entity"));
@@ -370,7 +396,7 @@ impl Controller {
                             Geometry::Curve(_) if picked_curve.is_none() => {
                                 picked_curve = Some(*id);
                             }
-                            Geometry::Mesh(_) => mesh_targets.push(*id),
+                            geometry if takes_cut(geometry) => mesh_targets.push(*id),
                             _ => {}
                         }
                     }
@@ -386,6 +412,9 @@ impl Controller {
                             "No Ring Rail found — select or pick a closed rail curve".to_owned();
                     }
                 }
+                if session.pick_mode == RingCutterPickMode::None && session.finger.targets.is_empty() {
+                    session.pick_mode = RingCutterPickMode::FingerRailTarget;
+                }
             }
             RingCutterTool::PlaneAndCube => {
                 session.plane_cube.targets = selected
@@ -395,7 +424,7 @@ impl Controller {
                         self.document()
                             .entities
                             .get(id)
-                            .is_some_and(|e| matches!(e.geometry, Geometry::Mesh(_)))
+                            .is_some_and(|e| takes_cut(&e.geometry))
                     })
                     .collect();
             }
@@ -404,7 +433,7 @@ impl Controller {
                     self.document()
                         .entities
                         .get(id)
-                        .is_some_and(|e| matches!(e.geometry, Geometry::Mesh(_)))
+                        .is_some_and(|e| takes_cut(&e.geometry))
                 });
                 if let Some(id) = mesh_id {
                     let entity = &self.document().entities[&id];
@@ -412,7 +441,7 @@ impl Controller {
                     session.quad_flip.source_label = entity.label.clone();
                 } else {
                     session.pick_mode = RingCutterPickMode::QuadFlipSource;
-                    session.message = "Pick a solid mesh to split & mirror across F4".to_owned();
+                    session.message = "Pick the object to split & mirror across F4".to_owned();
                 }
             }
             RingCutterTool::BooleanBuilder => {
@@ -438,7 +467,14 @@ impl Controller {
             }
         }
 
+        // With the Ring Rail and the objects known there is nothing to ask: the objects are cut.
+        let run_now = tool == RingCutterTool::CutToFingerRail
+            && session.finger.using_ring_rail
+            && !session.finger.targets.is_empty();
         self.ring_cutters = Some(session);
+        if run_now {
+            return self.ring_cutter_commit();
+        }
         let _ = self.ring_cutter_recompute();
         if let Some(s) = &self.ring_cutters {
             self.report_measurement(Measurement::with_text(
@@ -550,7 +586,7 @@ impl Controller {
                 session.plane_cube.keep_cutter = true;
             }
             RingCutterTool::QuadFlip => {
-                session.quad_flip.params = QuadFlipParams::default();
+                session.quad_flip.params = QuadFlipParams { join_solid: true, ..QuadFlipParams::default() };
                 session.quad_flip.replace_source = true;
             }
             RingCutterTool::BooleanBuilder => {
@@ -614,10 +650,11 @@ impl Controller {
                     }
                 }
                 if world_targets.is_empty() {
-                    session.message = format!(
-                        "Finger cylinder ready ({}) · pick target solids or press Apply to insert cutter",
-                        session.finger.rail_label
-                    );
+                    session.message = if session.finger.targets.is_empty() {
+                        format!("{}: select the objects to cut", session.finger.rail_label)
+                    } else {
+                        format!("{}: {} to cut", session.finger.rail_label, session.finger.targets.len())
+                    };
                 } else {
                     let cut = cut_targets_with_cylinder(
                         &world_targets,
@@ -635,6 +672,9 @@ impl Controller {
                 session.plane_cube.params.validate()?;
                 let body = build_plane_cube(&session.plane_cube.params)?;
                 session.plane_cube.cut_results.clear();
+                if session.plane_cube.boolean_cut && body.kind.is_plane() {
+                    return Err(Error::Invalid("a cutting plane has no volume to subtract: create it and run Split, or choose a cube"));
+                }
                 if session.plane_cube.boolean_cut && !session.plane_cube.targets.is_empty() {
                     let cutter_solid = build_boolean_cutter_solid(&session.plane_cube.params)?;
                     let solid_cutter = om9_core::settings::triangulate_mesh(&cutter_solid)?;
@@ -644,6 +684,10 @@ impl Controller {
                             .entities
                             .get(&tid)
                             .ok_or(Error::Stale("plane cube target"))?;
+                        // An exact solid is cut once, when the command finishes.
+                        if !matches!(entity.geometry, Geometry::Mesh(_)) {
+                            continue;
+                        }
                         let world_target = world_mesh_for_entity(entity)?;
                         let tri_target = om9_core::settings::triangulate_mesh(&world_target)?;
                         let (cut, report) = mesh_boolean(
@@ -660,8 +704,8 @@ impl Controller {
                     session.message = format!(
                         "{}: {} target{} cut",
                         body.kind.label(),
-                        session.plane_cube.cut_results.len(),
-                        if session.plane_cube.cut_results.len() == 1 { "" } else { "s" }
+                        session.plane_cube.targets.len(),
+                        if session.plane_cube.targets.len() == 1 { "" } else { "s" }
                     );
                 } else {
                     session.message = body.summary.clone();
@@ -680,6 +724,16 @@ impl Controller {
                     .entities
                     .get(&src_id)
                     .ok_or(Error::Stale("quad flip source"))?;
+                if !matches!(entity.geometry, Geometry::Mesh(_)) {
+                    // The exact solid is split and mirrored when the command is applied.
+                    session.quad_flip.result = None;
+                    session.message = format!(
+                        "Quad Flip: {} of {} into all four quadrants",
+                        session.quad_flip.params.quadrant.label(),
+                        entity.label
+                    );
+                    return Ok(());
+                }
                 let world_mesh = world_mesh_for_entity(entity)?;
                 let result = quad_flip_mesh(&world_mesh, &session.quad_flip.params, csg)?;
                 session.message = result.summary.clone();
@@ -772,7 +826,9 @@ impl Controller {
         let doc_id = self.document().id;
         let mut mutations = Vec::new();
         let mut created_ids = Vec::new();
-        let value_mm3;
+        let mut value_mm3;
+        #[cfg(feature = "occt-brep")]
+        let mut brep_guards = Vec::new();
 
         match session.tool {
             RingCutterTool::CutToFingerRail => {
@@ -781,13 +837,28 @@ impl Controller {
                     .cylinder_mesh
                     .clone()
                     .ok_or(Error::Missing("ring rail or closed rail curve"))?;
-                if let Some(cut) = &session.finger.cut_result {
-                    value_mm3 = cut.total_removed_mm3;
-                    for (&tid, world_next) in session
-                        .finger
-                        .targets
+                if session.finger.targets.is_empty() && !session.finger.params.keep_cutter {
+                    session.pick_mode = RingCutterPickMode::FingerRailTarget;
+                    return Err(Error::Missing("select the objects to cut to the finger rail"));
+                }
+                if !session.finger.targets.is_empty() {
+                    value_mm3 = session.finger.cut_result.as_ref().map_or(0.0, |cut| cut.total_removed_mm3);
+                    #[cfg(feature = "occt-brep")]
+                    {
+                        let record = serde_json::json!({
+                            "version": CUTTER_PAYLOAD_VERSION,
+                            "kind": "cut_to_finger_rail",
+                            "rail": session.finger.rail_label,
+                            "keep_cutter": session.finger.params.keep_cutter,
+                        });
+                        value_mm3 += self.exact_cuts(&session.finger.targets, &cyl, &record, &mut mutations, &mut brep_guards)?;
+                    }
+                    let meshes: Vec<ObjectId> = session.finger.targets.iter().copied()
+                        .filter(|id| self.document().entities.get(id).is_some_and(|e| matches!(e.geometry, Geometry::Mesh(_))))
+                        .collect();
+                    for (&tid, world_next) in meshes
                         .iter()
-                        .zip(cut.results.iter())
+                        .zip(session.finger.cut_result.iter().flat_map(|cut| cut.results.iter()))
                     {
                         let entity = self
                             .document()
@@ -853,6 +924,20 @@ impl Controller {
                     .clone()
                     .ok_or(Error::Invalid("plane/cube body missing"))?;
                 value_mm3 = body.volume_mm3;
+                let cuts = session.plane_cube.boolean_cut;
+                if cuts && session.plane_cube.targets.is_empty() {
+                    session.pick_mode = RingCutterPickMode::PlaneCubeTarget;
+                    return Err(Error::Missing("select the object to cut"));
+                }
+                #[cfg(feature = "occt-brep")]
+                if cuts {
+                    let record = serde_json::json!({
+                        "version": CUTTER_PAYLOAD_VERSION,
+                        "kind": "plane_and_cube_cutter",
+                        "shape": body.kind.label(),
+                    });
+                    self.exact_cuts(&session.plane_cube.targets, &body.mesh, &record, &mut mutations, &mut brep_guards)?;
+                }
                 if session.plane_cube.boolean_cut && !session.plane_cube.cut_results.is_empty() {
                     for (tid, world_next) in &session.plane_cube.cut_results {
                         let entity = self
@@ -881,11 +966,9 @@ impl Controller {
                         mutations.push(Mutation::Extensions { source, extensions });
                     }
                 }
-                if !session.plane_cube.boolean_cut
-                    || session.plane_cube.cut_results.is_empty()
-                    || session.plane_cube.keep_cutter
-                {
-                    let mut entity = Entity::new(body.kind.label(), Geometry::Mesh(body.mesh), layer);
+                if !cuts || session.plane_cube.keep_cutter {
+                    let geometry = if body.kind.is_plane() { plane_surface(&body.mesh)? } else { Geometry::Mesh(body.mesh) };
+                    let mut entity = Entity::new(body.kind.label(), geometry, layer);
                     let record = serde_json::to_string(&session.plane_cube.params)
                         .map_err(|_| Error::Invalid("plane cube payload"))?;
                     entity.extensions.insert(
@@ -903,7 +986,34 @@ impl Controller {
                 let src_id = session
                     .quad_flip
                     .source
-                    .ok_or(Error::Missing("quad flip source mesh"))?;
+                    .ok_or(Error::Missing("quad flip source"))?;
+                #[cfg(feature = "occt-brep")]
+                if self.document().entities.get(&src_id).is_some_and(|e| matches!(e.geometry, Geometry::Brep(_))) {
+                    let (bodies, volume) = self.exact_quad_flip(src_id, &session.quad_flip.params)?;
+                    value_mm3 = volume;
+                    let many = bodies.len() > 1;
+                    for (index, body) in bodies.into_iter().enumerate() {
+                        let (body, guard) = self.reserve_solid_candidate(body)?;
+                        brep_guards.push(guard);
+                        if index == 0 && session.quad_flip.replace_source {
+                            created_ids.push(src_id);
+                            mutations.push(Mutation::GeometryPlacement {
+                                source: self.document().stamp(src_id)?,
+                                geometry: Geometry::Brep(body),
+                                placement: Transform::identity(),
+                            });
+                            continue;
+                        }
+                        let label = if many { format!("{} Quad {}", session.quad_flip.source_label, index + 1) }
+                            else { session.quad_flip.source_label.clone() };
+                        let entity = Entity::new(label, Geometry::Brep(body), layer);
+                        created_ids.push(entity.id);
+                        mutations.push(Mutation::Insert { document: doc_id, entity });
+                    }
+                    session.message = format!("Quad Flip ({}): {} · {volume:.3} mm³", session.quad_flip.params.quadrant.label(),
+                        if many { "4 solids" } else { "1 closed solid" });
+                    return self.finish_ring_cutter(session, mutations, created_ids, value_mm3, brep_guards);
+                }
                 let res = session
                     .quad_flip
                     .result
@@ -991,7 +1101,41 @@ impl Controller {
         if mutations.is_empty() {
             return Err(Error::Invalid("ring cutter commit is empty"));
         }
-        self.commit_utility_mutations(session.tool.transaction_label(), mutations)?;
+        #[cfg(feature = "occt-brep")]
+        return self.finish_ring_cutter(session, mutations, created_ids, value_mm3, brep_guards);
+        #[cfg(not(feature = "occt-brep"))]
+        {
+            self.commit_utility_mutations(session.tool.transaction_label(), mutations)?;
+            self.note_ring_cutter(session, created_ids, value_mm3);
+            Ok(())
+        }
+    }
+
+    #[cfg(feature = "occt-brep")]
+    fn finish_ring_cutter(
+        &mut self,
+        session: &mut RingCutterSession,
+        mutations: Vec<Mutation>,
+        created_ids: Vec<ObjectId>,
+        value_mm3: f64,
+        mut guards: Vec<om9_core::transaction::ExternalMemoryReservation>,
+    ) -> Result<()> {
+        if guards.is_empty() {
+            self.commit_utility_mutations(session.tool.transaction_label(), mutations)?;
+        } else {
+            let selected = self.selected_ordered();
+            let result = self.commit_solid_result_with_reserved_sources(session.tool.feature(),
+                session.tool.transaction_label(), mutations, Some(selected), &mut guards);
+            if result.is_err() {
+                self.coordinator.prune_orphaned_brep_representations();
+            }
+            result?;
+        }
+        self.note_ring_cutter(session, created_ids, value_mm3);
+        Ok(())
+    }
+
+    fn note_ring_cutter(&mut self, session: &mut RingCutterSession, created_ids: Vec<ObjectId>, value_mm3: f64) {
         session.last_committed_ids = created_ids;
         session.undo_len_at_commit = Some(self.coordinator().undo_len());
         session.last_error = None;
@@ -1001,7 +1145,91 @@ impl Controller {
             MeasureUnit::CubicMillimetre,
             session.message.clone(),
         ));
-        Ok(())
+    }
+
+    /// Cut the exact solids among `targets` with one world cutter body; returns the volume removed.
+    /// An object the cutter does not reach is an error, as an unchanged object looks like a cut
+    /// that failed.
+    #[cfg(feature = "occt-brep")]
+    fn exact_cuts(
+        &self,
+        targets: &[ObjectId],
+        cutter: &Mesh,
+        record: &serde_json::Value,
+        mutations: &mut Vec<Mutation>,
+        guards: &mut Vec<om9_core::transaction::ExternalMemoryReservation>,
+    ) -> Result<f64> {
+        let limits = self.coordinator.limits();
+        let volume = |body: &om9_core::brep::CanonicalBrep| -> Result<f64> {
+            om9_kernel::creation::measure(body, limits)
+                .map(|m| m.volume_mm3)
+                .map_err(|error| Error::Io(format!("cutter volume: {error}")))
+        };
+        let mut removed = 0.0;
+        for &target in targets {
+            let Some(entity) = self.document().entities.get(&target) else { return Err(Error::Stale("cutter target")) };
+            if !matches!(entity.geometry, Geometry::Brep(_)) {
+                continue;
+            }
+            let before = volume(self.solid_brep(target)?)?;
+            let (body, guard) = self.gem_cutter_brep_cut(target, std::slice::from_ref(cutter))?;
+            let taken = before - volume(&body)?;
+            if taken <= before.abs() * 1e-9 {
+                drop(guard);
+                return Err(Error::Io(format!("\"{}\" does not reach the cutter: nothing to remove", entity.label)));
+            }
+            removed += taken;
+            guards.push(guard);
+            let source = self.document().stamp(target)?;
+            let mut extensions = entity.extensions.clone();
+            extensions.insert(CUTTER_CUT_SLOT.to_owned(), Extension::new(CUTTER_PAYLOAD_VERSION, record.to_string())?);
+            mutations.push(Mutation::Geometry { source, geometry: Geometry::Brep(body) });
+            mutations.push(Mutation::Extensions { source, extensions });
+        }
+        Ok(removed)
+    }
+
+    /// The chosen Looking Down quarter of an exact solid and its three mirror images, in world
+    /// coordinates: one closed solid when joined, else four.
+    #[cfg(feature = "occt-brep")]
+    fn exact_quad_flip(&self, id: ObjectId, params: &QuadFlipParams) -> Result<(Vec<om9_core::brep::Brep>, f64)> {
+        use om9_kernel::{editing::{self, BooleanOp as SolidOp, BooleanOutcome}, transform_ops};
+        let limits = self.coordinator.limits();
+        let deflection = self.solid_output_deflection(id)?;
+        let failed = |error: String| Error::Io(format!("quad flip: {error}"));
+        let placement = self.document().entities.get(&id).ok_or(Error::Stale("quad flip source"))?.placement;
+        let mut base = transform_ops::transform_brep(self.solid_brep(id)?, &placement, deflection, limits)
+            .map_err(|e| failed(e.to_string()))?;
+        if params.split_at_f4 {
+            let reach = base.display().points.iter().flatten().fold(10.0_f64, |m, v| m.max(v.abs())) + 10.0;
+            let (sx, sy) = params.quadrant.signs();
+            let clip = om9_core::cutters::plane_cube::closed_box(
+                [if sx > 0.0 { 0.0 } else { -reach }, if sy > 0.0 { 0.0 } else { -reach }, -reach],
+                [if sx > 0.0 { reach } else { 0.0 }, if sy > 0.0 { reach } else { 0.0 }, reach],
+            )?;
+            let clip = om9_kernel::brep::from_mesh(&clip, deflection, limits).map_err(|e| failed(e.to_string()))?;
+            base = match editing::boolean_checked(&base, &clip, SolidOp::Intersection, deflection, limits)
+                .map_err(|e| failed(e.to_string()))? {
+                BooleanOutcome::Body(body) => body,
+                BooleanOutcome::Empty => return Err(Error::Invalid("the chosen quadrant holds no part of the object")),
+            };
+        }
+        let mirrored = |normal: Point3, body: &om9_core::brep::Brep| -> Result<om9_core::brep::Brep> {
+            let plane = transform_ops::mirror([0.0; 3], normal).map_err(|e| failed(e.to_string()))?;
+            transform_ops::transform_brep(body, &plane, deflection, limits).map_err(|e| failed(e.to_string()))
+        };
+        let across = mirrored([1.0, 0.0, 0.0], &base)?;
+        let down = mirrored([0.0, 1.0, 0.0], &base)?;
+        let both = mirrored([0.0, 1.0, 0.0], &across)?;
+        let mut bodies = vec![base, across, down, both];
+        if params.join_solid {
+            bodies = vec![super::mesh_solids::union_all(bodies, deflection, limits)?];
+        }
+        let mut volume = 0.0;
+        for body in &bodies {
+            volume += om9_kernel::creation::measure(body, limits).map_err(|e| failed(e.to_string()))?.volume_mm3;
+        }
+        Ok((bodies, volume))
     }
 
     /// Undo the last committed Quad Flip / Boolean Builder operation made during this session.
@@ -1067,13 +1295,17 @@ impl Controller {
                     Err(Error::Invalid("select a closed Ring Rail or curve"))
                 } else {
                     self.bind_finger_rail_curve(&mut session, id)?;
-                    session.pick_mode = RingCutterPickMode::None;
+                    session.pick_mode = if session.finger.targets.is_empty() {
+                        RingCutterPickMode::FingerRailTarget
+                    } else {
+                        RingCutterPickMode::None
+                    };
                     Ok(())
                 }
             }
             RingCutterPickMode::FingerRailTarget => {
-                if !matches!(entity.geometry, Geometry::Mesh(_)) {
-                    Err(Error::Invalid("select a target solid mesh"))
+                if !takes_cut(&entity.geometry) {
+                    Err(Error::Invalid("select a closed solid or mesh"))
                 } else {
                     if !session.finger.targets.contains(&id) {
                         session.finger.targets.push(id);
@@ -1083,8 +1315,8 @@ impl Controller {
                 }
             }
             RingCutterPickMode::PlaneCubeTarget => {
-                if !matches!(entity.geometry, Geometry::Mesh(_)) {
-                    Err(Error::Invalid("select a target solid mesh"))
+                if !takes_cut(&entity.geometry) {
+                    Err(Error::Invalid("select a closed solid or mesh"))
                 } else {
                     if !session.plane_cube.targets.contains(&id) {
                         session.plane_cube.targets.push(id);
@@ -1094,8 +1326,8 @@ impl Controller {
                 }
             }
             RingCutterPickMode::QuadFlipSource => {
-                if !matches!(entity.geometry, Geometry::Mesh(_)) {
-                    Err(Error::Invalid("select a solid mesh for Quad Flip"))
+                if !takes_cut(&entity.geometry) {
+                    Err(Error::Invalid("select a closed solid or mesh for Quad Flip"))
                 } else {
                     session.quad_flip.source = Some(id);
                     session.quad_flip.source_label = entity.label.clone();
@@ -1170,11 +1402,11 @@ impl Controller {
                 self.document()
                     .entities
                     .get(id)
-                    .is_some_and(|e| matches!(e.geometry, Geometry::Mesh(_)))
+                    .is_some_and(|e| takes_cut(&e.geometry))
             })
             .collect();
         if meshes.is_empty() {
-            return Err(Error::Missing("select one or more target meshes"));
+            return Err(Error::Missing("select one or more objects to cut"));
         }
         let first_label = self
             .document()
@@ -1337,6 +1569,11 @@ impl Controller {
                     }
                     "boolean" | "cut" => {
                         session.plane_cube.boolean_cut = parse_bool(val, "boolean cut")?;
+                        session.pick_mode = if session.plane_cube.boolean_cut && session.plane_cube.targets.is_empty() {
+                            RingCutterPickMode::PlaneCubeTarget
+                        } else {
+                            RingCutterPickMode::None
+                        };
                     }
                     "keepcutter" | "keep" | "preserve" => {
                         session.plane_cube.keep_cutter = parse_bool(val, "keep cutter")?;
@@ -1420,6 +1657,13 @@ impl Controller {
 
     pub(super) fn ring_cutter_prompt(&self) -> Option<String> {
         let session = self.ring_cutters.as_ref()?;
+        match session.pick_mode {
+            RingCutterPickMode::FingerRailCurve => return Some("Select the Ring Rail or a closed curve".into()),
+            RingCutterPickMode::FingerRailTarget => return Some("Select the objects to cut to the finger rail".into()),
+            RingCutterPickMode::PlaneCubeTarget => return Some("Select the object to cut".into()),
+            RingCutterPickMode::QuadFlipSource => return Some("Select the object to quad flip".into()),
+            _ => {}
+        }
         Some(match session.tool {
             RingCutterTool::CutToFingerRail => format!(
                 "{}: {} · Length {:.1} mm · Clearance {:.2} mm · KeepCutter={} (Enter = commit)",
@@ -1430,7 +1674,7 @@ impl Controller {
                 if session.finger.params.keep_cutter { "Yes" } else { "No" }
             ),
             RingCutterTool::PlaneAndCube => format!(
-                "{}: {} · Size {:.1} mm (Enter = commit)",
+                "{}: {} · Size {:.1} mm. Kind = XPlane, YPlane, ZPlane, -X, +X, -Y, +Y, -Z, +Z, XQuad1 to XQuad4, YQuad1 to YQuad4, ZQuad1 to ZQuad4 (Enter = create)",
                 session.tool.label(),
                 session.plane_cube.params.kind.label(),
                 session.plane_cube.params.size_mm,

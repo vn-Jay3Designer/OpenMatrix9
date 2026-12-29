@@ -978,9 +978,31 @@ pub fn loop_normal(c: &Nc) -> Option<Vec3> {
     (len > 1e-12).then(|| scale(n, 1.0 / len))
 }
 
+/// Points all along a closed section, in a box of its own: middle at 0, half the box 1 on every
+/// side the section has.
+fn on_box(c: &Nc) -> Vec<Vec3> {
+    let points: Vec<Vec3> = (0..PLACES).map(|i| c.eval(i as f64 / PLACES as f64)).collect();
+    let side = |k: usize| {
+        let (lo, hi) = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p[k]), hi.max(p[k])));
+        ((lo + hi) / 2.0, (hi - lo) / 2.0)
+    };
+    let sides = [side(0), side(1), side(2)];
+    let most = sides.iter().map(|s| s.1).fold(0.0, f64::max).max(1e-12);
+    points
+        .iter()
+        .map(|p| std::array::from_fn(|k| (p[k] - sides[k].0) / if sides[k].1 > most * 1e-3 { sides[k].1 } else { most }))
+        .collect()
+}
+const PLACES: usize = 128;
+/// A section keeps its own start while its points face the other section's nearly as well (mean
+/// square gap on [`on_box`]) as from the best start.
+const AS_GOOD: f64 = 0.03;
+
 /// Make the sections run the same way and, when closed, start at matching places: each
 /// open section is reversed if its start is nearer the previous section's end; each closed
-/// section winds like the first and starts at the point nearest the previous start.
+/// section winds like the first and starts where the two shapes, each in its own box, face each
+/// other best all round: at its own start when that is about as good (so profiles drawn alike
+/// keep their own points facing each other, whichever is picked first).
 pub fn align_sections(sections: &mut [Nc], closed: bool) {
     if sections.is_empty() {
         return;
@@ -993,9 +1015,14 @@ pub fn align_sections(sections: &mut [Nc], closed: bool) {
                     sections[i] = sections[i].reversed();
                 }
             }
-            let target = sections[i - 1].start();
-            let u = sections[i].closest(target);
-            sections[i] = sections[i].with_seam(u);
+            let (before, own) = (on_box(&sections[i - 1]), on_box(&sections[i]));
+            let gap = |shift: usize| {
+                (0..PLACES).map(|k| dist(before[k], own[(k + shift) % PLACES]).powi(2)).sum::<f64>() / PLACES as f64
+            };
+            let best = (0..PLACES).min_by(|a, b| gap(*a).total_cmp(&gap(*b))).unwrap_or(0);
+            if gap(0) > gap(best) + AS_GOOD {
+                sections[i] = sections[i].with_seam(best as f64 / PLACES as f64);
+            }
         }
     } else {
         for i in 1..sections.len() {

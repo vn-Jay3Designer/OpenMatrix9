@@ -29,7 +29,7 @@ impl fmt::Display for Error {
             Self::Unsupported(s) => write!(f, "unsupported {s}"),
             Self::MissingBlockUnits(items) => write!(f, "missing 3DM units for {} block definitions", items.len()),
             Self::Canceled => f.write_str("canceled"),
-            Self::Busy => f.write_str("publication barrier active"),
+            Self::Busy => f.write_str("another command is still running: finish it with Enter or stop it with Esc (type Cancel)"),
             Self::WrongOwner => f.write_str("wrong transaction owner"),
             Self::Io(s) => write!(f, "I/O: {s}"),
         }

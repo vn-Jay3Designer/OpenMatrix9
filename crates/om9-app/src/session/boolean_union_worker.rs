@@ -685,8 +685,8 @@ mod tests {
             ("BooleanIntersection", false, false), ("BooleanIntersection", false, true)] {
             let (mut controller, ids) = fixture();
             let before = controller.document().clone();
-            controller.select_objects(&ids[..2]).unwrap();
             controller.submit(command).unwrap();
+            controller.select_objects(&ids[..2]).unwrap();
             controller.submit(if delete { "DeleteInput=Yes" } else { "DeleteInput=No" }).unwrap();
             controller.submit("").unwrap();
             controller.select_objects(&ids[2..]).unwrap();

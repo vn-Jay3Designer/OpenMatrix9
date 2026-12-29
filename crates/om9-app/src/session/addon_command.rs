@@ -6,7 +6,7 @@
 //! through the host, which are checked again and inserted in **one transaction**, so one
 //! Undo removes everything the command created. Gems are tagged with the `om9.gem`
 //! extension so Tools › Super Select: Gems finds them.
-use super::Controller;
+use super::{Controller, DispatchOutcome, InvocationOrigin};
 use crate::addons::{FeatureName, SharedHost};
 use om9_addons::runtime::{CommandInput, CommandOutput, CurveInput};
 use om9_addons::settings::SettingValue;
@@ -224,16 +224,22 @@ impl Controller {
             .and_then(|key| self.addon_code(key))
             .or_else(|| self.addon_code(icon))
     }
-    /// What an OM9 icon runs and whether it is enabled. An enabled add-on that provides the
-    /// icon's catalog code runs; otherwise OM9's own command (its feature available and its
-    /// menu catalog row implemented). `fallback` is a feature the caller found for the icon
-    /// by other means.
     /// An add-on command's own label (its menu name, translated), e.g. "TSClay Signet Ring".
     pub fn addon_command_label(&self, code: &str) -> Option<String> {
         let label = self.addons.as_ref()?.lock().ok()?.command_info(code)?.command.label;
         (!label.trim().is_empty()).then(|| self.tr().command(code, &label).to_string())
     }
 
+    /// An add-on command's declaration, settings and shipped help page.
+    pub fn addon_command_help(&self, code: &str) -> Option<(om9_addons::host::CommandInfo, Option<String>)> {
+        let host = self.addons.as_ref()?.lock().ok()?;
+        Some((host.command_info(code)?, host.command_help(code)))
+    }
+
+    /// What an OM9 icon runs and whether it is enabled. An enabled add-on that provides the
+    /// icon's catalog code runs; otherwise OM9's own command (its feature available and its
+    /// menu catalog row implemented). `fallback` is a feature the caller found for the icon
+    /// by other means.
     pub fn icon_target(&self, icon: &str, fallback: Option<&str>) -> Option<IconTarget> {
         if let Some(code) = self.icon_addon(icon) {
             return Some(IconTarget {
@@ -266,6 +272,35 @@ impl Controller {
                 && catalog_enabled
                 && icon != "BuilderProfile",
         ))
+    }
+    /// What a menu icon runs, with the feature whose icon it is as the fallback, the way the
+    /// menu's own click looks it up.
+    pub fn menu_icon_target(&self, icon: &str) -> Option<IconTarget> {
+        static ICONS: std::sync::OnceLock<std::collections::BTreeMap<&'static str, String>> = std::sync::OnceLock::new();
+        let icons = ICONS.get_or_init(|| {
+            let mut map = std::collections::BTreeMap::new();
+            for feature in serde_json::from_str::<Vec<serde_json::Value>>(include_str!("../../assets/features.json")).unwrap_or_default() {
+                if let Some(id) = feature["id"].as_str()
+                    && let Some(icon) = crate::icons::icon_name(id)
+                {
+                    map.entry(icon).or_insert_with(|| id.to_owned());
+                }
+            }
+            map
+        });
+        self.icon_target(icon, icons.get(icon).map(String::as_str))
+    }
+    /// Starts a menu icon as its click does. A mode of one command (Box Diagonal, Sphere
+    /// 3 Points) has a name of its own; the rest run the command their icon stands for.
+    pub fn dispatch_menu_icon(&mut self, icon: &str) -> Result<DispatchOutcome> {
+        let first = match self.dispatch_effect(icon, InvocationOrigin::Menu) {
+            Err(error @ Error::Unsupported(_)) => error,
+            other => return other,
+        };
+        match self.menu_icon_target(icon).filter(|target| target.enabled && target.command != icon) {
+            Some(target) => self.dispatch_effect(&target.command, InvocationOrigin::Menu),
+            None => Err(first),
+        }
     }
     /// Menu/icon/F6 gate: a built-in operation or a command an enabled add-on provides.
     pub fn is_available(&self, feature: &str) -> bool {
@@ -339,7 +374,14 @@ impl Controller {
         if is_join_history(code) {
             self.cancel_addon_builder();
             self.cancel_addon_session();
-            return self.create_join_history();
+            let curves = self.selected().iter()
+                .filter(|id| self.document().entities.get(id).is_some_and(|e| matches!(e.geometry, Geometry::Curve(_))))
+                .count();
+            // Started with nothing to join, the add-on's own command asks for the curves; its
+            // Enter comes back to the same associative join.
+            if curves >= 2 || self.addon_code("gvJoinHistory").is_none() {
+                return self.create_join_history();
+            }
         }
         if self.is_running() {
             return Err(Error::Busy);

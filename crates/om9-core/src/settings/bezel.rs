@@ -29,7 +29,6 @@ pub const MIN_BEZEL_SEAT_MM: f64 = 0.02;
 /// Upper bound of the scallop cutter count.
 pub const MAX_SCALLOP_CUTTERS: u8 = 64;
 /// Ring stations of the finger rail the boolean cuts with.
-pub const FINGER_RAIL_STATIONS: usize = 96;
 
 /// The finger rail the Boolean option subtracts from the bezel (manual page 251).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -247,18 +246,12 @@ pub struct BezelSetting {
     /// The profile used, after scaling.
     pub section: Vec<(f64, f64)>,
     pub sheared: bool,
-    /// True when the finger rail was subtracted from the ring.
-    pub boolean_cut: bool,
-    /// Volume the boolean removed, mm³.
-    pub removed_mm3: f64,
-    /// The finger rail body the boolean consumed, when the cut ran.
-    pub finger_rail: Option<Mesh>,
     pub summary: String,
 }
 
-/// Build the bezel ring along the girdle outline. With `boolean` on (the manual default) the
-/// finger rail is built first and subtracted from the ring, so the groove under the rail is real
-/// geometry rather than a parameter the builder ignores.
+/// Build the bezel ring along the girdle outline. `boolean` (on in the manual) takes away what
+/// lies inside the finger rail, which is the ring's own finger size: the caller has the document
+/// and does that with [`trim_to_finger_rail`]. A stone away from any ring keeps the whole bezel.
 pub fn build(girdle: &GemGirdle, params: &BezelParams) -> Result<BezelSetting> {
     girdle.validate()?;
     params.validate()?;
@@ -266,33 +259,13 @@ pub fn build(girdle: &GemGirdle, params: &BezelParams) -> Result<BezelSetting> {
     let stations = girdle.ring_stations(BEZEL_STATIONS, 0.0)?;
     let mesh = crate::settings::sweep_section(&stations, &section, true)?;
     let report = inspect_solid(&mesh)?;
-    let mut boolean_cut = false;
-    let mut removed_mm3 = 0.0;
-    let mut rail_body = None;
-    if params.boolean {
-        // The finger rail is a ring on the same girdle, so the boolean is an exact planar
-        // subtraction in the section frame: the groove is the rail's section swept along the
-        // outline. The plain ring is measured once to report the removed volume.
-        let plain_section = section_plain(girdle, params)?;
-        let plain = crate::settings::sweep_section(&stations, &plain_section, true)?;
-        let plain_report = inspect_solid(&plain)?;
-        removed_mm3 = (plain_report.volume_mm3 - report.volume_mm3).max(0.0);
-        if removed_mm3 <= 1.0e-6 {
-            return Err(Error::Invalid("bezel boolean result"));
-        }
-        boolean_cut = true;
-        rail_body = Some(finger_rail(girdle, params)?);
-    }
-    let mut summary = format!(
+    let summary = format!(
         "Bezel {} on {}: {:.2} mm high, {:?} section",
         params.mode.label(),
         girdle.gem_id,
         params.effective_height_mm(),
         params.edge_profile
     );
-    if boolean_cut {
-        summary.push_str(&format!(", finger rail cut {removed_mm3:.3} mm³"));
-    }
     Ok(BezelSetting {
         gem_id: girdle.gem_id.clone(),
         mode: params.mode,
@@ -300,9 +273,6 @@ pub fn build(girdle: &GemGirdle, params: &BezelParams) -> Result<BezelSetting> {
         volume_mm3: report.volume_mm3,
         section,
         sheared: params.shear_rails && params.angle_deg.abs() > 1.0e-9,
-        boolean_cut,
-        removed_mm3,
-        finger_rail: rail_body,
         summary,
     })
 }
@@ -325,7 +295,7 @@ pub fn trim_to_finger_rail(
     if !rail_radius_mm.is_finite() || rail_radius_mm <= 0.0 {
         return Err(Error::Invalid("finger rail radius"));
     }
-    let plain_section = section_plain(girdle, params)?;
+    let plain_section = section(girdle, params)?;
     let stations = girdle.ring_stations(BEZEL_STATIONS, 0.0)?;
     let plain_mesh = crate::settings::sweep_section(&stations, &plain_section, true)?;
     let plain_vol = inspect_solid(&plain_mesh)?.volume_mm3;
@@ -404,150 +374,9 @@ pub fn trim_to_finger_rail(
     Ok(Some((mesh, report.volume_mm3)))
 }
 
-/// The closed finger rail ring the boolean subtracts: a rail profile riding the top outer edge.
-pub fn finger_rail(girdle: &GemGirdle, params: &BezelParams) -> Result<Mesh> {
-    params.validate()?;
-    let rail = &params.finger_rail;
-    let profile = profile_section(ProfileKind::Rail, &rail.profile, None)?;
-    let rail_section = profile.scaled(rail.size_mm, rail.height_mm)?;
-    let base = section_plain(girdle, params)?;
-    let top = base.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
-    if !top.is_finite() {
-        return Err(Error::Invalid("finger rail placement"));
-    }
-    let edge = base
-        .iter()
-        .filter(|point| (point.1 - top).abs() < 1.0e-9)
-        .map(|point| point.0)
-        .fold(0.0_f64, f64::max);
-    if edge <= 1.0e-9 {
-        return Err(Error::Invalid("finger rail placement"));
-    }
-    // Sit the rail exactly in the groove the boolean cuts: radial `edge..edge-size`, axial
-    // `top-height..top`.
-    let radial = edge - rail.size_mm + rail.offset_mm;
-    let axial = top - rail.height_mm + rail.offset_mm;
-    let section: Vec<(f64, f64)> = rail_section
-        .iter()
-        .map(|(r, z)| (r + radial, z + axial))
-        .collect();
-    let stations = girdle.ring_stations(FINGER_RAIL_STATIONS, 0.0)?;
-    let mesh = crate::settings::sweep_section(&stations, &section, true)?;
-    inspect_solid(&mesh).map_err(|_| Error::Invalid("finger rail solid"))?;
-    Ok(mesh)
-}
-
-
-/// The closed section `(radial, axial)` of the bezel, in mm, before sweeping. With `boolean` on
-/// the finger rail groove is cut out of the section, so the swept ring is the notched bezel.
+/// The closed section `(radial, axial)` of the bezel, in mm, before sweeping. The finger rail of
+/// the ring is cut from the swept body (`trim_to_finger_rail`), never from the section.
 pub fn section(girdle: &GemGirdle, params: &BezelParams) -> Result<Vec<(f64, f64)>> {
-    let points = section_plain(girdle, params)?;
-    if params.boolean {
-        notch_for_finger_rail(&points, params)
-    } else {
-        Ok(points)
-    }
-}
-
-/// Cut the finger rail groove out of the section: the rail is a ring, so the boolean is a planar
-/// subtraction between the bezel section and the rail's section at the top outer corner.
-fn notch_for_finger_rail(points: &[(f64, f64)], params: &BezelParams) -> Result<Vec<(f64, f64)>> {
-    let rail = &params.finger_rail;
-    let top = points.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
-    if !top.is_finite() {
-        return Err(Error::Invalid("finger rail placement"));
-    }
-    let edge = points
-        .iter()
-        .filter(|point| (point.1 - top).abs() < 1.0e-9)
-        .map(|point| point.0)
-        .fold(f64::NEG_INFINITY, f64::max);
-    if !edge.is_finite() || edge <= 1.0e-9 {
-        return Err(Error::Invalid("finger rail placement"));
-    }
-    let mut points: Vec<(f64, f64)> = points.to_vec();
-    // The removed block lives on the corner. Walk the outer face after it in the traversal
-    // direction; if the polygon goes the other way, reverse it (the sweep normalises winding).
-    let corner = |points: &[(f64, f64)]| {
-        points
-            .iter()
-            .position(|point| (point.0 - edge).abs() < 1.0e-9 && (point.1 - top).abs() < 1.0e-9)
-    };
-    let mut index = corner(&points).ok_or(Error::Invalid("bezel boolean corner"))?;
-    let n = points.len();
-    if (points[(index + 1) % n].1 - top).abs() < 1.0e-9 {
-        points.reverse();
-        index = corner(&points).ok_or(Error::Invalid("bezel boolean corner"))?;
-    }
-    let size = rail.size_mm.min(edge - 0.02_f64.min(edge * 0.5));
-    let r0 = edge - size;
-    if r0 <= 1.0e-6 {
-        return Err(Error::Invalid("finger rail placement"));
-    }
-    let z0 = top - rail.height_mm;
-    if z0 >= top {
-        return Err(Error::Invalid("finger rail height"));
-    }
-    // The top-face vertex at or inside `r0` that stays in the profile.
-    let mut top_side = index;
-    for _ in 0..n {
-        let prev = (top_side + n - 1) % n;
-        if (points[prev].1 - top).abs() < 1.0e-9 && points[prev].0 > r0 + 1.0e-9 {
-            top_side = prev;
-        } else {
-            break;
-        }
-    }
-    // Walk down the outer face to the segment that crosses `z0`.
-    let mut low = index;
-    for _ in 0..n {
-        let next = (low + 1) % n;
-        if points[next].1 > z0 + 1.0e-9 {
-            low = next;
-        } else {
-            break;
-        }
-    }
-    let next = (low + 1) % n;
-    let (mut ar, mut az) = points[low];
-    let (mut br, mut bz) = points[next];
-    let mut after_next = next;
-    // If `low -> next` is a horizontal step above `z0`, advance onto the descending wall.
-    for _ in 0..n {
-        if (az - bz).abs() <= 1.0e-9 && bz >= z0 - 1.0e-9 {
-            low = after_next;
-            after_next = (low + 1) % n;
-            (ar, az) = points[low];
-            (br, bz) = points[after_next];
-        } else {
-            break;
-        }
-    }
-    let span = az - bz;
-    if span <= 1.0e-9 {
-        return Err(Error::Invalid("bezel boolean corner"));
-    }
-    let t = ((az - z0) / span).clamp(0.0, 1.0);
-    let outer = ar + (br - ar) * t;
-    if outer <= r0 {
-        return Err(Error::Invalid("finger rail height"));
-    }
-    // Rebuild: keep the profile down to the groove, add the groove, then the rest of the ring.
-    let mut out = Vec::with_capacity(n + 3);
-    out.push(points[top_side]);
-    out.push((r0, top));
-    out.push((r0, z0));
-    out.push((outer, z0));
-    let mut cursor = after_next;
-    while cursor != top_side {
-        out.push(points[cursor]);
-        cursor = (cursor + 1) % n;
-    }
-    Ok(out)
-}
-
-/// The bezel section without the finger rail groove.
-pub fn section_plain(girdle: &GemGirdle, params: &BezelParams) -> Result<Vec<(f64, f64)>> {
     params.validate()?;
     let height = params.effective_height_mm();
     let top = params.effective_top_mm();
@@ -734,6 +563,12 @@ impl Default for ScallopParams {
 }
 
 impl ScallopParams {
+    /// The Bezel Cutter command's start: round cutters sized to the stone.
+    pub fn for_girdle(girdle: &GemGirdle) -> Self {
+        let dims = crate::cutters::bezel::BezelCutterDims::for_girdle(girdle);
+        Self { count: dims.count, dims: Some(dims), ..Self::default() }
+    }
+
     pub fn validate(&self) -> Result<()> {
         profile_section(ProfileKind::Edge, &self.profile, self.section_points.as_deref())?;
         if !(3..=MAX_SCALLOP_CUTTERS).contains(&self.count) {
@@ -798,7 +633,9 @@ pub fn build_scallop(girdle: &GemGirdle, params: &ScallopParams) -> Result<Scall
     )?;
     if let Some(dims) = &params.dims {
         // Dimensional Bezel Cutter Builder (`OM9-L3-04-16-004`): uses the shared Edge Profile.
-        let set = crate::cutters::bezel::build_with_profile(girdle, dims, Some(&profile.points))?;
+        // `Round` is a round cutter; the other names give the section their edge.
+        let shaped = params.section_points.is_some() || !params.profile.eq_ignore_ascii_case("Round");
+        let set = crate::cutters::bezel::build_with_profile(girdle, dims, shaped.then_some(&profile.points[..]))?;
         return Ok(ScallopSetting {
             gem_id: girdle.gem_id.clone(),
             profile: format!("Bezel Cutter {} ({})", dims.position.label(), profile.name),
@@ -887,7 +724,6 @@ mod tests {
             assert!(bezel.volume_mm3 > 0.0, "{mode:?} volume");
             assert!(inspect_solid(&bezel.mesh).expect("closed").closed);
             assert!(bezel.summary.contains(mode.label()));
-            assert!(bezel.boolean_cut, "{mode:?} boolean default");
         }
     }
 
@@ -905,22 +741,19 @@ mod tests {
     }
 
     #[test]
-    fn the_boolean_cuts_the_finger_rail_groove_out_of_the_ring() {
+    fn the_boolean_cuts_only_what_lies_inside_the_finger_rail() {
         let girdle = round_gem();
-        let mut params = BezelParams::default();
-        params.boolean = false;
-        let plain = build(&girdle, &params).expect("plain bezel");
-        params.boolean = true;
-        let cut = build(&girdle, &params).expect("cut bezel");
-        assert!(cut.boolean_cut);
-        assert!(cut.finger_rail.is_some());
-        assert!(cut.removed_mm3 > 0.0);
-        assert!(cut.volume_mm3 < plain.volume_mm3);
-        assert!((plain.volume_mm3 - cut.volume_mm3 - cut.removed_mm3).abs() < 1.0e-6);
-        assert!(inspect_solid(&cut.mesh).expect("closed").closed);
-        assert!(cut.summary.contains("finger rail cut"));
-        let rail = finger_rail(&girdle, &params).expect("finger rail");
-        assert!(inspect_solid(&rail).expect("closed rail").closed);
+        let params = BezelParams::default();
+        let plain = build(&girdle, &BezelParams { boolean: false, ..params.clone() }).expect("plain bezel");
+        let bezel = build(&girdle, &params).expect("bezel");
+        assert_eq!(bezel.mesh, plain.mesh, "a bezel is whole until a finger rail reaches it");
+        // The finger runs under the stone, across its table axis.
+        let reach = -bezel.section.iter().map(|point| point.1).fold(f64::INFINITY, f64::min);
+        let cut = trim_to_finger_rail(&girdle, &params, [0.0, 0.0, -9.0 - reach * 0.5], [0.0, 1.0, 0.0], 9.0)
+            .expect("trim").expect("the rail reaches the bezel");
+        assert!(cut.1 < plain.volume_mm3);
+        assert!(inspect_solid(&cut.0).expect("closed").closed);
+        assert!(trim_to_finger_rail(&girdle, &params, [0.0, 0.0, -30.0], [0.0, 1.0, 0.0], 9.0).expect("trim").is_none());
     }
 
     #[test]

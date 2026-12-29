@@ -155,6 +155,7 @@ impl super::Controller {
     /// whether or not a batch is being recorded. The baseline is captured before
     /// any observer runs, so a callback cannot extend the batch it is reading.
     pub(crate) fn sync_published(&mut self, cause: ChangeCause) {
+        self.smart_flow_due = matches!(cause, ChangeCause::Edit);
         self.prune_selection();
         self.prune_subselection();
         self.coordinator.prune_orphaned_native_representations();

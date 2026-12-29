@@ -17,6 +17,7 @@ use om9_addon_geom::cmd::{Collected, Flow, Show, load, save};
 use om9_addon_geom::mesh::{Frame, Mesh};
 use om9_addon_geom::nurbs::Srf;
 use om9_addon_geom::path::Path;
+use om9_addon_geom::subd::patches;
 use om9_addon_geom::subd::sharp::{self as sharpen, Sharpness};
 use om9_addon_geom::subd::ts::{self, Carry};
 use om9_addon_geom::subd::{self, Edge, Poly, edge};
@@ -724,7 +725,7 @@ pub fn cylinder_cage(f: &Frame, r: f64, top: f64, h: f64, sides: usize, rows: us
     let mut p = subd::grid(&rings, false, true);
     let n = sides as u32;
     // Bottom cap (faces down), top cap or tip.
-    p.faces.push((0..n).rev().collect());
+    subd::cap(&mut p, &(0..n).rev().collect::<Vec<_>>());
     let last = (rings.len() as u32 - 1) * n;
     if pointed {
         p.verts.push(f.point([0.0, 0.0, h]));
@@ -733,7 +734,7 @@ pub fn cylinder_cage(f: &Frame, r: f64, top: f64, h: f64, sides: usize, rows: us
             p.faces.push(vec![last + i, last + (i + 1) % n, tip]);
         }
     } else {
-        p.faces.push((0..n).map(|i| last + i).collect());
+        subd::cap(&mut p, &(last..last + n).collect::<Vec<_>>());
     }
     p
 }
@@ -965,13 +966,13 @@ fn from_curve(e: &Event) -> Reply {
         for cv in curves(e) {
             let pts = resample(&cv.points, cv.closed, points);
             let p = if cv.closed {
-                // A plate: the outline as one face each side, joined by the rim.
+                // A plate: the outline filled each side, joined by the rim.
                 let lo: Vec<Vec3> = pts.iter().map(|&q| sub(q, scale(n, thick / 2.0))).collect();
                 let hi: Vec<Vec3> = pts.iter().map(|&q| add(q, scale(n, thick / 2.0))).collect();
                 let mut g = subd::grid(&[lo, hi], false, true);
                 let k = points as u32;
-                g.faces.push((0..k).rev().collect());
-                g.faces.push((0..k).map(|i| k + i).collect());
+                subd::cap(&mut g, &(0..k).rev().collect::<Vec<_>>());
+                subd::cap(&mut g, &(k..2 * k).collect::<Vec<_>>());
                 if g.to_mesh().volume() < 0.0 {
                     g.flipped()
                 } else {
@@ -1143,11 +1144,18 @@ fn to_nurbs(e: &Event) -> Reply {
     let flow = Flow::new("TSClay to NURBS");
     flow.step(e, &|_, _| Show::default(), &|_| {
         let (s, p) = target(e).ok_or("select a SubD object")?;
-        // A regular grid of quads is a uniform bicubic B-spline with the cage as control
-        // net, which is what Catmull–Clark converges to.
-        let rows = grid_rows(&p.welded(1e-7)).ok_or("only a cage that is one open grid of quads converts to one NURBS surface; use Subdivision Level for others")?;
-        let g = fit::surface_on_grid(&rows, [3, 3]).ok_or("surface")?;
-        let mut r = Reply::finish(vec![g]).say(format!("TSClay to NURBS: {} × {} control points", rows.len(), rows[0].len()));
+        let p = p.welded(1e-7);
+        let surfaces = patches::limit_surfaces(&p, &sharpness(&s.id, &p))?;
+        let count = surfaces.len();
+        let mut surfaces = surfaces.into_iter();
+        let made = match (count, surfaces.next()) {
+            (1, Some(only)) if !p.is_closed() => only,
+            (_, first) => Geo::Brep { faces: first.into_iter().chain(surfaces).collect(), solid: p.is_closed(), display: None },
+        };
+        let mut r = Reply::finish(vec![made]).say(format!(
+            "TSClay to NURBS: {count} surface(s){}",
+            if p.is_closed() { ", closed solid" } else { "" }
+        ));
         if e.flag("sd_delete_input", false) {
             r.delete.push(s.id.clone());
         }
@@ -1202,8 +1210,8 @@ pub fn library_shape(kind: &str, size: f64, thick: f64, f: &Frame) -> Poly {
         .collect();
     let mut g = subd::grid(&[lo, mid, hi], false, true);
     let k = n as u32;
-    g.faces.push((0..k).rev().collect());
-    g.faces.push((0..k).map(|i| 2 * k + i).collect());
+    subd::cap(&mut g, &(0..k).rev().collect::<Vec<_>>());
+    subd::cap(&mut g, &(2 * k..3 * k).collect::<Vec<_>>());
     if g.to_mesh().volume() < 0.0 {
         g.flipped()
     } else {
@@ -1813,8 +1821,7 @@ fn offset(e: &Event) -> Reply {
 
 /// The open border loops of a cage (vertex lists, in the faces' direction reversed).
 pub fn border_loops(p: &Poly) -> Vec<Vec<u32>> {
-    let filled = subd::fill_holes(p);
-    filled.faces[p.faces.len()..].to_vec()
+    subd::open_loops(p)
 }
 
 fn bridge(e: &Event) -> Reply {

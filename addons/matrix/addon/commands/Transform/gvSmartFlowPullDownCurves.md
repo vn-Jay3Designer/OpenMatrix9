@@ -1,6 +1,6 @@
 # Smart Flow Pull Down Curves
 
-Kéo các đường cong xuống bám lên mặt (theo pháp tuyến CPlane).
+Đưa bản sao đường cong trên mặt đích về mặt gốc để canh mẫu.
 
 - **Mã lệnh:** `gvSmartFlowPullDownCurves`
 - **Vị trí:** menu Transform, ô số 14
@@ -10,5 +10,5 @@ Kéo các đường cong xuống bám lên mặt (theo pháp tuyến CPlane).
 
 ## Cách dùng
 
-1. Chọn đường cong và mặt.
-2. Enter.
+1. Bấm mặt đích.
+2. Chọn đường cong trên đó, Enter.

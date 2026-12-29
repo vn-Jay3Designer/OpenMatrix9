@@ -17,6 +17,7 @@ tags = ["Cutters"]
 id = "BuilderGemCutter"
 label = "Gem Cutter"
 handler = "om9_addon_session"
+builtin = true
 # Panel BUILDERS + lệnh phụ trên thanh Command; chọn đá, xem trước, Enter để tạo.
 interactive = true
 builder = true

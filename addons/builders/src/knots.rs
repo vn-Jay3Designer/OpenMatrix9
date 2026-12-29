@@ -236,7 +236,8 @@ fn sweep_modulated_knot(
     cross_cap_h: f64,
     pass: f64,
     nurbs: bool,
-) -> Option<Mesh> {
+    name: &str,
+) -> Option<Geo> {
     if flat.len() < 2 {
         return None;
     }
@@ -248,9 +249,6 @@ fn sweep_modulated_knot(
     let up = e.plane.normal();
     let base_sec = knot_section(width, height, cap_h, nurbs);
     let cross_sec = knot_section(width, cross_h, cross_cap_h, nurbs);
-    if (height - cross_h).abs() < 1e-4 && (cap_h - cross_cap_h).abs() < 1e-4 {
-        return mesh::sweep(&path, closed, up, &base_sec);
-    }
     let half_pass = (pass / 2.0).max(0.05);
     let rings: Vec<Vec<Vec3>> = (0..path.len())
         .map(|i| {
@@ -273,7 +271,12 @@ fn sweep_modulated_knot(
                 .collect()
         })
         .collect();
-    mesh::loft_rings(&rings, closed)
+    let shown = mesh::loft_rings(&rings, closed)?.geo(name, None, None);
+    if !matches!(e.input, Input::Enter) {
+        return Some(shown);
+    }
+    // The strand is smooth by design: exact faces run along its whole length.
+    super::body::pipe_with(&rings, closed, true, 180.0, !nurbs, shown.clone()).or(Some(shown))
 }
 
 fn resample_flat(p: &[[f64; 2]], closed: bool, step: f64) -> Vec<[f64; 2]> {
@@ -597,10 +600,10 @@ pub(super) fn freeform_knot(e: &Event) -> Reply {
                 let reach = width * 2.5;
                 let zs = weave_all(&refs, pass, reach);
                 for ((flat, closed), z) in resampled.iter().zip(&zs) {
-                    if let Some(m) = sweep_modulated_knot(
-                        e, flat, z, *closed, width, height, 0.0, cross_h, 0.0, pass, nurbs,
+                    if let Some(g) = sweep_modulated_knot(
+                        e, flat, z, *closed, width, height, 0.0, cross_h, 0.0, pass, nurbs, "Knot",
                     ) {
-                        create.push(m.geo("Knot", None, None));
+                        create.push(g);
                     }
                 }
             } else {
@@ -622,18 +625,18 @@ pub(super) fn freeform_knot(e: &Event) -> Reply {
                     if loop_x_idx.contains(&idx) {
                         let pts = loop_bulge_segment(&seg.points, center, true, width, spacing);
                         let z = vec![0.0; pts.len()];
-                        if let Some(m) = sweep_modulated_knot(
-                            e, &pts, &z, false, width, height, 0.0, cross_h, 0.0, pass, nurbs,
+                        if let Some(g) = sweep_modulated_knot(
+                            e, &pts, &z, false, width, height, 0.0, cross_h, 0.0, pass, nurbs, "Knot (Loop X)",
                         ) {
-                            create.push(m.geo("Knot (Loop X)", None, None));
+                            create.push(g);
                         }
                     } else if loop_y_idx.contains(&idx) {
                         let pts = loop_bulge_segment(&seg.points, center, false, width, spacing);
                         let z = vec![0.0; pts.len()];
-                        if let Some(m) = sweep_modulated_knot(
-                            e, &pts, &z, false, width, height, 0.0, cross_h, 0.0, pass, nurbs,
+                        if let Some(g) = sweep_modulated_knot(
+                            e, &pts, &z, false, width, height, 0.0, cross_h, 0.0, pass, nurbs, "Knot (Loop Y)",
                         ) {
-                            create.push(m.geo("Knot (Loop Y)", None, None));
+                            create.push(g);
                         }
                     } else if cross_idx.contains(&idx) {
                         let pts = resample_flat(&seg.points, false, spacing);
@@ -649,10 +652,10 @@ pub(super) fn freeform_knot(e: &Event) -> Reply {
                                 }
                             })
                             .collect();
-                        if let Some(m) = sweep_modulated_knot(
-                            e, &pts, &z, false, width, height, 0.0, cross_h, 0.0, pass, nurbs,
+                        if let Some(g) = sweep_modulated_knot(
+                            e, &pts, &z, false, width, height, 0.0, cross_h, 0.0, pass, nurbs, "Knot (Cross)",
                         ) {
-                            create.push(m.geo("Knot (Cross)", None, None));
+                            create.push(g);
                         }
                     }
                 }
@@ -1010,9 +1013,8 @@ pub(super) fn grid_knot(e: &Event) -> Reply {
             .zip(&zs)
             .filter_map(|(flat, z)| {
                 sweep_modulated_knot(
-                    e, flat, z, true, width, height, cap_h, cross_h, cross_cap_h, pass, nurbs,
+                    e, flat, z, true, width, height, cap_h, cross_h, cross_cap_h, pass, nurbs, "Knot",
                 )
-                .map(|m| m.geo("Knot", None, None))
             })
             .collect();
         if out.is_empty() {

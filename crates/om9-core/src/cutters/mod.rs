@@ -36,6 +36,7 @@ pub mod library;
 pub mod microprong;
 pub mod plane_cube;
 pub mod quad_flip;
+pub mod row;
 
 /// Circumferential segments of one cutter ring. Fixed so a rebuild reproduces the same vertex
 /// count, volume and Boolean result.
@@ -329,7 +330,8 @@ pub fn loft(rings: &[Ring], segments: usize) -> Result<Mesh> {
 fn orient(mut mesh: Mesh) -> Mesh {
     if crate::settings::signed_volume(&mesh.vertices, &mesh.faces) < 0.0 {
         for face in &mut mesh.faces {
-            face.reverse();
+            // Keep the first corner: a flat side fanned from one corner stays such a fan.
+            face[1..].reverse();
         }
     }
     mesh

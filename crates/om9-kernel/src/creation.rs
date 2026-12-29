@@ -2372,6 +2372,13 @@ pub fn measure(brep: &dyn BrepSourceAccess, limits: &Limits) -> Result<Measures,
     measure_validated_source(brep.source())
 }
 
+/// What a check of a new body needs: whether it is one closed solid, and its volume to a
+/// thousandth. The area and the box are left at zero. Many times faster than [`measure`] on a body
+/// of free-form faces.
+pub fn measure_quick(brep: &om9_core::brep::Brep) -> Result<Measures, CreationError> {
+    measure_source(brep.source(), true)
+}
+
 /// Measure canonical source with admitted Rust-side validation scratch and
 /// cooperative cancellation before validation, during its admission callbacks,
 /// and after the native operation. OCCT's synchronous call itself is not
@@ -2425,22 +2432,26 @@ pub fn measure_native_3dm_cancellable_admitted(
 /// the volume of a curved cut takes about a second to integrate. The last results are kept by
 /// the digest of their source, so a body is integrated once.
 pub(crate) fn measure_validated_source(source: &str) -> Result<Measures, CreationError> {
+    measure_source(source, false)
+}
+
+fn measure_source(source: &str, quick: bool) -> Result<Measures, CreationError> {
     use sha2::{Digest, Sha256};
     use std::{collections::VecDeque, sync::{Mutex, PoisonError}};
     const KEPT: usize = 256;
-    static LAST: Mutex<VecDeque<([u8; 32], Measures)>> = Mutex::new(VecDeque::new());
-    let key: [u8; 32] = Sha256::digest(source.as_bytes()).into();
+    static LAST: Mutex<VecDeque<(([u8; 32], bool), Measures)>> = Mutex::new(VecDeque::new());
+    let key: ([u8; 32], bool) = (Sha256::digest(source.as_bytes()).into(), quick);
     if let Some((_, known)) = LAST.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|(k, _)| *k == key) {
         return Ok(*known);
     }
-    let measured = integrate_source(source)?;
+    let measured = integrate_source(source, quick)?;
     let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
     if last.len() == KEPT { last.pop_front(); }
     last.push_back((key, measured));
     Ok(measured)
 }
 
-fn integrate_source(source: &str) -> Result<Measures, CreationError> {
+fn integrate_source(source: &str, quick: bool) -> Result<Measures, CreationError> {
     let mut out = MeasuresOut {
         volume_mm3: 0.0,
         area_mm2: 0.0,
@@ -2460,7 +2471,7 @@ fn integrate_source(source: &str) -> Result<Measures, CreationError> {
             source.as_ptr(),
             source.len(),
             &mut out.volume_mm3,
-            &mut out.area_mm2,
+            if quick { std::ptr::null_mut() } else { &mut out.area_mm2 },
             &mut out.faces,
             &mut out.edges,
             &mut out.vertices,
@@ -2468,7 +2479,7 @@ fn integrate_source(source: &str) -> Result<Measures, CreationError> {
             &mut out.shells,
             &mut out.naked_edges,
             &mut out.closed,
-            out.bounds_mm.as_mut_ptr(),
+            if quick { std::ptr::null_mut() } else { out.bounds_mm.as_mut_ptr() },
             message.as_mut_ptr(),
             512,
         )

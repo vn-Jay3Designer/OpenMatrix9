@@ -8,7 +8,7 @@ impl Controller {
     pub(super) fn dispatch_geometry(
         &mut self,
         feature: &str,
-        _origin: InvocationOrigin,
+        origin: InvocationOrigin,
     ) -> Result<()> {
         // Stones on a selected TSClay object: the add-on's command (limit surface).
         if !self.is_running()
@@ -44,7 +44,7 @@ impl Controller {
             return self.run_addon_command(&code);
         }
         Self::availability(feature)?;
-        if self.is_running() {
+        if self.is_running() && !self.make_way(origin) {
             return Err(Error::Busy);
         }
         // One command at a time: a built-in command closes an open add-on builder or session.
@@ -122,7 +122,12 @@ impl Controller {
                 self.view_home()?;
                 return Ok(());
             }
-            VIEW_CENTER => {
+            super::VIEW_RESTORE => return self.restore_viewports(),
+            super::VIEW_SYNCHRONIZE => return self.synchronize_views(),
+            tool if super::WINDOW_VIEW_TOOLS.contains(&tool) => {
+                return Err(Error::Invalid("this view tool is used with the mouse in the OM9 window; ZoomExtents, ZoomSelected and Center work here"));
+            }
+            VIEW_CENTER | super::VIEW_CENTER_MENU => {
                 self.view_center()?;
                 return Ok(());
             }
@@ -317,6 +322,7 @@ impl Controller {
             "ExtractWire" | super::wireframe::EXTRACT_WIRE => {
                 return self.dispatch_wireframe(super::wireframe::EXTRACT_WIRE);
             }
+            MENU_REDUCE_MESH => return self.start_reduce_mesh(),
             "MeshStress" => {
                 // Menu or search invocation: the same command as typing `MeshStress` in the line.
                 self.insert_stress_meshes(super::stress::DEFAULT_STRESS_MESHES)?;

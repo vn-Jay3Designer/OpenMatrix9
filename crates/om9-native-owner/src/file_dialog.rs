@@ -35,6 +35,7 @@ pub enum DialogFilter {
     Stl,
     ViewImage,
     MatrixStyle,
+    Picture,
     Om9Style,
     GemReport,
     Keyboard,
@@ -189,6 +190,10 @@ pub fn choose_stl(
 ) -> Result<Option<PathBuf>, DialogError> {
     choose_impl(parent, mode, current, DialogFilter::Stl, false)
 }
+/// Open-only dialog for a picture (PNG, JPEG or BMP).
+pub fn choose_picture(parent: usize) -> Result<Option<PathBuf>, DialogError> {
+    choose_impl(parent, Mode::Open, None, DialogFilter::Picture, false)
+}
 /// Open-only dialog for a Matrix style archive.
 pub fn choose_matrix_style(parent: usize, current: Option<&Path>) -> Result<Option<PathBuf>, DialogError> {
     choose_impl(parent, Mode::Open, current, DialogFilter::MatrixStyle, false)
@@ -324,6 +329,7 @@ fn choose_custom(
                 w!("stl"),
                 "Untitled.stl",
             ),
+            DialogFilter::Picture => (w!("Open picture"), w!("Pictures"), w!("*.png;*.jpg;*.jpeg;*.bmp"), w!("png"), "Picture.png"),
             DialogFilter::MatrixStyle => (w!("Open style"), w!("OM9 and Matrix styles"), w!("*.om9s;*.mss;*.json"), w!("om9s"), "Style.om9s"),
             DialogFilter::Om9Style => (w!("Save OM9 style"), w!("OM9 style"), w!("*.om9s"), w!("om9s"), "Style.om9s"),
             DialogFilter::GemReport => (w!("Save Gem Report"), w!("Text report"), w!("*.txt"), w!("txt"), "Gem Report.txt"),
@@ -386,6 +392,7 @@ fn choose_custom(
                 DialogFilter::ThreeDm => "3dm",
                 DialogFilter::Stl => "stl",
                 DialogFilter::ViewImage => "png",
+                DialogFilter::Picture => "png",
                 DialogFilter::MatrixStyle => "om9s",
                 DialogFilter::Om9Style => "om9s",
                 DialogFilter::GemReport | DialogFilter::Keyboard | DialogFilter::Aliases => "txt",

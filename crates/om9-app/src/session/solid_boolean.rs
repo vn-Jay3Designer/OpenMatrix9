@@ -171,11 +171,18 @@ impl Controller {
             ));
         }
         let geometry = self.document().entities.get(&id).map(|e| &e.geometry);
-        if pending.feature == "OM9-SOLID-021" {
+        #[cfg(feature = "occt-brep")]
+        let takes = matches!(pending.feature, "OM9-SOLID-001" | "OM9-SOLID-002" | "OM9-SOLID-003" | "OM9-SOLID-004" | "SolidBooleanSplit")
+            && self.boolean_takes(id);
+        #[cfg(not(feature = "occt-brep"))]
+        let takes = false;
+        if takes {
+        } else if pending.feature == "OM9-SOLID-021" {
             if !matches!(geometry, Some(Geometry::Brep(_) | Geometry::NativeBrep(_) | Geometry::Surface(_))) {
                 return Err(Error::Invalid("Boss boundary: pick a surface, polysurface or solid"));
             }
-        } else if !matches!(geometry, Some(Geometry::Brep(_))) {
+        } else if !matches!(geometry, Some(Geometry::Brep(_)))
+            && !(pending.feature == "OM9-SOLID-005" && matches!(geometry, Some(Geometry::Surface(_)))) {
             return Err(Error::Invalid("selection is not a B-Rep solid"));
         }
         self.add_objects(&[id])?;

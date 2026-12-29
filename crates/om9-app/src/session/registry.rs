@@ -505,6 +505,14 @@ impl Controller {
             t if t.eq_ignore_ascii_case("Center") || t.eq_ignore_ascii_case("ViewCenter") => {
                 &["ViewCenter"]
             }
+            t if ["RestoreViewports", super::VIEW_RESTORE].iter().any(|n| t.eq_ignore_ascii_case(n)) => &[super::VIEW_RESTORE],
+            t if ["SynchronizeViews", super::VIEW_SYNCHRONIZE].iter().any(|n| t.eq_ignore_ascii_case(n)) => &[super::VIEW_SYNCHRONIZE],
+            t if t.eq_ignore_ascii_case(super::VIEW_CENTER_MENU) => &[super::VIEW_CENTER],
+            t if ["ZoomWindow", "ZW", "ViewZoomZoomWindow"].iter().any(|n| t.eq_ignore_ascii_case(n)) => &["ViewZoomZoomWindow"],
+            t if ["ZoomDynamic", "ViewZoomZoomDynamic"].iter().any(|n| t.eq_ignore_ascii_case(n)) => &["ViewZoomZoomDynamic"],
+            t if ["Zoom1To1", "ViewZoomZoom1To1"].iter().any(|n| t.eq_ignore_ascii_case(n)) => &["ViewZoomZoom1To1"],
+            t if ["Zoom1To1Calibrate", "ViewZoomZoom1To1Calibrate"].iter().any(|n| t.eq_ignore_ascii_case(n)) => &["ViewZoomZoom1To1Calibrate"],
+            t if ["Crosshairs", "OthersSetCrosshairs"].iter().any(|n| t.eq_ignore_ascii_case(n)) => &["OthersSetCrosshairs"],
             t if t.eq_ignore_ascii_case("4View") || t.eq_ignore_ascii_case("ViewFour") => &["ViewFour"],
             t if t.eq_ignore_ascii_case("MaxViewport") || t.eq_ignore_ascii_case("ViewMax") => &["ViewMax"],
             // Rhino 5 display mode commands for the active viewport.

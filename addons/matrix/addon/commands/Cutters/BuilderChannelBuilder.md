@@ -6,7 +6,7 @@ Một dao rãnh (channel) chạy theo hàng đá.
 - **Vị trí:** menu Cutters, ô số 3
 - **Icon:** `Resources/icons/cutters-minimal/BuilderChannelBuilder.svg`
 - **Gọi bằng dòng lệnh:** `BuilderChannelBuilder`, `gvChannelBuilder`, `ChannelBuilder`
-- **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
+- **Cách chạy:** lệnh có sẵn của OM9 (khối chính xác bằng lõi B-Rep); bản không có lõi dùng lệnh của add-on
 
 ## Cách dùng
 

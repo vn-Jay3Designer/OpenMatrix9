@@ -1,6 +1,6 @@
 # Flow Along Surface
 
-Đắp vật từ CPlane lên mặt (giữ độ cao so với mặt).
+Uốn vật từ mặt gốc sang mặt đích.
 
 - **Mã lệnh:** `TransformFlowAlongSurface`
 - **Vị trí:** menu Transform, ô số 27
@@ -10,5 +10,12 @@
 
 ## Cách dùng
 
-1. Chọn vật và mặt đích.
-2. Enter.
+1. Chọn vật, Enter.
+2. Bấm mặt gốc gần một góc.
+3. Bấm mặt đích gần góc tương ứng.
+
+## Tuỳ chọn (lệnh phụ)
+
+- Copy: giữ bản gốc.
+- Rigid: chỉ dời và xoay từng vật.
+- Plane: bấm hai góc làm mặt gốc phẳng.

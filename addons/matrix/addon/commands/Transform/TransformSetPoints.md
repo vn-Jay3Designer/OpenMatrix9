@@ -1,6 +1,6 @@
 # Set Points
 
-Đặt X, Y hoặc Z (theo CPlane) của mọi điểm của vật về cùng một giá trị.
+Đưa mọi điểm của vật về cùng một giá trị X, Y hoặc Z.
 
 - **Mã lệnh:** `TransformSetPoints`
 - **Vị trí:** menu Transform, ô số 29
@@ -10,10 +10,11 @@
 
 ## Cách dùng
 
-1. Chọn vật cần biến đổi (hoặc chọn sau khi gọi lệnh, Enter).
-2. Bật X/Y/Z cần đặt.
+1. Chọn vật, Enter.
+2. Bật SetX, SetY, SetZ cần đặt.
 3. Bấm điểm lấy giá trị.
 
 ## Tuỳ chọn (lệnh phụ)
 
-- X, Y, Z: trục được đặt.
+- SetX, SetY, SetZ: trục được đặt.
+- AlignTo: theo trục thế giới hoặc mặt phẳng vẽ.

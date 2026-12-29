@@ -1,32 +1,33 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-//! Micro-prong cutter: the row of scallops a channel leaves between its stones
-//! (`BuilderMicroProngCutter`).
+//! Micro prong cutter: the U shaped cuts across a row of stones that leave small prongs standing
+//! between them (`BuilderMicroProngCutter`, Matrix 8 book 2, pp. 282 and 283).
 //!
-//! One cutter is a rounded scallop sunk into the channel wall at a station along the stone row.
-//! `Count=0` places one scallop in every gap between two stones, which is the manual's default
-//! for a channel; a positive `Count` distributes that many scallops evenly along the row so the
-//! spacing is independent of the stones.
-//!
-//! `Angle=` shears each scallop along the row tangent, which is how a micro-prong leans towards
-//! the stone it holds (`Angle=0` is straight down).
+//! `Standard` puts one cutter under every stone and narrows its ends where the row bends, so
+//! that neighbours never meet; `Basic` leaves the ends straight. The width of the cutter follows
+//! from the prongs: `WidthAdjustment` is the width of metal left between two cutters, so a small
+//! value makes a wide cutter. `Middle` cuts between the stones instead.
 
 use crate::{
     Error, Result,
-    cutters::{MAX_CUTTERS, MIN_CUTTER_MM, loft, place, volume_mm3, Ring},
+    cutters::{
+        MIN_CUTTER_MM,
+        row::{Past, RowRail, RowStone},
+        sweep, volume_mm3,
+    },
     gem::GemSpec,
-    geometry::{Mesh, Point3, Transform},
+    geometry::{Mesh, Point3},
 };
 
-/// Micro Prong Cutter modes (manual p. 282: Standard, Middle, Basic).
+/// Micro Prong Cutter modes (manual p. 282).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MicroProngMode {
-    /// Cutters centered on each gem with tapered outer ends to avoid overlapping neighbors.
-    Standard,
-    /// Cutters centered between gems (gaps) — default for backward compatibility.
+    /// Centred on each stone, the ends fitted to the neighbours.
     #[default]
+    Standard,
+    /// Between the stones.
     Middle,
-    /// Cutters centered on each gem with uniform width (no end taper).
+    /// Centred on each stone, with straight ends.
     Basic,
 }
 
@@ -51,77 +52,44 @@ impl MicroProngMode {
     }
 }
 
-fn default_true() -> bool {
-    true
-}
-
-/// The typed parameters of the micro-prong cutter.
+/// The typed parameters of the micro prong cutter, all in mm.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct MicroProngParams {
-    /// The scallop radius, mm.
-    pub radius_mm: f64,
-    /// How far the scallop sinks below the girdle plane, mm.
-    pub depth_mm: f64,
-    /// How far the scallop rises above the girdle plane, mm.
-    pub height_mm: f64,
-    /// `0` places one scallop per gap (Middle) or one per stone (Standard/Basic); positive places `count` along the row.
-    pub count: usize,
-    /// Extra room between the row ends and the first/last scallop, mm.
-    pub spacing_mm: f64,
-    /// The lean of the scallop along the row tangent, degrees.
-    pub angle_deg: f64,
-    /// Ring segments of one scallop.
-    pub segments: usize,
-    /// Builder mode (Standard, Middle, Basic).
-    #[serde(default)]
     pub mode: MicroProngMode,
-    /// Vertical Z offset of the cutter, mm (Drop, manual p. 282).
-    #[serde(default)]
+    /// Lowers the cutter below the stone centre.
     pub drop_mm: f64,
-    /// Middle width override (0 = use `radius_mm * 2`), mm.
-    #[serde(default)]
+    /// Width of the cutter at its middle; 0 keeps it as wide as its ends.
     pub middle_width_mm: f64,
-    /// Width adjustment: narrows cutter to leave thicker prongs behind, mm.
-    #[serde(default)]
+    /// Width of the prong left between two cutters.
     pub width_adjustment_mm: f64,
-    /// Perpendicular bend factor (-1..1).
-    #[serde(default)]
-    pub bend: f64,
-    /// Extra length beyond the stone across the row, mm.
-    #[serde(default)]
+    /// Depth of the U below the stone centre.
+    pub height_mm: f64,
+    /// How far the ends of the cutter bend down.
+    pub bend_mm: f64,
+    /// How far the cutter goes past the stone on each side.
     pub length_mm: f64,
-    /// End width at A (0 = automatic), mm.
-    #[serde(default)]
-    pub start_width_mm: f64,
-    /// End width at B (0 = automatic), mm.
-    #[serde(default)]
-    pub end_width_mm: f64,
-    /// Mirror A/B ends symmetrically.
-    #[serde(default = "default_true")]
+    /// Extra width of the first and the last cutter, on the outer side.
+    pub start_mm: f64,
+    pub end_mm: f64,
+    /// Both ends of the row take the Start value.
     pub mirror: bool,
-    /// Flip A and B ends when `mirror` is off.
-    #[serde(default)]
+    /// Start and End change places.
     pub flip: bool,
 }
 
 impl Default for MicroProngParams {
     fn default() -> Self {
         Self {
-            radius_mm: 0.22,
-            depth_mm: 0.40,
-            height_mm: 0.30,
-            count: 0,
-            spacing_mm: 0.0,
-            angle_deg: 0.0,
-            segments: 16,
-            mode: MicroProngMode::Middle,
+            mode: MicroProngMode::Standard,
             drop_mm: 0.0,
             middle_width_mm: 0.0,
-            width_adjustment_mm: 0.0,
-            bend: 0.0,
-            length_mm: 0.0,
-            start_width_mm: 0.0,
-            end_width_mm: 0.0,
+            width_adjustment_mm: 0.35,
+            height_mm: 0.6,
+            bend_mm: 0.0,
+            length_mm: 0.5,
+            start_mm: 0.0,
+            end_mm: 0.0,
             mirror: true,
             flip: false,
         }
@@ -129,357 +97,157 @@ impl Default for MicroProngParams {
 }
 
 impl MicroProngParams {
-    /// Defaults measured from the row: a scallop about an eighth of the widest stone, sunk a
-    /// quarter of the deepest pavilion.
+    /// Defaults measured from the row: a prong a fifth of the stone wide, a U as deep as six
+    /// tenths of the pavilion.
     pub fn for_row(stones: &[GemSpec]) -> Result<Self> {
         let widest = stones.iter().map(|spec| spec.width_mm).fold(0.0, f64::max);
-        let deepest = stones
-            .iter()
-            .map(|spec| spec.pavilion_depth_mm)
-            .fold(0.0, f64::max);
+        let deepest = stones.iter().map(|spec| spec.pavilion_depth_mm).fold(0.0, f64::max);
         if widest <= 0.0 || deepest <= 0.0 {
             return Err(Error::Invalid("microprong gems"));
         }
-        let params = Self {
-            radius_mm: (widest * 0.12).clamp(MIN_CUTTER_MM * 2.0, 1.20),
-            depth_mm: (deepest * 0.25).max(MIN_CUTTER_MM),
-            height_mm: 0.30,
+        let neat = |value: f64| (value * 100.0).round() / 100.0;
+        Ok(Self {
+            width_adjustment_mm: neat((widest * 0.2).clamp(0.2, 0.8)),
+            height_mm: neat((deepest * 0.6).max(0.1)),
             ..Self::default()
-        };
-        params.validate()?;
-        Ok(params)
+        })
     }
 
     pub fn validate(&self) -> Result<()> {
-        let values = [
-            self.radius_mm,
-            self.depth_mm,
-            self.height_mm,
-            self.spacing_mm,
-            self.angle_deg,
-            self.drop_mm,
-            self.middle_width_mm,
-            self.width_adjustment_mm,
-            self.bend,
-            self.length_mm,
-            self.start_width_mm,
-            self.end_width_mm,
-        ];
-        if values.iter().any(|value| !value.is_finite()) {
-            return Err(Error::Invalid("microprong size"));
-        }
-        if self.radius_mm < MIN_CUTTER_MM || self.depth_mm < MIN_CUTTER_MM {
-            return Err(Error::Invalid("microprong radius"));
-        }
-        if self.radius_mm > 4.0 {
-            return Err(Error::Invalid("microprong radius"));
-        }
-        if self.height_mm < 0.0
-            || self.spacing_mm < 0.0
-            || self.middle_width_mm < 0.0
-            || self.width_adjustment_mm < 0.0
-            || self.length_mm < 0.0
-            || self.start_width_mm < 0.0
-            || self.end_width_mm < 0.0
-        {
-            return Err(Error::Invalid("microprong height"));
-        }
-        if !(-1.0..=1.0).contains(&self.bend) {
-            return Err(Error::Invalid("microprong bend"));
-        }
-        if self.angle_deg.abs() > 60.0 {
-            return Err(Error::Invalid("microprong angle"));
-        }
-        if !(6..=128).contains(&self.segments) {
-            return Err(Error::Invalid("microprong segments"));
-        }
-        if self.count > MAX_CUTTERS {
-            return Err(Error::Invalid("microprong count"));
-        }
-        Ok(())
+        let within = |value: f64, low: f64, high: f64, what: &'static str| {
+            if value.is_finite() && (low..=high).contains(&value) { Ok(()) } else { Err(Error::Invalid(what)) }
+        };
+        within(self.drop_mm, -20.0, 20.0, "microprong drop")?;
+        within(self.middle_width_mm, 0.0, 20.0, "microprong middle width")?;
+        within(self.width_adjustment_mm, 0.0, 20.0, "microprong width adjustment")?;
+        within(self.height_mm, MIN_CUTTER_MM, 50.0, "microprong height")?;
+        within(self.bend_mm, -20.0, 20.0, "microprong bend")?;
+        within(self.length_mm, 0.0, 50.0, "microprong length")?;
+        within(self.start_mm, -20.0, 20.0, "microprong start width")?;
+        within(self.end_mm, -20.0, 20.0, "microprong end width")
     }
 }
 
-/// The built micro-prong set in world space.
+/// The built micro prong set in world space.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MicroProngCutter {
-    /// The stones the set was built along, in row order (stable provenance).
+    /// The stones in row order (stable provenance).
     pub gem_ids: Vec<String>,
     pub cutters: Vec<Mesh>,
-    pub volumes_mm3: Vec<f64>,
     pub total_volume_mm3: f64,
     pub summary: String,
 }
 
-impl MicroProngCutter {
-    pub fn count(&self) -> usize {
-        self.cutters.len()
-    }
-
-    pub fn is_cutter(&self) -> bool {
-        true
-    }
-}
-
-/// Build one scallop per station along the ordered stone row.
-pub fn build_row(
-    stones: &[(String, GemSpec, Transform)],
-    params: &MicroProngParams,
-) -> Result<MicroProngCutter> {
-    if stones.is_empty() {
-        return Err(Error::Missing("microprong gems"));
-    }
+/// Build the cutters along a row of stones.
+pub fn build_row(stones: &[RowStone], params: &MicroProngParams) -> Result<MicroProngCutter> {
     params.validate()?;
-    let centres = stones
-        .iter()
-        .map(|(_, _, placement)| placement.point([0.0, 0.0, 0.0]))
-        .collect::<Result<Vec<_>>>()?;
-    let count = centres.len();
-    let tangent = if count >= 2 {
-        crate::settings::unit(crate::settings::sub(centres[count - 1], centres[0]))?
-    } else {
-        [1.0, 0.0, 0.0]
-    };
-    let girdle = stones
-        .iter()
-        .map(|(_, spec, _)| spec.girdle_mm * 0.5)
-        .fold(0.0, f64::max);
-
-    // Stations: for Middle mode, one per gap by default; for Standard/Basic, one centered on each stone.
-    let mut stations: Vec<(Point3, Point3, f64, f64)> = Vec::new();
-    let station_tangent = |index: usize| -> Point3 {
+    let rail = RowRail::new(stones, false, 0.0)?;
+    let count = rail.len();
+    // Half the way to the neighbour before and after stone `k`.
+    let half_gap = |k: usize, after: bool| -> f64 {
         if count < 2 {
-            return tangent;
+            return rail.ends_mm[0] + params.width_adjustment_mm * 0.5;
         }
-        let delta = if index == 0 {
-            crate::settings::sub(centres[1], centres[0])
-        } else if index + 1 == count {
-            crate::settings::sub(centres[count - 1], centres[count - 2])
-        } else {
-            crate::settings::sub(centres[index + 1], centres[index - 1])
-        };
-        crate::settings::unit(delta).unwrap_or(tangent)
+        let gaps = if rail.closed { count } else { count - 1 };
+        let gap = if after { k.min(gaps - 1) } else { (k + gaps - 1) % gaps };
+        // The outer side of an end stone is as wide as its inner side.
+        let gap = if !rail.closed && k == 0 { 0 } else { gap };
+        (rail.place(gap + 1) - rail.place(gap)) * 0.5
     };
-    let (start_w, end_w) = if params.mirror {
-        let w = params.start_width_mm.max(params.end_width_mm);
-        (w, w)
+    let (start, end) = if params.mirror {
+        (params.start_mm, params.start_mm)
     } else if params.flip {
-        (params.end_width_mm, params.start_width_mm)
+        (params.end_mm, params.start_mm)
     } else {
-        (params.start_width_mm, params.end_width_mm)
+        (params.start_mm, params.end_mm)
     };
-    if params.count == 0 {
-        match params.mode {
-            MicroProngMode::Middle => {
-                if count == 1 {
-                    stations.push((centres[0], tangent, stones[0].1.width_mm, 1.0));
-                } else {
-                    for index in 0..count - 1 {
-                        let mid = crate::settings::mul(
-                            crate::settings::add(centres[index], centres[index + 1]),
-                            0.5,
-                        );
-                        let seg_tan = crate::settings::unit(crate::settings::sub(
-                            centres[index + 1],
-                            centres[index],
-                        ))
-                        .unwrap_or(tangent);
-                        let end_scale = if index == 0 && start_w > 0.0 {
-                            (start_w / (params.radius_mm * 2.0)).clamp(0.2, 3.0)
-                        } else if index + 2 == count && end_w > 0.0 {
-                            (end_w / (params.radius_mm * 2.0)).clamp(0.2, 3.0)
-                        } else {
-                            1.0
-                        };
-                        stations.push((
-                            mid,
-                            seg_tan,
-                            stones[index].1.width_mm.min(stones[index + 1].1.width_mm),
-                            end_scale,
-                        ));
-                    }
-                }
-            }
-            MicroProngMode::Standard | MicroProngMode::Basic => {
-                for (index, (_, spec, _)) in stones.iter().enumerate() {
-                    let end_scale = if index == 0 && start_w > 0.0 {
-                        (start_w / (params.radius_mm * 2.0)).clamp(0.2, 3.0)
-                    } else if index + 1 == count && end_w > 0.0 {
-                        (end_w / (params.radius_mm * 2.0)).clamp(0.2, 3.0)
-                    } else {
-                        1.0
-                    };
-                    stations.push((centres[index], station_tangent(index), spec.width_mm, end_scale));
-                }
-            }
+    // Centre of each cutter on the row, and its reach before and behind it.
+    let mut places: Vec<(f64, f64, f64)> = Vec::new();
+    if params.mode == MicroProngMode::Middle {
+        if count < 2 {
+            return Err(Error::Missing("a second stone: Middle cuts between the stones"));
+        }
+        let gaps = if rail.closed { count } else { count - 1 };
+        for k in 0..gaps {
+            let half = (rail.place(k + 1) - rail.place(k)) * 0.5;
+            places.push((rail.place(k) + half, half * 0.35, half * 0.35));
         }
     } else {
-        let mut total = 0.0;
-        for pair in centres.windows(2) {
-            total += crate::settings::norm(crate::settings::sub(pair[1], pair[0]));
-        }
-        let start = crate::settings::add(
-            centres[0],
-            crate::settings::mul(tangent, params.spacing_mm),
-        );
-        let usable = (total - params.spacing_mm * 2.0).max(0.0);
-        let avg_w = stones.iter().map(|(_, s, _)| s.width_mm).sum::<f64>() / count as f64;
-        for index in 0..params.count {
-            let t = if params.count == 1 {
-                0.0
-            } else {
-                index as f64 / (params.count - 1) as f64
-            };
-            let end_scale = if index == 0 && start_w > 0.0 {
-                (start_w / (params.radius_mm * 2.0)).clamp(0.2, 3.0)
-            } else if index + 1 == params.count && end_w > 0.0 {
-                (end_w / (params.radius_mm * 2.0)).clamp(0.2, 3.0)
-            } else {
-                1.0
-            };
-            stations.push((
-                crate::settings::add(start, crate::settings::mul(tangent, usable * t)),
-                tangent,
-                avg_w,
-                end_scale,
-            ));
+        for k in 0..count {
+            let edge = params.width_adjustment_mm * 0.5;
+            let mut before = half_gap(k, false) - edge;
+            let mut after = half_gap(k, true) - edge;
+            if !rail.closed {
+                before += if k == 0 { start } else { 0.0 };
+                after += if k + 1 == count { end } else { 0.0 };
+            }
+            places.push((rail.place(k), before, after));
         }
     }
-    if stations.is_empty() {
-        return Err(Error::Invalid("microprong row"));
+    if places.iter().any(|(_, a, b)| a + b < MIN_CUTTER_MM * 2.0) {
+        return Err(Error::Invalid("microprong width adjustment: the prongs fill the space between the stones"));
     }
 
-    let shear = params.angle_deg.to_radians().tan();
-    let mut cutters = Vec::with_capacity(stations.len());
-    let mut volumes = Vec::with_capacity(stations.len());
-    let base_radius = if params.middle_width_mm > 0.0 {
-        (params.middle_width_mm * 0.5).max(MIN_CUTTER_MM)
-    } else {
-        params.radius_mm
-    };
-    let effective_radius = (base_radius - params.width_adjustment_mm * 0.5).max(MIN_CUTTER_MM);
-    for (station, tan, stone_width, end_scale) in stations {
-        let mut across = crate::settings::cross([0.0, 0.0, 1.0], tan);
-        if crate::settings::norm(across) < 1.0e-9 {
-            across = [0.0, 1.0, 0.0];
-        }
-        let across = crate::settings::unit(across)?;
-        let r = (effective_radius * end_scale).max(MIN_CUTTER_MM);
-        let mesh = if matches!(params.mode, MicroProngMode::Standard | MicroProngMode::Basic) {
-            // Centered on the stone across the row: a closed block/scallop spanning the stone width + length.
-            let half_across = (stone_width * 0.5 + params.length_mm).max(r);
-            let outer_half_tan = if params.mode == MicroProngMode::Standard {
-                (r * 0.75).max(MIN_CUTTER_MM)
-            } else {
-                r
-            };
-            let top = girdle + params.height_mm + params.drop_mm;
-            let bottom = -params.depth_mm + params.drop_mm;
-            let bend_shift = params.bend * r;
-            let corner = |along_tan: f64, across_dist: f64, z: f64| -> Point3 {
-                let lift = (z - bottom) * shear;
-                [
-                    station[0] + tan[0] * (along_tan + lift) + across[0] * (across_dist + bend_shift),
-                    station[1] + tan[1] * (along_tan + lift) + across[1] * (across_dist + bend_shift),
-                    station[2] + z,
-                ]
-            };
-            let vertices = vec![
-                corner(-outer_half_tan, -half_across, bottom),
-                corner(outer_half_tan, -half_across, bottom),
-                corner(r, 0.0, bottom),
-                corner(outer_half_tan, half_across, bottom),
-                corner(-outer_half_tan, half_across, bottom),
-                corner(-r, 0.0, bottom),
-                corner(-outer_half_tan, -half_across, top),
-                corner(outer_half_tan, -half_across, top),
-                corner(r, 0.0, top),
-                corner(outer_half_tan, half_across, top),
-                corner(-outer_half_tan, half_across, top),
-                corner(-r, 0.0, top),
-            ];
-            let faces = vec![
-                vec![0, 5, 4, 3, 2, 1],
-                vec![6, 7, 8, 9, 10, 11],
-                vec![0, 1, 7, 6],
-                vec![1, 2, 8, 7],
-                vec![2, 3, 9, 8],
-                vec![3, 4, 10, 9],
-                vec![4, 5, 11, 10],
-                vec![5, 0, 6, 11],
-            ];
-            crate::cutters::solid(vertices, faces)?
-        } else {
-            let mut local_params = *params;
-            local_params.radius_mm = r;
-            let rings = scallop_rings(&local_params, girdle);
-            let local = loft(&rings, params.segments)?;
-            let shifted_station = [station[0], station[1], station[2] + params.drop_mm];
-            let placed = place(&local, &Transform::translation(shifted_station))?;
-            // Lean the scallop along the row tangent / bend across when non-zero.
-            if shear.abs() > 1.0e-9 || params.bend.abs() > 1.0e-9 {
-                let z_bottom = shifted_station[2] - params.depth_mm;
-                let span = (girdle + params.height_mm + params.depth_mm).max(MIN_CUTTER_MM);
-                let vertices = placed
-                    .vertices
-                    .iter()
-                    .map(|point| {
-                        let dz = point[2] - z_bottom;
-                        let lift = dz * shear;
-                        let bend_off = params.bend * r * (dz / span);
-                        [
-                            point[0] + tan[0] * lift + across[0] * bend_off,
-                            point[1] + tan[1] * lift + across[1] * bend_off,
-                            point[2],
-                        ]
-                    })
-                    .collect::<Vec<_>>();
-                let sheared = Mesh {
-                    vertices,
-                    faces: placed.faces.clone(),
-                    normals: Vec::new(),
-                    colors: placed.colors.clone(),
-                    corner_uvs: placed.corner_uvs.clone(),
-                };
-                crate::settings::inspect_solid(&sheared)?;
-                sheared
-            } else {
-                placed
+    let fan = params.mode == MicroProngMode::Standard;
+    let plain = params.middle_width_mm == 0.0 && params.bend_mm == 0.0;
+    let mut cutters = Vec::with_capacity(places.len());
+    let mut total = 0.0;
+    for (place, before, after) in places {
+        let middle = rail.station(place, Past::Arc)?;
+        let reach = middle.half_mm + params.length_mm;
+        let top = middle.crown_mm + middle.half_mm * 0.2 - params.drop_mm;
+        let bottom = -params.height_mm - params.drop_mm;
+        let half = (before + after) * 0.5;
+        let shift = (after - before) * 0.5;
+        let rows: i32 = if plain { 1 } else { 8 };
+        let mut sections = Vec::new();
+        for row in -rows..=rows {
+            if plain && row == 0 {
+                continue;
             }
-        };
-        let volume = volume_mm3(&mesh)?;
-        volumes.push(volume);
+            let t = f64::from(row) / f64::from(rows);
+            let blend = t * t;
+            let (wide, off) = if params.middle_width_mm > 0.0 {
+                let inner = params.middle_width_mm * 0.5;
+                (inner + (half - inner) * blend, shift * blend)
+            } else {
+                (half, shift)
+            };
+            let sag = -params.bend_mm * blend;
+            // The U: a flat mouth, straight walls and a round floor.
+            // (every section keeps its walls, so the sections of one cutter match).
+            let round = wide.min((top - bottom) * 0.98);
+            let mut outline = vec![(off + wide, top), (off - wide, top)];
+            for i in 0..=16 {
+                let (sin, cos) = (std::f64::consts::PI * f64::from(i) / 16.0).sin_cos();
+                outline.push((off - wide * cos, bottom + round * (1.0 - sin)));
+            }
+            let mut section: Vec<Point3> = Vec::with_capacity(outline.len());
+            for (along, up) in outline {
+                let base = if fan {
+                    rail.station(place + along, Past::Arc)?.point(0.0, t * reach, up + sag)
+                } else {
+                    middle.point(along, t * reach, up + sag)
+                };
+                section.push(base);
+            }
+            sections.push(section);
+        }
+        let mesh = sweep(&sections)?;
+        total += volume_mm3(&mesh)?;
         cutters.push(mesh);
     }
-    let total: f64 = volumes.iter().sum();
     let summary = format!(
-        "Micro Prong Cutter {:.2} mm × {} on {} stone{} · {:.3} mm³",
-        params.radius_mm,
+        "Micro Prong {} · {} cutter{} on {count} stone{} · {total:.3} mm³",
+        params.mode.label(),
         cutters.len(),
-        count,
+        if cutters.len() == 1 { "" } else { "s" },
         if count == 1 { "" } else { "s" },
-        total
     );
     Ok(MicroProngCutter {
-        gem_ids: stones.iter().map(|(id, _, _)| id.clone()).collect(),
+        gem_ids: rail.order.iter().map(|&i| stones[i].0.clone()).collect(),
         cutters,
-        volumes_mm3: volumes,
         total_volume_mm3: total,
         summary,
     })
-}
-
-/// The rounded scallop rings: a bottom pole, a curved wall and the top ring at the girdle plane.
-fn scallop_rings(params: &MicroProngParams, girdle_half: f64) -> Vec<Ring> {
-    let steps = 5;
-    let mut rings = Vec::with_capacity(steps + 1);
-    let top = girdle_half + params.height_mm;
-    let bottom = -params.depth_mm;
-    for step in 0..=steps {
-        let t = step as f64 / steps as f64;
-        let z = bottom + (top - bottom) * t;
-        let radius = params.radius_mm * (1.0 - (1.0 - t) * (1.0 - t)).sqrt();
-        rings.push(Ring::round(z, radius));
-    }
-    rings
 }

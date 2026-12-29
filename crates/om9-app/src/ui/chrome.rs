@@ -277,18 +277,18 @@ impl MatrixApp {
                             (if self.controller.file_history_status().settings.is_some() { "✓ Save History in File" } else { "Save History in File" }, "", "", None, 8),
                             ("", "", "", None, 0),
                             ("Incremental Save", "", "", None, 0),
-                            ("User Library", "FileUserLibrary", "", None, 0),
-                            ("User Library Add...", "FileUserLibraryAdd", "", None, 0),
+                            ("User Library", "FileUserLibrary", "", None, 9),
+                            ("User Library Add...", "FileUserLibraryAdd", "", None, 9),
                             ("Submit to CAD/CAM", "FileStullerSubmit", "", None, 0),
                             ("Export and Zip", "", "", None, 0),
                             ("Insert...", "", "Ctrl+I", None, 0),
                             ("Import...", "FileImport", "", None, 1),
                             ("Export Selected...", "FileExportSelected", "", None, 2),
                             ("Export with Origin...", "", "", None, 0),
-                            ("Notes", "FileNotes", "", None, 0),
+                            ("Notes", "FileNotes", "", None, 9),
                             ("", "", "", None, 0),
                             ("Properties...", "", "", None, 5),
-                            ("Print...", "FilePrint", "Ctrl+P", None, 0),
+                            ("Print...", "FilePrint", "Ctrl+P", None, 9),
                             ("", "", "", None, 0),
                             ("Send...", "", "", None, 0),
                             ("Exit", "", "", None, 3),
@@ -334,6 +334,7 @@ impl MatrixApp {
                                         self.invoke(kind.feature_id(), InvocationOrigin::Menu);
                                     }
                                     8 => self.toggle_file_history(),
+                                    9 => { self.open_file_menu_command(icon); }
                                     _ => {}
                                 }}
                                 ui.close();

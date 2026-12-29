@@ -4572,7 +4572,7 @@ pub fn sew_faces(
     };
     if closed {
         let t = std::time::Instant::now();
-        let m = measure(&body, limits)?;
+        let m = crate::creation::measure_quick(&body)?;
         profile("sew_faces measure", t);
         if m.solids != 1 || !m.closed || m.naked_edges != 0 || m.volume_mm3 <= 0.0 {
             return Err(EditingError::Invalid(format!(

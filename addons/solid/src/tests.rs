@@ -341,8 +341,8 @@ fn solid_points_on_moves_a_corner() {
     );
     assert!(r.done, "{}", r.prompt);
     let m = replaced(&r, 0);
-    // Clicked in the Top view: the point moves in the CPlane, keeping its height.
-    assert!(m.vertices.contains(&[3.0, 3.0, 2.0]));
+    // A typed point is the place itself (a click in a view keeps the height along that view).
+    assert!(m.vertices.contains(&[3.0, 3.0, 3.0]));
     assert!(!m.vertices.contains(&[2.0, 2.0, 2.0]));
     assert_eq!(m.vertices.len(), 8);
 }

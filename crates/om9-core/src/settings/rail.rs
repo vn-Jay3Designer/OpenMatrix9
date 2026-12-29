@@ -122,7 +122,7 @@ pub enum RailPullMode {
     Rigid,
     /// Keep the part's axial position, pull it radially only.
     Deform,
-    /// Pull only the bottom `zone` of the part radially down onto the rail, preserving the top.
+    /// Stretch the part down until its foot follows the rail; its top stays (the Matrix way).
     Conform,
 }
 
@@ -247,7 +247,12 @@ pub fn pull_mesh(mesh: &Mesh, rail: &Rail, mode: RailPullMode) -> Result<(Mesh, 
                 *vertex = target;
             }
         }
-        RailPullMode::Conform => return pull_mesh_conform(mesh, rail, 0.35, 0.0),
+        RailPullMode::Conform => {
+            out = pull_settings(std::slice::from_ref(mesh), rail, 1.0, 0.0)?.remove(0);
+            for (from, to) in mesh.vertices.iter().zip(&out.vertices) {
+                max_displacement = max_displacement.max(norm(sub(*to, *from)));
+            }
+        }
     }
     let axial_span = if min_axial.is_finite() && max_axial.is_finite() {
         max_axial - min_axial
@@ -266,15 +271,17 @@ pub fn pull_mesh(mesh: &Mesh, rail: &Rail, mode: RailPullMode) -> Result<(Mesh, 
     ))
 }
 
-/// Pull only the base `zone_fraction` (closest to the rail center radially) of a mesh onto
-/// `rail.radius_mm + gap_mm` with linear falloff, leaving the upper gem/crown area untouched.
-pub fn pull_mesh_conform(
-    mesh: &Mesh,
+/// Stretch settings down to the rail: the lowest point of each setting lands on the rail circle
+/// (plus `gap_mm`) and follows its curve, the top of the `zone` stays where it is, and everything
+/// between moves in proportion. Bodies whose boxes touch are one setting, such as the prongs and
+/// the rails of a head, and are stretched together.
+pub fn pull_settings(
+    bodies: &[Mesh],
     rail: &Rail,
     zone_fraction: f64,
     gap_mm: f64,
-) -> Result<(Mesh, MeshPullReport)> {
-    if mesh.vertices.is_empty() || mesh.faces.is_empty() {
+) -> Result<Vec<Mesh>> {
+    if bodies.is_empty() || bodies.iter().any(|m| m.vertices.is_empty() || m.faces.is_empty()) {
         return Err(Error::Invalid("rail mesh"));
     }
     if !zone_fraction.is_finite() || !(0.05..=1.0).contains(&zone_fraction) {
@@ -283,58 +290,72 @@ pub fn pull_mesh_conform(
     if !gap_mm.is_finite() || !(-5.0..=5.0).contains(&gap_mm) {
         return Err(Error::Invalid("rail conform gap"));
     }
-    let mut radial_dists = Vec::with_capacity(mesh.vertices.len());
-    let mut min_r = f64::INFINITY;
-    let mut max_r = f64::NEG_INFINITY;
-    for vertex in &mesh.vertices {
-        let relative = sub(*vertex, rail.center);
-        let axial = dot(relative, rail.axis);
-        let radial = sub(relative, mul(rail.axis, axial));
-        let d = norm(radial);
-        if d <= 1.0e-9 {
+    let boxes: Vec<[Point3; 2]> = bodies.iter().map(|mesh| bounds(&mesh.vertices)).collect();
+    let mut group: Vec<usize> = (0..bodies.len()).collect();
+    for i in 0..bodies.len() {
+        for j in 0..i {
+            let touch = (0..3).all(|k| boxes[i][0][k] <= boxes[j][1][k] && boxes[j][0][k] <= boxes[i][1][k]);
+            if touch && group[i] != group[j] {
+                let (from, to) = (group[i], group[j]);
+                for g in &mut group {
+                    if *g == from { *g = to; }
+                }
+            }
+        }
+    }
+    let radius = rail.radius_mm + gap_mm;
+    if radius <= 0.0 {
+        return Err(Error::Invalid("rail conform gap"));
+    }
+    let mut out = bodies.to_vec();
+    for leader in 0..bodies.len() {
+        let members: Vec<usize> = (0..bodies.len()).filter(|i| group[*i] == leader).collect();
+        if members.is_empty() { continue; }
+        let points: Vec<Point3> = members.iter().flat_map(|i| bodies[*i].vertices.iter().copied()).collect();
+        let [low, high] = bounds(&points);
+        let middle = sub(mul(add(low, high), 0.5), rail.center);
+        let radial = sub(middle, mul(rail.axis, dot(middle, rail.axis)));
+        if norm(radial) <= 1.0e-6 {
             return Err(Error::Invalid("rail mesh on axis"));
         }
-        min_r = min_r.min(d);
-        max_r = max_r.max(d);
-        radial_dists.push((d, axial, unit(radial)?));
-    }
-    let span = (max_r - min_r).max(1.0e-6);
-    let cutoff = min_r + span * zone_fraction;
-    let target_r = rail.radius_mm + gap_mm;
-    let delta_r = target_r - min_r;
-    let mut out = mesh.clone();
-    let mut max_displacement = 0.0_f64;
-    let mut max_radial_error = 0.0_f64;
-    let mut min_axial = f64::INFINITY;
-    let mut max_axial = f64::NEG_INFINITY;
-    for (idx, vertex) in out.vertices.iter_mut().enumerate() {
-        let (r, axial, dir) = radial_dists[idx];
-        min_axial = min_axial.min(axial);
-        max_axial = max_axial.max(axial);
-        if r <= cutoff {
-            let weight = ((cutoff - r) / (span * zone_fraction)).clamp(0.0, 1.0);
-            let next_r = (r + delta_r * weight).max(1.0e-3);
-            let moved = add(self_center(rail, axial), mul(dir, next_r));
-            max_displacement = max_displacement.max(norm(sub(moved, *vertex)));
-            max_radial_error = max_radial_error.max((next_r - target_r).abs() * weight);
-            *vertex = moved;
+        let mut up = unit(radial)?;
+        // A setting that is only a little lopsided still stands straight up.
+        for k in 0..3 {
+            if up[k].abs() > 0.9994 && rail.axis[k].abs() < 1.0e-6 {
+                let sign = up[k].signum();
+                up = [0.0; 3];
+                up[k] = sign;
+            }
+        }
+        let side = cross(rail.axis, up);
+        let height = |p: Point3| dot(sub(p, rail.center), up);
+        let bottom = points.iter().map(|p| height(*p)).fold(f64::INFINITY, f64::min);
+        let top = points.iter().map(|p| height(*p)).fold(f64::NEG_INFINITY, f64::max);
+        let zone = (top - bottom) * zone_fraction;
+        if zone <= 1.0e-9 {
+            return Err(Error::Invalid("rail mesh is flat"));
+        }
+        for i in members {
+            for vertex in &mut out[i].vertices {
+                let raised = (height(*vertex) - bottom) / zone;
+                if raised >= 1.0 { continue; }
+                let across = dot(sub(*vertex, rail.center), side);
+                if across.abs() >= radius * 0.98 {
+                    return Err(Error::Invalid("setting is wider than the finger rail"));
+                }
+                let floor = (radius * radius - across * across).sqrt();
+                *vertex = add(*vertex, mul(up, (floor - bottom) * (1.0 - raised)));
+            }
+            out[i].normals.clear();
         }
     }
-    let axial_span = if min_axial.is_finite() && max_axial.is_finite() {
-        max_axial - min_axial
-    } else {
-        0.0
-    };
-    Ok((
-        out,
-        MeshPullReport {
-            mode: RailPullMode::Conform,
-            vertices: mesh.vertices.len(),
-            max_displacement_mm: max_displacement,
-            max_radial_error_mm: max_radial_error,
-            axial_span_mm: axial_span,
-        },
-    ))
+    Ok(out)
+}
+
+fn bounds(points: &[Point3]) -> [Point3; 2] {
+    points.iter().fold([[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]], |[low, high], p| {
+        [std::array::from_fn(|k| low[k].min(p[k])), std::array::from_fn(|k| high[k].max(p[k]))]
+    })
 }
 
 #[cfg(test)]
@@ -428,16 +449,28 @@ mod tests {
         assert!(report.axial_span_mm > 0.0);
     }
 
+    /// A block 4 x 4 x 6 standing on x = 11..17, as a prong and a wider rail beside it.
     #[test]
-    fn phase1_conform_pull_moves_base_to_rail_and_preserves_crown() {
-        let mesh = sphere([14.0, 0.0, 0.0], 4.0, 24).unwrap();
-        let rail = rail();
-        let max_before = mesh.vertices.iter().map(|v| v[0]).fold(f64::NEG_INFINITY, f64::max);
-        let (conformed, report) = pull_mesh_conform(&mesh, &rail, 0.35, 0.0).unwrap();
-        let min_after = conformed.vertices.iter().map(|v| v[0]).fold(f64::INFINITY, f64::min);
-        let max_after = conformed.vertices.iter().map(|v| v[0]).fold(f64::NEG_INFINITY, f64::max);
-        assert_eq!(report.mode, RailPullMode::Conform);
-        assert!((min_after - 10.0).abs() < 0.05, "base should touch rail: {min_after}");
-        assert!((max_after - max_before).abs() < 1.0e-9, "upper half preserved");
+    fn a_head_is_stretched_to_the_rail_and_keeps_its_top() {
+        let block = |x: [f64; 2], y: [f64; 2]| {
+            let at = |i: usize| [x[i & 1], y[(i >> 1) & 1], if i & 4 == 0 { -1.0 } else { 1.0 }];
+            Mesh {
+                vertices: (0..8).map(at).collect(),
+                faces: [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]]
+                    .iter().map(|f| f.to_vec()).collect(),
+                normals: Vec::new(), colors: Vec::new(), corner_uvs: Vec::new(),
+            }
+        };
+        let bodies = [block([11.0, 17.0], [2.0, 3.0]), block([12.0, 14.0], [-3.0, 3.0]), block([11.0, 17.0], [-3.0, -2.0])];
+        let out = pull_settings(&bodies, &rail(), 1.0, 0.0).unwrap();
+        for (before, after) in bodies.iter().zip(&out) {
+            for (a, b) in before.vertices.iter().zip(&after.vertices) {
+                assert!((a[1] - b[1]).abs() < 1.0e-9 && (a[2] - b[2]).abs() < 1.0e-9);
+                if a[0] == 17.0 { assert_eq!(a, b); }
+                if a[0] == 11.0 { assert!((b[0].hypot(b[1]) - 10.0).abs() < 1.0e-9); }
+                if a[0] == 14.0 { assert!(b[0] < 14.0 && b[0] > 13.0); }
+            }
+        }
+        assert!(pull_settings(&[block([11.0, 17.0], [-10.5, 10.5])], &rail(), 1.0, 0.0).is_err());
     }
 }

@@ -260,6 +260,11 @@ pub fn outlines(spec: &Spec, frame: &Frame) -> Result<Vec<Vec<Nc>>, String> {
     Ok(layout(spec)?.iter().map(|glyph| glyph.iter().map(|contour| contour_curve(contour, frame)).collect()).collect())
 }
 
+/// One laid-out letter's contours as closed curves on `frame`.
+pub fn contours(glyph: &Glyph, frame: &Frame) -> Vec<Nc> {
+    glyph.iter().map(|contour| contour_curve(contour, frame)).collect()
+}
+
 fn contour_curve(contour: &[[f64; 2]], frame: &Frame) -> Nc {
     let pts: Vec<Vec3> = contour.iter().map(|p| frame.point([p[0], p[1], 0.0])).collect();
     let segs = (pts.len() - 1) / 3;

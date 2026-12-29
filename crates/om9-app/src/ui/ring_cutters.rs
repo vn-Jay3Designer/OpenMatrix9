@@ -9,7 +9,7 @@
 use eframe::egui;
 use om9_core::{
     cutters::{
-        bezel::{BezelCutterDims, CutterPosition},
+        bezel::CutterPosition,
         boolean::{BooleanMode, CutterKeep},
         boolean_builder::{AutoAdjust, BooleanBuilderOp},
         plane_cube::{CutterQuad, PlaneCubeKind},
@@ -272,19 +272,6 @@ impl MatrixApp {
         }
         ui.separator();
 
-        let is_dims = params.dims.is_some();
-        ui.horizontal(|ui| {
-            if ui.selectable_label(!is_dims, "Profile").clicked() && is_dims {
-                params.dims = None;
-                dirty = true;
-            }
-            if ui.selectable_label(is_dims, "Dimensional").clicked() && !is_dims {
-                let mut d = BezelCutterDims::default();
-                d.count = params.count.max(1);
-                params.dims = Some(d);
-                dirty = true;
-            }
-        });
         ui.add_space(4.0);
 
         egui::ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
@@ -324,9 +311,6 @@ impl MatrixApp {
                         }
                     }
                 });
-                dirty |= number_row(ui, "Height", &mut dims.height_mm, " mm");
-                dirty |= number_row(ui, "Length", &mut dims.length_mm, " mm");
-                dirty |= number_row(ui, "2D Scale", &mut dims.scale_2d_percent, "%");
                 dirty |= number_row(ui, "Cutter Length", &mut dims.cutter_length_mm, " mm");
                 dirty |= number_row(ui, "X Inside", &mut dims.x_inside_mm, " mm");
                 dirty |= number_row(ui, "X Outside", &mut dims.x_outside_mm, " mm");
@@ -634,9 +618,6 @@ impl MatrixApp {
                 });
                 ui.separator();
                 dirty |= number_row(ui, "Size", &mut pc.size_mm, " mm");
-                if pc.kind.is_plane() {
-                    dirty |= number_row(ui, "Cut Thickness", &mut pc.plane_thickness_mm, " mm");
-                }
                 dirty |= number_row(ui, "Offset X", &mut pc.offset_mm[0], " mm");
                 dirty |= number_row(ui, "Offset Y", &mut pc.offset_mm[1], " mm");
                 dirty |= number_row(ui, "Offset Z", &mut pc.offset_mm[2], " mm");

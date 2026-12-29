@@ -53,7 +53,7 @@ fn executable_reopens_box_extracts_source_wireframe_and_undoes_as_one_step() {
     use std::process::{Command, Stdio};
     let path=std::env::temp_dir().join(format!("om9-executable-wireframe-{}.om9",uuid::Uuid::new_v4()));
     let mut child=Command::new(env!("CARGO_BIN_EXE_om9"))
-        .arg("--mcp").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        .arg("--mcp").env("OM9_MCP_ADDONS", "0").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let input=tool(1,"om9_new",json!({"name":"reopened box"}))
         + &tool(2,"om9_command",json!({"text":"Box 4 5 6"}))
         + &tool(3,"om9_save",json!({"path":path}))
@@ -103,7 +103,7 @@ fn executable_reopens_mixed_wire_sources_and_saves_one_undo_transaction() {
     let base = std::env::temp_dir().join(format!("om9-mixed-wire-executable-{}",uuid::Uuid::new_v4()));
     let input_path = base.with_extension("om9"); let output_path = base.with_extension("result.om9");
     paired::save_attested(&input_path, &mut document, limits, 0.1);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_om9")).arg("--mcp")
+    let mut child = Command::new(env!("CARGO_BIN_EXE_om9")).arg("--mcp").env("OM9_MCP_ADDONS", "0")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let input = tool(1,"om9_open",json!({"path":input_path}))
         + &tool(2,"om9_select",json!({"all":true}))
@@ -194,7 +194,7 @@ fn executable_reopens_native_fit_selection_and_undoes() {
     let input_path = base.with_extension("om9");
     let output_path = base.with_extension("result.om9");
     paired::save(&input_path, &document, &limits, &Cancellation::default()).unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_om9")).arg("--mcp")
+    let mut child = Command::new(env!("CARGO_BIN_EXE_om9")).arg("--mcp").env("OM9_MCP_ADDONS", "0")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let input = tool(1, "om9_open", json!({"path": input_path}))
         + &tool(2, "om9_select", json!({"all": true}))
@@ -255,26 +255,27 @@ fn executable_reopens_certified_box_intersection_and_undoes() {
         assert!(!std::path::Path::new(&path).exists());
         paired::save(std::path::Path::new(&path), &doc, &limits, &Cancellation::default()).unwrap();
     }
-    let mut child = Command::new(env!("CARGO_BIN_EXE_om9")).arg("--mcp")
+    let mut child = Command::new(env!("CARGO_BIN_EXE_om9")).arg("--mcp").env("OM9_MCP_ADDONS", "0")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let input = tool(1, "om9_open", json!({"path": input_path}))
         + &tool(2, "om9_select", json!({"all": true}))
         + &tool(3, "om9_command", json!({"text": "Boolean2Objects"}))
-        + &tool(4, "om9_command", json!({"text": "Intersection"}))
-        + &tool(5, "om9_command", json!({"text": ""}))
-        + &tool(6, "om9_undo", json!({}))
-        + &tool(7, "om9_redo", json!({}))
-        + &tool(8, "om9_save", json!({"path": output_path}));
+        + &tool(4, "om9_command", json!({"text": "DeleteInput=No"}))
+        + &tool(5, "om9_command", json!({"text": "Intersection"}))
+        + &tool(6, "om9_command", json!({"text": ""}))
+        + &tool(7, "om9_undo", json!({}))
+        + &tool(8, "om9_redo", json!({}))
+        + &tool(9, "om9_save", json!({"path": output_path}));
     child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
     let replies: Vec<Value> = std::str::from_utf8(&output.stdout).unwrap().lines()
         .map(|line| serde_json::from_str(line).unwrap()).collect();
-    assert_eq!(replies.len(), 8);
+    assert_eq!(replies.len(), 9);
     for reply in &replies { assert_eq!(ok(reply)["result"]["ok"].as_bool().unwrap_or(true), true, "{reply}"); }
-    assert_eq!(ok(&replies[4])["state"]["document"]["objects"], 3);
-    assert_eq!(ok(&replies[5])["state"]["document"]["objects"], 2);
-    assert_eq!(ok(&replies[6])["state"]["document"]["objects"], 3);
+    assert_eq!(ok(&replies[5])["state"]["document"]["objects"], 3);
+    assert_eq!(ok(&replies[6])["state"]["document"]["objects"], 2);
+    assert_eq!(ok(&replies[7])["state"]["document"]["objects"], 3);
     let saved = om9_app::session::Controller::open_archive_for_batch(&output_path, limits).unwrap().document().clone();
     for (id, source) in &doc.entities { assert_eq!(saved.entities.get(id), Some(source)); }
     let result = saved.entities.values().find(|entity| !doc.entities.contains_key(&entity.id)).unwrap();

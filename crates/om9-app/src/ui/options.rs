@@ -33,6 +33,8 @@ pub(super) struct Preferences {
     pub(super) interface_percent: u32,
     pub(super) autosave: super::autosave::AutosavePreferences,
     dimension: DimensionDefaults,
+    /// Pixels of this screen in a millimetre, measured by Zoom 1:1 Calibrate. 0: not yet.
+    pub(super) screen_pixels_per_mm: f64,
 }
 
 /// Style of new dimensions, kept between sessions.
@@ -75,6 +77,7 @@ impl Default for Preferences {
             interface_percent: 100,
             autosave: Default::default(),
             dimension: Default::default(),
+            screen_pixels_per_mm: 0.0,
         }
     }
 }
@@ -114,6 +117,7 @@ impl Preferences {
     fn valid(self) -> bool {
         (0.05..=0.999).contains(&self.zoom_scale)
             && self.look.valid()
+            && (0.0..=50.0).contains(&self.screen_pixels_per_mm)
             && [self.wireframe_objects, self.shaded_objects, self.ghosted_objects].iter().all(|style| style.valid())
             && (80..=160).contains(&self.interface_percent)
             && self.autosave.valid()
@@ -203,6 +207,13 @@ impl Options {
 }
 
 impl MatrixApp {
+    pub(super) fn keep_screen_scale(&mut self, pixels_per_mm: f64) -> Result<()> {
+        let mut next = self.options.preferences;
+        next.screen_pixels_per_mm = pixels_per_mm;
+        self.options.save(next)?;
+        self.options.preferences = next;
+        Ok(())
+    }
     pub(super) fn options_draft(&self) -> Draft {
         Draft {
             preferences: self.options.preferences,

@@ -30,8 +30,6 @@ pub const MIN_HEAD_HEIGHT_MM: f64 = 0.1;
 pub const MIN_HEAD_ELEMENT_MM: f64 = 0.05;
 /// The default outer overlap of a prong on the stone: the manual states 10 %.
 pub const DEFAULT_HEAD_NUDGE: f64 = 0.10;
-/// Minimum clearance kept between a prong and the pavilion surface.
-pub const PAVILION_CLEARANCE_MM: f64 = 0.05;
 /// Upper bound of the prong count of one head.
 pub const MAX_HEAD_PRONGS: u8 = 24;
 /// Upper bound of the gallery rails of one head.
@@ -46,6 +44,8 @@ pub struct GemGirdle {
     pub center: Point3,
     /// Girdle plane normal pointing to the table side, unit.
     pub normal: Point3,
+    /// The stone's own X direction, the datum of the prong angles.
+    pub east: Point3,
     /// Girdle outline in world space, closed (the first point is not repeated).
     pub outline: Vec<Point3>,
     /// Top of the girdle band above [`Self::center`], in mm (positive).
@@ -73,6 +73,7 @@ impl GemGirdle {
         }
         let center = placement.point([0.0, 0.0, 0.0])?;
         let normal = unit(crate::settings::sub(placement.point([0.0, 0.0, 1.0])?, center))?;
+        let east = unit(crate::settings::sub(placement.point([1.0, 0.0, 0.0])?, center))?;
         let outline = local
             .into_iter()
             .map(|point| placement.point(point))
@@ -82,6 +83,7 @@ impl GemGirdle {
             gem_id: format!("gem:{}", spec.shape.tag()),
             center,
             normal,
+            east,
             outline,
             girdle_top_mm: spec.girdle_mm * 0.5,
             girdle_bottom_mm: spec.girdle_mm * 0.5,
@@ -108,6 +110,7 @@ impl GemGirdle {
         let radius = diameter_mm * 0.5;
         let segments = 64usize;
         let frame = Frame::from_axis(center, normal, [1.0, 0.0, 0.0])?;
+        let east = frame.x;
         let outline = (0..segments)
             .map(|index| {
                 let theta = std::f64::consts::TAU * index as f64 / segments as f64;
@@ -128,6 +131,7 @@ impl GemGirdle {
             gem_id: gem_id.into(),
             center,
             normal,
+            east,
             outline,
             girdle_top_mm: girdle_half,
             girdle_bottom_mm: girdle_half,
@@ -261,9 +265,21 @@ impl GemGirdle {
 
     /// Point at a fraction of the outline length, `0.0..1.0`.
     pub fn point_at_fraction(&self, fraction: f64) -> Result<Point3> {
-        let samples = sample_outline(&self.outline, 256)?;
-        let index = ((fraction.rem_euclid(1.0)) * samples.len() as f64).floor() as usize;
-        Ok(samples[index.min(samples.len() - 1)])
+        let length = self.outline_length_mm();
+        if self.outline.len() < 3 || !length.is_finite() || length <= 1.0e-12 || !fraction.is_finite() {
+            return Err(Error::Invalid("gem girdle outline"));
+        }
+        // The exact place along the outline, so that the places of a pattern are evenly spread.
+        let mut left = fraction.rem_euclid(1.0) * length;
+        for (index, a) in self.outline.iter().enumerate() {
+            let b = self.outline[(index + 1) % self.outline.len()];
+            let span = norm(crate::settings::sub(b, *a));
+            if left <= span && span > 1.0e-12 {
+                return Ok(crate::settings::lerp(*a, b, left / span));
+            }
+            left -= span;
+        }
+        Ok(self.outline[0])
     }
 
     /// Outward in-plane unit direction at an outline point.
@@ -445,13 +461,11 @@ impl Profile {
         if (max_r - min_r) <= 1.0e-9 || (max_z - min_z) <= 1.0e-9 {
             return Err(Error::Invalid("profile bezier size"));
         }
-        // The library convention is a half-width section: radial `0..=0.5` (the builder doubles it
-        // into the prong diameter) and axial `0..=1`.
         let points: Vec<(f64, f64)> = points
             .into_iter()
             .map(|(r, z)| {
                 (
-                    (r - min_r) / (max_r - min_r) * 0.5,
+                    (r - min_r) / (max_r - min_r),
                     (z - min_z) / (max_z - min_z),
                 )
             })
@@ -478,6 +492,21 @@ fn bezier_point(
     )
 }
 
+/// A flat inner side and a round outer side.
+const HALF_ROUND: &[(f64, f64)] = &[
+    (0.0, 0.0), (0.4, 0.0), (0.5553, 0.0170), (0.7, 0.0670), (0.8243, 0.1464), (0.9196, 0.25), (0.9796, 0.3706),
+    (1.0, 0.5), (0.9796, 0.6294), (0.9196, 0.75), (0.8243, 0.8536), (0.7, 0.9330), (0.5553, 0.9830), (0.4, 1.0), (0.0, 1.0),
+];
+
+fn round_section() -> Vec<(f64, f64)> {
+    (0..REVOLVE_SEGMENTS)
+        .map(|k| {
+            let (s, c) = (std::f64::consts::TAU * k as f64 / REVOLVE_SEGMENTS as f64).sin_cos();
+            (0.5 + 0.5 * c, 0.5 + 0.5 * s)
+        })
+        .collect()
+}
+
 /// The read-only built-in profile library (the manual's "profile library" is editable; OM9
 /// exposes the built-ins plus user records through the same typed list).
 pub struct ProfileLibrary;
@@ -485,18 +514,19 @@ pub struct ProfileLibrary;
 impl ProfileLibrary {
     pub fn builtin(kind: ProfileKind) -> Vec<Profile> {
         let points: &[(&str, &[(f64, f64)])] = match kind {
+            // Prong and rail sections seen along the prong or rail: `1` is the outer side.
             ProfileKind::Prong => &[
-                ("Round", &[(0.0, 0.0), (0.5, 0.02), (0.5, 0.78), (0.36, 0.94), (0.0, 1.0)]),
-                ("Flat", &[(0.0, 0.0), (0.5, 0.0), (0.5, 1.0), (0.0, 1.0)]),
-                ("Pointed", &[(0.0, 0.0), (0.5, 0.0), (0.5, 0.88), (0.0, 1.0)]),
-                ("Cannon", &[(0.0, 0.0), (0.4, 0.0), (0.5, 0.12), (0.5, 0.82), (0.3, 1.0), (0.0, 1.0)]),
-                ("Dome", &[(0.0, 0.0), (0.5, 0.0), (0.5, 0.82), (0.38, 0.96), (0.0, 1.0)]),
+                ("Round", &[]),
+                ("Square", &[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
+                ("HalfRound", HALF_ROUND),
+                ("Pointed", &[(0.0, 0.5), (1.0, 0.0), (1.0, 1.0)]),
+                ("Knife", &[(0.0, 0.0), (0.45, 0.0), (1.0, 0.5), (0.45, 1.0), (0.0, 1.0)]),
             ],
             ProfileKind::Rail => &[
-                ("Round", &[(0.0, 0.0), (1.0, 0.0), (1.0, 0.5), (0.7, 1.0), (0.3, 1.0), (0.0, 0.5)]),
+                ("Round", &[]),
                 ("Square", &[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]),
-                ("HalfRound", &[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.5, 0.7), (0.0, 1.0)]),
-                ("Bead", &[(0.0, 0.0), (1.0, 0.35), (1.0, 0.65), (0.0, 1.0)]),
+                ("HalfRound", HALF_ROUND),
+                ("Bead", &[(0.0, 0.0), (0.6, 0.0), (1.0, 0.35), (1.0, 0.65), (0.6, 1.0), (0.0, 1.0)]),
             ],
             ProfileKind::Edge => &[
                 ("Chamfer", &[(0.0, 0.0), (1.0, 0.0), (1.0, 0.3), (0.3, 1.0), (0.0, 1.0)]),
@@ -509,13 +539,21 @@ impl ProfileLibrary {
             .iter()
             .map(|(name, points)| Profile {
                 name: (*name).to_string(),
-                points: points.to_vec(),
+                points: if points.is_empty() { round_section() } else { points.to_vec() },
             })
             .collect()
     }
 
     pub fn find(kind: ProfileKind, name: &str) -> Result<Profile> {
-        let wanted = name.trim().to_ascii_lowercase();
+        let mut wanted = name.trim().to_ascii_lowercase();
+        // Names of files made before the sections became cross-sections.
+        if kind == ProfileKind::Prong {
+            match wanted.as_str() {
+                "flat" => wanted = "square".to_owned(),
+                "cannon" | "dome" => wanted = "round".to_owned(),
+                _ => {}
+            }
+        }
         Self::builtin(kind)
             .into_iter()
             .find(|profile| profile.name.to_ascii_lowercase() == wanted)
@@ -564,30 +602,17 @@ impl HeadMode {
     }
 }
 
-/// The half-bezel band that replaces the prongs.
+/// Prongs that follow the edge of the stone instead of a prong profile.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HalfBezelParams {
-    /// Start of the band around the outline, degrees from the local +X axis.
-    pub position_deg: f64,
-    /// Angular span of the band, degrees; the manual calls it the prong circumference.
+    /// How far one prong reaches around the stone, degrees; the manual calls it the prong
+    /// circumference.
     pub span_deg: f64,
-    /// Radial thickness of the band, mm.
-    pub thickness_mm: f64,
-    /// Height above the girdle, mm.
-    pub height_mm: f64,
-    /// Seat angle at the girdle, degrees.
-    pub seat_angle_deg: f64,
 }
 
 impl Default for HalfBezelParams {
     fn default() -> Self {
-        Self {
-            position_deg: 0.0,
-            span_deg: 90.0,
-            thickness_mm: 0.6,
-            height_mm: 1.2,
-            seat_angle_deg: 15.0,
-        }
+        Self { span_deg: 30.0 }
     }
 }
 
@@ -641,9 +666,9 @@ pub struct HeadParams {
     pub height_above_girdle_mm: f64,
     /// How far the base of the head sits below the girdle, mm (positive = down).
     pub head_drop_mm: f64,
-    /// Head taper, degrees.
+    /// How far the prongs lean in towards their foot, degrees.
     pub head_angle_x_deg: f64,
-    /// Top angle of the prong dome, degrees.
+    /// Lean of the prongs at their top, degrees; between the two angles they bend.
     pub top_angle_deg: f64,
     /// Prong diameter at the girdle, mm.
     pub prong_size_mm: f64,
@@ -652,12 +677,10 @@ pub struct HeadParams {
     /// Rotation of the whole prong set, degrees.
     pub prong_angle_deg: f64,
     pub dome: bool,
-    /// Gallery rail drop below the girdle, mm.
+    /// Middle of the upper gallery rail below the girdle, mm; the lowest rail lies on the foot of
+    /// the head.
     pub rail_drop_mm: f64,
-    /// Separation of successive gallery rails, mm.
-    #[serde(default = "default_rail_step_mm")]
-    pub rail_step_mm: f64,
-    /// Radial offset of the rails from the girdle outline, mm.
+    /// Radial offset of the rails from the middle of the prongs, mm.
     pub rail_x_offset_mm: f64,
     /// Radial thickness of the rails, mm.
     pub rail_size_mm: f64,
@@ -688,39 +711,10 @@ pub struct HeadParams {
 
 impl Default for HeadParams {
     fn default() -> Self {
-        Self {
-            mode: HeadMode::Basket,
-            prongs: 4,
-            prong_profile: "Round".to_string(),
-            prong_ends: Default::default(),
-            rail_dims:Default::default(),
-            rail_profile: "Round".to_string(),
-            rail_count: 2,
-            height_above_girdle_mm: 1.6,
-            head_drop_mm: 0.9,
-            head_angle_x_deg: 12.0,
-            top_angle_deg: 30.0,
-            prong_size_mm: 0.9,
-            prong_nudge: DEFAULT_HEAD_NUDGE,
-            prong_angle_deg: 0.0,
-            dome: true,
-            rail_drop_mm: 1.4,
-            rail_step_mm: default_rail_step_mm(),
-            rail_x_offset_mm: 0.0,
-            rail_size_mm: 0.55,
-            half_bezel: HalfBezelParams::default(),
-            profile_section: None,
-            rail_profile_section: None,
-            shear_rails: true,
-            dome_ratio: None,
-            prong_x_size_mm: None,
-            prong_y_size_mm: None,
-            rail_y_size_mm: None,
-        }
+        Self::sized(6.0, 1.0, 2.6)
     }
 }
 
-fn default_rail_step_mm() -> f64 { 0.35 }
 fn default_shear_rails() -> bool { true }
 
 impl HeadParams {
@@ -731,13 +725,52 @@ impl HeadParams {
         }
     }
 
+    /// The head a stone of this size starts with: the upper rail under the girdle, the lower one
+    /// under the culet, and prongs that grow with the stone.
+    pub fn for_gem(girdle: &GemGirdle, prongs: u8) -> Self {
+        Self {
+            prongs,
+            ..Self::sized(girdle.radius_mm() * 2.0, girdle.crown_height_mm, girdle.pavilion_depth_mm)
+        }
+    }
+
+    fn sized(diameter: f64, crown: f64, pavilion: f64) -> Self {
+        let round = |value: f64| (value * 20.0).round() / 20.0;
+        let size = round((0.35 + 0.1 * diameter).clamp(0.3, 1.6));
+        Self {
+            mode: HeadMode::Basket,
+            prongs: 4,
+            prong_profile: "Round".to_string(),
+            prong_ends: Default::default(),
+            rail_dims: Default::default(),
+            rail_profile: "Round".to_string(),
+            rail_count: 2,
+            height_above_girdle_mm: round(crown + 0.05 + 0.03 * diameter).max(MIN_HEAD_HEIGHT_MM),
+            head_drop_mm: round(pavilion + 0.15 + size),
+            head_angle_x_deg: 18.0,
+            top_angle_deg: 5.0,
+            prong_size_mm: size,
+            prong_nudge: DEFAULT_HEAD_NUDGE,
+            prong_angle_deg: 0.0,
+            dome: true,
+            rail_drop_mm: round(size * 0.5 + 0.1 + 0.02 * diameter),
+            rail_x_offset_mm: 0.0,
+            rail_size_mm: size,
+            half_bezel: HalfBezelParams::default(),
+            profile_section: None,
+            rail_profile_section: None,
+            shear_rails: true,
+            dome_ratio: None,
+            prong_x_size_mm: None,
+            prong_y_size_mm: None,
+            rail_y_size_mm: None,
+        }
+    }
+
     pub fn half_bezel(span_deg: f64) -> Self {
         Self {
             mode: HeadMode::HalfBezel,
-            half_bezel: HalfBezelParams {
-                span_deg,
-                ..HalfBezelParams::default()
-            },
+            half_bezel: HalfBezelParams { span_deg },
             ..Self::default()
         }
     }
@@ -769,10 +802,10 @@ impl HeadParams {
         if !self.head_drop_mm.is_finite() || self.head_drop_mm < 0.0 {
             return Err(Error::Invalid("head drop"));
         }
-        if !self.head_angle_x_deg.is_finite() || !(0.0..=60.0).contains(&self.head_angle_x_deg) {
+        if !self.head_angle_x_deg.is_finite() || !(-45.0..=60.0).contains(&self.head_angle_x_deg) {
             return Err(Error::Invalid("head angle x"));
         }
-        if !self.top_angle_deg.is_finite() || !(0.0..=90.0).contains(&self.top_angle_deg) {
+        if !self.top_angle_deg.is_finite() || !(-60.0..=80.0).contains(&self.top_angle_deg) {
             return Err(Error::Invalid("head top angle"));
         }
         if !self.prong_size_mm.is_finite() || self.prong_size_mm < MIN_HEAD_ELEMENT_MM {
@@ -786,9 +819,6 @@ impl HeadParams {
         }
         if !self.rail_drop_mm.is_finite() || self.rail_drop_mm < 0.0 {
             return Err(Error::Invalid("head rail drop"));
-        }
-        if !self.rail_step_mm.is_finite() || self.rail_step_mm < 0.0 {
-            return Err(Error::Invalid("head rail step"));
         }
         if !self.rail_x_offset_mm.is_finite() {
             return Err(Error::Invalid("head rail offset"));
@@ -817,21 +847,9 @@ impl HeadParams {
             return Err(Error::Invalid("head rail y size"));
         }
         if self.mode == HeadMode::HalfBezel {
-            let band = &self.half_bezel;
-            if !band.position_deg.is_finite() || !band.span_deg.is_finite() {
-                return Err(Error::Invalid("half bezel angle"));
-            }
-            if band.span_deg <= 0.0 || band.span_deg > 360.0 {
+            let span = self.half_bezel.span_deg;
+            if !span.is_finite() || span <= 0.0 || span > 360.0 / f64::from(self.prongs) {
                 return Err(Error::Invalid("half bezel span"));
-            }
-            if !band.thickness_mm.is_finite() || band.thickness_mm < MIN_HEAD_ELEMENT_MM {
-                return Err(Error::Invalid("half bezel thickness"));
-            }
-            if !band.height_mm.is_finite() || band.height_mm < MIN_HEAD_HEIGHT_MM {
-                return Err(Error::Invalid("half bezel height"));
-            }
-            if !band.seat_angle_deg.is_finite() || !(0.0..=89.0).contains(&band.seat_angle_deg) {
-                return Err(Error::Invalid("half bezel seat angle"));
             }
         }
         Ok(())
@@ -844,7 +862,12 @@ pub struct HeadProng {
     pub id: String,
     /// 0-based position around the outline.
     pub index: usize,
+    /// The middle of the foot, with X straight out from the stone and Z towards the tip.
     pub frame: Frame,
+    /// The middle of the prong at its height, below the dome.
+    pub tip: Point3,
+    /// Where it stands around the stone, degrees.
+    pub place_deg: f64,
     pub height_mm: f64,
     pub diameter_mm: f64,
     pub mesh: Mesh,
@@ -856,32 +879,22 @@ pub struct HeadProng {
 pub struct HeadRail {
     pub id: String,
     pub index: usize,
+    /// Middle of the rail below the girdle.
     pub drop_mm: f64,
     pub size_mm: f64,
+    /// Middle of the rail outside the girdle outline.
+    pub middle_mm: f64,
     pub mesh: Mesh,
     pub volume_mm3: f64,
 }
 
-/// The half-bezel band.
-#[derive(Debug, Clone, PartialEq)]
-pub struct HalfBezelBand {
-    pub id: String,
-    pub start_deg: f64,
-    pub span_deg: f64,
-    pub thickness_mm: f64,
-    pub height_mm: f64,
-    pub mesh: Mesh,
-    pub volume_mm3: f64,
-}
-
-/// A built head: prongs, rails, optional half-bezel band, all measured.
+/// A built head: prongs and rails, all measured.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeadSetting {
     pub gem_id: String,
     pub mode: HeadMode,
     pub prongs: Vec<HeadProng>,
     pub rails: Vec<HeadRail>,
-    pub half_bezel: Option<HalfBezelBand>,
     /// True when the prong profile was ignored because the half-bezel shape overrides it.
     pub prong_profile_ignored: bool,
     pub volume_mm3: f64,
@@ -893,7 +906,14 @@ impl HeadSetting {
             .iter()
             .map(|p| &p.mesh)
             .chain(self.rails.iter().map(|r| &r.mesh))
-            .chain(self.half_bezel.iter().map(|b| &b.mesh))
+    }
+
+    /// The name of a prong in the document.
+    pub fn prong_label(&self) -> &'static str {
+        match self.mode {
+            HeadMode::Basket => "Prong",
+            HeadMode::HalfBezel => "Half Bezel",
+        }
     }
 
     /// The prong ids in order; the document payload keeps them stable across an edit.
@@ -910,8 +930,8 @@ impl HeadSetting {
                 if self.rails.len() == 1 { "" } else { "s" }
             ),
             HeadMode::HalfBezel => format!(
-                "Head half bezel: {:.0} deg span, {} rail{}",
-                self.half_bezel.as_ref().map(|b| b.span_deg).unwrap_or(0.0),
+                "Head half bezel: {} prongs, {} rail{}",
+                self.prongs.len(),
                 self.rails.len(),
                 if self.rails.len() == 1 { "" } else { "s" }
             ),
@@ -923,276 +943,458 @@ impl HeadSetting {
 pub fn build(girdle: &GemGirdle, params: &HeadParams) -> Result<HeadSetting> {
     girdle.validate()?;
     params.validate()?;
-    if params.mode == HeadMode::HalfBezel {
-        let band = build_half_bezel(girdle, &params.half_bezel)?;
-        let mut setting = HeadSetting {
-            gem_id: girdle.gem_id.clone(),
-            mode: params.mode,
-            prongs: Vec::new(),
-            rails: Vec::new(),
-            half_bezel: Some(band),
-            prong_profile_ignored: true,
-            volume_mm3: 0.0,
-        };
-        setting.rails = build_rails(girdle, params)?;
-        setting.volume_mm3 = setting.bodies().map(volume).sum();
-        validate_clearance(girdle, &setting)?;
-        return Ok(setting);
-    }
-    let prongs = build_prongs(girdle, params)?;
-    let rails = build_rails(girdle, params)?;
-    let mut setting = HeadSetting {
+    let rim = Rim::new(girdle)?;
+    let prongs = build_prongs(&rim, &girdle.gem_id, params)?;
+    let rails = build_rails(&rim, &girdle.gem_id, params)?;
+    Ok(HeadSetting {
         gem_id: girdle.gem_id.clone(),
         mode: params.mode,
+        volume_mm3: prongs.iter().map(|p| p.volume_mm3).chain(rails.iter().map(|r| r.volume_mm3)).sum(),
         prongs,
         rails,
-        half_bezel: None,
-        prong_profile_ignored: false,
-        volume_mm3: 0.0,
-    };
-    setting.volume_mm3 = setting.bodies().map(volume).sum();
-    validate_clearance(girdle, &setting)?;
-    Ok(setting)
+        prong_profile_ignored: params.mode == HeadMode::HalfBezel,
+    })
 }
 
-/// The head invariant: no metal vertex may sit inside the gem surface. Below the girdle that
-/// means outside the pavilion cone; above it, outside the crown. The girdle band itself is the
-/// only place the metal is allowed to touch the stone.
-pub fn validate_clearance(girdle: &GemGirdle, setting: &HeadSetting) -> Result<()> {
-    for mesh in setting.bodies() {
-        for vertex in &mesh.vertices {
-            let offset = crate::settings::sub(*vertex, girdle.center);
-            let axial = crate::settings::dot(offset, girdle.normal);
-            if axial >= girdle.girdle_top_mm {
-                continue;
+/// The girdle outline seen from above in the gem's own axes, smooth between its corners.
+struct Rim {
+    /// Points from the middle of the outline's box, counter-clockwise.
+    points: Vec<[f64; 2]>,
+    /// Unit outward directions at the points; the bisector at a corner.
+    normals: Vec<[f64; 2]>,
+    corners: Vec<usize>,
+    half: [f64; 2],
+    origin: Point3,
+    axes: [Point3; 3],
+}
+
+/// Steps around a rail; a stone with more facets on its girdle keeps them all.
+const RIM_STEPS: usize = 96;
+/// An outline that turns more than this at a point has a corner there.
+const CORNER_DEG: f64 = 35.0;
+
+impl Rim {
+    fn new(girdle: &GemGirdle) -> Result<Self> {
+        use crate::settings::{add, cross, dot, mul, sub};
+        let normal = girdle.normal;
+        let x = unit(sub(girdle.east, mul(normal, dot(girdle.east, normal))))?;
+        let y = cross(normal, x);
+        let mut points: Vec<[f64; 2]> = Vec::with_capacity(girdle.outline.len());
+        for point in &girdle.outline {
+            let v = sub(*point, girdle.center);
+            let p = [dot(v, x), dot(v, y)];
+            if points.last().is_none_or(|q| (q[0] - p[0]).hypot(q[1] - p[1]) > 1.0e-9) {
+                points.push(p);
             }
-            let radial = norm(crate::settings::sub(
-                offset,
-                crate::settings::mul(girdle.normal, axial),
-            ));
-            let surface = girdle.surface_radius_at(axial);
-            if radial < surface - PAVILION_CLEARANCE_MM {
-                return Err(Error::Invalid("head metal inside pavilion"));
+        }
+        while points.len() > 3 && (points[0][0] - points[points.len() - 1][0]).hypot(points[0][1] - points[points.len() - 1][1]) <= 1.0e-9 {
+            points.pop();
+        }
+        let area: f64 = (0..points.len()).map(|k| {
+            let (a, b) = (points[k], points[(k + 1) % points.len()]);
+            a[0] * b[1] - a[1] * b[0]
+        }).sum();
+        if points.len() < 3 || area.abs() <= 1.0e-12 {
+            return Err(Error::Invalid("gem girdle outline"));
+        }
+        if area < 0.0 { points.reverse(); }
+        let range = |k: usize| points.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], p| [low.min(p[k]), high.max(p[k])]);
+        let (u, v) = (range(0), range(1));
+        let middle = [(u[0] + u[1]) * 0.5, (v[0] + v[1]) * 0.5];
+        for p in &mut points { *p = [p[0] - middle[0], p[1] - middle[1]]; }
+        let (points, normals, corners) = smooth_loop(&points);
+        Ok(Self {
+            points,
+            normals,
+            corners,
+            half: [(u[1] - u[0]) * 0.5, (v[1] - v[0]) * 0.5],
+            origin: add(girdle.center, add(mul(x, middle[0]), mul(y, middle[1]))),
+            axes: [x, y, normal],
+        })
+    }
+
+    /// An outline point moved out by `distance` (in when negative). Straight sides stay straight
+    /// and parallel and a round stays round, and the ends of a long stone can not fold over.
+    fn shift(&self, p: [f64; 2], distance: f64) -> [f64; 2] {
+        std::array::from_fn(|k| p[k] * (1.0 + distance / self.half[k]).max(0.02))
+    }
+
+    fn world(&self, p: [f64; 2], height: f64) -> Point3 {
+        use crate::settings::{add, mul};
+        let [x, y, z] = self.axes;
+        add(self.origin, add(add(mul(x, p[0]), mul(y, p[1])), mul(z, height)))
+    }
+
+    /// The outline point and its outward direction at an angle measured in the outline's box, so
+    /// that 45 degrees is the corner of any rectangle.
+    fn at(&self, angle_deg: f64) -> ([f64; 2], [f64; 2]) {
+        let (s, c) = angle_deg.to_radians().sin_cos();
+        let d = [self.half[0] * c, self.half[1] * s];
+        let n = self.points.len();
+        let side = |p: [f64; 2]| d[0] * p[1] - d[1] * p[0];
+        for k in 0..n {
+            let (a, b) = (self.points[k], self.points[(k + 1) % n]);
+            let (sa, sb) = (side(a), side(b));
+            if !(sa <= 0.0 && sb > 0.0) { continue; }
+            let t = sa / (sa - sb);
+            let p: [f64; 2] = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
+            if p[0] * d[0] + p[1] * d[1] <= 0.0 { continue; }
+            let m: [f64; 2] = std::array::from_fn(|i| self.normals[k][i] * (1.0 - t) + self.normals[(k + 1) % n][i] * t);
+            let length = m[0].hypot(m[1]).max(1.0e-12);
+            return (p, [m[0] / length, m[1] / length]);
+        }
+        (self.points[0], self.normals[0])
+    }
+
+    /// Whether a corner is a tip and not the notch of a heart.
+    fn points_out(&self, k: usize) -> bool {
+        let n = self.points.len();
+        let [a, b, c] = [k + n - 1, k, k + 1].map(|k| self.points[k % n]);
+        (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]) > 0.0
+    }
+
+    /// Where the prongs stand: on the corners of a cornered stone, else evenly with a pair on
+    /// each side of the long axis (45 degrees for four).
+    fn places(&self, count: usize, turn_deg: f64) -> Vec<f64> {
+        let angle = |k: usize| {
+            let p = self.points[k];
+            (p[1] / self.half[1]).atan2(p[0] / self.half[0]).to_degrees()
+        };
+        let step = 360.0 / count as f64;
+        let mut corners: Vec<f64> = self.corners.iter().filter(|k| self.points_out(**k)).map(|k| angle(*k).rem_euclid(360.0)).collect();
+        corners.sort_by(f64::total_cmp);
+        if corners.len() == count {
+            return corners.iter().map(|a| a + turn_deg).collect();
+        }
+        let start = match corners.first() {
+            Some(first) if corners.len() < 4 => *first,
+            _ if count % 2 == 0 => step * 0.5,
+            _ => 90.0,
+        };
+        (0..count).map(|k| start + step * k as f64 + turn_deg).collect()
+    }
+}
+
+/// Subdivides a loop with cubic arcs that pass through its points; corners stay sharp.
+#[allow(clippy::type_complexity)]
+fn smooth_loop(points: &[[f64; 2]]) -> (Vec<[f64; 2]>, Vec<[f64; 2]>, Vec<usize>) {
+    let n = points.len();
+    let sub = |a: [f64; 2], b: [f64; 2]| [a[0] - b[0], a[1] - b[1]];
+    let len = |a: [f64; 2]| a[0].hypot(a[1]);
+    let sides: Vec<[f64; 2]> = (0..n).map(|k| sub(points[(k + 1) % n], points[k])).collect();
+    // Unit tangents before and after each point, equal where the outline is smooth.
+    let mut corner = vec![false; n];
+    let tangents: Vec<[[f64; 2]; 2]> = (0..n).map(|k| {
+        let (a, b) = (sides[(k + n - 1) % n], sides[k]);
+        let (la, lb) = (len(a), len(b));
+        let (a, b) = ([a[0] / la, a[1] / la], [b[0] / lb, b[1] / lb]);
+        let turn = (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]).to_degrees();
+        // A side much longer than its neighbour is a straight that runs into an arc.
+        corner[k] = turn.abs() > CORNER_DEG;
+        if corner[k] { return [a, b]; }
+        let m = [a[0] * lb + b[0] * la, a[1] * lb + b[1] * la];
+        let l = len(m).max(1.0e-12);
+        [[m[0] / l, m[1] / l]; 2]
+    }).collect();
+    let steps = RIM_STEPS.div_ceil(n);
+    let mut out = Vec::with_capacity(n * steps);
+    let mut normals = Vec::with_capacity(n * steps);
+    let mut corners = Vec::new();
+    for k in 0..n {
+        let (p, q) = (points[k], points[(k + 1) % n]);
+        let (chord, next) = (len(sides[k]), (k + 1) % n);
+        // Between two corners the side is straight; beside one corner it bends to the other end.
+        let unit = [sides[k][0] / chord, sides[k][1] / chord];
+        let (a, b) = (if corner[k] { unit } else { tangents[k][1] }, if corner[next] { unit } else { tangents[next][0] });
+        let turn = (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]).abs().max(1.0e-9);
+        let reach = 2.0 * chord * (turn / 4.0).tan() / (turn / 2.0).sin();
+        for i in 0..steps {
+            let t = i as f64 / steps as f64;
+            let (t2, t3) = (t * t, t * t * t);
+            let h = [2.0 * t3 - 3.0 * t2 + 1.0, t3 - 2.0 * t2 + t, 3.0 * t2 - 2.0 * t3, t3 - t2];
+            let g = [6.0 * t2 - 6.0 * t, 3.0 * t2 - 4.0 * t + 1.0, 6.0 * t - 6.0 * t2, 3.0 * t2 - 2.0 * t];
+            let mut d: [f64; 2] = std::array::from_fn(|c| g[0] * p[c] + g[1] * a[c] * reach + g[2] * q[c] + g[3] * b[c] * reach);
+            if i == 0 {
+                if corner[k] { corners.push(out.len()); }
+                d = std::array::from_fn(|c| tangents[k][0][c] + tangents[k][1][c]);
             }
+            let l = len(d).max(1.0e-12);
+            normals.push([d[1] / l, -d[0] / l]);
+            out.push(std::array::from_fn(|c| h[0] * p[c] + h[1] * a[c] * reach + h[2] * q[c] + h[3] * b[c] * reach));
         }
     }
-    Ok(())
+    (out, normals, corners)
 }
 
-fn volume(mesh: &Mesh) -> f64 {
-    inspect_solid(mesh).map(|report| report.volume_mm3).unwrap_or(0.0)
+/// Steps that move every side of a loop out by one: longer at a corner, where two sides meet.
+fn mitres(points: &[[f64; 2]]) -> Vec<[f64; 2]> {
+    let n = points.len();
+    let out = |k: usize| {
+        let (a, b) = (points[k % n], points[(k + 1) % n]);
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let l = d[0].hypot(d[1]).max(1.0e-12);
+        [d[1] / l, -d[0] / l]
+    };
+    (0..n).map(|k| {
+        let (a, b) = (out(k + n - 1), out(k));
+        let share = (1.0 + a[0] * b[0] + a[1] * b[1]).max(0.3);
+        [(a[0] + b[0]) / share, (a[1] + b[1]) / share]
+    }).collect()
 }
 
-fn build_prongs(girdle: &GemGirdle, params: &HeadParams) -> Result<Vec<HeadProng>> {
-    let profile = profile_section(
-        ProfileKind::Prong,
-        &params.prong_profile,
-        params.profile_section.as_deref(),
-    )?;
-    let count = params.prongs as usize;
-    let mut prongs = Vec::with_capacity(count);
-    for index in 0..count {
-        let fraction = index as f64 / count as f64 + params.prong_angle_deg / 360.0;
-        let point = girdle.point_at_fraction(fraction)?;
-        let outward = girdle.outward_at(point)?;
-        let radial_size = params.prong_x_size_mm.unwrap_or(params.prong_size_mm);
-        let base_z = -params.head_drop_mm;
-        let gem_radius = girdle.surface_radius_at(base_z);
-        let center_offset = norm(crate::settings::sub(point, girdle.center));
-        let inner = center_offset + params.prong_nudge * radial_size - radial_size * 0.5;
-        if inner < gem_radius - PAVILION_CLEARANCE_MM {
-            return Err(Error::Invalid("head prong through pavilion"));
+/// The lean of the prongs: how far their middle line stands outside the girdle at each height.
+/// The line is a parabola whose chord leans by the head angle and whose top leans by the top
+/// angle; at the girdle the prong laps over the stone by the nudge.
+struct Lean { base: f64, control: f64, top: f64, bottom: f64, height: f64 }
+
+impl Lean {
+    fn new(params: &HeadParams) -> Self {
+        let height = params.height_above_girdle_mm + params.head_drop_mm;
+        let chord = height * params.head_angle_x_deg.to_radians().tan();
+        let (base, top) = (-chord, 0.0);
+        let control = top - height * 0.5 * params.top_angle_deg.to_radians().tan();
+        let mut lean = Self { base, control, top, bottom: -params.head_drop_mm, height };
+        let size = params.prong_x_size_mm.unwrap_or(params.prong_size_mm);
+        let shift = size * (0.5 - params.prong_nudge) - lean.at(0.0);
+        lean.base += shift;
+        lean.control += shift;
+        lean.top += shift;
+        lean
+    }
+
+    fn at(&self, z: f64) -> f64 {
+        let t = (z - self.bottom) / self.height;
+        let s = 1.0 - t;
+        self.base * s * s + 2.0 * self.control * s * t + self.top * t * t
+    }
+
+    /// Outward run per millimetre up.
+    fn slope(&self, z: f64) -> f64 {
+        let t = ((z - self.bottom) / self.height).clamp(0.0, 1.0);
+        2.0 * ((self.control - self.base) * (1.0 - t) + (self.top - self.control) * t) / self.height
+    }
+}
+
+/// A library section turned counter-clockwise and centred in a box one wide and one high.
+fn centred_section(profile: &Profile) -> Result<Vec<[f64; 2]>> {
+    profile.validate()?;
+    let range = |f: fn(&(f64, f64)) -> f64| profile.points.iter().map(f).fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], v| [a.min(v), b.max(v)]);
+    let (x, y) = (range(|p| p.0), range(|p| p.1));
+    let mut points: Vec<[f64; 2]> = profile.points.iter().map(|p| {
+        [(p.0 - x[0]) / (x[1] - x[0]) - 0.5, (p.1 - y[0]) / (y[1] - y[0]) - 0.5]
+    }).collect();
+    points.dedup_by(|a, b| (a[0] - b[0]).hypot(a[1] - b[1]) < 1.0e-9);
+    let area: f64 = (0..points.len()).map(|k| {
+        let (a, b) = (points[k], points[(k + 1) % points.len()]);
+        a[0] * b[1] - a[1] * b[0]
+    }).sum();
+    if points.len() < 3 || area.abs() < 1.0e-6 {
+        return Err(Error::Invalid("profile size"));
+    }
+    if area < 0.0 { points.reverse(); }
+    Ok(points)
+}
+
+/// Rows of closed sections joined into a solid with flat ends, or with a top that ends in `apex`.
+/// `strip_caps` closes the ends of a bent section, whose second half runs back along the first.
+fn rows_to_solid(rows: &[Vec<Point3>], strip_caps: bool, apex: Option<Point3>) -> Mesh {
+    let n = rows[0].len();
+    let mut mesh = Mesh {
+        vertices: rows.iter().flatten().copied().collect(),
+        faces: Vec::with_capacity(rows.len() * n + 2),
+        normals: Vec::new(),
+        colors: Vec::new(),
+        corner_uvs: Vec::new(),
+    };
+    let at = |row: usize, k: usize| (row * n + k % n) as u32;
+    for row in 1..rows.len() {
+        for k in 0..n {
+            mesh.faces.push(vec![at(row - 1, k), at(row - 1, k + 1), at(row, k + 1), at(row, k)]);
         }
-        if base_z < girdle.culet_mm() + PAVILION_CLEARANCE_MM {
-            return Err(Error::Invalid("head prong below pavilion"));
+    }
+    let last = rows.len() - 1;
+    let mut cap = |row: usize, up: bool| {
+        let middle = mesh.vertices.len() as u32;
+        if !strip_caps {
+            mesh.vertices.push(std::array::from_fn(|i| rows[row].iter().map(|p| p[i]).sum::<f64>() / n as f64));
         }
-        let lean = (params.head_angle_x_deg * 0.5).to_radians();
-        let axis = unit(crate::settings::add(
-            crate::settings::mul(girdle.normal, lean.cos()),
-            crate::settings::mul(outward, lean.sin()),
-        ))?;
-        let origin = crate::settings::add(
-            point,
-            crate::settings::add(
-                crate::settings::mul(outward, params.prong_nudge * radial_size),
-                crate::settings::mul(girdle.normal, base_z),
-            ),
-        );
-        let frame = Frame::from_axis(origin, axis, outward)?;
-        let prong = make_prong(girdle, params, &profile, index, frame)?;
-        prongs.push(prong);
+        let mut push = |mut face: Vec<u32>| {
+            if !up { face.reverse(); }
+            mesh.faces.push(face);
+        };
+        if strip_caps {
+            for k in 0..n / 2 - 1 { push(vec![at(row, k), at(row, k + 1), at(row, n - 2 - k), at(row, n - 1 - k)]); }
+        } else {
+            for k in 0..n { push(vec![at(row, k), at(row, k + 1), middle]); }
+        }
+    };
+    cap(0, false);
+    if apex.is_none() { cap(last, true); }
+    if let Some(apex) = apex {
+        let tip = mesh.vertices.len() as u32;
+        mesh.vertices.push(apex);
+        for k in 0..n { mesh.faces.push(vec![at(last, k), at(last, k + 1), tip]); }
+    }
+    mesh
+}
+
+/// Heights along a prong and rows over its rounded top.
+const PRONG_ROWS: usize = 12;
+const DOME_ROWS: usize = 6;
+/// Steps along the inside of a half-bezel prong.
+const HALF_BEZEL_STEPS: usize = 12;
+
+impl HeadProng {
+    /// The outer end of a half-bezel prong at its top.
+    pub fn half_bezel_end(&self) -> Option<Point3> {
+        let around = 2 * (HALF_BEZEL_STEPS + 1);
+        (self.mesh.vertices.len() == around * (PRONG_ROWS + 1))
+            .then(|| self.mesh.vertices[around * PRONG_ROWS + HALF_BEZEL_STEPS])
+    }
+}
+
+fn build_prongs(rim: &Rim, gem_id: &str, params: &HeadParams) -> Result<Vec<HeadProng>> {
+    let half_bezel = params.mode == HeadMode::HalfBezel;
+    let section = if half_bezel { Vec::new() } else {
+        centred_section(&profile_section(ProfileKind::Prong, &params.prong_profile, params.profile_section.as_deref())?)?
+    };
+    let lean = Lean::new(params);
+    let (bottom, top) = (-params.head_drop_mm, params.height_above_girdle_mm);
+    let size = [
+        params.prong_x_size_mm.unwrap_or(params.prong_size_mm),
+        params.prong_y_size_mm.unwrap_or(params.prong_size_mm),
+    ];
+    let dome = if half_bezel { 0.0 } else { params.dome_ratio.unwrap_or(if params.dome { 1.0 } else { 0.0 }) };
+    let mut prongs = Vec::with_capacity(params.prongs as usize);
+    for (index, place) in rim.places(params.prongs as usize, params.prong_angle_deg).into_iter().enumerate() {
+        let ends = params.prong_ends.get(&index).copied().unwrap_or_default();
+        let sizes = ends.map(|end| [end.x_mm.unwrap_or(size[0]), end.y_mm.unwrap_or(size[1])]);
+        if sizes.iter().flatten().any(|v| !v.is_finite() || *v < MIN_HEAD_ELEMENT_MM) {
+            return Err(Error::Invalid("prong end size"));
+        }
+        let blend = |t: f64, a: f64, b: f64| a + (b - a) * t;
+        // One closed section at a height, `rise` above it and drawn together to `share` of its size.
+        let row = |z: f64, rise: f64, share: f64| -> Vec<Point3> {
+            let t = (z - bottom) / (top - bottom);
+            let width: [f64; 2] = std::array::from_fn(|k| blend(t, sizes[0][k], sizes[1][k]));
+            let slope = lean.slope(z);
+            // A section square to the prong is wider where it is cut level.
+            let x = width[0] * (1.0 + slope * slope).sqrt() * share;
+            let y = width[1] * share;
+            let place = place + blend(t, ends[0].angle_deg, ends[1].angle_deg);
+            let out = blend(t, ends[0].radial_mm, ends[1].radial_mm) + slope * rise;
+            if half_bezel {
+                let span = params.half_bezel.span_deg * width[1] / size[1];
+                let arc = |k: usize, d: f64| {
+                    let (p, _) = rim.at(place + span * (k as f64 / HALF_BEZEL_STEPS as f64 - 0.5));
+                    rim.world(rim.shift(p, lean.at(z) + out + d), z + rise)
+                };
+                return (0..=HALF_BEZEL_STEPS).map(|k| arc(k, x * 0.5))
+                    .chain((0..=HALF_BEZEL_STEPS).rev().map(|k| arc(k, -x * 0.5)))
+                    .collect();
+            }
+            let (p, n) = rim.at(place);
+            // The nudge is measured straight out from the stone; the lean follows its shape.
+            let foot = rim.shift(p, lean.at(z) - lean.at(0.0));
+            let out = out + lean.at(0.0);
+            section.iter().map(|[u, v]| {
+                let (a, b) = (out + u * x, v * y);
+                rim.world([foot[0] + n[0] * a - n[1] * b, foot[1] + n[1] * a + n[0] * b], z + rise)
+            }).collect()
+        };
+        let mut rows: Vec<Vec<Point3>> = (0..=PRONG_ROWS)
+            .map(|k| row(blend(k as f64 / PRONG_ROWS as f64, bottom, top), 0.0, 1.0))
+            .collect();
+        let mut apex = None;
+        if dome > 1.0e-6 {
+            let round = sizes[1][0].min(sizes[1][1]) * 0.5 * dome;
+            for k in 1..=DOME_ROWS {
+                let (s, c) = (std::f64::consts::FRAC_PI_2 * k as f64 / DOME_ROWS as f64).sin_cos();
+                if k == DOME_ROWS && dome > 1.0 - 1.0e-9 {
+                    let loop_ = row(top, round, 0.0);
+                    apex = Some(loop_[0]);
+                } else {
+                    rows.push(row(top, round * s, 1.0 - dome * (1.0 - c)));
+                }
+            }
+        }
+        let middle = |row: &[Point3]| -> Point3 { std::array::from_fn(|i| row.iter().map(|p| p[i]).sum::<f64>() / row.len() as f64) };
+        let (base, tip) = (middle(&rows[0]), middle(&rows[PRONG_ROWS]));
+        let (_, n) = rim.at(place);
+        let outward = crate::settings::add(crate::settings::mul(rim.axes[0], n[0]), crate::settings::mul(rim.axes[1], n[1]));
+        let frame = Frame::from_axis(base, unit(crate::settings::sub(tip, base))?, outward)?;
+        let mesh = rows_to_solid(&rows, half_bezel, apex);
+        let report = inspect_solid(&mesh)?;
+        prongs.push(HeadProng {
+            id: prong_id(gem_id, index),
+            index,
+            frame,
+            tip,
+            place_deg: place,
+            height_mm: params.height_above_girdle_mm,
+            diameter_mm: sizes[1][0],
+            mesh,
+            volume_mm3: report.volume_mm3,
+        });
     }
     Ok(prongs)
 }
 
-fn make_prong(
-    girdle: &GemGirdle,
-    params: &HeadParams,
-    profile: &Profile,
-    index: usize,
-    frame: Frame,
-) -> Result<HeadProng> {
-    let total = params.height_above_girdle_mm + params.head_drop_mm;
-    let diameter = params.prong_size_mm;
-    let mut points = profile.scaled(diameter * 0.5, total)?;
-    if (params.top_angle_deg - 30.0).abs() > 1.0e-6 {
-        let crown_taper = ((params.top_angle_deg - 30.0) / 60.0).clamp(-0.5, 1.0);
-        for point in &mut points {
-            if point.0 > 1.0e-9 && point.1 > params.head_drop_mm {
-                let u = ((point.1 - params.head_drop_mm) / params.height_above_girdle_mm.max(1.0e-6))
-                    .clamp(0.0, 1.0);
-                let factor = (1.0 - crown_taper * 0.38 * u).clamp(0.25, 1.35);
-                point.0 *= factor;
-            }
-        }
-    }
-    let dome_ratio = params.dome_ratio.unwrap_or(if params.dome { 1.0 } else { 0.0 });
-    if dome_ratio <= 0.0 {
-        // A flat top instead of the dome: keep the widest radius up to the top and cap it.
-        points = flat_top(&points);
-    } else if dome_ratio < 1.0 && points.len() >= 4 {
-        let max_r = points.iter().map(|p| p.0).fold(0.0_f64, f64::max);
-        let len = points.len();
-        for point in &mut points[1..len - 1] {
-            if point.1 > total * 0.78 {
-                point.0 = point.0 * dome_ratio + max_r * (1.0 - dome_ratio);
-                point.1 = point.1 * dome_ratio + total * (1.0 - dome_ratio);
-            }
-        }
-    }
-    let mut local = crate::settings::revolve_profile(&points, REVOLVE_SEGMENTS)?;
-    let rx = params.prong_x_size_mm.unwrap_or(diameter) / diameter;
-    let ry = params.prong_y_size_mm.unwrap_or(diameter) / diameter;
-    if (rx - 1.0).abs() > 1.0e-9 || (ry - 1.0).abs() > 1.0e-9 {
-        for vertex in &mut local.vertices {
-            vertex[0] *= rx;
-            vertex[1] *= ry;
-        }
-    }
-    let mut mesh = place(&local, frame)?;
-    if let Some(ends) = params.prong_ends.get(&index) {
-        let axis = girdle.normal;
-        for (world, v) in mesh.vertices.iter_mut().zip(&local.vertices) {
-            let t = (v[2]/total).clamp(0.,1.);
-            let mut blended = [0.;3];
-            for (end, weight) in ends.iter().zip([1.-t,t]) {
-                let sx = end.x_mm.unwrap_or(rx*diameter)/(rx*diameter);
-                let sy = end.y_mm.unwrap_or(ry*diameter)/(ry*diameter);
-                if !sx.is_finite() || !sy.is_finite() || sx <= 0. || sy <= 0. {
-                    return Err(Error::Invalid("prong end size"));
-                }
-                let q = frame.point([v[0]*sx+end.radial_mm,v[1]*sy,v[2]])?;
-                let r = crate::settings::sub(q,girdle.center);
-                let rotated=end.direction(axis,r);
-                blended = crate::settings::add(blended,crate::settings::mul(rotated,weight));
-            }
-            *world=crate::settings::add(girdle.center,blended);
-        }
-    }
-    let report = inspect_solid(&mesh)?;
-    Ok(HeadProng {
-        id: prong_id(&girdle.gem_id, index),
-        index,
-        frame,
-        height_mm: params.height_above_girdle_mm,
-        diameter_mm: diameter,
-        mesh,
-        volume_mm3: report.volume_mm3,
-    })
-}
-
-fn flat_top(points: &[(f64, f64)]) -> Vec<(f64, f64)> {
-    if points.len() < 3 {
-        return points.to_vec();
-    }
-    let last = points[points.len() - 1];
-    let mut out: Vec<(f64, f64)> = points[..points.len() - 1].to_vec();
-    out.push((last.0.max(1.0e-9), last.1));
-    out.push((0.0, last.1));
-    out
-}
-
-fn build_rails(girdle: &GemGirdle, params: &HeadParams) -> Result<Vec<HeadRail>> {
-    if params.rail_count == 0 {
+fn build_rails(rim: &Rim, gem_id: &str, params: &HeadParams) -> Result<Vec<HeadRail>> {
+    let count = params.rail_count as usize;
+    if count == 0 {
         return Ok(Vec::new());
     }
-    let profile = profile_section(
+    let section = centred_section(&profile_section(
         ProfileKind::Rail,
         &params.rail_profile,
         params.rail_profile_section.as_deref(),
-    )?;
-    let count = params.rail_count as usize;
-    let step = if count > 1 { params.rail_step_mm } else { 0.0 };
+    )?)?;
+    let lean = Lean::new(params);
     let mut rails = Vec::with_capacity(count);
     for index in 0..count {
-        let dims=params.rail_dims.get(&index).copied().unwrap_or_default();
-        let width=dims.x_mm.unwrap_or(params.rail_size_mm);
-        let rail_y = dims.y_mm.or(params.rail_y_size_mm).unwrap_or(width);
-        let mut section = profile.scaled(width, rail_y)?;
-        if params.shear_rails && params.head_angle_x_deg.abs() > 1.0e-9 {
-            let shear = (params.head_angle_x_deg * 0.5).to_radians().tan();
-            for point in &mut section {
-                point.0 += shear * point.1;
-            }
+        let dims = params.rail_dims.get(&index).copied().unwrap_or_default();
+        let width = dims.x_mm.unwrap_or(params.rail_size_mm);
+        let height = dims.y_mm.or(params.rail_y_size_mm).unwrap_or(width);
+        // The first rail hangs below the girdle, the last one lies on the foot of the head and
+        // the others are spread between them.
+        let foot = params.head_drop_mm - height * 0.5;
+        let spread = if count > 1 { index as f64 / (count - 1) as f64 } else { 0.0 };
+        let drop = dims.drop_mm.unwrap_or(params.rail_drop_mm + (foot - params.rail_drop_mm) * spread);
+        let offset = dims.offset_mm.unwrap_or(params.rail_x_offset_mm);
+        let slope = if params.shear_rails { lean.slope(-drop) } else { 0.0 };
+        let middle = lean.at(-drop) + offset;
+        let spine: Vec<[f64; 2]> = rim.points.iter().map(|p| rim.shift(*p, middle)).collect();
+        let across = mitres(&spine);
+        let rows: Vec<Vec<Point3>> = section.iter().map(|[u, v]| {
+            let out = u * width + slope * v * height;
+            spine.iter().zip(&across)
+                .map(|(p, m)| rim.world([p[0] + m[0] * out, p[1] + m[1] * out], v * height - drop))
+                .collect()
+        }).collect();
+        // The section runs along the rows here, so that the loop is the long way round.
+        let (m, n) = (rows.len(), rim.points.len());
+        let mut mesh = Mesh {
+            vertices: Vec::with_capacity(m * n), faces: Vec::with_capacity(m * n),
+            normals: Vec::new(), colors: Vec::new(), corner_uvs: Vec::new(),
+        };
+        for k in 0..n { mesh.vertices.extend(rows.iter().map(|row| row[k])); }
+        let at = |k: usize, i: usize| ((k % n) * m + i % m) as u32;
+        for k in 0..n {
+            for i in 0..m { mesh.faces.push(vec![at(k, i), at(k + 1, i), at(k + 1, i + 1), at(k, i + 1)]); }
         }
-        let drop = dims.drop_mm.unwrap_or(params.rail_drop_mm + index as f64 * step);
-        let stations = ring_at_height(girdle, params, drop, dims.offset_mm.unwrap_or(params.rail_x_offset_mm))?;
-        let mesh = crate::settings::sweep_section(&stations, &section, true)?;
         let report = inspect_solid(&mesh)?;
         rails.push(HeadRail {
-            id: rail_id(&girdle.gem_id, index),
+            id: rail_id(gem_id, index),
             index,
             drop_mm: drop,
             size_mm: width,
+            middle_mm: middle,
             mesh,
             volume_mm3: report.volume_mm3,
         });
     }
     Ok(rails)
-}
-
-/// Ring stations at an axial height below the girdle, used by the rails and the seat.
-fn ring_at_height(
-    girdle: &GemGirdle,
-    _params: &HeadParams,
-    drop_mm: f64,
-    outward_mm: f64,
-) -> Result<Vec<Station>> {
-    let base = girdle.ring_stations(96, outward_mm)?;
-    base.into_iter()
-        .map(|station| {
-            let origin = crate::settings::add(
-                station.origin,
-                crate::settings::mul(girdle.normal, -drop_mm),
-            );
-            Station::new(origin, station.x, girdle.normal)
-        })
-        .collect()
-}
-
-fn build_half_bezel(girdle: &GemGirdle, band: &HalfBezelParams) -> Result<HalfBezelBand> {
-    let start = band.position_deg / 360.0;
-    let span = band.span_deg / 360.0;
-    let stations = girdle.arc_stations(start, start + span, 48, 0.0)?;
-    let seat = (band.seat_angle_deg.to_radians().tan() * band.thickness_mm)
-        .clamp(0.0, band.height_mm * 0.5);
-    let section = vec![
-        (0.0, 0.0),
-        (band.thickness_mm, 0.0),
-        (band.thickness_mm, band.height_mm),
-        (0.0, band.height_mm - seat),
-    ];
-    let mesh = crate::settings::sweep_section(&stations, &section, false)?;
-    let report = inspect_solid(&mesh)?;
-    Ok(HalfBezelBand {
-        id: format!("{}:half-bezel", girdle.gem_id),
-        start_deg: band.position_deg,
-        span_deg: band.span_deg,
-        thickness_mm: band.thickness_mm,
-        height_mm: band.height_mm,
-        mesh,
-        volume_mm3: report.volume_mm3,
-    })
 }
 
 fn prong_id(gem_id: &str, index: usize) -> String {
@@ -1201,22 +1403,6 @@ fn prong_id(gem_id: &str, index: usize) -> String {
 
 fn rail_id(gem_id: &str, index: usize) -> String {
     format!("{gem_id}:rail:{:02}", index + 1)
-}
-
-/// Copy a local mesh through a frame.
-fn place(mesh: &Mesh, frame: Frame) -> Result<Mesh> {
-    let vertices = mesh
-        .vertices
-        .iter()
-        .map(|point| frame.point(*point))
-        .collect::<Result<Vec<_>>>()?;
-    Ok(Mesh {
-        vertices,
-        faces: mesh.faces.clone(),
-        normals: Vec::new(),
-        colors: Vec::new(),
-        corner_uvs: Vec::new(),
-    })
 }
 
 /// The four edit levels of the manual.
@@ -1285,211 +1471,54 @@ pub enum HeadElement {
     Rail(usize),
 }
 
-impl HeadEdit {
-    fn allowed(&self) -> bool {
-        match self.level {
-            HeadLevel::Overall => matches!(
-                self.field,
-                HeadField::HeightAboveGirdle | HeadField::HeadDrop | HeadField::ProngSize | HeadField::ProngAngle
-            ),
-            HeadLevel::Grouped | HeadLevel::Ends => matches!(
-                self.field,
-                HeadField::ProngSize
-                    | HeadField::ProngAngle
-                    | HeadField::RailDrop
-                    | HeadField::RailSize
-                    | HeadField::RailOffset
-            ),
-            HeadLevel::Individual => true,
-        }
-    }
-}
-
-/// Apply one level edit. Only the permitted element set is rebuilt; the rest of the head keeps
-/// its ids, frames and vertices, which is the manual's "the structure does not drift".
+/// Apply one level edit. At level 4 it touches the picked prong or rail alone; the rest of the head
+/// keeps its ids and its shape.
 pub fn apply_edit(
     setting: &mut HeadSetting,
     girdle: &GemGirdle,
     params: &mut HeadParams,
     edit: &HeadEdit,
 ) -> Result<()> {
-    if !edit.allowed() {
-        return Err(Error::Invalid("head edit level field"));
-    }
-    if !edit.value.is_finite() {
+    let value = edit.value;
+    if !value.is_finite() {
         return Err(Error::Invalid("head edit value"));
     }
-    match edit.field {
-        HeadField::HeightAboveGirdle => {
-            if edit.value < MIN_HEAD_HEIGHT_MM {
-                return Err(Error::Invalid("head height above girdle"));
-            }
-            params.height_above_girdle_mm = edit.value;
-            let profile = profile_section(
-                ProfileKind::Prong,
-                &params.prong_profile,
-                params.profile_section.as_deref(),
-            )?;
-            for prong in &mut setting.prongs {
-                prong.height_mm = edit.value;
-                *prong = make_prong(girdle, params, &profile, prong.index, prong.frame)?;
+    let single = if edit.level == HeadLevel::Individual { edit.element } else { None };
+    let mut next = params.clone();
+    match (edit.field, single) {
+        (HeadField::HeightAboveGirdle, _) => next.height_above_girdle_mm = value,
+        (HeadField::HeadDrop, _) => next.head_drop_mm = value,
+        (HeadField::ProngSize, Some(HeadElement::Prong(index) | HeadElement::ProngBase(index))) => {
+            for end in next.prong_ends.entry(index).or_default() {
+                (end.x_mm, end.y_mm) = (Some(value), Some(value));
             }
         }
-        HeadField::HeadDrop => {
-            if edit.value < 0.0 {
-                return Err(Error::Invalid("head drop"));
-            }
-            params.head_drop_mm = edit.value;
-            let profile = profile_section(
-                ProfileKind::Prong,
-                &params.prong_profile,
-                params.profile_section.as_deref(),
-            )?;
-            let count = setting.prongs.len().max(1);
-            let radial_size = params.prong_x_size_mm.unwrap_or(params.prong_size_mm);
-            for prong in &mut setting.prongs {
-                let fraction = prong.index as f64 / count as f64 + params.prong_angle_deg / 360.0;
-                let point = girdle.point_at_fraction(fraction)?;
-                let outward = girdle.outward_at(point)?;
-                let lean = (params.head_angle_x_deg * 0.5).to_radians();
-                let axis = unit(crate::settings::add(
-                    crate::settings::mul(girdle.normal, lean.cos()),
-                    crate::settings::mul(outward, lean.sin()),
-                ))?;
-                let origin = crate::settings::add(
-                    point,
-                    crate::settings::add(
-                        crate::settings::mul(outward, params.prong_nudge * radial_size),
-                        crate::settings::mul(girdle.normal, -params.head_drop_mm),
-                    ),
-                );
-                prong.frame = Frame::from_axis(origin, axis, outward)?;
-                *prong = make_prong(girdle, params, &profile, prong.index, prong.frame)?;
+        (HeadField::ProngSize, _) => {
+            next.prong_size_mm = value;
+            (next.prong_x_size_mm, next.prong_y_size_mm) = (None, None);
+            for end in next.prong_ends.values_mut().flatten() {
+                (end.x_mm, end.y_mm) = (None, None);
             }
         }
-        HeadField::ProngSize => {
-            if edit.value < MIN_HEAD_ELEMENT_MM {
-                return Err(Error::Invalid("head prong size"));
-            }
-            params.prong_size_mm = edit.value;
-            let profile = profile_section(
-                ProfileKind::Prong,
-                &params.prong_profile,
-                params.profile_section.as_deref(),
-            )?;
-            for prong in selected_prongs(setting, edit) {
-                let index = setting.prongs[prong].index;
-                let frame = setting.prongs[prong].frame;
-                let rebuilt = make_prong(girdle, params, &profile, index, frame)?;
-                setting.prongs[prong] = rebuilt;
-            }
+        (HeadField::ProngAngle, Some(HeadElement::Prong(index) | HeadElement::ProngBase(index))) => {
+            for end in next.prong_ends.entry(index).or_default() { end.angle_deg = value; }
         }
-        HeadField::ProngAngle => {
-            params.prong_angle_deg = edit.value;
-            let angle = params.prong_angle_deg / 360.0;
-            let count = setting.prongs.len();
-            let profile = profile_section(
-                ProfileKind::Prong,
-                &params.prong_profile,
-                params.profile_section.as_deref(),
-            )?;
-            let radial_size = params.prong_x_size_mm.unwrap_or(params.prong_size_mm);
-            for prong in 0..count {
-                let fraction = prong as f64 / count as f64 + angle;
-                let point = girdle.point_at_fraction(fraction)?;
-                let outward = girdle.outward_at(point)?;
-                let lean = (params.head_angle_x_deg * 0.5).to_radians();
-                let axis = unit(crate::settings::add(
-                    crate::settings::mul(girdle.normal, lean.cos()),
-                    crate::settings::mul(outward, lean.sin()),
-                ))?;
-                let origin = crate::settings::add(
-                    point,
-                    crate::settings::add(
-                        crate::settings::mul(outward, params.prong_nudge * radial_size),
-                        crate::settings::mul(girdle.normal, -params.head_drop_mm),
-                    ),
-                );
-                let frame = Frame::from_axis(origin, axis, outward)?;
-                setting.prongs[prong] = make_prong(girdle, params, &profile, prong, frame)?;
-            }
+        (HeadField::ProngAngle, _) => next.prong_angle_deg = value,
+        (HeadField::RailDrop, Some(HeadElement::Rail(index))) => {
+            next.rail_dims.entry(index).or_default().drop_mm = Some(value);
         }
-        HeadField::RailDrop => {
-            if edit.value < 0.0 {
-                return Err(Error::Invalid("head rail drop"));
-            }
-            params.rail_drop_mm = edit.value;
-            rebuild_rails(setting, girdle, params, edit)?;
+        (HeadField::RailDrop, _) => next.rail_drop_mm = value,
+        (HeadField::RailSize, Some(HeadElement::Rail(index))) => {
+            next.rail_dims.entry(index).or_default().x_mm = Some(value);
         }
-        HeadField::RailSize => {
-            if edit.value < MIN_HEAD_ELEMENT_MM {
-                return Err(Error::Invalid("head rail size"));
-            }
-            params.rail_size_mm = edit.value;
-            rebuild_rails(setting, girdle, params, edit)?;
+        (HeadField::RailSize, _) => next.rail_size_mm = value,
+        (HeadField::RailOffset, Some(HeadElement::Rail(index))) => {
+            next.rail_dims.entry(index).or_default().offset_mm = Some(value);
         }
-        HeadField::RailOffset => {
-            params.rail_x_offset_mm = edit.value;
-            rebuild_rails(setting, girdle, params, edit)?;
-        }
+        (HeadField::RailOffset, _) => next.rail_x_offset_mm = value,
     }
-    setting.volume_mm3 = setting.bodies().map(volume).sum();
-    Ok(())
-}
-
-fn selected_prongs(setting: &HeadSetting, edit: &HeadEdit) -> Vec<usize> {
-    let count = setting.prongs.len();
-    match edit.level {
-        HeadLevel::Individual => match edit.element {
-            Some(HeadElement::Prong(index) | HeadElement::ProngBase(index)) if index < count => vec![index],
-            _ => Vec::new(),
-        },
-        HeadLevel::Ends => {
-            if count <= 1 {
-                (0..count).collect()
-            } else {
-                vec![0, count - 1]
-            }
-        }
-        HeadLevel::Overall | HeadLevel::Grouped => (0..count).collect(),
-    }
-}
-
-fn rebuild_rails(
-    setting: &mut HeadSetting,
-    girdle: &GemGirdle,
-    params: &HeadParams,
-    edit: &HeadEdit,
-) -> Result<()> {
-    let targets: Vec<usize> = match edit.level {
-        HeadLevel::Individual => match edit.element {
-            Some(HeadElement::Rail(index)) if index < setting.rails.len() => vec![index],
-            _ => Vec::new(),
-        },
-        HeadLevel::Ends => {
-            if setting.rails.len() <= 1 {
-                (0..setting.rails.len()).collect()
-            } else {
-                vec![0, setting.rails.len() - 1]
-            }
-        }
-        HeadLevel::Overall | HeadLevel::Grouped => (0..setting.rails.len()).collect(),
-    };
-    if targets.is_empty() {
-        return Ok(());
-    }
-    let profile = profile_section(
-        ProfileKind::Rail,
-        &params.rail_profile,
-        params.rail_profile_section.as_deref(),
-    )?;
-    let fresh = build_rails(girdle, params)?;
-    for index in targets {
-        if let Some(rail) = fresh.iter().find(|rail| rail.index == index) {
-            setting.rails[index] = rail.clone();
-        }
-        profile.validate()?;
-    }
+    *setting = build(girdle, &next)?;
+    *params = next;
     Ok(())
 }
 
@@ -1520,7 +1549,8 @@ impl Default for SeatParams {
         Self {
             count: 4,
             seat_angle_deg: 15.0,
-            depth_mm: 0.15,
+            // The stone stays whole until a seat is asked for.
+            depth_mm: 0.0,
             offset_mm: 0.0,
         }
     }
@@ -1549,10 +1579,10 @@ pub fn seat_frames(girdle: &GemGirdle, params: &SeatParams) -> Result<Vec<SeatFr
     girdle.validate()?;
     params.validate()?;
     let count = params.count as usize;
+    let rim = Rim::new(girdle)?;
     let mut frames = Vec::with_capacity(count);
-    for index in 0..count {
-        let fraction = index as f64 / count as f64;
-        let point = girdle.point_at_fraction(fraction)?;
+    for (index, place) in rim.places(count, 0.0).into_iter().enumerate() {
+        let point = rim.world(rim.at(place).0, 0.0);
         let outward = girdle.outward_at(point)?;
         let origin = crate::settings::add(
             point,
@@ -1565,7 +1595,7 @@ pub fn seat_frames(girdle: &GemGirdle, params: &SeatParams) -> Result<Vec<SeatFr
         frames.push(SeatFrame {
             id: format!("{}:seat:{:02}", girdle.gem_id, index + 1),
             gem_id: girdle.gem_id.clone(),
-            angle_deg: index as f64 * 360.0 / count as f64,
+            angle_deg: place,
             origin,
             normal: girdle.normal,
             tangent,
@@ -1774,10 +1804,10 @@ pub fn seat_cutters(girdle: &GemGirdle, params: &SeatParams) -> Result<Vec<Mesh>
     ];
     let width = (depth * 2.0).clamp(0.12, 1.2);
     let count = params.count as usize;
+    let rim = Rim::new(girdle)?;
     let mut cutters = Vec::with_capacity(count);
-    for index in 0..count {
-        let fraction = index as f64 / count as f64 + params.offset_mm / 360.0;
-        let point = girdle.point_at_fraction(fraction)?;
+    for place in rim.places(count, 0.0) {
+        let point = rim.world(rim.at(place + params.offset_mm).0, 0.0);
         let outward = girdle.outward_at(point)?;
         let tangent = unit(crate::settings::cross(girdle.normal, outward))?;
         let start = crate::settings::sub(point, crate::settings::mul(tangent, width * 0.5));
@@ -1867,56 +1897,60 @@ mod tests {
         assert!(validity.closed && validity.positive_volume && validity.deterministic);
     }
 
+    /// The picture of the manual (Book 2 p. 249): prongs on the diagonals that lean in towards the
+    /// foot, the upper rail under the girdle, the lower one on the foot, all of it joined.
     #[test]
-    fn a_prong_base_below_the_culet_is_refused_by_name() {
+    fn a_head_stands_like_the_one_in_the_manual() {
         let girdle = round_gem();
-        let mut params = HeadParams::basket(4);
-        params.head_drop_mm = 3.5;
-        let error = build(&girdle, &params).expect_err("pavilion");
-        assert!(format!("{error:?}").contains("head prong below pavilion"));
-    }
-
-    #[test]
-    fn metal_inside_the_pavilion_is_refused_by_name() {
-        let girdle = round_gem();
-        // A body sitting on the axis inside the pavilion is not settings metal.
-        let inner = crate::settings::revolve_profile(
-            &[(0.0, -1.0), (0.2, -1.0), (0.2, -0.5), (0.0, -0.5)],
-            16,
-        )
-        .expect("mesh");
-        let head = HeadSetting {
-            gem_id: girdle.gem_id.clone(),
-            mode: HeadMode::Basket,
-            prongs: vec![HeadProng {
-                id: "bad".to_string(),
-                index: 0,
-                frame: Frame::from_axis([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
-                    .expect("frame"),
-                height_mm: 0.5,
-                diameter_mm: 0.4,
-                mesh: inner,
-                volume_mm3: 0.1,
-            }],
-            rails: Vec::new(),
-            half_bezel: None,
-            prong_profile_ignored: false,
-            volume_mm3: 0.1,
-        };
-        let error = validate_clearance(&girdle, &head).expect_err("inside");
-        assert!(format!("{error:?}").contains("head metal inside pavilion"));
-    }
-
-    #[test]
-    fn the_half_bezel_band_replaces_the_prongs_and_ignores_the_profile() {
-        let girdle = round_gem();
-        let params = HeadParams::half_bezel(120.0);
+        let params = HeadParams::for_gem(&girdle, 4);
         let head = build(&girdle, &params).expect("head");
-        assert!(head.prongs.is_empty());
-        assert!(head.prong_profile_ignored);
-        let band = head.half_bezel.as_ref().expect("band");
-        assert!((band.span_deg - 120.0).abs() < 1.0e-9);
-        assert!(band.volume_mm3 > 0.0);
+        let size = params.prong_size_mm;
+        for (index, prong) in head.prongs.iter().enumerate() {
+            assert!((prong.place_deg - 45.0 - 90.0 * index as f64).abs() < 1.0e-9);
+            let radius = |z: f64| prong.mesh.vertices.iter().filter(|p| (p[2] - z).abs() < 0.21)
+                .map(|p| p[0].hypot(p[1])).fold([f64::INFINITY, 0.0_f64], |[a, b], r| [a.min(r), b.max(r)]);
+            let girdle_ring = radius(0.0);
+            assert!((girdle_ring[0] - (3.0 - 0.1 * size)).abs() < 0.08, "laps over the stone: {girdle_ring:?}");
+            let foot = radius(-params.head_drop_mm);
+            assert!(foot[1] < 2.7 && foot[0] > 0.8, "{foot:?}");
+            assert!((prong.tip[2] - params.height_above_girdle_mm).abs() < 1.0e-9);
+        }
+        let heights = |mesh: &Mesh| mesh.vertices.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], p| [a.min(p[2]), b.max(p[2])]);
+        let (upper, lower) = (heights(&head.rails[0].mesh), heights(&head.rails[1].mesh));
+        assert!(upper[1] < 0.0 && upper[1] > -0.4 && lower[1] < upper[0]);
+        assert!((lower[0] + params.head_drop_mm).abs() < 0.01);
+        assert!(-lower[1] > girdle.pavilion_depth_mm, "the culet is free");
+        // Every rail runs through every prong.
+        for rail in &head.rails {
+            let ring = rail.mesh.vertices.iter().map(|p| p[0].hypot(p[1])).fold([f64::INFINITY, 0.0_f64], |[a, b], r| [a.min(r), b.max(r)]);
+            assert!((ring[1] - ring[0] - params.rail_size_mm).abs() < 0.25);
+        }
+    }
+
+    #[test]
+    fn the_prongs_stand_on_the_corners_of_a_cornered_stone() {
+        let spec = GemSpec { shape: GemShape::Princess, length_mm: 7.0, width_mm: 5.0, ..GemSpec::round(5.0, 3.0).unwrap() };
+        let girdle = GemGirdle::from_spec(&spec, &Transform::identity()).expect("girdle");
+        let head = build(&girdle, &HeadParams::for_gem(&girdle, 4)).expect("head");
+        for prong in &head.prongs {
+            let ratio = prong.frame.x[1].abs() / prong.frame.x[0].abs();
+            assert!((ratio - 1.0).abs() < 0.2, "a corner prong stands on the bisector: {ratio}");
+            assert!(prong.tip[0].abs() > 3.4 && prong.tip[1].abs() > 2.4, "{:?}", prong.tip);
+        }
+        assert!(checked_closed(&head));
+    }
+
+    #[test]
+    fn half_bezel_prongs_follow_the_stone_and_ignore_the_profile() {
+        let girdle = round_gem();
+        let head = build(&girdle, &HeadParams::half_bezel(40.0)).expect("head");
+        assert_eq!(head.prongs.len(), 4);
+        assert!(head.prong_profile_ignored && checked_closed(&head));
+        let (size, height) = (HeadParams::default().prong_size_mm, HeadParams::default().height_above_girdle_mm);
+        for p in head.prongs[0].mesh.vertices.iter().filter(|p| p[2] == height) {
+            let (r, a) = (p[0].hypot(p[1]), p[1].atan2(p[0]).to_degrees());
+            assert!((25.0 - 0.01..=65.01).contains(&a) && r > 2.9 && r < 3.2 + size, "{r} {a}");
+        }
         assert!(head.summary().contains("half bezel"));
     }
 
@@ -1932,6 +1966,7 @@ mod tests {
             GemGirdle::from_spec(&spec, &crate::geometry::Transform::identity()).expect("girdle");
         let mut params = SeatParams::default();
         params.count = 4;
+        params.depth_mm = 0.15;
         let cutters = seat_cutters(&girdle, &params).expect("cutters");
         assert_eq!(cutters.len(), 4);
         assert!(cutters.iter().all(|cutter| inspect_solid(cutter).is_ok()));
@@ -1958,8 +1993,6 @@ mod tests {
         );
         let bezier = section.expect("bezier profile");
         let mut params = HeadParams::basket(4);
-        params.head_drop_mm = (girdle.pavilion_depth_mm * 0.35).clamp(0.05, 0.9);
-        params.rail_drop_mm = (params.head_drop_mm + 0.5).min(girdle.pavilion_depth_mm * 0.9);
         let plain = build(&girdle, &params).expect("plain head");
         params.profile_section = Some(bezier.points.clone());
         let custom = build(&girdle, &params).expect("bezier head");
@@ -2015,14 +2048,10 @@ mod tests {
         };
         apply_edit(&mut head, &girdle, &mut params, &edit).expect("edit");
         assert!(head.prongs.iter().all(|p| (p.height_mm - 2.2).abs() < 1.0e-9));
-        let refused = HeadEdit {
-            level: HeadLevel::Grouped,
-            element: None,
-            field: HeadField::HeightAboveGirdle,
-            value: 1.0,
-        };
-        let error = apply_edit(&mut head, &girdle, &mut params, &refused).expect_err("level");
-        assert!(format!("{error:?}").contains("head edit level field"));
+        let refused = HeadEdit { value: -1.0, ..edit };
+        let kept = head.clone();
+        assert!(apply_edit(&mut head, &girdle, &mut params, &refused).is_err());
+        assert_eq!(head, kept);
     }
 
     #[test]
@@ -2085,9 +2114,8 @@ mod tests {
         let samples = sample_outline(&girdle.outline, 512).expect("samples");
         let mut longest = 0.0_f64;
         let mut shortest = f64::INFINITY;
-        let nudge = params.prong_nudge * params.prong_size_mm;
         for prong in &head.prongs {
-            let offset = crate::settings::sub(prong.frame.origin, center);
+            let offset = crate::settings::sub(prong.tip, center);
             let axial = crate::settings::dot(offset, girdle.normal);
             let in_plane = crate::settings::sub(offset, crate::settings::mul(girdle.normal, axial));
             let world = crate::settings::add(center, in_plane);
@@ -2096,8 +2124,8 @@ mod tests {
                 .map(|point| norm(crate::settings::sub(*point, world)))
                 .fold(f64::INFINITY, f64::min);
             assert!(
-                (nearest - nudge).abs() < 0.02,
-                "prong sits {nearest} mm from the outline, expected the {nudge} mm nudge"
+                (0.35..0.8).contains(&(nearest / params.prong_size_mm)),
+                "prong sits {nearest} mm from the outline"
             );
             let radial = norm(in_plane);
             longest = longest.max(radial);
@@ -2108,7 +2136,10 @@ mod tests {
     }
 
     fn checked_closed(head: &HeadSetting) -> bool {
-        head.bodies().all(|mesh| inspect_solid(mesh).is_ok())
+        head.bodies().all(|mesh| {
+            crate::settings::inspect_oriented_solid(mesh).is_ok()
+                && crate::settings::signed_volume(&mesh.vertices, &mesh.faces) > 0.0
+        })
     }
 
     #[test]

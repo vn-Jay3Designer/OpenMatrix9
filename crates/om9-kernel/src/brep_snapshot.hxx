@@ -85,6 +85,53 @@ class Om9SourceBuffer final : public std::streambuf {
   }
 };
 
+struct MeshFaults { int missing = 0; std::vector<int> astray; };
+
+// Faces without a mesh, and faces whose mesh leaves the surface. A few hundred triangles of a face are
+// compared with the surface at their middle; the limit is far above what a sound mesh needs, so it only
+// catches a face OCCT meshed without the points it should have.
+inline MeshFaults mesh_faults(const TopTools_IndexedMapOfShape& faces, double deflection) {
+ constexpr int samples = 256;
+ // A face with this many triangles does not lack points; a finer mesh of it only costs time.
+ constexpr int plenty = 50000;
+ MeshFaults faults;
+ for (int f = 1; f <= faces.Extent(); ++f) {
+  const auto face = TopoDS::Face(faces(f));
+  TopLoc_Location location;
+  const auto poly = BRep_Tool::Triangulation(face, location);
+  if (poly.IsNull()) { ++faults.missing; continue; }
+  if (!poly->HasUVNodes() || poly->NbTriangles() == 0 || poly->NbTriangles() > plenty) continue;
+  const BRepAdaptor_Surface surface(face, false);
+  if (surface.GetType() == GeomAbs_Plane) continue;
+  const int step = std::max(1, poly->NbTriangles() / samples);
+  for (int i = 1; i <= poly->NbTriangles(); i += step) {
+   int n[3];
+   poly->Triangle(i).Get(n[0], n[1], n[2]);
+   gp_XYZ p[3];
+   gp_XY uv(0.0, 0.0);
+   for (int k = 0; k < 3; ++k) { p[k] = poly->Node(n[k]).XYZ(); uv += poly->UVNode(n[k]).XY() / 3.0; }
+   const gp_XYZ on = surface.Value(uv.X(), uv.Y()).Transformed(location.Transformation().Inverted()).XYZ();
+   const double longest = std::max({(p[1] - p[0]).Modulus(), (p[2] - p[1]).Modulus(), (p[0] - p[2]).Modulus()});
+   const double limit = std::max(10.0 * deflection, 0.05 * longest);
+   // Distance to the plane of the triangle where the point lies over it, else to its nearest side.
+   const gp_XYZ normal = (p[1] - p[0]).Crossed(p[2] - p[0]);
+   const double area = normal.Modulus();
+   double distance = std::numeric_limits<double>::max();
+   bool over = area > 0.0;
+   for (int k = 0; k < 3; ++k) {
+    const gp_XYZ side = p[(k + 1) % 3] - p[k];
+    const double length = side.SquareModulus();
+    const double t = length > 0.0 ? std::clamp((on - p[k]).Dot(side) / length, 0.0, 1.0) : 0.0;
+    distance = std::min(distance, (on - p[k] - side * t).Modulus());
+    if (side.Crossed(on - p[k]).Dot(normal) < 0.0) over = false;
+   }
+   if (over) distance = std::min(distance, std::abs((on - p[0]).Dot(normal)) / area);
+   if (distance > limit) { faults.astray.push_back(f); break; }
+  }
+ }
+ return faults;
+}
+
 // An intermediate operation returns only persisted CAD source. No tessellator is
 // invoked; Rust owns the source, fold, cancellation and publication decisions.
 inline int om9_emit_source(const TopoDS_Shape& shape, size_t max_nodes, size_t max_bytes,
@@ -229,21 +276,18 @@ inline int om9_emit_brep_snapshot(const TopoDS_Shape& input_shape,
   const bool sphere = optimize_export_sphere && shape.ShapeType() == TopAbs_SOLID && faces.Extent() == 1
       && BRepAdaptor_Surface(TopoDS::Face(faces(1))).GetType() == GeomAbs_Sphere;
   std::optional<BRepMesh_IncrementalMesh> mesh;
-  if (sphere) {
-   IMeshTools_Parameters parameters;
-   parameters.Deflection = deflection;
-   parameters.Angle = angular_deflection;
-   parameters.Relative = false;
-   parameters.InParallel = false;
-   parameters.MeshAlgo = IMeshTools_MeshAlgoType_Delabella;
-   mesh.emplace(shape, parameters);
-  } else {
+  enum class Interior { Default, Fine, Finest };
+  const auto tessellate = [&](double angle, Interior interior) {
    Om9Prof p("snapshot mesh");
+   mesh.reset();
    IMeshTools_Parameters parameters;
    parameters.Deflection = deflection;
-   parameters.Angle = angular_deflection;
+   parameters.Angle = angle;
    parameters.Relative = false;
-   if (optimize_export_sphere) {
+   if (sphere) {
+    parameters.InParallel = false;
+    parameters.MeshAlgo = IMeshTools_MeshAlgoType_Delabella;
+   } else if (optimize_export_sphere) {
     // An export meshes one body at a time and the user waits for it: use every core. The faces are
     // independent, so the mesh is the same.
     parameters.InParallel = true;
@@ -252,7 +296,51 @@ inline int om9_emit_brep_snapshot(const TopoDS_Shape& input_shape,
     // is still too small to see and keeps the mesh on the surface.
     parameters.MinSize = 3.0 * deflection;
    }
+   if (interior != Interior::Default) {
+    parameters.AngleInterior = interior == Interior::Fine ? 0.1 : 0.05;
+    parameters.DeflectionInterior = 5.0 * deflection;
+   }
    mesh.emplace(shape, parameters);
+  };
+  tessellate(angular_deflection, Interior::Default);
+  if (!sphere) {
+   MeshFaults faults = mesh_faults(faces, deflection);
+   // Where a face ends in a thin corner, the polygons of its two edges can cross and OCCT leaves the
+   // face out. Other points on the edges avoid that; the whole shape is meshed again so that the
+   // neighbours keep sharing them.
+   double angle = angular_deflection;
+   if (faults.missing != 0) {
+    angle *= 1.5;
+    BRepTools::Clean(shape, true);
+    tessellate(angle, Interior::Default);
+    faults = mesh_faults(faces, deflection);
+   }
+   // A sliver narrower than the deflection (a cylinder grazing a curved wall) has the same chords on
+   // both its sides and so no area. Its edges are meshed first, fine enough to come apart; the
+   // faces beside it take those points over.
+   for (const double part : {0.05, 0.005}) {
+    if (faults.missing == 0) break;
+    std::vector<TopoDS_Face> slivers;
+    for (int f = 1; f <= faces.Extent(); ++f) {
+     TopLoc_Location place;
+     const TopoDS_Face face = TopoDS::Face(faces(f));
+     if (BRep_Tool::Triangulation(face, place).IsNull()) slivers.push_back(face);
+    }
+    BRepTools::Clean(shape, true);
+    for (const TopoDS_Face& face : slivers) BRepMesh_IncrementalMesh(face, part * deflection, false, 0.1, false);
+    tessellate(angular_deflection, Interior::Default);
+    faults = mesh_faults(faces, deflection);
+   }
+   // On a surface that closes in a point OCCT can drop every point between the seam and itself: the
+   // small circles near the pole need none. A stricter angle inside the face keeps them.
+   // Only those faces are meshed again: OCCT takes the edges over from the faces beside them.
+   for (const Interior interior : {Interior::Fine, Interior::Finest}) {
+    if (faults.missing != 0 || faults.astray.empty()) break;
+    // Not by force: that would take the mesh of the shared edges from the faces beside, too.
+    for (const int f : faults.astray) BRepTools::Clean(faces(f), false);
+    tessellate(angle, interior);
+    faults = mesh_faults(faces, deflection);
+   }
   }
   if (!mesh->IsDone()) throw std::runtime_error("BRep tessellation failed");
   std::vector<std::array<double, 3>> points;
@@ -273,6 +361,10 @@ inline int om9_emit_brep_snapshot(const TopoDS_Shape& input_shape,
    points.push_back({p.X(), p.Y(), p.Z()});
    return uint32_t(points.size() - 1);
   };
+  // The first mesh of an edge. A face meshed again takes the points of an edge from the face beside it,
+  // but works their parameters out anew by projection; the points are bound by equal parameters.
+  struct EdgeMesh { Handle(Poly_PolygonOnTriangulation) polygon; std::vector<gp_Pnt> points; };
+  std::vector<EdgeMesh> edge_meshes(include_edge_bindings ? size_t(edges.Extent()) + 1 : 0);
   for (int f = 1; f <= faces.Extent(); ++f) {
    const auto face = TopoDS::Face(faces(f));
    TopLoc_Location location;
@@ -298,12 +390,20 @@ inline int om9_emit_brep_snapshot(const TopoDS_Shape& input_shape,
      const auto edge = TopoDS::Edge(ex.Current());
      const auto polygon = BRep_Tool::PolygonOnTriangulation(edge, poly, location);
      if (!polygon.IsNull()) {
+      EdgeMesh& shared = edge_meshes[size_t(e)];
+      const bool leads = shared.polygon.IsNull();
+      if (leads) { shared.polygon = polygon; shared.points.resize(size_t(polygon->NbNodes())); }
+      const bool follows = !leads && shared.polygon->HasParameters() && shared.points.size() == size_t(polygon->NbNodes());
       TopoDS_Vertex first, last;
       TopExp::Vertices(edge, first, last);
       for (int i = 1; i <= polygon->NbNodes(); ++i) {
        const int node = polygon->Node(i);
        if (node < 1 || node > poly->NbNodes()) throw std::runtime_error("invalid BRep edge mesh node");
-       const double parameter = polygon->HasParameters() ? polygon->Parameter(i) : std::numeric_limits<double>::quiet_NaN();
+       double parameter = polygon->HasParameters() ? polygon->Parameter(i) : std::numeric_limits<double>::quiet_NaN();
+       const gp_Pnt place = poly->Node(node).Transformed(location.Transformation());
+       if (leads) shared.points[size_t(i - 1)] = place;
+       else if (follows && place.Distance(shared.points[size_t(i - 1)]) <= Precision::Confusion())
+        parameter = shared.polygon->Parameter(i);
        if (std::isinf(parameter)) throw std::runtime_error("invalid BRep edge mesh parameter");
        uint32_t vertex = std::numeric_limits<uint32_t>::max();
        for (const auto& endpoint : {first, last}) {
@@ -312,8 +412,7 @@ inline int om9_emit_brep_snapshot(const TopoDS_Shape& input_shape,
         if (!BRep_Tool::Parameter(endpoint, edge, endpoint_parameter) || endpoint_parameter != parameter) continue;
         const int index = verts.FindIndex(endpoint);
         if (!index) throw std::runtime_error("unmapped BRep edge endpoint");
-        const auto mesh_point = poly->Node(node).Transformed(location.Transformation());
-        if (mesh_point.Distance(BRep_Tool::Pnt(endpoint)) > BRep_Tool::Tolerance(endpoint)) continue;
+        if (place.Distance(BRep_Tool::Pnt(endpoint)) > BRep_Tool::Tolerance(endpoint)) continue;
         if (vertex != std::numeric_limits<uint32_t>::max() && vertex != uint32_t(index - 1))
          throw std::runtime_error("ambiguous BRep edge endpoint");
         vertex = uint32_t(index - 1);

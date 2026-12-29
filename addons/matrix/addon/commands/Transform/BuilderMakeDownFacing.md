@@ -1,6 +1,6 @@
 # Make Down Facing
 
-Lật úp từng viên đá quanh gờ của chính nó.
+Xoay vật để mặt được chọn nằm úp xuống đáy, phẳng trên mặt phẳng vẽ. Đá đang chọn thì lật úp.
 
 - **Mã lệnh:** `BuilderMakeDownFacing`
 - **Vị trí:** menu Transform, ô số 36
@@ -10,5 +10,4 @@ Lật úp từng viên đá quanh gờ của chính nó.
 
 ## Cách dùng
 
-1. Chọn đá.
-2. Enter.
+1. Bấm vào mặt cần đưa xuống đáy.

@@ -16,9 +16,7 @@ use om9_core::{
         brightcut::{
             BrightParams, build_channel as build_bright_channel, build_single as build_bright_single,
         },
-        channel::{
-            ChannelEnd, ChannelExtType, ChannelMiddle, ChannelParams, build_row as build_channel,
-        },
+        channel::{ChannelEnd, ChannelExtType, ChannelParams, build_row as build_channel},
         microprong::{MicroProngMode, MicroProngParams, build_row as build_microprong},
     },
     gem::gem_record_in,
@@ -143,7 +141,8 @@ pub struct RowCutterSession {
     pub boolean: BooleanMode,
     pub keep: CutterKeep,
     /// Every selected metal body the Interactive Boolean cuts, in selection order (`(id, mesh, placement)`).
-    pub targets: Vec<(om9_core::identity::ObjectId, Mesh, Transform)>,
+    /// An exact solid has no mesh here: the kernel cuts it, exactly, when the command is accepted.
+    pub targets: Vec<(om9_core::identity::ObjectId, Option<Mesh>, Transform)>,
     /// The cutter bodies in world space, in commit order.
     pub cutters: Vec<Mesh>,
     /// The cut preview of each target, when the Boolean is on.
@@ -176,10 +175,9 @@ impl RowCutterSession {
                 });
                 continue;
             }
-            if let Geometry::Mesh(mesh) = &entity.geometry {
-                if entity.extension(om9_core::model::CUTTER_EXTENSION_SLOT).is_none() {
-                    targets.push((*id, mesh.clone(), entity.placement));
-                }
+            if let Some((mesh, _)) = super::gem_cutters::cut_target(&entity.geometry)
+                && entity.extension(om9_core::model::CUTTER_EXTENSION_SLOT).is_none() {
+                targets.push((*id, mesh, entity.placement));
             }
         }
         if stones.is_empty() && !selection.is_empty() {
@@ -270,6 +268,7 @@ impl RowCutterSession {
                 return Err(Error::Missing("cutter boolean surface"));
             }
             for (_, mesh, placement) in &self.targets {
+                let Some(mesh) = mesh else { continue };
                 let inv = om9_core::cutters::invert_transform(placement)?;
                 let local_cutters: Vec<Mesh> = self
                     .cutters
@@ -312,6 +311,9 @@ impl RowCutterSession {
     }
 
     pub fn summary(&self) -> String {
+        if self.pick_surface {
+            return format!("{}: select the metal to cut", self.tool.label());
+        }
         let count = self.cutters.len();
         let mut text = format!(
             "{} on {} stone{} · {count} cutter{} · {:.3} mm³",
@@ -336,64 +338,42 @@ impl RowCutterSession {
     pub fn prompt(&self) -> &'static str {
         match self.tool {
             RowTool::ChannelBuilder => {
-                "Width=, Depth=, Height=, Wall=, Spacing=, Start=, End=, StartDepth=, EndDepth=, Mirror=, Flip=, Middle=, Boolean=, Preserve=, or Enter"
+                "Width=, Height=, ZOffset=, Extension=, CapLength=, CapScale=, CapA=, ExtTypeA=, Mirror=, CornerAngle=, Closed=, Boolean=, Preserve=, or Enter"
             }
             RowTool::MicroProng => {
-                "Radius=, Depth=, Height=, Count=, Spacing=, Angle=, Boolean=, Preserve=, or Enter"
+                "Mode=, Drop=, MiddleWidth=, WidthAdjustment=, Height=, Bend=, Length=, Start=, End=, Mirror=, Boolean=, Preserve=, or Enter"
             }
             RowTool::BrightCutChannel => {
-                "Height=, Length=, Scale2D=, Angle=, Depth=, Mirror=, Boolean=, Preserve=, or Enter"
+                "Height=, Spacing=, Taper=, Depth=, Outside=, Start=, End=, Mirror=, Boolean=, Preserve=, or Enter"
             }
             RowTool::BrightCutter => {
-                "Height=, Length=, Scale2D=, Count=, Angle=, Depth=, Boolean=, Preserve=, or Enter"
+                "Angle=, CutAngle=, Depth=, Height=, Length=, 2DScale=, Boolean=, Preserve=, or Enter"
             }
         }
     }
 
     pub fn options(&self) -> Vec<(&'static str, &'static str)> {
-        let mut options: Vec<(&'static str, &'static str)> = match self.tool {
-            RowTool::ChannelBuilder => vec![
-                ("Width=", "Width="),
-                ("Depth=", "Depth="),
-                ("Height=", "Height="),
-                ("Wall=", "Wall="),
-                ("Spacing=", "Spacing="),
-                ("Start=", "Start="),
-                ("End=", "End="),
-                ("StartDepth=", "StartDepth="),
-                ("EndDepth=", "EndDepth="),
-                ("Mirror=", "Mirror="),
-                ("Flip=", "Flip="),
-                ("Middle=", "Middle="),
+        let names: &[&'static str] = match self.tool {
+            RowTool::ChannelBuilder => &[
+                "Width=", "Height=", "ZOffset=", "Extension=", "CapLength=", "CapScale=", "CapA=",
+                "CapB=", "ExtTypeA=", "ExtTypeB=", "Mirror=", "FlipAB=", "CornerAngle=",
+                "TweakCorners=", "MiddleProfile=", "Closed=",
             ],
-            RowTool::MicroProng => vec![
-                ("Radius=", "Radius="),
-                ("Depth=", "Depth="),
-                ("Height=", "Height="),
-                ("Count=", "Count="),
-                ("Spacing=", "Spacing="),
-                ("Angle=", "Angle="),
+            RowTool::MicroProng => &[
+                "Mode=", "Drop=", "MiddleWidth=", "WidthAdjustment=", "Height=", "Bend=", "Length=",
+                "Start=", "End=", "Mirror=", "FlipAB=",
             ],
-            RowTool::BrightCutChannel => vec![
-                ("Height=", "Height="),
-                ("Length=", "Length="),
-                ("Scale2D=", "Scale2D="),
-                ("Angle=", "Angle="),
-                ("Depth=", "Depth="),
-                ("Mirror=", "Mirror="),
+            RowTool::BrightCutChannel => &[
+                "Height=", "Spacing=", "Taper=", "Depth=", "Outside=", "Start=", "End=", "Mirror=",
+                "FlipAB=",
             ],
-            RowTool::BrightCutter => vec![
-                ("Height=", "Height="),
-                ("Length=", "Length="),
-                ("Scale2D=", "Scale2D="),
-                ("Count=", "Count="),
-                ("Angle=", "Angle="),
-                ("Depth=", "Depth="),
-            ],
+            RowTool::BrightCutter => &["Angle=", "CutAngle=", "Depth=", "Height=", "Length=", "2DScale="],
         };
+        let mut options: Vec<_> = names.iter().map(|name| (*name, *name)).collect();
         options.extend([
             ("Boolean=", "Boolean="),
             ("Preserve=", "Preserve="),
+            ("Surface", "Surface"),
             ("Reset", ""),
             ("Enter", ""),
             ("Cancel", ""),
@@ -421,6 +401,10 @@ impl RowCutterSession {
             self.reset()?;
             return Ok(());
         }
+        if lower == "surface" {
+            self.pick_surface = true;
+            return Ok(());
+        }
         let Some((name, value)) = trimmed.split_once('=') else {
             return Err(Error::Invalid("cutter option"));
         };
@@ -440,18 +424,14 @@ impl RowCutterSession {
                 _ => Err(Error::Invalid(what)),
             }
         };
-        let count = |what: &'static str| -> Result<usize> {
-            let value = number(what)?;
-            if value.fract().abs() > 1.0e-9 || value < 0.0 {
-                return Err(Error::Invalid(what));
-            }
-            Ok(value as usize)
-        };
         match name.as_str() {
             "boolean" => {
-                self.boolean = BooleanMode::from_tag(value)?;
-                if self.boolean.cuts() && self.targets.is_empty() {
-                    return Err(Error::Missing("cutter boolean surface"));
+                let boolean = BooleanMode::from_tag(value)?;
+                if boolean.cuts() && self.targets.is_empty() {
+                    // The builder now asks for the surface; picking it turns the Boolean on.
+                    self.pick_surface = true;
+                } else {
+                    self.boolean = boolean;
                 }
             }
             "preserve" => {
@@ -460,178 +440,116 @@ impl RowCutterSession {
                     return Err(Error::Invalid("cutter preserve needs a boolean"));
                 }
             }
-            "width" if self.tool == RowTool::ChannelBuilder => {
-                self.channel.width_mm = number("channel width")?
+            _ => {
+                let known = match self.tool {
+                    RowTool::ChannelBuilder => {
+                        let c = &mut self.channel;
+                        match name.as_str() {
+                            "width" => c.width_percent = number("channel width")?,
+                            "height" => c.height_percent = number("channel height")?,
+                            "zoffset" => c.z_offset_mm = number("channel z offset")?,
+                            "extension" => {
+                                c.extension_a_mm = number("channel extension")?;
+                                c.extension_b_mm = c.extension_a_mm;
+                            }
+                            "extensiona" => c.extension_a_mm = number("channel extension")?,
+                            "extensionb" => c.extension_b_mm = number("channel extension")?,
+                            "caplength" => {
+                                c.cap_length_a_mm = number("channel cap length")?;
+                                c.cap_length_b_mm = c.cap_length_a_mm;
+                            }
+                            "caplengtha" => c.cap_length_a_mm = number("channel cap length")?,
+                            "caplengthb" => c.cap_length_b_mm = number("channel cap length")?,
+                            "capscale" => {
+                                c.cap_scale_a_percent = number("channel cap scale")?;
+                                c.cap_scale_b_percent = c.cap_scale_a_percent;
+                            }
+                            "capscalea" => c.cap_scale_a_percent = number("channel cap scale")?,
+                            "capscaleb" => c.cap_scale_b_percent = number("channel cap scale")?,
+                            "cap" => {
+                                c.cap_a = ChannelEnd::from_tag(value)?;
+                                c.cap_b = c.cap_a;
+                            }
+                            "capa" => c.cap_a = ChannelEnd::from_tag(value)?,
+                            "capb" => c.cap_b = ChannelEnd::from_tag(value)?,
+                            "exttype" => {
+                                c.ext_type_a = ChannelExtType::from_tag(value)?;
+                                c.ext_type_b = c.ext_type_a;
+                            }
+                            "exttypea" => c.ext_type_a = ChannelExtType::from_tag(value)?,
+                            "exttypeb" => c.ext_type_b = ChannelExtType::from_tag(value)?,
+                            "mirror" => c.mirror = toggle("cutter mirror")?,
+                            "flip" | "flipab" => c.flip = toggle("cutter flip")?,
+                            "cornerangle" => c.corner_angle = number("channel corner angle")?,
+                            "tweakcorners" => c.tweak_corners = toggle("channel tweak corners")?,
+                            "middleprofile" => c.middle_profile = toggle("channel middle profile")?,
+                            "closed" => c.closed = toggle("channel closed")?,
+                            _ => return Err(Error::Invalid("channel option")),
+                        }
+                        // An answer for end B is only seen with the two ends apart.
+                        if name.len() > 4 && name.ends_with('b') && name != "flipab" || name == "capb" {
+                            c.mirror = false;
+                        }
+                        c.validate()
+                    }
+                    RowTool::MicroProng => {
+                        let m = &mut self.microprong;
+                        match name.as_str() {
+                            "mode" => m.mode = MicroProngMode::from_tag(value)?,
+                            "drop" => m.drop_mm = number("microprong drop")?,
+                            "middlewidth" => m.middle_width_mm = number("microprong middle width")?,
+                            "widthadjustment" | "widthadj" => {
+                                m.width_adjustment_mm = number("microprong width adjustment")?
+                            }
+                            "height" => m.height_mm = number("microprong height")?,
+                            "bend" => m.bend_mm = number("microprong bend")?,
+                            "length" => m.length_mm = number("microprong length")?,
+                            "start" => m.start_mm = number("microprong start width")?,
+                            "end" => {
+                                m.end_mm = number("microprong end width")?;
+                                m.mirror = false;
+                            }
+                            "mirror" => m.mirror = toggle("cutter mirror")?,
+                            "flip" | "flipab" => m.flip = toggle("cutter flip")?,
+                            _ => return Err(Error::Invalid("microprong option")),
+                        }
+                        m.validate()
+                    }
+                    RowTool::BrightCutChannel => {
+                        let b = &mut self.bright;
+                        match name.as_str() {
+                            "height" | "cutheight" => b.height_mm = number("bright cutter height")?,
+                            "spacing" => b.spacing_mm = number("bright cutter spacing")?,
+                            "taper" => b.taper_mm = number("bright cutter taper")?,
+                            "depth" => b.depth_mm = number("bright cutter depth")?,
+                            "outside" => b.outside_mm = number("bright cutter outside")?,
+                            "start" => b.start_mm = number("bright cutter start")?,
+                            "end" => {
+                                b.end_mm = number("bright cutter end")?;
+                                b.mirror = false;
+                            }
+                            "mirror" => b.mirror = toggle("cutter mirror")?,
+                            "flip" | "flipab" => b.flip = toggle("cutter flip")?,
+                            _ => return Err(Error::Invalid("bright cutter option")),
+                        }
+                        b.validate()
+                    }
+                    RowTool::BrightCutter => {
+                        let b = &mut self.bright;
+                        match name.as_str() {
+                            "angle" | "rotation" => b.rotation_deg = number("bright cutter angle")?,
+                            "cutangle" => b.cut_angle_deg = number("bright cutter cut angle")?,
+                            "depth" => b.depth_mm = number("bright cutter depth")?,
+                            "height" | "cutheight" => b.height_mm = number("bright cutter height")?,
+                            "length" => b.length_mm = number("bright cutter length")?,
+                            "2dscale" | "scale2d" => b.scale_2d_percent = number("cutter 2D scale")?,
+                            _ => return Err(Error::Invalid("bright cutter option")),
+                        }
+                        b.validate()
+                    }
+                };
+                known?;
             }
-            "depth" => match self.tool {
-                RowTool::ChannelBuilder => self.channel.depth_mm = number("channel depth")?,
-                RowTool::MicroProng => self.microprong.depth_mm = number("microprong depth")?,
-                _ => self.bright.depth_mm = number("bright cutter depth")?,
-            },
-            "height" => match self.tool {
-                RowTool::ChannelBuilder => self.channel.height_mm = number("channel height")?,
-                RowTool::MicroProng => self.microprong.height_mm = number("microprong height")?,
-                _ => self.bright.height_mm = number("bright cutter height")?,
-            },
-            "wall" if self.tool == RowTool::ChannelBuilder => {
-                self.channel.wall_mm = number("channel wall")?
-            }
-            "spacing" => match self.tool {
-                RowTool::ChannelBuilder => self.channel.spacing_mm = number("channel spacing")?,
-                RowTool::MicroProng => self.microprong.spacing_mm = number("microprong spacing")?,
-                RowTool::BrightCutChannel => {
-                    self.bright.spacing_mm = number("bright cutter spacing")?
-                }
-                _ => return Err(Error::Invalid("cutter option")),
-            },
-            "start" | "capa" if self.tool == RowTool::ChannelBuilder => {
-                self.channel.start = ChannelEnd::from_tag(value)?
-            }
-            "end" | "capb" if self.tool == RowTool::ChannelBuilder => {
-                self.channel.end = ChannelEnd::from_tag(value)?
-            }
-            "startdepth" if self.tool == RowTool::ChannelBuilder => {
-                self.channel.start_depth_mm = number("channel end depth")?
-            }
-            "enddepth" if self.tool == RowTool::ChannelBuilder => {
-                self.channel.end_depth_mm = number("channel end depth")?
-            }
-            "zoffset" if self.tool == RowTool::ChannelBuilder => {
-                self.channel.z_offset_mm = number("channel z offset")?
-            }
-            "extension" if self.tool == RowTool::ChannelBuilder => {
-                let ext = number("channel extension")?;
-                self.channel.extension_a_mm = ext;
-                self.channel.extension_b_mm = ext;
-            }
-            "extensiona" if self.tool == RowTool::ChannelBuilder => {
-                self.channel.extension_a_mm = number("channel extension")?
-            }
-            "extensionb" if self.tool == RowTool::ChannelBuilder => {
-                self.channel.extension_b_mm = number("channel extension")?
-            }
-            "caplength" if self.tool == RowTool::ChannelBuilder => {
-                let len = number("channel cap length")?;
-                self.channel.cap_length_a_mm = len;
-                self.channel.cap_length_b_mm = len;
-            }
-            "caplengtha" if self.tool == RowTool::ChannelBuilder => {
-                self.channel.cap_length_a_mm = number("channel cap length")?
-            }
-            "caplengthb" if self.tool == RowTool::ChannelBuilder => {
-                self.channel.cap_length_b_mm = number("channel cap length")?
-            }
-            "capscale" if self.tool == RowTool::ChannelBuilder => {
-                let s = number("channel cap scale")?;
-                self.channel.cap_scale_a_percent = s;
-                self.channel.cap_scale_b_percent = s;
-            }
-            "capscalea" if self.tool == RowTool::ChannelBuilder => {
-                self.channel.cap_scale_a_percent = number("channel cap scale")?
-            }
-            "capscaleb" if self.tool == RowTool::ChannelBuilder => {
-                self.channel.cap_scale_b_percent = number("channel cap scale")?
-            }
-            "exttype" if self.tool == RowTool::ChannelBuilder => {
-                let kind = ChannelExtType::from_tag(value)?;
-                self.channel.ext_type_a = kind;
-                self.channel.ext_type_b = kind;
-            }
-            "exttypea" if self.tool == RowTool::ChannelBuilder => {
-                self.channel.ext_type_a = ChannelExtType::from_tag(value)?
-            }
-            "exttypeb" if self.tool == RowTool::ChannelBuilder => {
-                self.channel.ext_type_b = ChannelExtType::from_tag(value)?
-            }
-            "cornerangle" if self.tool == RowTool::ChannelBuilder => {
-                self.channel.corner_angle = number("channel corner angle")?
-            }
-            "tweakcorners" if self.tool == RowTool::ChannelBuilder => {
-                self.channel.tweak_corners = toggle("channel tweak corners")?
-            }
-            "closed" if self.tool == RowTool::ChannelBuilder => {
-                self.channel.closed = toggle("channel closed")?
-            }
-            "mirror" => match self.tool {
-                RowTool::ChannelBuilder => self.channel.mirror = toggle("cutter mirror")?,
-                RowTool::MicroProng => self.microprong.mirror = toggle("cutter mirror")?,
-                RowTool::BrightCutChannel => self.bright.mirror = toggle("cutter mirror")?,
-                _ => return Err(Error::Invalid("cutter option")),
-            },
-            "flip" | "flipab" => match self.tool {
-                RowTool::ChannelBuilder => self.channel.flip = toggle("cutter flip")?,
-                RowTool::MicroProng => self.microprong.flip = toggle("cutter flip")?,
-                RowTool::BrightCutChannel => self.bright.flip = toggle("cutter flip")?,
-                _ => return Err(Error::Invalid("cutter option")),
-            },
-            "middle" if self.tool == RowTool::ChannelBuilder => {
-                self.channel.middle = ChannelMiddle::from_tag(value)?
-            }
-            "mode" if self.tool == RowTool::MicroProng => {
-                self.microprong.mode = MicroProngMode::from_tag(value)?
-            }
-            "drop" if self.tool == RowTool::MicroProng => {
-                self.microprong.drop_mm = number("microprong drop")?
-            }
-            "middlewidth" if self.tool == RowTool::MicroProng => {
-                self.microprong.middle_width_mm = number("microprong middle width")?
-            }
-            "widthadjustment" | "widthadj" if self.tool == RowTool::MicroProng => {
-                self.microprong.width_adjustment_mm = number("microprong width adjustment")?
-            }
-            "bend" if self.tool == RowTool::MicroProng => {
-                self.microprong.bend = number("microprong bend")?
-            }
-            "start" if self.tool == RowTool::MicroProng => {
-                self.microprong.start_width_mm = number("microprong start width")?
-            }
-            "end" if self.tool == RowTool::MicroProng => {
-                self.microprong.end_width_mm = number("microprong end width")?
-            }
-            "radius" if self.tool == RowTool::MicroProng => {
-                self.microprong.radius_mm = number("microprong radius")?
-            }
-            "count" => match self.tool {
-                RowTool::MicroProng => self.microprong.count = count("microprong count")?,
-                RowTool::BrightCutter => self.bright.count = count("bright cutter count")?,
-                _ => return Err(Error::Invalid("cutter option")),
-            },
-            "angle" | "cutangle" => match self.tool {
-                RowTool::MicroProng => self.microprong.angle_deg = number("microprong angle")?,
-                _ => self.bright.angle_deg = number("bright cutter angle")?,
-            },
-            "rotation" if self.tool == RowTool::BrightCutter => {
-                self.bright.rotation_deg = number("bright cutter rotation")?
-            }
-            "outside" if self.tool == RowTool::BrightCutChannel => {
-                self.bright.outside_mm = number("bright cutter outside")?
-            }
-            "taper" if self.tool == RowTool::BrightCutChannel => {
-                self.bright.taper_mm = number("bright cutter taper")?
-            }
-            "start" if self.tool == RowTool::BrightCutChannel => {
-                self.bright.start_mm = number("bright cutter start")?
-            }
-            "end" if self.tool == RowTool::BrightCutChannel => {
-                self.bright.end_mm = number("bright cutter end")?
-            }
-            "length" => match self.tool {
-                RowTool::MicroProng => self.microprong.length_mm = number("microprong length")?,
-                _ => self.bright.length_mm = number("bright cutter length")?,
-            },
-            "scale2d" => self.bright.scale_2d_percent = number("cutter 2d scale")?,
-            "segments" => {
-                let value = count("cutter segments")?;
-                if value < 3 {
-                    return Err(Error::Invalid("cutter segments"));
-                }
-                match self.tool {
-                    RowTool::ChannelBuilder => self.channel.segments = value,
-                    RowTool::MicroProng => self.microprong.segments = value,
-                    _ => self.bright.segments = value,
-                }
-            }
-            _ => return Err(Error::Invalid("cutter option")),
         }
         Ok(())
     }
@@ -756,14 +674,13 @@ impl Controller {
                 session.pick_gems = false;
             }
         } else if session.pick_surface {
-            let Geometry::Mesh(mesh) = &entity.geometry else {
-                return Err(Error::Invalid("select a mesh body for Boolean"));
-            };
+            let (mesh, _) = super::gem_cutters::cut_target(&entity.geometry)
+                .ok_or(Error::Invalid("select a closed metal body to cut"))?;
             if entity.extension(om9_core::model::CUTTER_EXTENSION_SLOT).is_some() {
                 return Err(Error::Invalid("cannot cut a cutter body"));
             }
             if !session.targets.iter().any(|(tid, _, _)| *tid == id) {
-                session.targets.push((id, mesh.clone(), entity.placement));
+                session.targets.push((id, mesh, entity.placement));
             }
             session.pick_surface = false;
             if !session.boolean.cuts() {
@@ -788,8 +705,8 @@ impl Controller {
             {
                 continue;
             }
-            if let Geometry::Mesh(mesh) = &entity.geometry {
-                targets.push((id, mesh.clone(), entity.placement));
+            if let Some((mesh, _)) = super::gem_cutters::cut_target(&entity.geometry) {
+                targets.push((id, mesh, entity.placement));
             }
         }
         if targets.is_empty() {
@@ -896,7 +813,30 @@ impl Controller {
         let layer = self.document().current_layer;
         let removed = session.removed_mm3();
         let mut mutations = Vec::new();
-        for ((target, _, _), cut) in session.targets.iter().zip(session.cuts.iter()) {
+        #[cfg(feature = "occt-brep")]
+        let mut brep_guards = Vec::new();
+        #[cfg(feature = "occt-brep")]
+        if session.boolean.cuts() {
+            let limit = session.boolean.cutter_limit().unwrap_or(session.cutters.len()).min(session.cutters.len());
+            for (target, _, _) in session.targets.iter().filter(|(_, mesh, _)| mesh.is_none()) {
+                let source = self.document().stamp(*target)?;
+                let mut extensions = self.document().entities.get(target).ok_or(Error::Stale("cutter boolean surface"))?.extensions.clone();
+                let record = serde_json::json!({
+                    "version": CUTTER_PAYLOAD_VERSION, "kind": session.tool.kind(), "seat": session.tool.label(),
+                    "row": session.row(), "applied": limit, "preserve": session.keep.label(),
+                }).to_string();
+                extensions.insert(CUTTER_CUT_SLOT.to_owned(), om9_core::model::Extension::new(CUTTER_PAYLOAD_VERSION, record)?);
+                let (body, guard) = match self.gem_cutter_brep_cut(*target, &session.cutters[..limit]) {
+                    Ok(cut) => cut,
+                    // The builder stays open: the cutter can be changed and tried again.
+                    Err(error) => { self.row_cutters = Some(session); return Err(error); }
+                };
+                brep_guards.push(guard);
+                mutations.push(Mutation::Geometry { source, geometry: Geometry::Brep(body) });
+                mutations.push(Mutation::Extensions { source, extensions });
+            }
+        }
+        for ((target, _, _), cut) in session.targets.iter().filter(|(_, mesh, _)| mesh.is_some()).zip(session.cuts.iter()) {
             let entity = self
                 .document()
                 .entities
@@ -965,6 +905,17 @@ impl Controller {
         if mutations.is_empty() {
             return Err(Error::Invalid("cutter commit is empty"));
         }
+        #[cfg(feature = "occt-brep")]
+        if brep_guards.is_empty() {
+            self.commit_utility_mutations(session.tool.transaction_label(), mutations)?;
+        } else {
+            let selected = self.selected_ordered();
+            let result = self.commit_solid_result_with_reserved_sources(session.tool.feature(),
+                session.tool.transaction_label(), mutations, Some(selected), &mut brep_guards);
+            if result.is_err() { self.coordinator.prune_orphaned_brep_representations(); }
+            result?;
+        }
+        #[cfg(not(feature = "occt-brep"))]
         self.commit_utility_mutations(session.tool.transaction_label(), mutations)?;
         self.report_measurement(Measurement::with_text(
             session.tool.feature(),

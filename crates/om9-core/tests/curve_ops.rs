@@ -732,3 +732,37 @@ fn dir_flip_preserves_rhino_native_samples_and_flips_parameter_domain() {
         ));
     }
 }
+
+#[test]
+fn many_places_along_a_closed_curve_of_many_knots_are_exact_and_quick() {
+    use om9_core::curve_ops::{length_between, parameter_at_length};
+    // A rational circle with extra knots: the length to every place is known.
+    let limits = Limits::default();
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let square: [[f64; 2]; 9] = [[1., 0.], [1., 1.], [0., 1.], [-1., 1.], [-1., 0.], [-1., -1.], [0., -1.], [1., -1.], [1., 0.]];
+    let mut curve = Curve::Nurbs(om9_core::geometry::NurbsCurve {
+        degree: 2,
+        poles: square.iter().map(|p| [p[0] * 9.0, p[1] * 9.0, 0.0]).collect(),
+        weights: (0..9).map(|i| if i % 2 == 0 { 1.0 } else { half }).collect(),
+        knots: vec![0., 0., 0., 1., 1., 2., 2., 3., 3., 4., 4., 4.],
+        domain: [0., 4.],
+        periodic: false,
+        reversed: false,
+        seam: None,
+    });
+    for i in 0..60 {
+        curve = insert_control_point(&curve, (i as f64 * 0.618_034 + 0.013).fract(), &limits).unwrap();
+    }
+    let total = arc_length(&curve, &limits).unwrap();
+    assert!((total - std::f64::consts::TAU * 9.0).abs() < 1.0e-9, "{total}");
+    let start = std::time::Instant::now();
+    for i in 0..400 {
+        let length = total * i as f64 / 400.0;
+        let at = parameter_at_length(&curve, length, &limits).unwrap();
+        let point = point_at(&curve, at, &limits).unwrap();
+        let (sin, cos) = (length / 9.0).sin_cos();
+        assert!((point[0] - 9.0 * cos).abs() < 1.0e-8 && (point[1] - 9.0 * sin).abs() < 1.0e-8, "{i}: {point:?}");
+        assert!((length_between(&curve, 0.0, at, &limits).unwrap() - length).abs() < 1.0e-9);
+    }
+    assert!(start.elapsed().as_secs_f64() < 2.0, "{:?}", start.elapsed());
+}

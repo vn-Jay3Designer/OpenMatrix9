@@ -10,13 +10,11 @@
 //!   offset ( Distance=1 ThroughPoint=No )`: the offset walks along the surface.
 //! - OffsetNormal: `Select curve on surface`, `Select surface`, `Offset distance <1>`: along
 //!   the surface normal.
-//! - ExtractIsocurve: `Select surface for isocurve extraction`, then `Select isocurve location
-//!   on surface ( Direction=U Toggle ExtractAll )` again and again, Enter.
 //! - SoftEditCrv: `Select curve to edit`, `Point on curve to edit ( Distance=1 Copy=No
 //!   FixEnds=No )`, `Point to move to`: control points move with a smooth falloff along the
 //!   curve.
 use om9_addon_abi::session::{
-    Event, Geo, Input, OptionToken, Replacement, Reply, Selected, Vec3, Want, add, cross, dist,
+    CurveFind, Event, FindWith, Geo, Input, OptionToken, Replacement, Reply, Selected, Vec3, Want, add, cross, dist,
     dot, fmt, parse_number, scale, sub, unit,
 };
 use om9_addon_geom::cmd::{Collected, Flow, Show, load, save};
@@ -427,6 +425,26 @@ pub(crate) fn project(e: &Event, pull: bool) -> Reply {
         return ask(&st).refuse("Select a surface, polysurface or mesh");
     }
     let n = e.plane.normal();
+    // On exact faces the host finds the curves themselves. `Loose` moves control points only,
+    // and a plain mesh has nothing but its triangles.
+    if !st.loose && onto.iter().all(|o| o.sel.kind == "surface" || o.sel.kind == "brep") {
+        let mut r = Reply::finish(Vec::new());
+        for id in &st.first {
+            r.finds.extend(onto.iter().map(|o| CurveFind {
+                id: o.sel.id.clone(),
+                with: if pull {
+                    FindWith::Pulled { id: id.clone() }
+                } else {
+                    FindWith::Projected { id: id.clone(), direction: n }
+                },
+                instead: Vec::new(),
+            }));
+        }
+        if st.delete {
+            r.delete = st.first;
+        }
+        return r;
+    }
     let meshes: Vec<(Option<Target>, Option<&Srf>)> = onto
         .iter()
         .map(|o| {
@@ -701,156 +719,6 @@ pub(crate) fn offset_normal(e: &Event) -> Reply {
         None => Reply::ask("Offset distance <1>", save(&st))
             .want(Want::Number)
             .refuse("The curve is not on the surface"),
-    }
-}
-
-// ---- isocurves -------------------------------------------------------------------------------
-
-#[derive(Default, Serialize, Deserialize)]
-struct Iso {
-    surface: Option<String>,
-    dir: String,
-    made: Vec<Geo>,
-}
-
-pub(crate) fn isocurve(e: &Event) -> Reply {
-    let mut st: Iso = load(e);
-    if st.dir.is_empty() {
-        st.dir = "U".into();
-    }
-    let opts = |st: &Iso| {
-        vec![
-            OptionToken::choice("Direction", &st.dir, &["U", "V", "Both"]),
-            OptionToken::action("Toggle"),
-            OptionToken::action("ExtractAll"),
-        ]
-    };
-    let srf_sel = |st: &Iso| -> Option<&Selected> {
-        e.selection
-            .iter()
-            .find(|s| Some(&s.id) == st.surface.as_ref())
-    };
-    if st.surface.is_none() {
-        st.surface = e
-            .selection
-            .iter()
-            .find(|s| s.exact.as_ref().and_then(Srf::of).is_some())
-            .map(|s| s.id.clone());
-        if st.surface.is_none() {
-            return Reply::ask("Select surface for isocurve extraction", save(&st))
-                .want(Want::Objects);
-        }
-    }
-    let Some(sel) = srf_sel(&st) else {
-        st.surface = None;
-        return Reply::ask("Select surface for isocurve extraction", save(&st)).want(Want::Objects);
-    };
-    let s = sel.exact.as_ref().and_then(Srf::of).expect("surface");
-    let n = e.plane.normal();
-    let target = sel.mesh.as_ref().and_then(|m| Target::new(m, n));
-    let at = |p: Vec3| -> (f64, f64) {
-        let p = target
-            .as_ref()
-            .and_then(|t| t.drop(add(p, scale(n, 1e6))))
-            .map_or(p, |h| h.0);
-        s.closest_st(p)
-    };
-    let iso = |st: &Iso, (u, v): (f64, f64)| -> Vec<Geo> {
-        match st.dir.as_str() {
-            "V" => vec![s.isocurve(1, v)],
-            "Both" => vec![s.isocurve(0, u), s.isocurve(1, v)],
-            _ => vec![s.isocurve(0, u)],
-        }
-    };
-    let ask = |st: &Iso, hover: Vec<Geo>| {
-        let mut preview = st.made.clone();
-        preview.extend(hover);
-        Reply::ask(
-            "Select isocurve location on surface. Press Enter when done",
-            save(st),
-        )
-        .with_options(opts(st))
-        .want(Want::Point)
-        .preview(preview)
-    };
-    match &e.input {
-        Input::Hover { point } => ask(&st, iso(&st, at(*point))),
-        Input::Point { point } => {
-            let g = iso(&st, at(*point));
-            st.made.extend(g);
-            ask(&st, Vec::new())
-        }
-        Input::Option { name, value } => {
-            match name.as_str() {
-                "Direction" => {
-                    st.dir = match value.as_deref() {
-                        Some(v) => ["U", "V", "Both"]
-                            .iter()
-                            .find(|d| d.eq_ignore_ascii_case(v))
-                            .unwrap_or(&"U")
-                            .to_string(),
-                        None => match st.dir.as_str() {
-                            "U" => "V",
-                            "V" => "Both",
-                            _ => "U",
-                        }
-                        .into(),
-                    }
-                }
-                "Toggle" => {
-                    st.dir = match st.dir.as_str() {
-                        "U" => "V",
-                        "V" => "U",
-                        d => d,
-                    }
-                    .into()
-                }
-                "ExtractAll" => {
-                    // Every knot line (and the edges) in the chosen direction(s).
-                    let Geo::Surface {
-                        degree,
-                        size,
-                        knots,
-                        ..
-                    } = sel.exact.as_ref().expect("surface")
-                    else {
-                        return ask(&st, Vec::new());
-                    };
-                    for dir in 0..2 {
-                        let wanted = match st.dir.as_str() {
-                            "U" => dir == 0,
-                            "V" => dir == 1,
-                            _ => true,
-                        };
-                        if !wanted {
-                            continue;
-                        }
-                        let k = &knots[dir];
-                        let (lo, hi) = (k[degree[dir]], k[size[dir]]);
-                        let mut ks: Vec<f64> =
-                            k.iter().copied().filter(|x| *x >= lo && *x <= hi).collect();
-                        ks.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
-                        for x in ks {
-                            st.made.push(s.isocurve(dir, (x - lo) / (hi - lo)));
-                        }
-                    }
-                }
-                other => return ask(&st, Vec::new()).refuse(format!("Unknown option {other}")),
-            }
-            ask(&st, Vec::new())
-        }
-        Input::Undo => {
-            st.made.pop();
-            ask(&st, Vec::new())
-        }
-        Input::Enter => {
-            let n = st.made.len();
-            if n == 0 {
-                return Reply::finish(Vec::new()).say("Extract Isocurve: nothing made");
-            }
-            Reply::finish(st.made).say(format!("Extract Isocurve: {n} curves"))
-        }
-        _ => ask(&st, Vec::new()),
     }
 }
 

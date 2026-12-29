@@ -14,6 +14,7 @@ name = "om9_tools"
 om9-core = { path = "../../crates/om9-core" }
 om9-addon-abi = { path = "../../crates/om9-addon-abi", features = ["session"] }
 om9-addon-geom = { path = "../geom" }
+om9-addon-curve-tools = { path = "../curve_tools" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 png = "0.18"

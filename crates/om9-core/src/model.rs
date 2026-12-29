@@ -242,6 +242,11 @@ pub const IMPORTED_PRONG_STYLE_SLOT: &str = "om9.settings.imported-prong";
 /// How the wires of a solid are drawn: `{"isocurves": false}` hides its isocurves, as Rhino's
 /// "Show surface isocurve" of an object. Absent when they are shown.
 pub const DISPLAY_WIRES_SLOT: &str = "om9.display.wires";
+/// Smart Flow: on the Destination surface the Base it follows, on a flowed object what it was
+/// made from, and on an object on the Base that it is carried over without being bent.
+pub const SMART_FLOW_SLOT: &str = "om9.smart_flow";
+pub const SMART_FLOW_ITEM_SLOT: &str = "om9.smart_flow_item";
+pub const SMART_FLOW_RIGID_SLOT: &str = "om9.smart_flow_rigid";
 pub fn extension_slot_known(slot: &str) -> bool {
     matches!(
         slot,
@@ -264,6 +269,9 @@ pub fn extension_slot_known(slot: &str) -> bool {
             | EXTRUSION_EXTENSION_SLOT
             | IMPORTED_BEZEL_STYLE_SLOT
             | DISPLAY_WIRES_SLOT
+            | SMART_FLOW_SLOT
+            | SMART_FLOW_ITEM_SLOT
+            | SMART_FLOW_RIGID_SLOT
             | IMPORTED_PRONG_STYLE_SLOT
             | TSPLINE_BOX_CAGE_SLOT
             | "om9.rhino.clipping_plane"

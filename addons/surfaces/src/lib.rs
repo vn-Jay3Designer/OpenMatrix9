@@ -7,6 +7,8 @@
 //! extend, extrude normal to surface, unroll and smash, soft edit, cutting plane, seam,
 //! tangent, rebuild, refit, shrink and untrim.
 #![allow(clippy::too_many_arguments, clippy::type_complexity)]
+mod relief;
+
 use om9_addon_abi::session::{
     Event, Geo, Input, Interactive, OptionToken, Replacement, Reply, Selected, SelectedMesh, Vec3, Want, add,
     cross, dist, dot, fmt, norm, scale, sub, unit,
@@ -98,6 +100,8 @@ impl Interactive for Surfaces {
         MATCH,
         DRAPE,
         HEIGHTFIELD,
+        relief::EMBOSS,
+        relief::MATRIX_ART,
         SPLIT_ISO,
         EXTEND,
         EXTRUDE_NORMAL,
@@ -1055,7 +1059,12 @@ fn sweep_command(e: &Event, two: bool) -> Reply {
         },
         &|c| {
             let (g, what) = make(c)?;
-            Ok(Reply::finish(vec![g]).say(format!("{label}: {} sections, {what}", picked.len())))
+            let open = if rails_closed && picked.len() >= 2 && !c.yes(&flow, "Closed") {
+                "; it ends at the last section, Closed=Yes goes all the way round"
+            } else {
+                ""
+            };
+            Ok(Reply::finish(vec![g]).say(format!("{label}: {} sections, {what}{open}", picked.len())))
         },
     );
     if !r.done {
@@ -1128,29 +1137,108 @@ fn profile_sweep(e: &Event) -> Reply {
     })
 }
 
+/// Sweep Multi command state: the rails, then the profiles (Matrix order).
+#[derive(Serialize, Deserialize, Default, Clone)]
+struct MultiState {
+    /// 0: select the rails; 1: select the profiles.
+    stage: u8,
+    rails: Vec<String>,
+    profiles: Vec<String>,
+    /// Copies of the picked curves: a pick stays valid when a later click replaces the selection.
+    kept: Vec<Selected>,
+}
+
+/// Rails and profiles selected together: the rails are the two to four long curves, the profiles
+/// the two or more clearly shorter ones.
+fn multi_split(cs: &[&Selected]) -> Option<(Vec<String>, Vec<String>)> {
+    let len = |s: &Selected| Path::new(&s.points, s.closed).map_or(0.0, |p| p.length());
+    let mut by: Vec<(f64, &str)> = cs.iter().map(|c| (len(c), c.id.as_str())).collect();
+    by.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let step = |r: usize| by[r - 1].0 / by[r].0.max(1e-9);
+    let r = (1..=4).filter(|r| r + 2 <= by.len()).max_by(|a, b| step(*a).total_cmp(&step(*b)))?;
+    let rails: Vec<&str> = by[..r].iter().map(|x| x.1).collect();
+    (r >= 2 && step(r) > 1.3).then(|| {
+        cs.iter().map(|c| c.id.clone()).partition(|id| rails.contains(&id.as_str()))
+    })
+}
+
 fn multi_rail(e: &Event) -> Reply {
-    let closed_profile = e.flag("smr_closed", true);
-    built(
-        e,
-        "Sweep Multi Rail",
-        "select three or more rails (in order around the profile), Enter",
-        || {
-            let cs = curves(e);
-            if cs.len() < 3 {
-                return Err("select three or more rails".into());
+    const LABEL: &str = "Sweep Multi";
+    let mut st: MultiState = serde_json::from_value(e.state.clone()).unwrap_or_default();
+    let starting = matches!(e.input, Input::Start) || e.state.is_null();
+    let mut known: Vec<Selected> = std::mem::take(&mut st.kept);
+    known.retain(|k| !e.selection.iter().any(|s| s.id == k.id));
+    known.extend(curves(e).into_iter().cloned());
+    let cs = curves(e);
+    if starting {
+        st = MultiState::default();
+        if let Some((rails, profiles)) = multi_split(&cs) {
+            st = MultiState { stage: 1, rails, profiles, kept: Vec::new() };
+        } else if cs.len() <= 4 {
+            st.rails = cs.iter().map(|c| c.id.clone()).collect();
+        }
+    }
+    let list = if st.stage == 0 { &mut st.rails } else { &mut st.profiles };
+    if matches!(e.input, Input::Selection) {
+        list.extend(cs.iter().map(|c| c.id.clone()));
+    }
+    if st.stage == 1 {
+        let rails = st.rails.clone();
+        st.profiles.retain(|id| !rails.contains(id));
+    }
+    for list in [&mut st.rails, &mut st.profiles] {
+        let mut seen = std::collections::HashSet::new();
+        list.retain(|id| known.iter().any(|k| k.id == *id) && seen.insert(id.clone()));
+    }
+    let nets = |ids: &[String]| -> Vec<Nc> {
+        ids.iter().filter_map(|id| known.iter().find(|k| k.id == *id)).filter_map(nc_of).collect()
+    };
+    let tol = e.number("sw_tolerance", 0.001).max(1e-6);
+    let make = |st: &MultiState| -> Result<Geo, String> {
+        let rails = nets(&st.rails);
+        if st.profiles.is_empty() && rails.len() >= 3 {
+            return sweep::multi_rail(&rails, e.flag("smr_closed", true), tol).map(|s| s.geo());
+        }
+        sweep::sweep_multi(&rails, &nets(&st.profiles), tol).map(|s| s.geo())
+    };
+    let mut error = None;
+    if matches!(e.input, Input::Enter) {
+        if st.stage == 0 {
+            if st.rails.len() < 2 {
+                error = Some("select two, three or four rails".to_owned());
+            } else {
+                st.stage = 1;
             }
-            let rails: Vec<Nc> = cs.iter().filter_map(|c| nc_of(c)).collect();
-            if rails.len() != cs.len() {
-                return Err("a rail has no curve".into());
+        } else {
+            match make(&st) {
+                Ok(g) => {
+                    let what = if st.profiles.is_empty() { "a section through the rails".to_owned() } else { format!("{} profiles", st.profiles.len()) };
+                    return Reply::finish(vec![g]).say(format!("{LABEL}: {} rails, {what}, within {} mm", st.rails.len(), fmt(tol)));
+                }
+                Err(why) => error = Some(why),
             }
-            let tol = e.number("sw_tolerance", 0.001).max(1e-6);
-            let s = sweep::multi_rail(&rails, closed_profile, tol)?;
-            Ok((
-                vec![s.geo()],
-                format!("profile through {} rails, within {} mm", cs.len(), fmt(tol)),
-            ))
-        },
-    )
+        }
+    }
+    let (rails, profiles) = (st.rails.len(), st.profiles.len());
+    let prompt = match (st.stage, rails, profiles) {
+        (0, 0, _) => "Select the rail curves (2, 3 or 4)".to_owned(),
+        (0, n, _) => format!("Select the rail curves ({n} selected). Press Enter when done"),
+        (_, 0..=2, 0) => "Select the profiles (2 or more)".to_owned(),
+        (_, _, 0) => "Select the profiles (2 or more), or press Enter for a section through the rails".to_owned(),
+        (_, _, n) => format!("Select the profiles ({n} selected). Press Enter when done"),
+    };
+    let shown = (st.stage == 1 && profiles >= 2).then(|| make(&st));
+    st.kept = known.into_iter().filter(|k| st.rails.contains(&k.id) || st.profiles.contains(&k.id)).collect();
+    let mut r = Reply::ask(prompt, serde_json::to_value(&st).unwrap_or(Value::Null)).want(Want::Objects);
+    match shown {
+        Some(Ok(g)) => r = r.preview(vec![g]),
+        Some(Err(why)) => { error.get_or_insert(why); }
+        None => {}
+    }
+    match error {
+        Some(why) => r.refuse(format!("{LABEL}: {why}")),
+        None => r,
+    }
 }
 
 /// The exact NURBS of a picked curve, running the way its samples (`points`) run (the
@@ -2156,7 +2244,7 @@ fn revolve(e: &Event) -> Reply {
         }
         Ok(out)
     };
-    flow.step(
+    let step = |e: &Event| flow.step(
         e,
         &|c, h| {
             // At the angle step the pointer sets the angle; before, a full turn previews.
@@ -2190,7 +2278,14 @@ fn revolve(e: &Event) -> Reply {
             }
             Ok(r)
         },
-    )
+    );
+    let r = step(e);
+    // FullCircle leaves no angle to ask for.
+    let full = r.options.iter().any(|o| o.name == "FullCircle" && o.value.as_deref() == Some("Yes"));
+    if !r.done && r.error.is_none() && full && r.prompt.starts_with("Revolution angle") {
+        return step(&Event { state: r.state, input: Input::Enter, ..e.clone() });
+    }
+    r
 }
 
 /// The default of a number step (as the flow was built with it).
@@ -2343,6 +2438,13 @@ fn swept(c: &Nc, lo: Vec3, hi: Vec3) -> Geo {
     exact::surface(&[shift(lo), shift(hi)], [1, c.degree], [vec![0.0, 0.0, 1.0, 1.0], c.knots.clone()])
 }
 
+/// As [`swept`], with the curve as the first direction (Rhino's order for an extruded curve).
+fn along_then_up(c: &Nc, lo: Vec3, hi: Vec3) -> Geo {
+    let rows: Vec<Vec<om9_addon_geom::exact::H>> = c.points.iter()
+        .map(|p| [lo, hi].iter().map(|v| [p[0] + v[0] * p[3], p[1] + v[1] * p[3], p[2] + v[2] * p[3], p[3]]).collect()).collect();
+    exact::surface(&rows, [c.degree, 1], [c.knots.clone(), vec![0.0, 0.0, 1.0, 1.0]])
+}
+
 /// Curve `c` moved by `v`.
 fn moved(c: &Nc, v: Vec3) -> Nc {
     Nc { points: c.points.iter().map(|p| [p[0] + v[0] * p[3], p[1] + v[1] * p[3], p[2] + v[2] * p[3], p[3]]).collect(), ..c.clone() }
@@ -2486,7 +2588,8 @@ pub fn extruded(curves: &[Nc], lo: Vec3, hi: Vec3, solid: bool) -> Vec<Geo> {
     let mut out = Vec::new();
     for (i, c) in curves.iter().enumerate() {
         if planes[i].is_none() {
-            out.push(swept(c, lo, hi));
+            // Rhino's normal: out of a closed curve drawn counter-clockwise and extruded up.
+            out.push(along_then_up(c, lo, hi));
         }
     }
     for (i, holes) in groups {
@@ -2578,35 +2681,41 @@ fn pick_two_edges(e: &Event, edges: &mut Vec<(String, usize, bool)>, prompts: [&
         }
     }
     if edges.len() < 2 {
-        // The edge nearest the click: on the surface just picked, or on any selected one.
+        // The edge nearest the click, on the surface it landed on.
         let at = match &e.input {
-            Input::Point { point } => Some((*point, None)),
-            Input::Selection => e.pick.map(|p| (p, surfaces.last().map(|s| s.id.clone()))),
+            Input::Point { point } => Some(*point),
+            Input::Selection => e.pick,
             _ => None,
         };
-        if let Some((p, only)) = at {
+        if let Some(p) = at {
             let mut best: Option<(f64, String, usize, bool)> = None;
             for s in &surfaces {
-                if only.as_ref().is_some_and(|id| id != &s.id) {
-                    continue;
-                }
                 let Some(f) = Srf::of(s.exact.as_ref().unwrap()) else { continue };
                 let (dir, at) = nearest_edge(&f, p);
                 let q = f.closest_st(p);
-                let d = dist(p, f.at_st(if dir == 0 { at } else { q.0 }, if dir == 0 { q.1 } else { at }));
+                let edge = f.at_st(if dir == 0 { at } else { q.0 }, if dir == 0 { q.1 } else { at });
+                // Off by the display mesh at most, a click names its surface; on two at once
+                // (a shared edge) the one not picked yet.
+                let miss = dist(p, f.at_st(q.0, q.1));
+                let used = edges.iter().any(|x| x.0 == s.id);
+                let d = (miss * 20.0).round() * 1e6 + if used { 1e3 } else { 0.0 } + dist(p, edge);
                 if best.as_ref().is_none_or(|b| d < b.0) {
                     best = Some((d, s.id.clone(), dir, at > 0.5));
                 }
             }
             if let Some((_, id, dir, end)) = best {
-                edges.push((id, dir, end));
-                entering = edges.len() == 2;
+                let edge = (id, dir, end);
+                if !edges.contains(&edge) {
+                    edges.push(edge);
+                    entering = edges.len() == 2;
+                }
             }
         }
         if edges.len() < 2 {
             let prompt = if edges.is_empty() { prompts[0] } else { prompts[1] };
-            let want = if surfaces.is_empty() { Want::Objects } else { Want::Point };
-            return Err((prompt.to_owned(), want));
+            // A surface chosen without a place on it: which of its edges is still to be said.
+            let loose = surfaces.iter().any(|s| edges.iter().all(|x| x.0 != s.id));
+            return Err((prompt.to_owned(), if loose { Want::Point } else { Want::Objects }));
         }
     }
     Ok(entering)
@@ -3264,7 +3373,15 @@ fn fillet_srf(e: &Event) -> Reply {
             Some(r) => st.radius = Some(r),
             None => st.want = 1,
         },
-        Input::Option { name, .. } if name.eq_ignore_ascii_case("Distances") && chamfer => st.want = 1,
+        Input::Option { name, value } if name.eq_ignore_ascii_case("Distances") && chamfer => {
+            // `Distances=1,2` (or one number for both) at once; without a value one after the other.
+            let both: Option<Vec<f64>> = value.as_deref().map(|v| v.split([',', ' ']).filter(|t| !t.is_empty()).map(number).collect()).unwrap_or(None);
+            match both.as_deref() {
+                Some([a, b]) => st.distances = Some([*a, *b]),
+                Some([a]) => st.distances = Some([*a, *a]),
+                _ => st.want = 1,
+            }
+        }
         Input::Option { name, value } if ["Trim", "Extend", "Split"].iter().any(|n| name.eq_ignore_ascii_case(n)) => {
             let (slot, key, default) = if name.eq_ignore_ascii_case("Trim") {
                 (&mut st.trim, "fs_trim", true)
@@ -5337,6 +5454,7 @@ fn dispatch(e: &Event) -> Result<Reply, String> {
         MATCH => match_srf(e),
         DRAPE => drape(e),
         HEIGHTFIELD => heightfield(e),
+        relief::EMBOSS | relief::MATRIX_ART => relief::step(e),
         SPLIT_ISO => split(e),
         EXTEND => extend(e),
         EXTRUDE_NORMAL => {

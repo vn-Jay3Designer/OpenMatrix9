@@ -245,9 +245,10 @@ impl GemCutterSession {
             .collect::<Vec<_>>();
         match self.tool {
             CutterTool::GemCutter => {
+                let first = &stones[0].1;
                 for (label, spec, placement) in &stones {
-                    self.gem_plans
-                        .push(build_gem_cutter(spec, placement, label, &self.params)?);
+                    let params = self.params.for_stone(first, spec)?;
+                    self.gem_plans.push(build_gem_cutter(spec, placement, label, &params)?);
                 }
             }
             CutterTool::GemCutterLibrary => {
@@ -339,6 +340,9 @@ impl GemCutterSession {
     }
 
     pub fn summary(&self) -> String {
+        if self.pick_surface {
+            return format!("{}: select the metal to cut", self.tool.label());
+        }
         let cutters = self.body_meshes().len();
         let mut text = match self.tool {
             CutterTool::GemCutter => format!(
@@ -553,9 +557,12 @@ impl GemCutterSession {
                 self.library.preset = CutterPreset::from_tag(value)?;
             }
             "boolean" => {
-                self.boolean = BooleanMode::from_tag(value)?;
-                if self.boolean.cuts() && self.target.is_none() {
-                    return Err(Error::Missing("cutter boolean surface"));
+                let boolean = BooleanMode::from_tag(value)?;
+                if boolean.cuts() && self.target.is_none() {
+                    // The builder now asks for the surface; picking it turns the Boolean on.
+                    self.pick_surface = true;
+                } else {
+                    self.boolean = boolean;
                 }
             }
             "preserve" => {
@@ -770,14 +777,13 @@ impl Controller {
             }
             session.pick_gems = false;
         } else if session.pick_surface {
-            let Geometry::Mesh(mesh) = &entity.geometry else {
-                return Err(Error::Invalid("select a mesh body for Boolean"));
-            };
+            let (mesh, solid) = cut_target(&entity.geometry).ok_or(Error::Invalid("select a closed metal body to cut"))?;
             if entity.extension(CUTTER_EXTENSION_SLOT).is_some() {
                 return Err(Error::Invalid("cannot cut a cutter body"));
             }
             session.target = Some(id);
-            session.target_mesh = Some(mesh.clone());
+            session.target_mesh = mesh;
+            session.target_brep = solid;
             session.target_placement = entity.placement;
             session.pick_surface = false;
             if !session.boolean.cuts() {
@@ -802,17 +808,18 @@ impl Controller {
             {
                 continue;
             }
-            if let Geometry::Mesh(mesh) = &entity.geometry {
-                found = Some((id, mesh.clone(), entity.placement));
+            if let Some((mesh, solid)) = cut_target(&entity.geometry) {
+                found = Some((id, mesh, solid, entity.placement));
                 break;
             }
         }
-        let (id, mesh, placement) = found.ok_or(Error::Missing("select a mesh body"))?;
+        let (id, mesh, solid, placement) = found.ok_or(Error::Missing("select a closed metal body to cut"))?;
         let Some(mut session) = self.gem_cutters.clone() else {
             return Err(Error::Missing("cutter session"));
         };
         session.target = Some(id);
-        session.target_mesh = Some(mesh);
+        session.target_mesh = mesh;
+        session.target_brep = solid;
         session.target_placement = placement;
         session.pick_surface = false;
         if !session.boolean.cuts() {
@@ -1004,7 +1011,9 @@ impl Controller {
                     boolean: session.boolean.label().to_owned(),
                     preserve: session.keep.label().to_owned(),
                     removed_mm3: removed,
-                    params: serde_json::to_value(&session.params).ok(),
+                    params: session.stones.get(index).zip(session.stones.first())
+                        .and_then(|(stone, first)| session.params.for_stone(&first.spec, &stone.spec).ok())
+                        .and_then(|params| serde_json::to_value(params).ok()),
                 };
                 entity
                     .extensions
@@ -1051,11 +1060,21 @@ impl Controller {
     }
 }
 
+/// What a cutter Boolean may cut: a mesh body (with its mesh) or an exact solid.
+pub(super) fn cut_target(geometry: &Geometry) -> Option<(Option<Mesh>, bool)> {
+    match geometry {
+        Geometry::Mesh(mesh) => Some((Some(mesh.clone()), false)),
+        #[cfg(feature = "occt-brep")]
+        Geometry::Brep(_) => Some((None, true)),
+        _ => None,
+    }
+}
+
 impl Controller {
     /// The B-Rep `target` minus the cutter bodies (world meshes), in the target's own frame:
     /// each body becomes a closed B-Rep and is subtracted by the kernel's checked Boolean.
     #[cfg(feature = "occt-brep")]
-    fn gem_cutter_brep_cut(
+    pub(super) fn gem_cutter_brep_cut(
         &self,
         target: om9_core::identity::ObjectId,
         bodies: &[Mesh],
@@ -1068,17 +1087,12 @@ impl Controller {
         let limits = self.coordinator.limits();
         let deflection = self.solid_output_deflection(target)?;
         let source = self.solid_brep(target)?;
-        let mut tools = Vec::new();
-        for mesh in bodies {
-            let mut local = mesh.clone();
-            for v in &mut local.vertices {
-                *v = to_local.point(*v)?;
-            }
-            tools.push(
-                om9_kernel::brep::from_mesh(&local, deflection, limits)
-                    .map_err(|error| Error::Io(format!("cutter body: {error}")))?,
-            );
+        let mut local = bodies.to_vec();
+        for v in local.iter_mut().flat_map(|mesh| &mut mesh.vertices) {
+            *v = to_local.point(*v)?;
         }
+        // The seat is cut by the cutter's round body, not by its facets.
+        let tools = super::mesh_solids::cutter_solids(&local, deflection, limits)?;
         if tools.is_empty() {
             return Err(Error::Invalid("cutter bodies"));
         }

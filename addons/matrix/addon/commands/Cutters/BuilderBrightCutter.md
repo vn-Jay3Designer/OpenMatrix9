@@ -6,7 +6,7 @@ Hai rãnh chữ V dọc hai bên hàng đá.
 - **Vị trí:** menu Cutters, ô số 6
 - **Icon:** `Resources/icons/cutters-minimal/BuilderBrightCutter.svg`
 - **Gọi bằng dòng lệnh:** `BuilderBrightCutter`, `gvBrightCutter`
-- **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
+- **Cách chạy:** lệnh có sẵn của OM9 (khối chính xác bằng lõi B-Rep); bản không có lõi dùng lệnh của add-on
 
 ## Cách dùng
 

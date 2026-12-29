@@ -1,6 +1,6 @@
 # Symmetry
 
-Tạo bản đối xứng của vật qua trục X, Y của CPlane (hoặc cả hai).
+Lấy đối xứng một đường hoặc mặt và cho hai nửa nối mượt vào nhau.
 
 - **Mã lệnh:** `TransformSymmetry`
 - **Vị trí:** menu Transform, ô số 18
@@ -10,10 +10,9 @@ Tạo bản đối xứng của vật qua trục X, Y của CPlane (hoặc cả 
 
 ## Cách dùng
 
-1. Chọn vật cần biến đổi (hoặc chọn sau khi gọi lệnh, Enter).
-2. Chọn Axis.
-3. Bấm tâm đối xứng hoặc Enter để lấy gốc CPlane.
+1. Bấm gần đầu đường cong hoặc cạnh mặt.
+2. Bấm điểm đầu và điểm cuối của mặt phẳng đối xứng.
 
 ## Tuỳ chọn (lệnh phụ)
 
-- Axis: X, Y, XY.
+- Continuity: Smooth (nối mượt, mặc định), Position (chỉ chạm), None (không sửa hình, dùng được cho mọi vật).

@@ -1,6 +1,6 @@
 # Soft Move
 
-Dời mềm: điểm gần nhất dời hết, xa dần dời ít (theo bán kính).
+Dời mềm: điểm gốc dời hết, càng xa dời càng ít, ngoài bán kính đứng yên.
 
 - **Mã lệnh:** `TransformSoftMove`
 - **Vị trí:** menu Transform, ô số 39
@@ -10,6 +10,12 @@ Dời mềm: điểm gần nhất dời hết, xa dần dời ít (theo bán kí
 
 ## Cách dùng
 
-1. Chọn vật cần biến đổi (hoặc chọn sau khi gọi lệnh, Enter).
-2. Gõ bán kính ảnh hưởng.
-3. Bấm điểm gốc và điểm đích.
+1. Chọn vật, Enter.
+2. Bấm điểm gốc.
+3. Gõ hoặc bấm bán kính ảnh hưởng.
+4. Bấm điểm dời tới.
+
+## Tuỳ chọn (lệnh phụ)
+
+- Vertical: chỉ dời vuông góc mặt phẳng vẽ.
+- Copy: giữ bản gốc.

@@ -261,18 +261,16 @@ fn metal_piece_top_mode_stages_a_cutter_and_commits_bodies() {
 }
 
 #[test]
-fn the_channel_border_commits_two_guide_curves() {
+fn the_channel_border_commits_one_curve_round_the_row() {
     let mut controller = gem_controller(&[[0.0, 0.0, 0.0], [2.5, 0.0, 0.0], [5.0, 0.0, 0.0]]);
     controller
         .dispatch(CHANNEL_BORDER, InvocationOrigin::Menu)
         .expect("start");
     controller.submit("Offset=0.3").expect("offset option");
     controller.submit("Enter").expect("commit");
-    let left = labels(&controller, "Channel Border Left");
-    let right = labels(&controller, "Channel Border Right");
-    assert_eq!(left.len(), 1);
-    assert_eq!(right.len(), 1);
-    for id in [left[0], right[0]] {
+    let border = labels(&controller, "Channel Border");
+    assert_eq!(border.len(), 1);
+    for id in border {
         assert!(matches!(
             controller.document().entities.get(&id).expect("border").geometry,
             Geometry::Curve(_)
@@ -292,7 +290,7 @@ fn bead_on_curve_commits_the_run_along_the_selected_curve() {
     controller
         .dispatch(BEAD_ON_CURVE, InvocationOrigin::Menu)
         .expect("start");
-    controller.submit("Spacing=1").expect("spacing option");
+    controller.submit("Pitch=1").expect("spacing option");
     controller.submit("Enter").expect("commit");
     assert_eq!(labels(&controller, "Bead").len(), 11);
     assert_eq!(controller.settings_features().len(), 1);
@@ -318,7 +316,7 @@ fn bead_count_drives_the_run_and_spacing_returns_to_auto() {
     controller
         .dispatch(BEAD_ON_CURVE, InvocationOrigin::Menu)
         .expect("start");
-    controller.submit("Spacing=2.5").expect("spacing option");
+    controller.submit("Pitch=2.5").expect("spacing option");
     controller.submit("Enter").expect("commit");
     assert_eq!(labels(&controller, "Bead").len(), 10);
 }
@@ -375,7 +373,7 @@ fn metal_piece_can_follow_a_committed_channel_border() {
         .dispatch(CHANNEL_BORDER, InvocationOrigin::Menu)
         .expect("border start");
     controller.submit("Enter").expect("border commit");
-    assert!(!labels(&controller, "Channel Border Left").is_empty());
+    assert!(!labels(&controller, "Channel Border").is_empty());
     controller
         .dispatch(METAL_PIECE, InvocationOrigin::Menu)
         .expect("metal start");
@@ -555,7 +553,7 @@ fn pull_to_rail_needs_a_selected_circle_rail() {
     controller.select_objects(&[id]).expect("select");
     assert_eq!(
         controller.dispatch(PULL_TO_RAIL, InvocationOrigin::Menu).err(),
-        Some(om9_core::Error::Missing("pull needs a selected circle rail"))
+        Some(om9_core::Error::Missing("a finger rail: make one with Ring Rail, or select its circle with the head"))
     );
 }
 
@@ -587,6 +585,7 @@ fn pull_to_rail_moves_a_selected_mesh_onto_the_rail() {
     controller
         .dispatch(PULL_TO_RAIL, InvocationOrigin::Menu)
         .expect("start");
+    controller.submit("Mode=Rigid").expect("mode");
     controller.submit("Enter").expect("commit");
 
     let placement = controller.document().entities.get(&ball).expect("ball").placement.0;
@@ -1079,9 +1078,11 @@ fn phase1_metal_bead_border_and_pull_to_rail_phase1_options() {
     controller.submit("TweakCorners=On").unwrap();
     controller.submit("Closed=On").unwrap();
     controller.submit("Enter").unwrap();
-    assert_eq!(labels(&controller, "Channel Border Left").len(), 1);
+    // A border round a loop of stones is its outer and its inner line.
+    assert_eq!(labels(&controller, "Channel Border").len(), 2);
 
     // Bead on Curve with EndSize=, Gap=, Flip=On, GemTops=On.
+    let mut controller = gem_controller(&[[0.0, 0.0, 0.0]]);
     let curve_id = insert(
         &mut controller,
         om9_core::model::Entity::new("GuideCrv", Geometry::Curve(line_curve(10.0)), None),

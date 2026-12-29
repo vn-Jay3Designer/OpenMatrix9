@@ -33,7 +33,7 @@ use om9_core::{
             prong_on_surface, reanchor_to_gem,
         },
         rail::{
-            MeshPullReport, PullResult, Rail, RailPullMode, pull_mesh, pull_mesh_conform,
+            MeshPullReport, PullResult, Rail, RailPullMode, pull_mesh, pull_settings,
             pull_to_rail,
         },
     },
@@ -426,7 +426,7 @@ impl SurfaceTarget {
 /// The manual omits end controls on closed rows and reserves Channel for Round Corners.
 pub fn metal_levels(closed:bool, mode:MetalPieceMode)->&'static [usize] {
     if closed { &[0,8,1,2] }
-    else if mode==MetalPieceMode::RoundCorners { &[0,8,1,2,3,9,4,5,6,7] }
+    else if matches!(mode, MetalPieceMode::RoundCorners | MetalPieceMode::PinchedEnds) { &[0,8,1,2,3,9,4,5,6,7] }
     else { &[0,8,1,2,3,4,5,6,7] }
 }
 
@@ -763,6 +763,7 @@ impl Controller {
             )?;
             if let Ok(with_n) = stone.clone().with_north(north) {
                 stone = with_n;
+                stone.length_mm = Some(record.spec.length_mm);
             }
             stones.push(stone);
         }
@@ -985,8 +986,9 @@ impl Controller {
                 }
             }
             SettingsTool::MetalPiece => {
-                let row = self.gem_row_from_selection(false)?;
-                let params = MetalPieceParams::default();
+                let row = self.gem_row_from_selection(false)?.round_when_it_goes_round();
+                let mut params = MetalPieceParams::default();
+                if row.is_closed() { params.mode = MetalPieceMode::ClosedOutside; }
                 let curve = self.picked_curve();
                 let piece = metal_piece_for(
                     &row,
@@ -1004,7 +1006,7 @@ impl Controller {
                 }
             }
             SettingsTool::ChannelBorder => {
-                let row = self.gem_row_from_selection(false)?;
+                let row = self.gem_row_from_selection(false)?.round_when_it_goes_round();
                 let params = ChannelBorderParams::default();
                 let border = build_border(&row, &params, &limits)?;
                 SettingsDraft::Border {
@@ -1045,7 +1047,7 @@ impl Controller {
             SettingsTool::PullToRail => {
                 let ids = self.selected_ordered();
                 if ids.is_empty() {
-                    return Err(Error::Missing("pull selection"));
+                    return Err(Error::Missing("a head, prong or bezel to pull to the finger rail"));
                 }
                 let mut rail = None;
                 let mut targets = Vec::new();
@@ -1061,6 +1063,8 @@ impl Controller {
                         rail = Some(parsed);
                         continue;
                     }
+                    // The stone keeps its shape and its place.
+                    if entity.extension(om9_core::model::GEM_EXTENSION_SLOT).is_some() { continue; }
                     targets.push(id);
                 }
                 if rail.is_none() {
@@ -1075,34 +1079,17 @@ impl Controller {
                         }
                     }
                 }
-                let rail = rail.ok_or(Error::Missing("pull needs a selected circle rail"))?;
+                let rail = rail.ok_or(Error::Missing("a finger rail: make one with Ring Rail, or select its circle with the head"))?;
                 if targets.is_empty() {
-                    return Err(Error::Missing("pull selection"));
+                    return Err(Error::Missing("a head, prong or bezel to pull to the finger rail"));
                 }
-                let mut results = Vec::new();
-                let mut meshes = Vec::new();
-                for id in &targets {
-                    let entity = self
-                        .document()
-                        .entities
-                        .get(id)
-                        .ok_or(Error::Missing("pull object"))?;
-                    let matrix = entity.placement.0;
-                    let origin: Point3 = [matrix[0][3], matrix[1][3], matrix[2][3]];
-                    let axis: Point3 = [matrix[0][2], matrix[1][2], matrix[2][2]];
-                    results.push(pull_to_rail(origin, axis, &rail, RailPullMode::Rigid)?);
-                    if let Geometry::Mesh(mesh) = &entity.geometry {
-                        let world = transform_mesh(mesh, entity.placement)?;
-                        let (pulled_world, _) = pull_mesh(&world, &rail, RailPullMode::Rigid)?;
-                        let pulled = inverse_transform_mesh(&pulled_world, entity.placement)?;
-                        meshes.push((*id, pulled));
-                    }
-                }
+                let (mode, zone, gap) = (RailPullMode::Conform, 1.0, 0.0);
+                let (results, meshes) = self.pulled_settings(&targets, &rail, mode, zone, gap)?;
                 SettingsDraft::Pull {
                     rail,
-                    mode: RailPullMode::Rigid,
-                    zone: 0.35,
-                    gap: 0.0,
+                    mode,
+                    zone,
+                    gap,
                     targets,
                     results,
                     meshes,
@@ -1180,6 +1167,10 @@ impl Controller {
                 ("EndOffset=", "EndOffset="),
                 ("EndWidth=", "EndWidth="),
                 ("Mirror=", "Mirror="),
+                ("TopProfile=", "TopProfile="),
+                ("ProfileOffset=", "ProfileOffset="),
+                ("EndCurvature=", "EndCurvature="),
+                ("Extension=", "Extension="),
                 ("TweakCorners=", "TweakCorners="),
                 ("Closed=", "Closed="),
                 ("Border=", "Border="),
@@ -1192,8 +1183,8 @@ impl Controller {
                 ("VOffset=", "VOffset="),
                 ("Corner=", "Corner="),
                 ("Extension=", "Extension="),
-                ("Type=", "Type="),
                 ("TweakCorners=", "TweakCorners="),
+                ("SnapToCorners=", "SnapToCorners="),
                 ("Closed=", "Closed="),
                 ("Reset", "Reset"),
             ],
@@ -1202,7 +1193,7 @@ impl Controller {
                 ("Start=", "Start="),
                 ("End=", "End="),
                 ("Spacing=", "Spacing="),
-                ("Gap=", "Gap="),
+                ("Pitch=", "Pitch="),
                 ("Count=", "Count="),
                 ("Size=", "Size="),
                 ("EndSize=", "EndSize="),
@@ -1546,7 +1537,7 @@ impl Controller {
                             ["profile",c,a]=>params.profile_edits[index(c,piece.section_vertices)?][index(a,2)?]=mm()?,
                             ["end",e,w,c,a]=>{
                                 let end=index(e,2)?;
-                                let wall=index(w,piece.bodies.len())?;
+                                let wall=index(w,piece.handles.len())?;
                                 let corner=index(c,piece.section_vertices)?;
                                 let axis=index(a,3)?;
                                 let original=params.end_edits[end][wall][corner][axis];
@@ -1573,7 +1564,10 @@ impl Controller {
                     if let Some(value) = key_value(text, "mode") {
                         params.mode = MetalPieceMode::from_name(value)
                             .ok_or(Error::Invalid("metal piece mode option"))?;
-                        if params.mode.wants_closed_row() && !row.is_closed() && row.stones.len() >= 3 {
+                        if params.mode.wants_closed_row() && !row.is_closed() {
+                            if !row.goes_round() {
+                                return Err(Error::Invalid("Closed modes need stones all the way round"));
+                            }
                             *row = GemRow::new(row.stones.clone(), RowShape::Closed)?;
                         } else if !params.mode.wants_closed_row()
                             && params.mode != MetalPieceMode::Curve
@@ -1605,6 +1599,9 @@ impl Controller {
                         params.top_profile=MetalCap::CHOICES.iter().find(|(_,name)|name.eq_ignore_ascii_case(v)).map(|(cap,_)|*cap).ok_or(Error::Invalid("metal cap profile"))?;
                     }
                     if let Some(v)=number(text,"profileoffset")? {params.profile_offset_mm=v;}
+                    if let Some(v)=key_value(text,"extension") {
+                        params.extension=ChannelExtension::from_name(v).ok_or(Error::Invalid("metal extension type"))?;
+                    }
                     if let Some(v)=number(text,"endcurvature")? {params.end_curvature_mm=v;}
                     if let Some(value) = number(text, "endwidth")? {
                         params.profile_end_width_mm = value;
@@ -1655,6 +1652,9 @@ impl Controller {
                     if let Some(value) = yes_no_value(text, "tweakcorners")? {
                         params.tweak_corners = value;
                     }
+                    if let Some(value) = yes_no_value(text, "snaptocorners")? {
+                        params.snap_to_corners = value;
+                    }
                     if let Some(value) = yes_no_value(text, "closed")? {
                         *row = GemRow::new(
                             row.stones.clone(),
@@ -1685,12 +1685,12 @@ impl Controller {
                     if let Some(value) = number(text, "end")? {
                         params.end_fraction = value;
                     }
-                    if let Some(value) = number(text, "spacing")? {
+                    if let Some(value) = number(text, "pitch")? {
                         params.spacing_mm = value;
                         params.gap_spacing = false;
                         params.count = None;
                     }
-                    if let Some(value) = number(text, "gap")? {
+                    if let Some(value) = number(text, "spacing")?.or(number(text, "gap")?) {
                         params.spacing_mm = value;
                         params.gap_spacing = true;
                         params.count = None;
@@ -1804,32 +1804,65 @@ impl Controller {
                     }
                     *gap = value;
                 }
-                results.clear();
-                meshes.clear();
-                for id in targets.iter() {
-                    let entity = self
-                        .document()
-                        .entities
-                        .get(id)
-                        .ok_or(Error::Missing("pull object"))?;
-                    let matrix = entity.placement.0;
-                    let origin: Point3 = [matrix[0][3], matrix[1][3], matrix[2][3]];
-                    let axis: Point3 = [matrix[0][2], matrix[1][2], matrix[2][2]];
-                    results.push(pull_to_rail(origin, axis, rail, *mode)?);
-                    if let Geometry::Mesh(mesh) = &entity.geometry {
-                        let world = transform_mesh(mesh, entity.placement)?;
-                        let pulled_world = match *mode {
-                            RailPullMode::Rigid => pull_mesh(&world, rail, RailPullMode::Rigid)?.0,
-                            RailPullMode::Deform => pull_mesh(&world, rail, RailPullMode::Deform)?.0,
-                            RailPullMode::Conform => pull_mesh_conform(&world, rail, *zone, *gap)?.0,
-                        };
-                        let pulled = inverse_transform_mesh(&pulled_world, entity.placement)?;
-                        meshes.push((*id, pulled));
-                    }
-                }
+                (*results, *meshes) = self.pulled_settings(targets, rail, *mode, *zone, *gap)?;
             }
         }
         Ok(())
+    }
+
+    /// Where each part goes and, for a part whose shape changes, its new points.
+    #[allow(clippy::type_complexity)]
+    fn pulled_settings(
+        &self,
+        targets: &[om9_core::identity::ObjectId],
+        rail: &Rail,
+        mode: RailPullMode,
+        zone: f64,
+        gap: f64,
+    ) -> Result<(Vec<PullResult>, Vec<(om9_core::identity::ObjectId, Mesh)>)> {
+        let mut results = Vec::with_capacity(targets.len());
+        let mut world = Vec::with_capacity(targets.len());
+        for id in targets {
+            let entity = self.document().entities.get(id).ok_or(Error::Missing("pull object"))?;
+            let matrix = entity.placement.0;
+            let mut origin: Point3 = [matrix[0][3], matrix[1][3], matrix[2][3]];
+            let axis: Point3 = [matrix[0][2], matrix[1][2], matrix[2][2]];
+            match &entity.geometry {
+                Geometry::Mesh(mesh) => {
+                    let mesh = transform_mesh(mesh, entity.placement)?;
+                    let count = mesh.vertices.len().max(1) as f64;
+                    origin = std::array::from_fn(|k| mesh.vertices.iter().map(|p| p[k]).sum::<f64>() / count);
+                    world.push((*id, entity.placement, mesh));
+                }
+                _ if mode != RailPullMode::Rigid => {
+                    return Err(Error::Unsupported(
+                        "Pull Object to Rail stretches heads, prongs and bezels; Mode=Rigid moves other objects",
+                    ));
+                }
+                _ => {}
+            }
+            results.push(pull_to_rail(origin, axis, rail, mode)?);
+        }
+        let bodies: Vec<Mesh> = world.iter().map(|(_, _, mesh)| mesh.clone()).collect();
+        let pulled = match mode {
+            RailPullMode::Conform => pull_settings(&bodies, rail, zone, gap)?,
+            RailPullMode::Rigid | RailPullMode::Deform => bodies
+                .iter()
+                .map(|mesh| Ok(pull_mesh(mesh, rail, mode)?.0))
+                .collect::<Result<_>>()?,
+        };
+        if mode != RailPullMode::Rigid {
+            // The move that is reported is the longest one of any point.
+            for ((result, before), after) in results.iter_mut().zip(&bodies).zip(&pulled) {
+                result.displacement_mm = before.vertices.iter().zip(&after.vertices)
+                    .map(|(a, b)| (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt())
+                    .fold(0.0, f64::max);
+            }
+        }
+        let meshes = world.iter().zip(&pulled)
+            .map(|((id, placement, _), mesh)| Ok((*id, inverse_transform_mesh(mesh, *placement)?)))
+            .collect::<Result<_>>()?;
+        Ok((results, meshes))
     }
 
     fn commit_settings_pending(&mut self) -> Result<()> {
@@ -1846,7 +1879,30 @@ impl Controller {
         }
     }
 
+    /// Commits mutations whose new solids wait beside the document (see `addon_session::new_brep`).
+    fn commit_with_new_breps(&mut self, label: &'static str, mutations: Vec<Mutation>) -> Result<()> {
+        #[cfg(feature = "occt-brep")]
+        {
+            let mut breps = super::addon_session::take_new_breps();
+            if !breps.is_empty() {
+                let held = self.scene_cache_usage()?;
+                let mut prepared = self
+                    .coordinator
+                    .prepare_with_held_usage(om9_core::transaction::TransactionRequest::new(label, mutations), held)?;
+                self.stage_builder_preview_representations(&mut prepared, &mut breps, held)?;
+                let receipt = self.commit_with_candidate_scene(prepared, held)?;
+                if receipt.published {
+                    self.sync_published(om9_core::changes::ChangeCause::Edit);
+                }
+                return Ok(());
+            }
+        }
+        self.commit_utility_mutations(label, mutations)
+    }
+
     fn commit_settings_pending_inner(&mut self, pending: &SettingsPending) -> Result<()> {
+        #[cfg(feature = "occt-brep")]
+        drop(super::addon_session::take_new_breps());
         let feature_id = format!(
             "{}-{:04}",
             pending.tool.feature(),
@@ -1998,8 +2054,10 @@ impl Controller {
                 }
             }
             SettingsDraft::Metal { piece, .. } => {
-                for body in &piece.bodies {
-                    let entity = Entity::new("Metal Piece", Geometry::Mesh(body.clone()), layer);
+                // The metal goes in as exact solids, its faces smooth from stone to stone; a
+                // floor becomes one body with its rim.
+                for geometry in super::mesh_solids::metal_solids(&piece.bodies, piece.floor.as_ref(), self.coordinator.limits()) {
+                    let entity = Entity::new("Metal Piece", geometry, layer);
                     mutations.push(Mutation::Insert {
                         document: self.document,
                         entity,
@@ -2016,10 +2074,8 @@ impl Controller {
                 // Keep the committed border so Metal Piece can follow it (the sheet's optional
                 // channel border input).
                 self.settings_border = Some(border.clone());
-                for (name, curve) in [
-                    ("Channel Border Left", &border.left),
-                    ("Channel Border Right", &border.right),
-                ] {
+                for curve in &border.curves {
+                    let name = "Channel Border";
                     let entity = Entity::new(name, Geometry::Curve(curve.clone()), layer);
                     mutations.push(Mutation::Insert {
                         document: self.document,
@@ -2119,7 +2175,7 @@ impl Controller {
         if mutations.is_empty() {
             return Err(Error::Invalid("settings commit"));
         }
-        self.commit_utility_mutations("Settings", mutations)?;
+        self.commit_with_new_breps("Settings", mutations)?;
         for (id, volume) in volumes {
             self.settings_volumes.push((id, volume));
         }

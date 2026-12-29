@@ -168,7 +168,12 @@ fn text_rope_jump_and_knots() {
             json!({"toc_text": "OB", "toc_font": "Arial", "toc_solid": false, "toc_height": 2.0}),
             vec![Input::Enter],
         );
-        assert!(tt_2d.create.iter().all(|g| matches!(g, Geo::Polyline { closed: true, .. })));
+        // The font's own outlines, as closed exact curves: O and B with their holes.
+        assert_eq!(tt_2d.create.len(), 5);
+        for g in &tt_2d.create {
+            let at = |t| om9_addon_geom::eval_geo(g, t).unwrap();
+            assert!(matches!(g, Geo::Nurbs { .. }) && dist(at(0.0), at(1.0)) < 1e-9);
+        }
         let tt_3d = run(
             TEXT_ON_CURVE,
             vec![line.clone()],
@@ -608,7 +613,7 @@ fn goi_b_manual_depth_features() {
             assert!(!rb.create.is_empty());
             if rh > 0.0 {
                 assert!(rb.create.len() >= 4, "Raised band should include extruded TrueType glyphs");
-                assert!(rb.create.iter().all(|g| mesh_of(g).is_closed() && mesh_of(g).volume() > 0.0));
+                assert!(rb.create.iter().all(|g| matches!(g, Geo::Brep { solid: true, faces, .. } if faces.len() > 3)));
             } else {
                 assert!(mesh_of(&rb.create[0]).volume() > 0.0);
             }
@@ -658,7 +663,7 @@ fn goi_b_manual_depth_features() {
     assert!(nau_done
         .create
         .iter()
-        .all(|g| matches!(g, Geo::Polyline { closed: false, .. })));
+        .all(|g| matches!(g, Geo::Nurbs { degree: 3, .. })));
 
     // 3) Pattern Builder: two guide triangles (Triangle 1 Set A vs Triangle 2 Set B) via per_object
     let obj_a = Selected {
@@ -721,18 +726,16 @@ fn goi_b_manual_depth_features() {
         vec![Input::Enter],
     );
     assert_eq!(ffk_groups.create.len(), 4);
-    assert!(ffk_groups
-        .create
-        .iter()
-        .any(|g| matches!(g, Geo::Mesh { name, .. } if name == "Knot (Cross)")));
-    assert!(ffk_groups
-        .create
-        .iter()
-        .any(|g| matches!(g, Geo::Mesh { name, .. } if name == "Knot (Loop X)")));
-    assert!(ffk_groups
-        .create
-        .iter()
-        .any(|g| matches!(g, Geo::Mesh { name, .. } if name == "Knot (Loop Y)")));
+    // Every strand is an exact closed solid that carries its name with its display mesh.
+    let strand = |wanted: &str| {
+        ffk_groups.create.iter().any(|g| {
+            matches!(g, Geo::Brep { solid: true, display: Some(d), .. }
+                if matches!(&**d, Geo::Mesh { name, .. } if name == wanted))
+        })
+    };
+    assert!(strand("Knot (Cross)"));
+    assert!(strand("Knot (Loop X)"));
+    assert!(strand("Knot (Loop Y)"));
 
     // 5) MillWork Toolpath CAM, MillWorkC Rotary C CAM, and MillArea Fixture CAM
     let mw_cam = run(
@@ -824,10 +827,8 @@ fn manual_curve_inputs_and_fixture_outline() {
         json!({"nau_mode":"auto", "nau_radius":10., "nau_chambers":0}),
         vec![Input::Enter],
     );
-    let Geo::Polyline { points, .. } = &spiral.create[0] else {
-        panic!()
-    };
-    assert!(dist(points[0], [12., 4., 2.]) < 1e-7);
+    assert!(matches!(spiral.create[0], Geo::Nurbs { .. }));
+    assert!(dist(om9_addon_geom::eval_geo(&spiral.create[0], 0.0).unwrap(), [12., 4., 2.]) < 1e-7);
 
     let mut tilted = circle;
     tilted.exact = Some(Geo::Circle {
@@ -843,9 +844,8 @@ fn manual_curve_inputs_and_fixture_outline() {
         vec![Input::Enter],
     );
     for (i, geo) in spiral.create.iter().enumerate() {
-        let Geo::Polyline { points, .. } = geo else {
-            panic!()
-        };
+        let points: Vec<_> =
+            (0..=64).map(|k| om9_addon_geom::eval_geo(geo, k as f64 / 64.).unwrap()).collect();
         if i == 0 {
             assert!(dist(points[0], [1., 2., 11.]) < 1e-7);
         }

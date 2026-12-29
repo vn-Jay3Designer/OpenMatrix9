@@ -4247,11 +4247,26 @@ pub fn prompt(session: &GemPlacementSession) -> String {
             session.preview_count()
         );
     }
+    if matches!(session.tool, GemPlacementTool::Profile | GemPlacementTool::Guides) {
+        return format!("{}: {} gem(s) — {options} (Enter=Apply, Esc=Cancel): ", session.tool.title(), session.preview_count());
+    }
+    let placed = session.preview_count();
+    // Stones that would run past the end of the curve are left out: say how many were asked for.
+    let asked = match session.tool {
+        GemPlacementTool::CountOnCurve => session.count.unwrap_or(placed),
+        GemPlacementTool::ListOnCurve => session.list_specs.len().max(session.diameters.len()),
+        _ => placed,
+    };
+    let stones = if asked > placed { format!("{placed} of {asked}") } else { placed.to_string() };
     format!(
         "{}: {} gem(s), spacing {:.3} mm — {} (Enter=Apply, Esc=Cancel): ",
         session.tool.title(),
-        session.preview_count(),
-        if matches!(session.tool, GemPlacementTool::OnCurve | GemPlacementTool::OnCurveAdvanced | GemPlacementTool::OnCurveMulti) { session.curve_row.gap } else { session.params.spacing_mm },
+        stones,
+        match session.tool {
+            GemPlacementTool::OnCurve | GemPlacementTool::OnCurveAdvanced | GemPlacementTool::OnCurveMulti => session.curve_row.gap,
+            GemPlacementTool::CountOnCurve | GemPlacementTool::ListOnCurve => session.gap_mm,
+            _ => session.params.spacing_mm,
+        },
         options
     )
 }

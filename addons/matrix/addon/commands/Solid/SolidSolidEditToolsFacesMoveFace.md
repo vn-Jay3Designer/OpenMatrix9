@@ -10,6 +10,5 @@ Như MoveFace Rhino 5: dời một mặt của khối (DirectionConstraint None/
 
 ## Cách dùng
 
-1. Chọn khối.
-2. Bấm lên mặt cần dời.
-3. Bấm điểm dời từ, điểm dời tới.
+1. Bấm lên mặt cần dời.
+2. Bấm điểm dời từ, điểm dời tới.

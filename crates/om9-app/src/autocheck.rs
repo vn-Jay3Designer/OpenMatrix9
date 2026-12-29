@@ -218,30 +218,9 @@ const BUILDER_POINTS: [[f64; 3]; 6] = [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0,
 /// Points a drawing command is given, in order (corners, a radius, a height …).
 const DRAW_POINTS: [[f64; 3]; 7] = [[0.0, 0.0, 0.0], [10.0, 6.0, 0.0], [4.0, 9.0, 0.0], [-3.0, 5.0, 0.0], [5.0, 4.0, 6.0], [2.0, -3.0, 0.0], [8.0, -2.0, 0.0]];
 
-/// What a menu icon runs, resolved the way the icon's click does (add-on command, catalog
-/// feature or the feature whose icon it is); the code itself when nothing resolves.
-fn menu_command(c: &Controller, code: &str) -> String {
-    static ICONS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    let ids = ICONS.get_or_init(|| {
-        serde_json::from_str::<Vec<serde_json::Value>>(include_str!("../assets/features.json"))
-            .unwrap_or_default()
-            .iter()
-            .filter_map(|f| f.get("id").and_then(|v| v.as_str()).map(str::to_owned))
-            .collect()
-    });
-    let fallback = ids.iter().find(|id| crate::icons::icon_name(id) == Some(code)).cloned();
-    c.icon_target(code, fallback.as_deref()).map(|t| t.command).unwrap_or_else(|| code.to_owned())
-}
-
 /// Starts a menu icon as its click does.
 fn start_menu(c: &mut Controller, code: &str) -> Result<(), String> {
-    let target = menu_command(c, code);
-    let menu = crate::session::InvocationOrigin::Menu;
-    // A mode of one command (Box Diagonal, Sphere 3 Points) is dispatched by its own name.
-    let started = c.dispatch(code, menu).or_else(|first| {
-        if target != code { c.dispatch(&target, menu) } else { c.submit(code).map(|_| ()).map_err(|_| first) }
-    });
-    started.map(|_| ()).map_err(|e| e.to_string())
+    c.dispatch_menu_icon(code).map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Runs `code` with `points` and Enter until it ends; the objects it made.

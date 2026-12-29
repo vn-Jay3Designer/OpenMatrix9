@@ -1,6 +1,6 @@
 # Smart Flow Rigid
 
-Như Smart Flow nhưng chỉ dời/xoay từng vật theo rail, không uốn.
+Bật hoặc tắt trạng thái cứng: vật trên mặt gốc sang mặt đích mà không bị uốn. Đá luôn cứng.
 
 - **Mã lệnh:** `gvSmartFlowRigid`
 - **Vị trí:** menu Transform, ô số 12
@@ -10,9 +10,4 @@ Như Smart Flow nhưng chỉ dời/xoay từng vật theo rail, không uốn.
 
 ## Cách dùng
 
-1. Chọn vật và rail.
-2. Enter.
-
-## Tuỳ chọn (lệnh phụ)
-
-- Stretch.
+1. Chọn vật trên mặt gốc, Enter.

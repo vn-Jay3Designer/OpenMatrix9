@@ -64,7 +64,7 @@ impl SelectedSubobject {
 }
 
 impl Controller {
-    fn root_subobject(&self, root: ObjectId, subset: Subelement) -> Result<SelectedSubobject> {
+    pub(super) fn root_subobject(&self, root: ObjectId, subset: Subelement) -> Result<SelectedSubobject> {
         let scene = self
             .scene
             .as_ref()

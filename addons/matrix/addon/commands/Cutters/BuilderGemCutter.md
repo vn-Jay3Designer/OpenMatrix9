@@ -6,7 +6,7 @@ Dao cắt lỗ cho từng viên đá (theo % cỡ đá), nằm ở layer Cutting
 - **Vị trí:** menu Cutters, ô số 1
 - **Icon:** `Resources/icons/cutters-minimal/BuilderGemCutter.svg`
 - **Gọi bằng dòng lệnh:** `BuilderGemCutter`, `gvAzureCutter`, `GemCutter`
-- **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
+- **Cách chạy:** lệnh có sẵn của OM9 (khối chính xác bằng lõi B-Rep); bản không có lõi dùng lệnh của add-on
 
 ## Cách dùng
 

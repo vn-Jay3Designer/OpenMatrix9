@@ -5,7 +5,7 @@ Mặt nổi theo độ sáng ảnh (PNG, BMP, PGM).
 - **Mã lệnh:** `SurfaceHeightfieldfromImage`
 - **Vị trí:** menu Surface, ô số 30
 - **Icon:** `Resources/icons/surface-minimal/SurfaceHeightfieldfromImage.svg`
-- **Gọi bằng dòng lệnh:** `SurfaceHeightfieldfromImage`, `Heightfield`
+- **Gọi bằng dòng lệnh:** `SurfaceHeightfieldfromImage`, `Heightfield`, `EmbossHeightfieldImage`
 - **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
 
 ## Cách dùng

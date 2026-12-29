@@ -150,6 +150,36 @@ impl<'a> Srf<'a> {
                 }
             }
         }
+        self.settle(p, s, t)
+    }
+    /// Last steps to the foot of `p`: comparing distances alone stops short of it, because the
+    /// distance hardly changes near its least value.
+    pub(crate) fn settle(&self, p: Vec3, mut s: f64, mut t: f64) -> (f64, f64) {
+        let mut best = dist(self.at_st(s, t), p);
+        for _ in 0..8 {
+            let h = 1e-5;
+            let along = |a: (f64, f64), b: (f64, f64), w: f64| scale(sub(self.at_st(b.0, b.1), self.at_st(a.0, a.1)), 1.0 / w);
+            let (s0, s1) = ((s - h).max(0.0), (s + h).min(1.0));
+            let (t0, t1) = ((t - h).max(0.0), (t + h).min(1.0));
+            let (du, dv) = (along((s0, t), (s1, t), s1 - s0), along((s, t0), (s, t1), t1 - t0));
+            let r = sub(p, self.at_st(s, t));
+            let (a, b, c) = (dot(du, du), dot(du, dv), dot(dv, dv));
+            let det = a * c - b * b;
+            if !(det > 1e-12 * a * c) {
+                break;
+            }
+            let (x, y) = (dot(r, du), dot(r, dv));
+            let next = ((s + (c * x - b * y) / det).clamp(0.0, 1.0), (t + (a * y - b * x) / det).clamp(0.0, 1.0));
+            let d = dist(self.at_st(next.0, next.1), p);
+            if d > best + 1e-13 {
+                break;
+            }
+            let moved = (next.0 - s).abs().max((next.1 - t).abs());
+            (s, t, best) = (next.0, next.1, d);
+            if moved < 1e-14 {
+                break;
+            }
+        }
         (s, t)
     }
     /// Normalized (s, t) of the grid sample nearest to `p`, refined by a few local steps.
@@ -165,8 +195,35 @@ impl<'a> Srf<'a> {
                 }
             }
         }
-        let (mut s, mut t) = (best.1, best.2);
-        let mut h = 1.0 / n as f64;
+        let first = self.refine(p, best.1, best.2, 1.0 / n as f64);
+        // Where a side shrinks to a point (the top of a sphere) every way round it is the same
+        // place, and the search stops there: go on from the way that leads to `p`.
+        let (s, t) = first;
+        let on_side = |v: f64| v < 1e-9 || v > 1.0 - 1e-9;
+        let inside = |v: f64| v.clamp(1e-3, 1.0 - 1e-3);
+        let mut found = (dist(self.at_st(s, t), p), first);
+        for round_s in [true, false] {
+            let way = |k: f64, far: f64| if round_s { (k, far) } else { (far, k) };
+            let far = if round_s { t } else { s };
+            let place = |(s, t): (f64, f64)| self.at_st(s, t);
+            if !on_side(far) || found.0 < 1e-9 || dist(place(way(0.0, far)), place(way(0.5, far))) + dist(place(way(0.0, far)), place(way(0.25, far))) > 1e-7 { continue; }
+            let k = (0..64).map(|i| i as f64 / 64.0).min_by(|a, b| dist(place(way(*a, inside(far))), p).total_cmp(&dist(place(way(*b, inside(far))), p))).unwrap_or(0.0);
+            let from = way(k, inside(far));
+            let next = self.refine(p, from.0, from.1, 1.0 / 64.0);
+            let d = dist(place(next), p);
+            if d < found.0 { found = (d, next); }
+        }
+        // On the seam of a surface that runs round, the way to `p` may start from the other side.
+        let (s, t) = found.1;
+        for other in [on_side(s).then_some((1.0 - s, t)), on_side(t).then_some((s, 1.0 - t))].into_iter().flatten() {
+            if found.0 < 1e-9 || dist(self.at_st(s, t), self.at_st(other.0, other.1)) > 1e-7 { continue; }
+            let next = self.refine(p, other.0, other.1, 1.0 / 64.0);
+            let d = dist(self.at_st(next.0, next.1), p);
+            if d < found.0 { found = (d, next); }
+        }
+        found.1
+    }
+    fn refine(&self, p: Vec3, mut s: f64, mut t: f64, mut h: f64) -> (f64, f64) {
         for _ in 0..30 {
             let mut moved = false;
             for (ds, dt) in [(h, 0.0), (-h, 0.0), (0.0, h), (0.0, -h)] {
@@ -181,7 +238,7 @@ impl<'a> Srf<'a> {
                 h *= 0.5;
             }
         }
-        (s, t)
+        self.settle(p, s, t)
     }
 }
 

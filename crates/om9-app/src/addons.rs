@@ -88,8 +88,11 @@ pub fn provided_names<'a>(host: &Host, features: &[FeatureName<'a>]) -> BTreeMap
 /// Whether an add-on command hands over to OM9's own command of the same catalog code.
 pub fn defers_to_builtin(host: &Host, code: &str) -> bool {
     host.command_info(code).is_some_and(|info| info.command.builtin)
-        && crate::icons::feature_for(code)
+        // Some menu icons have no feature id of their own (Plane and Cube, Quad Flip): the
+        // command is then known by its catalog code.
+        && (crate::icons::feature_for(code)
             .is_some_and(|feature| crate::session::Controller::availability(feature).is_ok())
+            || crate::session::Controller::availability(code).is_ok())
 }
 
 /// The OM9 command catalog shipped in the binary.

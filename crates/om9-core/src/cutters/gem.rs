@@ -249,12 +249,30 @@ impl GemCutterParams {
     /// A parameter set derived from the measured stone: the seat follows the pavilion and the
     /// upper rings follow the crown, so the cutter clears the stone instead of being refused.
     pub fn for_gem(spec: &GemSpec) -> Result<Self> {
+        Self::for_gem_with(spec, Self::default().clearance_mm)
+    }
+
+    /// These settings, made on `first`, for another stone chosen with it: a ring size left at the
+    /// first stone's own default takes the default of `spec`, one the user set stays as typed.
+    pub fn for_stone(&self, first: &GemSpec, spec: &GemSpec) -> Result<Self> {
+        let (shown, own) = (Self::for_gem(first)?, Self::for_gem_with(spec, self.clearance_mm)?);
+        let keep = |set: f64, shown: f64, own: f64| if (set - shown).abs() < 1.0e-9 { own } else { set };
+        Ok(Self {
+            girdle_scale_percent: keep(self.girdle_scale_percent, shown.girdle_scale_percent, own.girdle_scale_percent),
+            lower_seat_size_percent: keep(self.lower_seat_size_percent, shown.lower_seat_size_percent, own.lower_seat_size_percent),
+            upper_seat_size_percent: keep(self.upper_seat_size_percent, shown.upper_seat_size_percent, own.upper_seat_size_percent),
+            upper_taper_percent: keep(self.upper_taper_percent, shown.upper_taper_percent, own.upper_taper_percent),
+            ..self.clone()
+        })
+    }
+
+    fn for_gem_with(spec: &GemSpec, clearance_mm: f64) -> Result<Self> {
         spec.validate()?;
         let reference = GemCutterReference::from_spec(spec)?;
         let profile = profile_points(spec)?;
         let girdle = reference.min_radius_mm();
         let at = |z: f64| reference.radius_at(&profile, z, 1.0);
-        let mut params = Self::default();
+        let mut params = Self { clearance_mm: clearance_mm.max(0.0), ..Self::default() };
         let percent = |radius: f64, margin: f64| ((radius / girdle) * 100.0 + margin).max(20.0);
         // The percentage margins are relative, so on a small stone (round 1.0–2.4 mm) they
         // leave less air than the clearance asked: each ring also keeps the clearance in mm
@@ -641,6 +659,25 @@ mod tests {
         .expect("plain");
         assert!((gem.total_volume_mm3 - plain.total_volume_mm3).abs() < 1.0e-9);
         assert!((azure.total_volume_mm3 - plain.total_volume_mm3).abs() > 1.0e-6);
+    }
+
+    /// A 5 mm centre stone and its 1.2 mm halo stones are cut in one go, each with its own air.
+    #[test]
+    fn stones_of_different_sizes_each_get_their_own_default() {
+        let small = round_brilliant().set_girdle_mm(1.2, 1.2).expect("small");
+        let large = round_brilliant().set_girdle_mm(5.0, 5.0).expect("large");
+        for (first, second) in [(&large, &small), (&small, &large)] {
+            for clearance_mm in [0.05, 0.12] {
+                let mut params = GemCutterParams::for_gem(first).expect("params");
+                params.clearance_mm = clearance_mm;
+                for spec in [first, second] {
+                    let fitted = params.for_stone(first, spec).expect("fitted");
+                    build(spec, &identity(), "gem", &fitted).expect("clears the stone");
+                }
+                params.girdle_scale_percent = 131.0;
+                assert_eq!(params.for_stone(first, second).expect("kept").girdle_scale_percent, 131.0);
+            }
+        }
     }
 
     #[test]

@@ -7,7 +7,7 @@ gọi được từ icon trên menu, từ dòng lệnh (tên lệnh hoặc tên 
 
 Mỗi lệnh có một trang trong `commands/<Menu>/`.
 
-Tổng cộng: 353 lệnh.
+Tổng cộng: 373 lệnh.
 
 ## Builder (16 lệnh)
 
@@ -166,7 +166,7 @@ Tổng cộng: 353 lệnh.
 | `BuilderBeadOnSurface` | [Bead on Surface](commands/Settings/BuilderBeadOnSurface.md) | Settings #9 |
 | `BuilderMetalPiece` | [Metal from Gems](commands/Settings/BuilderMetalPiece.md) | Settings #10 |
 
-## Solid (30 lệnh)
+## Solid (31 lệnh)
 
 | Mã lệnh | Lệnh | Vị trí menu |
 |---|---|---|
@@ -183,6 +183,7 @@ Tổng cộng: 353 lệnh.
 | `SolidPipe` | [Pipe](commands/Solid/SolidPipe.md) | Solid #11 |
 | `SolidBoxCornertoCornerHeight` | [Box](commands/Solid/SolidBoxCornertoCornerHeight.md) | Solid #12 |
 | `SolidSphereCenterRadius` | [Sphere](commands/Solid/SolidSphereCenterRadius.md) | Solid #13 |
+| `SolidSphereTangenttoCurves` | [Sphere - Tangent to Curves](commands/Solid/SolidSphereTangenttoCurves.md) | Solid #42 |
 | `SolidEllipsoidFromCenter` | [Ellipsoid](commands/Solid/SolidEllipsoidFromCenter.md) | Solid #14 |
 | `SolidTorus` | [Torus](commands/Solid/SolidTorus.md) | Solid #15 |
 | `SolidCylinder` | [Cylinder](commands/Solid/SolidCylinder.md) | Solid #16 |
@@ -275,7 +276,7 @@ Tổng cộng: 353 lệnh.
 | `TSClaySmoothToggle` | [Smooth Toggle](commands/SubD/TSClaySmoothToggle.md) | — |
 | `TSClayHub` | [TSClay Hub](commands/SubD/TSClayHub.md) | — |
 
-## Surface (40 lệnh)
+## Surface (42 lệnh)
 
 | Mã lệnh | Lệnh | Vị trí menu |
 |---|---|---|
@@ -297,7 +298,7 @@ Tổng cộng: 353 lệnh.
 | `SurfaceRevolve` | [Revolve](commands/Surface/SurfaceRevolve.md) | Surface #16 |
 | `SurfaceRailRevolve` | [Rail Revolve](commands/Surface/SurfaceRailRevolve.md) | Surface #17 |
 | `BuilderFourProfileSweep` | [Four Profile Sweep](commands/Surface/BuilderFourProfileSweep.md) | Surface #18 |
-| `SurfaceSweepSweepMultiRail` | [Sweep Multi Rail](commands/Surface/SurfaceSweepSweepMultiRail.md) | Surface #19 |
+| `SurfaceSweepSweepMultiRail` | [Sweep Multi](commands/Surface/SurfaceSweepSweepMultiRail.md) | Surface #19 |
 | `SurfaceTweenSurfaces` | [Tween Surfaces](commands/Surface/SurfaceTweenSurfaces.md) | Surface #20 |
 | `SurfaceFilletSurfaces` | [Fillet Surfaces](commands/Surface/SurfaceFilletSurfaces.md) | Surface #21 |
 | `SurfaceVariableFilletBlendChamferVariableFilletSurfaces` | [Variable Fillet](commands/Surface/SurfaceVariableFilletBlendChamferVariableFilletSurfaces.md) | Surface #22 |
@@ -309,6 +310,8 @@ Tổng cộng: 353 lệnh.
 | `SurfaceSurfaceEditToolsMatch` | [Match Surface](commands/Surface/SurfaceSurfaceEditToolsMatch.md) | Surface #28 |
 | `SurfaceDrape` | [Drape](commands/Surface/SurfaceDrape.md) | Surface #29 |
 | `SurfaceHeightfieldfromImage` | [Heightfield from Image](commands/Surface/SurfaceHeightfieldfromImage.md) | Surface #30 |
+| `EmbossClayEmboss` | [Emboss](commands/Surface/EmbossClayEmboss.md) | Emboss #4 |
+| `EmbossMatrixArt` | [Matrix Art](commands/Surface/EmbossMatrixArt.md) | Emboss #1 |
 | `SurfaceSurfaceEditToolsSplitatIsocurve` | [Split at Isocurve](commands/Surface/SurfaceSurfaceEditToolsSplitatIsocurve.md) | Surface #31 |
 | `SurfaceExtendSurface` | [Extend Surface](commands/Surface/SurfaceExtendSurface.md) | Surface #32 |
 | `SurfaceExtrudeCurveNormalToSurface` | [Extrude Curve Normal to Surface](commands/Surface/SurfaceExtrudeCurveNormalToSurface.md) | Surface #33 |
@@ -320,7 +323,7 @@ Tổng cộng: 353 lệnh.
 | `SurfaceSurfaceEditToolsSetSurfaceTangent` | [Set Surface Tangent](commands/Surface/SurfaceSurfaceEditToolsSetSurfaceTangent.md) | Surface #39 |
 | `SurfaceSurfaceEditToolsRefittoTolerance` | [Refit to Tolerance](commands/Surface/SurfaceSurfaceEditToolsRefittoTolerance.md) | Surface #40 |
 
-## Tools (31 lệnh)
+## Tools (48 lệnh)
 
 | Mã lệnh | Lệnh | Vị trí menu |
 |---|---|---|
@@ -355,6 +358,23 @@ Tổng cộng: 353 lệnh.
 | `MeshFromNURBSObject` | [Convert to Mesh](commands/Tools/MeshFromNURBSObject.md) | Utilities #19 |
 | `BuilderCurveTransformTool` | [Curve Transform](commands/Tools/BuilderCurveTransformTool.md) | Tools #29 |
 | `BuilderCenterLine` | [Center Line](commands/Tools/BuilderCenterLine.md) | Tools #30 |
+| `AnalyzeEdgeToolsShowEdges` | [Show Edges](commands/Tools/AnalyzeEdgeToolsShowEdges.md) | Utilities #4 |
+| `AnalyzeEdgeToolsSplitEdge` | [Split Edge](commands/Tools/AnalyzeEdgeToolsSplitEdge.md) | Utilities #5 |
+| `AnalyzeEdgeToolsMergeEdge` | [Merge Edge](commands/Tools/AnalyzeEdgeToolsMergeEdge.md) | Utilities #6 |
+| `AnalyzeEdgeToolsJoin2NakedEdges` | [Join 2 Naked Edges](commands/Tools/AnalyzeEdgeToolsJoin2NakedEdges.md) | Utilities #7 |
+| `AnalyzeEdgeToolsUnjoinEdge` | [Unjoin Edge](commands/Tools/AnalyzeEdgeToolsUnjoinEdge.md) | Utilities #8 |
+| `AnalyzeDiagnosticsSelectBadObjects` | [Select Bad Objects](commands/Tools/AnalyzeDiagnosticsSelectBadObjects.md) | Utilities #2 |
+| `AnalyzeDiagnosticsCheck` | [Check](commands/Tools/AnalyzeDiagnosticsCheck.md) | Utilities #3 |
+| `OthersExtractBadSurface` | [Extract Bad Surface](commands/Tools/OthersExtractBadSurface.md) | Utilities #14 |
+| `AnalyzeCenterPoint` | [Center Object](commands/Tools/AnalyzeCenterPoint.md) | Utilities #11 |
+| `EditGroupsGroup` | [Group](commands/Tools/EditGroupsGroup.md) | Utilities #12 |
+| `EditGroupsUnGroup` | [Ungroup](commands/Tools/EditGroupsUnGroup.md) | Utilities #13 |
+| `MeshMeshRepairToolsFillHole` | [Fill Hole](commands/Tools/MeshMeshRepairToolsFillHole.md) | Utilities #16 |
+| `MeshMeshRepairToolsFillHoles` | [Fill Holes](commands/Tools/MeshMeshRepairToolsFillHoles.md) | Utilities #17 |
+| `MeshMeshRepairToolsAlignMeshVertices` | [Align Mesh Vertices](commands/Tools/MeshMeshRepairToolsAlignMeshVertices.md) | Utilities #18 |
+| `MeshMeshEditToolsExtractRenderMesh` | [Extract Render Mesh](commands/Tools/MeshMeshEditToolsExtractRenderMesh.md) | Utilities #22 |
+| `MeshApplyMeshUVN` | [Apply Mesh UVN](commands/Tools/MeshApplyMeshUVN.md) | Utilities #21 |
+| `DimensionMake2DDrawing` | [Make 2-D Drawing](commands/Tools/DimensionMake2DDrawing.md) | Utilities #9 |
 
 ## Top11 (7 lệnh)
 

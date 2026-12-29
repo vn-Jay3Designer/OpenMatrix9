@@ -215,6 +215,24 @@ impl Controller {
                     pending.box_kind == "Vertical",
                 )?;
             }
+            // Diagonal: two opposite corners at different heights are the whole box; two
+            // corners of the base still ask for the height.
+            if pending.box_kind == "Diagonal" && let Some(first) = pending.points.first().copied() {
+                let plane = pending.box_plane.unwrap_or(box_input_plane);
+                let normal = plane.normal();
+                let rise: f64 = (0..3).map(|i| (point[i] - first[i]) * normal[i]).sum();
+                if rise.abs() > 1e-9 {
+                    let along = |axis: Point3| (0..3).map(|i| (point[i] - first[i]) * axis[i]).sum::<f64>();
+                    if along(plane.x).abs() <= 1e-9 || along(plane.y).abs() <= 1e-9 {
+                        return Err(Error::Invalid("the corners must not lie on one side of the box"));
+                    }
+                    let base = std::array::from_fn(|i| point[i] - rise * normal[i]);
+                    let pending = self.solid_pending.take().expect("diagonal box pending");
+                    let result = self.solid_box_points(first, base, rise, "Corners", None, plane);
+                    if result.is_err() { self.solid_pending = Some(pending); }
+                    return result;
+                }
+            }
             pending.points.push(point);
             return Ok(());
         }

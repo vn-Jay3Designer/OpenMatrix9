@@ -273,15 +273,20 @@ impl MatrixApp {
                 let capture = self.controller.view_capture.as_ref().ok_or(Error::Missing("print capture"))?;
                 if capture.stamp != (self.controller.document().id, self.controller.document().revision)
                     || capture.selection != self.controller.selection_state().revision
-                    || !self.controller.gem_edits_session().is_some_and(|map|
+                    || capture.gem_map && !self.controller.gem_edits_session().is_some_and(|map|
                         map.tool == crate::session::gem_edits::GemEditsTool::Map && map.report_is_current(self.controller.document())) {
-                    return Err(Error::Stale("gem map changed during print preparation"));
+                    return Err(Error::Stale("the drawing changed during print preparation"));
                 }
                 let RawWindowHandle::Win32(handle) = frame.window_handle().map_err(|e| Error::Io(e.to_string()))?.as_raw()
                     else { return Err(Error::Unsupported("Win32 print dialog parent")); };
                 let job = self.capture_job.as_mut().expect("ready print job");
-                let pixels = job.print_pixels.take().expect("ready print pixels");
-                om9_native_owner::print_image::print_rgba(handle.hwnd.get() as usize, job.size, pixels).map_err(Error::Io)
+                let mut pixels = job.print_pixels.take().expect("ready print pixels");
+                if capture.sheet.is_some_and(|sheet| sheet.black) {
+                    for pixel in pixels.chunks_exact_mut(4) { pixel[..3].fill(0); }
+                }
+                let name = if capture.gem_map { "OM9 Gem Map".to_owned() } else { self.controller.document().name.clone() };
+                om9_native_owner::print_image::print_rgba(handle.hwnd.get() as usize, job.size, pixels,
+                    capture.sheet.and_then(|sheet| sheet.height_mm), &name).map_err(Error::Io)
             })();
             match result {
                 Ok(true) => self.capture_finished(Ok(())),
@@ -364,8 +369,8 @@ impl MatrixApp {
         self.capture_job = None;
         match result {
             Ok(()) => {
-                if !session.print { self.controller.capture_settings = session.settings; }
-                let message = if session.print { "Gem Map sent to printer".to_owned() } else {
+                if !session.print && !session.own { self.controller.capture_settings = session.settings; }
+                let message = if session.print { format!("{} sent to printer", if session.gem_map { "Gem Map" } else { "Drawing" }) } else {
                     format!("{} saved to {}", if session.gem_map { "Gem Map" } else { "Viewport" }, session.path.unwrap().display())
                 };
                 self.transcript.append_history(&message);

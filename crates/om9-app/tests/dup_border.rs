@@ -438,7 +438,7 @@ fn dup_border_certified_closed_torus_refuses_empty_boundary_without_losing_redo(
     let mut doc=Document::new("closed periodic surface"); doc.entities.insert(id,entity);
     let mut c=Controller::new(doc,limits).unwrap(); c.submit("Point").unwrap(); c.submit("20,20,20").unwrap(); c.undo().unwrap();
     c.select_objects(&[id]).unwrap(); let before=c.coordinator().snapshot();
-    assert!(c.submit("DupBorder").unwrap_err().to_string().contains("closed surface has no boundary"));
+    assert!(c.submit("DupBorder").unwrap_err().to_string().contains("has no border"));
     assert_eq!(c.coordinator().snapshot(),before); assert_eq!(c.coordinator().redo_len(),1);
 }
 

@@ -38,6 +38,7 @@ pub const EXTRUDE_ALL: &str = "SolidGVDAllExtrude";
 pub const PIPE: &str = "SolidPipe";
 pub const BOX: &str = "SolidBoxCornertoCornerHeight";
 pub const SPHERE: &str = "SolidSphereCenterRadius";
+pub const SPHERE_TANGENT: &str = "SolidSphereTangenttoCurves";
 pub const ELLIPSOID: &str = "SolidEllipsoidFromCenter";
 pub const TORUS: &str = "SolidTorus";
 pub const CYLINDER: &str = "SolidCylinder";
@@ -73,6 +74,7 @@ impl Interactive for Solids {
         PIPE,
         BOX,
         SPHERE,
+        SPHERE_TANGENT,
         ELLIPSOID,
         TORUS,
         CYLINDER,
@@ -106,6 +108,7 @@ impl Interactive for Solids {
             PIPE => pipe(e),
             BOX | SPHERE | ELLIPSOID | TORUS | CYLINDER | TUBE | PYRAMID | CONE
             | TRUNCATED_CONE => primitive(e),
+            SPHERE_TANGENT => om9_curves::circle::tangent_sphere(e),
             BOSS => boss_rib_slab(e),
             SLAB => rhino_tools::slab(e),
             RIB => rhino_tools::rib(e),

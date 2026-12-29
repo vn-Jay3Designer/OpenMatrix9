@@ -74,7 +74,7 @@ pub(super) fn is_alias_file(text: &str) -> bool {
 #[derive(Default)]
 pub(super) struct Aliases {
     map: Map,
-    path: Option<PathBuf>,
+    pub(super) path: Option<PathBuf>,
 }
 impl Aliases {
     pub(super) fn get(&self, typed: &str) -> Option<(&str, &str)> {

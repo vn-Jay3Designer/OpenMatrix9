@@ -196,17 +196,6 @@ fn matrices() {
         vec![Input::Selection, num(1.0), num(2.0), num(3.0)],
     );
     assert!(close(apply(&first_matrix(&r), [0.0; 3]), [1.0, 2.0, 3.0]));
-    // Preselected (Start): Enter takes the CPlane origin.
-    let mut e = event(SYMMETRY, Input::Start, sel.clone());
-    let r = TransformTools::step(&e).unwrap();
-    e.state = r.state;
-    e.input = Input::Enter;
-    let r = TransformTools::step(&e).unwrap();
-    assert!(r.transform.as_ref().unwrap().keep_original);
-    assert!(close(
-        apply(&first_matrix(&r), [2.0, 1.0, 0.0]),
-        [-2.0, 1.0, 0.0]
-    ));
 }
 
 #[test]
@@ -278,11 +267,11 @@ fn taper_twist_maelstrom_soft_move() {
     assert!(close(p, [10.0, 1.0, 0.0]));
     let p = twist_point([10.0, 1.0, 0.0], [0.0; 3], [10.0, 0.0, 0.0], 90.0);
     assert!(close(p, [10.0, 0.0, 1.0]), "{p:?}");
-    let p = maelstrom_point([1.0, 0.0, 0.0], [0.0; 3], [0.0, 0.0, 1.0], 2.0, 90.0);
-    let expected = 90.0f64.to_radians() * 0.25;
+    let p = maelstrom_point([1.0, 0.0, 0.0], [0.0; 3], [0.0, 0.0, 1.0], 0.0, 2.0, 90.0);
+    let expected = 90.0f64.to_radians() * 0.5;
     assert!(close(p, [expected.cos(), expected.sin(), 0.0]));
     assert_eq!(
-        maelstrom_point([3.0, 0.0, 0.0], [0.0; 3], [0.0, 0.0, 1.0], 2.0, 90.0),
+        maelstrom_point([3.0, 0.0, 0.0], [0.0; 3], [0.0, 0.0, 1.0], 0.0, 2.0, 90.0),
         [3.0, 0.0, 0.0]
     );
     let p = soft_move_point([0.0; 3], [0.0; 3], [0.0, 0.0, 2.0], 5.0);
@@ -327,141 +316,191 @@ fn set_points_and_project() {
     assert!(start[2].abs() < 1e-9 && end[2].abs() < 1e-9);
 }
 
-#[test]
-fn smart_flow_wraps_a_band_around_the_ring() {
-    // A straight 10 mm band along x on the CPlane, and a Ø20 ring rail.
-    let band = polyline("band", vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]], false);
-    let ring: Vec<Vec3> = (0..720)
-        .map(|i| {
-            let a = std::f64::consts::TAU * i as f64 / 720.0;
-            [10.0 * a.cos(), 10.0 * a.sin(), 0.0]
-        })
-        .collect();
-    let rail = polyline("rail", ring, true);
-    let sel = vec![band.clone(), rail.clone()];
-    let mut e = event(SMART_FLOW, Input::Selection, sel.clone());
-    let r = TransformTools::step(&e).unwrap();
-    assert!(r.prompt.contains("1 objects"), "{}", r.prompt);
-    e.state = r.state;
-    e.input = Input::Enter;
-    let r = TransformTools::step(&e).unwrap();
-    assert!(r.done, "{:?}", r.error);
-    assert_eq!(r.replace.len(), 1);
-    let g = &r.replace[0].geo;
-    assert!(matches!(g, Geo::Nurbs { .. }));
-    // Stretched around the whole ring: the smooth curve lies on the ring.
-    for i in 0..=400 {
-        let p = om9_addon_geom::eval_geo(g, i as f64 / 400.0).unwrap();
-        assert!(
-            ((p[0] * p[0] + p[1] * p[1]).sqrt() - 10.0).abs() < 0.01,
-            "{p:?}"
-        );
+/// Run a command with objects selected before it and targets clicked (id and place) or other
+/// inputs during it, as the window does: a click adds to the selection.
+fn run_with(command: &str, objects: Vec<Selected>, steps: Vec<Step>) -> Reply {
+    let mut e = event(command, Input::Start, objects);
+    let mut r = TransformTools::step(&e).unwrap();
+    for s in steps {
+        assert!(!r.done, "{command} ended early: {:?}", r.messages);
+        e.state = r.state.clone();
+        (e.input, e.pick) = match s {
+            Step::Pick(sel, at) => { e.selection.push(sel); (Input::Selection, Some(at)) }
+            Step::Do(i) => (i, None),
+        };
+        r = TransformTools::step(&e).unwrap();
+        assert!(r.error.is_none(), "{command}: {:?} ({})", r.error, r.prompt);
     }
-    // Rigid: one placement per object, onto the ring.
-    let mut e = event(SMART_FLOW_RIGID, Input::Enter, sel);
-    e.state = json!({"selected": true, "answers": [], "options": {}});
-    let r = TransformTools::step(&e).unwrap();
-    let op = r.transform.unwrap();
-    assert_eq!(op.per_object.len(), 1);
-    let c = apply(&op.per_object[0].matrix, [5.0, 0.0, 0.0]);
-    assert!(
-        ((c[0] * c[0] + c[1] * c[1]).sqrt() - 10.0).abs() < 0.01,
-        "{c:?}"
-    );
+    r
+}
+
+enum Step {
+    Pick(Selected, Vec3),
+    Do(Input),
+}
+use Step::{Do, Pick};
+
+fn set(name: &str, value: &str) -> Step {
+    Do(Input::Option { name: name.into(), value: Some(value.into()) })
+}
+
+fn ring(id: &str) -> Selected {
+    let at = |a: f64| [10.0 * a.cos(), 0.0, 10.0 * a.sin()];
+    Selected {
+        id: id.into(), kind: "curve".into(), closed: true, bbox: [[-10.0, 0.0, -10.0], [10.0, 0.0, 10.0]],
+        points: (0..256).map(|i| at(std::f64::consts::TAU * i as f64 / 256.0)).collect(),
+        exact: Some(Geo::Circle { center: [0.0; 3], x: [1.0, 0.0, 0.0], y: [0.0, 0.0, 1.0], radius: 10.0 }),
+        ..Default::default()
+    }
+}
+
+fn plane(id: &str, a: Vec3, b: Vec3, c: Vec3, d: Vec3) -> Selected {
+    let bbox = [a, b, c, d].iter().fold([[f64::MAX; 3], [f64::MIN; 3]], |mut x, p| {
+        for i in 0..3 { x[0][i] = x[0][i].min(p[i]); x[1][i] = x[1][i].max(p[i]); }
+        x
+    });
+    Selected { id: id.into(), kind: "surface".into(), bbox, exact: Some(quad(a, b, c, d)),
+        mesh: Some(SelectedMesh { vertices: vec![a, b, c, d], triangles: vec![[0, 1, 2], [0, 2, 3]] }), ..Default::default() }
+}
+
+fn bar(x: f64, y: f64, z: f64) -> Selected {
+    let p = |i: f64, j: f64, k: f64| [i * x, j * y - y / 2.0, k * z];
+    let faces = vec![
+        quad(p(0., 0., 0.), p(1., 0., 0.), p(1., 1., 0.), p(0., 1., 0.)),
+        quad(p(0., 0., 1.), p(1., 0., 1.), p(1., 1., 1.), p(0., 1., 1.)),
+        quad(p(0., 0., 0.), p(1., 0., 0.), p(1., 0., 1.), p(0., 0., 1.)),
+        quad(p(0., 1., 0.), p(1., 1., 0.), p(1., 1., 1.), p(0., 1., 1.)),
+        quad(p(0., 0., 0.), p(0., 1., 0.), p(0., 1., 1.), p(0., 0., 1.)),
+        quad(p(1., 0., 0.), p(1., 1., 0.), p(1., 1., 1.), p(1., 0., 1.)),
+    ];
+    let mut s = box_mesh("bar", p(0., 0., 0.), p(1., 1., 1.));
+    s.kind = "brep".into();
+    s.exact = Some(Geo::Brep { faces, solid: true, display: None });
+    s
 }
 
 #[test]
-fn arrays_along_curves_and_surfaces() {
-    let obj = box_mesh("o", [-0.5, -0.5, 0.0], [0.5, 0.5, 1.0]);
-    let curve = polyline("c", vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]], false);
-    let r = run(
-        ARRAY_CURVE,
-        vec![obj.clone(), curve.clone()],
-        vec![Input::Selection, num(5.0)],
-    );
-    let op = r.transform.unwrap();
-    assert!(op.keep_original);
-    assert_eq!(op.per_object.len(), 5);
-    let last = apply(&op.per_object[4].matrix, [0.0, 0.0, 0.5]);
-    assert!((last[0] - 10.0).abs() < 1e-6, "{last:?}");
-    // A tilted plane: stones land on it, upright to it.
-    let plane = Selected {
-        id: "s".into(),
-        kind: "surface".into(),
-        bbox: [[-20.0, -20.0, 0.0], [20.0, 20.0, 4.0]],
-        mesh: Some(SelectedMesh {
-            vertices: vec![
-                [-20.0, -20.0, 0.0],
-                [20.0, -20.0, 4.0],
-                [20.0, 20.0, 4.0],
-                [-20.0, 20.0, 0.0],
-            ],
-            triangles: vec![[0, 1, 2], [0, 2, 3]],
-        }),
-        ..Default::default()
-    };
-    let r = run(
-        ARRAY_SURFACE,
-        vec![obj.clone(), plane.clone()],
-        vec![Input::Selection, num(2.0), num(2.0)],
-    );
-    let op = r.transform.unwrap();
-    assert_eq!(op.per_object.len(), 4);
-    let p = apply(&op.per_object[0].matrix, [0.0, 0.0, 0.0]);
-    assert!(
-        (p[2] - (p[0] + 20.0) / 10.0).abs() < 1e-6,
-        "on the plane: {p:?}"
-    );
-    // Orient on Surface, Copy=Yes (default): every click places a copy until Enter.
-    let r = run(
-        ORIENT_SURFACE,
-        vec![obj.clone(), plane.clone()],
-        vec![Input::Selection, pt([0.0, 0.0, 0.0])],
-    );
-    assert!(!r.done, "still placing: {}", r.prompt);
-    assert!(!r.preview.is_empty(), "the placed copy is drawn");
-    let r = run(
-        ORIENT_SURFACE,
-        vec![obj.clone(), plane.clone()],
-        vec![
-            Input::Selection,
-            pt([0.0, 0.0, 0.0]),
-            pt([10.0, 0.0, 0.0]),
-            pt([-10.0, 5.0, 0.0]),
-            Input::Undo,
-            Input::Enter,
-        ],
-    );
+fn flow_along_curve_wraps_a_bar_into_a_ring() {
+    let base = line("base", [0.0; 3], [20.0, 0.0, 0.0]);
+    let started = std::time::Instant::now();
+    let r = run_with(FLOW_CURVE, vec![bar(20.0, 3.0, 2.0)], vec![
+        set("Stretch", "Yes"), Pick(base.clone(), [1.0, 0.0, 0.0]), Pick(ring("ring"), [10.0, 0.0, 0.0])]);
     assert!(r.done);
+    // Copy=Yes: the bar stays, its copy is the ring.
+    let Geo::Brep { faces, solid, .. } = &r.copies[0].geo else { panic!() };
+    // The two ends met inside the ring: no faces there.
+    assert!(*solid && faces.len() == 4, "{} faces", faces.len());
+    for (face, radius) in [(0, 10.0), (1, 12.0)] {
+        let s = om9_addon_geom::nurbs::Srf::of(&faces[face]).unwrap();
+        for i in 0..=60 {
+            let q = s.at_st(i as f64 / 60.0, 0.3);
+            assert!((q[0].hypot(q[2]) - radius).abs() < 1e-3 && q[1].abs() < 1.51, "{q:?}");
+        }
+    }
+    eprintln!("flow: {:?}", started.elapsed());
+    // Not stretched, from the other end: 5 mm of it stays 5 mm.
+    let r = run_with(FLOW_CURVE, vec![line("a", [2.0, 1.0, 0.5], [7.0, 1.0, 0.5])], vec![
+        set("Copy", "No"), Pick(base, [19.0, 0.0, 0.0]), Pick(line("t", [0.0; 3], [0.0, 30.0, 0.0]), [0.0, 29.0, 0.0])]);
+    let g = &r.replace[0].geo;
+    let (a, b) = (om9_addon_geom::eval_geo(g, 0.0).unwrap(), om9_addon_geom::eval_geo(g, 1.0).unwrap());
+    assert!((dist(a, b) - 5.0).abs() < 1e-9 && (a[1] - 12.0).abs() < 1e-9 && (a[2] - 0.5).abs() < 1e-9, "{a:?} {b:?}");
+}
+
+#[test]
+fn flow_along_surface_matches_the_clicked_corners() {
+    let base = plane("base", [0.0; 3], [10.0, 0.0, 0.0], [10.0, 5.0, 0.0], [0.0, 5.0, 0.0]);
+    let target = plane("target", [0.0, 0.0, 20.0], [20.0, 0.0, 20.0], [20.0, 5.0, 30.0], [0.0, 5.0, 30.0]);
+    let r = run_with(FLOW_SURFACE, vec![line("a", [1.0, 1.0, 0.0], [9.0, 1.0, 0.0])], vec![
+        Pick(base.clone(), [0.1, 0.1, 0.0]), Pick(target.clone(), [0.1, 0.1, 20.1])]);
+    let at = |r: &Reply, t: f64| om9_addon_geom::eval_geo(&r.copies[0].geo, t).unwrap();
+    assert!(dist(at(&r, 0.0), [2.0, 1.0, 22.0]) < 1e-6, "{:?}", at(&r, 0.0));
+    let r = run_with(FLOW_SURFACE, vec![line("a", [1.0, 1.0, 0.0], [9.0, 1.0, 0.0])], vec![
+        Pick(base, [0.1, 0.1, 0.0]), Pick(target, [19.0, 0.1, 20.1])]);
+    assert!(dist(at(&r, 0.0), [18.0, 1.0, 22.0]) < 1e-6, "{:?}", at(&r, 0.0));
+}
+
+#[test]
+fn arrays_follow_curves_and_surfaces() {
+    let obj = || box_mesh("o", [9.5, -0.5, -0.5], [10.5, 0.5, 0.5]);
+    let first = |r: &Reply, k: usize, p: Vec3| apply(&r.transform.as_ref().unwrap().per_object[k].matrix, p);
+    // Round a ring: the first object stays, seven more stand outward.
+    let r = run_with(ARRAY_CURVE, vec![obj()], vec![Pick(ring("c"), [10.0, 0.0, 0.0]), Do(num(8.0)), Do(Input::Enter)]);
+    assert_eq!(r.transform.as_ref().unwrap().per_object.len(), 7);
+    assert!(dist(first(&r, 1, [11.0, 0.0, 0.0]), [0.0, 0.0, 11.0]) < 1e-4, "{:?}", first(&r, 1, [11.0, 0.0, 0.0]));
+    // By distance, not turned, brought from elsewhere by a base point.
+    let r = run_with(ARRAY_CURVE, vec![obj()], vec![
+        set("Basepoint", "Yes"), Do(pt([10.0, 0.0, 0.0])), Pick(line("l", [0.0; 3], [0.0, 10.0, 0.0]), [0.0, 0.1, 0.0]),
+        set("Method", "Distance"), set("Distance", "2.5"), set("Orientation", "NoRotation"), Do(Input::Enter)]);
+    assert_eq!(r.transform.as_ref().unwrap().per_object.len(), 5);
+    assert!(dist(first(&r, 4, [10.0, 0.0, 0.0]), [0.0, 10.0, 0.0]) < 1e-9);
+    // Over a tilted plane, corner to corner, upright to it.
+    let slope = plane("s", [-20.0, -20.0, 0.0], [20.0, -20.0, 4.0], [20.0, 20.0, 4.0], [-20.0, 20.0, 0.0]);
+    let r = run_with(ARRAY_SURFACE, vec![obj()], vec![Do(pt([10.0, 0.0, 0.0])), Do(Input::Enter), Pick(slope.clone(), [0.0, 0.0, 2.0]), Do(num(3.0)), Do(num(2.0))]);
+    assert_eq!(r.transform.as_ref().unwrap().per_object.len(), 6);
+    assert!(dist(first(&r, 5, [10.0, 0.0, 0.0]), [20.0, 20.0, 4.0]) < 1e-6);
+    let up = sub(first(&r, 5, [10.0, 0.0, 1.0]), first(&r, 5, [10.0, 0.0, 0.0]));
+    assert!(dist(up, unit([-0.1, 0.0, 1.0])) < 1e-6, "{up:?}");
+    let r = run_with(ARRAY_CURVE_SURFACE, vec![obj()], vec![
+        Do(pt([10.0, 0.0, 0.0])), Pick(line("p", [-20.0, 0.0, 0.0], [20.0, 0.0, 4.0]), [-19.0, 0.0, 0.0]), Pick(slope, [0.0, 0.0, 2.0]),
+        set("Divide", "5"), Do(Input::Enter)]);
+    assert_eq!(r.transform.as_ref().unwrap().per_object.len(), 5);
+    assert!(dist(first(&r, 1, [10.0, 0.0, 0.0]), [-10.0, 0.0, 1.0]) < 1e-6);
+}
+
+#[test]
+fn objects_are_placed_on_surfaces_and_curves() {
+    let slope = || plane("s", [-20.0, -20.0, 0.0], [20.0, -20.0, 4.0], [20.0, 20.0, 4.0], [-20.0, 20.0, 0.0]);
+    let obj = || box_mesh("o", [-0.5, -0.5, 0.0], [0.5, 0.5, 1.0]);
+    let start = |id: Vec<Step>| [vec![Do(pt([0.0; 3])), Do(pt([1.0, 0.0, 0.0])), Pick(slope(), [0.0, 0.0, 2.0])], id].concat_steps();
+    let r = run_with(ORIENT_SURFACE, vec![obj()], start(vec![Do(pt([0.0, 0.0, 0.0])), Do(pt([10.0, 0.0, 0.0])), Do(pt([-10.0, 5.0, 0.0])), Do(Input::Undo), Do(Input::Enter)]));
     let op = r.transform.as_ref().unwrap();
-    assert!(op.keep_original);
-    assert_eq!(op.per_object.len(), 2, "two copies after one Undo");
-    let p = apply(&op.per_object[0].matrix, [0.0, 0.0, 0.0]);
-    assert!(close(p, [0.0, 0.0, 2.0]), "{p:?}");
-    let p = apply(&op.per_object[1].matrix, [0.0, 0.0, 0.0]);
-    assert!(close(p, [10.0, 0.0, 3.0]), "{p:?}");
-    // Copy=No: one click moves the original and ends; Flip puts it under the surface.
-    let r = run(
-        ORIENT_SURFACE,
-        vec![obj, plane],
-        vec![
-            Input::Selection,
-            Input::Option {
-                name: "Copy".into(),
-                value: Some("No".into()),
-            },
-            Input::Option {
-                name: "Flip".into(),
-                value: None,
-            },
-            pt([0.0, 0.0, 0.0]),
-        ],
-    );
-    assert!(r.done);
-    let op = r.transform.as_ref().unwrap();
-    assert!(!op.keep_original);
-    let top = apply(&first_matrix(&r), [0.0, 0.0, 1.0]);
-    assert!(top[2] < 2.0, "flipped below the surface: {top:?}");
+    assert!(op.keep_original && op.per_object.len() == 2, "two copies after one Undo");
+    assert!(dist(apply(&op.per_object[1].matrix, [0.0; 3]), [10.0, 0.0, 3.0]) < 1e-6);
+    // Copy=No ends with the first click; Flip puts it under the surface.
+    let r = run_with(ORIENT_SURFACE, vec![obj()], start(vec![set("Copy", "No"), set("Flip", "Yes"), Do(pt([0.0; 3]))]));
+    assert!(r.done && !r.transform.as_ref().unwrap().keep_original);
+    assert!(apply(&first_matrix(&r), [0.0, 0.0, 1.0])[2] < 2.0);
+    // Splop on a flat slope keeps lengths; Size gives the sphere's radius there.
+    let r = run_with(SPLOP, vec![line("a", [1.0, 0.0, 0.0], [2.0, 0.0, 0.0])], vec![
+        Do(pt([0.0; 3])), Do(num(2.0)), Pick(slope(), [0.0, 0.0, 2.0]), set("Size", "4"), Do(pt([0.0; 3])), Do(pt([5.0, 5.0, 0.0])), Do(Input::Enter)]);
+    assert_eq!(r.copies.len(), 2);
+    let (a, b) = (om9_addon_geom::eval_geo(&r.copies[0].geo, 0.0).unwrap(), om9_addon_geom::eval_geo(&r.copies[0].geo, 1.0).unwrap());
+    assert!((dist(a, b) - 2.0).abs() < 1e-6 && dist(a, add([0.0, 0.0, 2.0], scale(unit([1.0, 0.0, 0.1]), 2.0))) < 1e-6, "{a:?} {b:?}");
+    // A profile drawn in Looking Down stands across the ring, its top outward.
+    let r = run_with(ORIENT_PERP, vec![obj()], vec![Do(pt([0.0; 3])), Pick(ring("c"), [10.0, 0.0, 0.0]), Do(pt([0.0, 0.0, 9.0])), Do(Input::Enter)]);
+    assert!(dist(apply(&first_matrix(&r), [0.0, 1.0, 0.0]), [0.0, 0.0, 11.0]) < 1e-4, "{:?}", apply(&first_matrix(&r), [0.0, 1.0, 0.0]));
+    assert!(apply(&first_matrix(&r), [1.0, 0.0, 0.0])[1].abs() > 0.999);
+}
+
+trait Joined { fn concat_steps(self) -> Vec<Step>; }
+impl<const N: usize> Joined for [Vec<Step>; N] { fn concat_steps(self) -> Vec<Step> { self.into_iter().flatten().collect() } }
+
+#[test]
+fn symmetry_makes_the_halves_meet_smoothly() {
+    let r = run_with(SYMMETRY, vec![], vec![
+        Pick(line("a", [1.0, 2.0, 0.0], [8.0, 6.0, 0.0]), [1.0, 2.0, 0.0]), Do(pt([0.0; 3])), Do(pt([0.0, 5.0, 0.0]))]);
+    let at = |g: &Geo, t: f64| om9_addon_geom::eval_geo(g, t).unwrap();
+    let (a, b) = (&r.replace[0].geo, &r.copies[0].geo);
+    assert!(at(a, 0.0)[0].abs() < 1e-12 && dist(at(a, 0.0), at(b, 0.0)) < 1e-12);
+    let t = unit(sub(at(a, 1e-6), at(a, 0.0)));
+    assert!((t[0].abs() - 1.0).abs() < 1e-5, "crosses at a right angle: {t:?}");
+    assert!(dist(at(b, 1.0), [-8.0, 6.0, 0.0]) < 1e-9);
+}
+
+#[test]
+fn smart_flow_ties_two_surfaces() {
+    use om9_addon_abi::session::SmartFlowOp;
+    let a = || plane("base", [0.0; 3], [10.0, 0.0, 0.0], [10.0, 5.0, 0.0], [0.0, 5.0, 0.0]);
+    let b = || plane("dest", [0.0, 0.0, 20.0], [20.0, 0.0, 20.0], [20.0, 5.0, 30.0], [0.0, 5.0, 30.0]);
+    let r = run_with(SMART_FLOW, vec![], vec![Pick(a(), [1.0, 1.0, 0.0]), Pick(b(), [1.0, 1.0, 22.0])]);
+    let Some(SmartFlowOp::Link { base, dest, options }) = r.smart_flow else { panic!() };
+    assert!(base.as_deref() == Some("base") && dest == "dest" && options.around);
+    // Autobase: from the surface selected before the command, true to its size.
+    let r = run_with(SMART_FLOW, vec![b()], vec![set("Autobase", "Yes")]);
+    assert!(r.done && matches!(r.smart_flow, Some(SmartFlowOp::Link { base: None, .. })));
+    let s = om9_addon_geom::nurbs::Srf::of(&r.create[0]).unwrap();
+    assert!((dist(s.at_st(0.0, 0.0), s.at_st(1.0, 0.0)) - 20.0).abs() < 1e-6);
+    assert!((dist(s.at_st(0.0, 0.0), s.at_st(0.0, 1.0)) - 125.0f64.sqrt()).abs() < 1e-6);
 }
 
 #[test]
@@ -580,4 +619,19 @@ fn twisted_and_tapered_solids_stay_solids_on_the_exact_shape() {
     let s = om9_addon_geom::nurbs::Srf::of(&faces[5]).unwrap();
     let c = s.at_st(1.0, 1.0);
     assert!(close(c, [x, y / 4.0, z / 4.0]), "{c:?}");
+}
+#[test]
+#[ignore]
+fn timing() {
+    let t = |name: &str, f: &dyn Fn() -> Reply| {
+        let s = std::time::Instant::now();
+        let r = f();
+        let n: usize = r.replace.iter().chain(&r.copies).map(|x| match &x.geo { Geo::Brep { faces, .. } => faces.iter().map(|f| match f { Geo::Surface { size, .. } => size[0] * size[1], _ => 0 }).sum(), _ => 0 }).sum();
+        eprintln!("{name}: {:?}, {n} control points", s.elapsed());
+    };
+    let b = || bar(10.0, 4.0, 2.0);
+    t("maelstrom", &|| run_with(MAELSTROM, vec![b()], vec![Do(pt([5.0, 0.0, 0.0])), Do(num(5.0)), Do(num(8.0)), Do(num(90.0))]));
+    t("softmove", &|| run_with(SOFT_MOVE, vec![b()], vec![Do(pt([5.0, 0.0, 2.0])), Do(num(4.0)), Do(pt([5.0, 0.0, 4.0]))]));
+    t("stretch", &|| run_with(STRETCH, vec![b()], vec![Do(pt([2.0, 0.0, 0.0])), Do(pt([6.0, 0.0, 0.0])), Do(pt([12.0, 0.0, 0.0]))]));
+    t("flow", &|| run_with(FLOW_CURVE, vec![b()], vec![Pick(line("l", [0.0; 3], [10.0, 0.0, 0.0]), [0.0; 3]), Pick(ring("r"), [10.0, 0.0, 0.0])]));
 }

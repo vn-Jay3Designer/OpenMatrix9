@@ -405,6 +405,10 @@ pub(super) fn world_bounds_with_limits(document: &Document, ids: &[ObjectId], li
                 return Err(Error::Unsupported("native B-Rep bounding box requires OCCT"));
             }
         }
+        if let Some(tight) = shape_bounds(&entity.geometry, &entity.placement, limits)? {
+            add_bounds(&mut result, tight);
+            continue;
+        }
         let Some(local) = utilities::bounds(&entity.geometry) else {
             return Err(Error::Unsupported("bounding box geometry"));
         };
@@ -418,6 +422,86 @@ pub(super) fn world_bounds_with_limits(document: &Document, ids: &[ObjectId], li
         }
     }
     result.ok_or(Error::Invalid("bounding box has no finite points"))
+}
+
+/// The world box of a curve or a surface itself: its control points stand outside a round shape.
+/// `None` for the other kinds (and for a polyline, whose points are its corners).
+fn shape_bounds(geometry: &Geometry, placement: &Transform, limits: &om9_core::budget::Limits) -> Result<Option<Bounds>> {
+    use om9_core::geometry::Curve;
+    fn stations(curve: &Curve) -> usize {
+        match curve {
+            Curve::Line { .. } => 1,
+            Curve::Circle { .. } => 64,
+            Curve::Nurbs(n) => (n.poles.len() * 8).clamp(64, 2048),
+            Curve::Polycurve { segments, .. } => segments.iter().map(stations).max().unwrap_or(1) * segments.len(),
+        }
+    }
+    let mut result = None;
+    match geometry {
+        Geometry::Curve(Curve::Nurbs(n)) if n.degree == 1 => return Ok(None),
+        Geometry::Curve(curve) => {
+            let count = stations(curve).min(8192);
+            let at = |t: f64| -> Result<Point3> { placement.point(om9_core::curve_ops::point_at(curve, t.clamp(0., 1.), limits)?) };
+            let points = (0..=count).map(|i| at(i as f64 / count as f64)).collect::<Result<Vec<_>>>()?;
+            for p in &points { add_point(&mut result, *p); }
+            for axis in 0..3 {
+                for sign in [1., -1.] {
+                    let best = (0..=count).max_by(|a, b| (sign * points[*a][axis]).total_cmp(&(sign * points[*b][axis]))).unwrap_or(0);
+                    let t = peak(best as f64 / count as f64, 1. / count as f64, &|t| Ok(sign * at(t)?[axis]))?;
+                    add_point(&mut result, at(t)?);
+                }
+            }
+        }
+        Geometry::Surface(surface) => {
+            let steps = surface.size.map(|n| (n * 4).clamp(24, 96));
+            let [u, v] = surface.domain;
+            let point = om9_core::surface_kernel::point_evaluator(surface, limits)?;
+            let at = |s: f64, t: f64| -> Result<Point3> {
+                placement.point(point(
+                    u[0] + (u[1] - u[0]) * s.clamp(0., 1.), v[0] + (v[1] - v[0]) * t.clamp(0., 1.))?)
+            };
+            let mut points = Vec::with_capacity((steps[0] + 1) * (steps[1] + 1));
+            for i in 0..=steps[0] { for j in 0..=steps[1] {
+                let (s, t) = (i as f64 / steps[0] as f64, j as f64 / steps[1] as f64);
+                let p = at(s, t)?;
+                add_point(&mut result, p);
+                points.push((s, t, p));
+            } }
+            for axis in 0..3 {
+                for sign in [1., -1.] {
+                    let Some(&(mut s, mut t, _)) = points.iter().max_by(|a, b| (sign * a.2[axis]).total_cmp(&(sign * b.2[axis]))) else { continue };
+                    for _ in 0..4 {
+                        s = peak(s, 1. / steps[0] as f64, &|x| Ok(sign * at(x, t)?[axis]))?;
+                        t = peak(t, 1. / steps[1] as f64, &|x| Ok(sign * at(s, x)?[axis]))?;
+                    }
+                    add_point(&mut result, at(s, t)?);
+                }
+            }
+        }
+        _ => return Ok(None),
+    }
+    Ok(result)
+}
+
+/// The place of the highest value within one step of `t` (golden section).
+fn peak(t: f64, step: f64, value: &dyn Fn(f64) -> Result<f64>) -> Result<f64> {
+    let (mut lo, mut hi) = ((t - step).max(0.), (t + step).min(1.));
+    let ratio = (5f64.sqrt() - 1.) / 2.;
+    let (mut a, mut b) = (hi - ratio * (hi - lo), lo + ratio * (hi - lo));
+    let (mut fa, mut fb) = (value(a)?, value(b)?);
+    for _ in 0..24 {
+        if fa >= fb {
+            (hi, b, fb) = (b, a, fa);
+            a = hi - ratio * (hi - lo);
+            fa = value(a)?;
+        } else {
+            (lo, a, fa) = (a, b, fb);
+            b = lo + ratio * (hi - lo);
+            fb = value(b)?;
+        }
+    }
+    let middle = (lo + hi) / 2.;
+    Ok(if value(middle)? >= value(t)? { middle } else { t })
 }
 
 /// `Utilities > Bounding Box` with `Output=None`: report the size and center.

@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! Owned Windows print dialog and one-page raster output.
-use windows::{core::w, Win32::{Foundation::{GlobalFree, HWND}, Graphics::Gdi::{
+use windows::{core::HSTRING, Win32::{Foundation::{GlobalFree, HWND}, Graphics::Gdi::{
     BITMAPINFO, BI_RGB, DIB_RGB_COLORS, DeleteDC, GetDeviceCaps, HORZRES, SRCCOPY,
-    StretchDIBits, VERTRES,
+    StretchDIBits, VERTRES, LOGPIXELSY,
 }, Storage::Xps::{AbortDoc, DOCINFOW, EndDoc, EndPage, StartDocW, StartPage},
     UI::Controls::Dialogs::{CommDlgExtendedError, PD_NOPAGENUMS, PD_NOSELECTION,
         PD_RETURNDC, PD_USEDEVMODECOPIESANDCOLLATE, PRINTDLGW, PrintDlgW}}};
 
-/// Displays the OS dialog and prints RGBA pixels. `Ok(false)` means the user canceled.
-pub fn print_rgba(owner: usize, size: [u32; 2], mut pixels: Vec<u8>) -> std::result::Result<bool, String> {
+/// Displays the OS dialog and prints RGBA pixels, `height_mm` tall on paper (else as large as the
+/// page allows). `Ok(false)` means the user canceled.
+pub fn print_rgba(owner: usize, size: [u32; 2], mut pixels: Vec<u8>,
+    height_mm: Option<f64>, name: &str) -> std::result::Result<bool, String> {
     let [width, height] = size;
     if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32
         || (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4)) != Some(pixels.len()) {
@@ -39,6 +41,11 @@ pub fn print_rgba(owner: usize, size: [u32; 2], mut pixels: Vec<u8>) -> std::res
             if page_w <= 0 || page_h <= 0 { Err("Printer has no printable area".into()) }
             else {
                 let scale = (page_w as f64 / width as f64).min(page_h as f64 / height as f64);
+                let scale = match height_mm {
+                    Some(mm) if mm > 0.0 => mm / 25.4 * f64::from(GetDeviceCaps(Some(dc), LOGPIXELSY)) / height as f64,
+                    _ => scale,
+                };
+                let title = HSTRING::from(name);
                 let out_w = (width as f64 * scale).round() as i32;
                 let out_h = (height as f64 * scale).round() as i32;
                 let mut info = BITMAPINFO::default();
@@ -48,7 +55,7 @@ pub fn print_rgba(owner: usize, size: [u32; 2], mut pixels: Vec<u8>) -> std::res
                 info.bmiHeader.biPlanes = 1;
                 info.bmiHeader.biBitCount = 32;
                 info.bmiHeader.biCompression = BI_RGB.0;
-                let doc = DOCINFOW { cbSize: std::mem::size_of::<DOCINFOW>() as i32, lpszDocName: w!("OM9 Gem Map"), ..Default::default() };
+                let doc = DOCINFOW { cbSize: std::mem::size_of::<DOCINFOW>() as i32, lpszDocName: windows::core::PCWSTR(title.as_ptr()), ..Default::default() };
                 if StartDocW(dc, &doc) <= 0 { Err("Could not start print job".into()) }
                 else if StartPage(dc) <= 0 { let _ = AbortDoc(dc); Err("Could not start print page".into()) }
                 else {

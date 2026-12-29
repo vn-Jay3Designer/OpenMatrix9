@@ -6,7 +6,7 @@ Tạo trụ ngón tay từ ring rail để trừ (Boolean) phần lấn vào lò
 - **Vị trí:** menu Cutters, ô số 8
 - **Icon:** `Resources/icons/cutters-minimal/OthersCuttoFingerRail.svg`
 - **Gọi bằng dòng lệnh:** `OthersCuttoFingerRail`, `gvCutRingRail`, `CutToFingerRail`
-- **Cách chạy:** từng bước trên dòng lệnh, kèm bảng BUILDERS; Enter để tạo, Esc để huỷ
+- **Cách chạy:** lệnh có sẵn của OM9 (khối chính xác bằng lõi B-Rep); bản không có lõi dùng lệnh của add-on
 
 ## Cách dùng
 

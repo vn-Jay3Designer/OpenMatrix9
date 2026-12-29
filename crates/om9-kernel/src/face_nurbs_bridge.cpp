@@ -192,7 +192,11 @@ extern "C" int om9_occt_face_nurbs(const char* source, size_t length, size_t max
       // with the surface's own normal (outer counter-clockwise, holes clockwise in its
       // parameters), as Rhino keeps trim loops; `reversed` says the face's normal is flipped.
       const TopoDS_Face forward = TopoDS::Face(face.Oriented(TopAbs_FORWARD));
-      if (natural_face(forward, bs)) {
+      // A whole surface whose sides were split keeps its edges too, tagged `N`.
+      const bool natural = natural_face(forward, bs);
+      int edges = 0;
+      for (TopExp_Explorer it(forward, TopAbs_EDGE); it.More(); it.Next()) ++edges;
+      if (natural && edges <= 4) {
         out << "W 0\n";
         if (static_cast<size_t>(out.tellp()) > max_bytes) throw std::length_error("face NURBS exceed the budget");
         continue;
@@ -205,7 +209,7 @@ extern "C" int om9_occt_face_nurbs(const char* source, size_t length, size_t max
         if (!outer.IsNull() && wire.IsSame(outer)) continue;
         wires.push_back(wire);
       }
-      out << "W " << wires.size() << '\n';
+      out << (natural ? "N " : "W ") << wires.size() << '\n';
       for (const TopoDS_Wire& wire : wires) {
         const auto curves = wire_curves(wire, forward);
         out << "L " << curves.size() << '\n';

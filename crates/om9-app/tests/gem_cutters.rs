@@ -260,7 +260,6 @@ fn the_dimensional_bezel_cutter_options_reach_the_shared_scallop_command() {
         .dispatch(BEZEL_CUTTER, InvocationOrigin::Menu)
         .expect("scallop command");
     controller.submit("Dims=on").expect("dimensional mode");
-    controller.submit("Length=5.5").expect("length");
     controller.submit("CutterLength=1.4").expect("cutter length");
     controller.submit("XOutside=1.8").expect("x outside");
     controller.submit("Count=8").expect("number of cutters");
@@ -279,8 +278,8 @@ fn the_dimensional_bezel_cutter_options_reach_the_shared_scallop_command() {
         .expect("scallop command again");
     controller.submit("Dims=on").expect("dimensional mode");
     let error = controller
-        .submit("Length=1")
-        .expect_err("length must exceed the cutter length");
+        .submit("CutterLength=0")
+        .expect_err("a cutter needs a length");
     assert!(format!("{error:?}").contains("bezel cutter"));
     assert!(controller.head_pending().is_some());
 }

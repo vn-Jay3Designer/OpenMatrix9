@@ -1,6 +1,6 @@
 # Splop
 
-Đắp vật lên mặt tại điểm bấm, có xoay và co giãn.
+Dán vật lên mặt tại điểm bấm, có xoay và đổi cỡ, dán được nhiều bản.
 
 - **Mã lệnh:** `TransformSplop`
 - **Vị trí:** menu Transform, ô số 28
@@ -10,6 +10,13 @@
 
 ## Cách dùng
 
-1. Chọn vật và mặt đích.
-2. Bấm điểm trên mặt (nhìn từ trên CPlane).
-3. Gõ góc xoay và tỉ lệ.
+1. Chọn vật, Enter.
+2. Bấm tâm và bán kính quả cầu tham chiếu quanh vật.
+3. Bấm mặt cần dán.
+4. Bấm từng điểm trên mặt, Enter khi xong.
+
+## Tuỳ chọn (lệnh phụ)
+
+- Size: bán kính quả cầu tham chiếu trên mặt (0 = giữ cỡ).
+- Rotate: góc xoay.
+- Copy, Rigid, Flip.

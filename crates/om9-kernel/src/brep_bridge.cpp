@@ -945,15 +945,17 @@ extern "C" int om9_occt_brep_from_facets(
 
 // Generic measured report used by the creation-op acceptance oracle: exact volume/area, topology
 // counts, closedness (every edge has two face ancestors) and the optimal bounding box. Nothing is
-// derived from the display mesh.
+// derived from the display mesh. Without `area` and `bounds` only the closed body is checked: no exact
+// area, no optimal box, and a volume good to a thousandth, which is many times faster.
 extern "C" int om9_occt_brep_measure(const char* source, size_t length, double* volume,
                                      double* area, long long* faces, long long* edges,
                                      long long* vertices, long long* solids, long long* shells,
                                      long long* naked_edges, int* closed, double* bounds,
                                      char* message, int capacity) {
  try {
-  if (!source || !length || !volume || !area || !faces || !edges || !vertices || !solids ||
-      !shells || !naked_edges || !closed || !bounds)
+  const bool quick = !area && !bounds;
+  if (!source || !length || !volume || !faces || !edges || !vertices || !solids ||
+      !shells || !naked_edges || !closed || (!quick && (!area || !bounds)))
    throw std::invalid_argument("invalid BRep measure output");
   TopoDS_Shape shape;
   BRep_Builder builder;
@@ -972,8 +974,12 @@ extern "C" int om9_occt_brep_measure(const char* source, size_t length, double* 
   *vertices = vertex_map.Extent();
   *solids = solid_map.Extent();
   *shells = shell_map.Extent();
-  *area = om9_exact_area(shape);
-  if (solid_map.Extent() > 0) {
+  if (!quick) *area = om9_exact_area(shape);
+  if (quick) {
+   GProp_GProps properties;
+   if (solid_map.Extent() > 0) BRepGProp::VolumeProperties(shape, properties, 1.0e-3, Standard_False, Standard_False);
+   *volume = std::fabs(properties.Mass());
+  } else if (solid_map.Extent() > 0) {
    *volume = std::fabs(om9_exact_volume(shape));
   } else {
    *volume = 0.0;
@@ -995,6 +1001,7 @@ extern "C" int om9_occt_brep_measure(const char* source, size_t length, double* 
   }
   *naked_edges = open_edges;
   *closed = open_edges == 0 ? 1 : 0;
+  if (quick) return std::isfinite(*volume) ? 0 : 1;
   Bnd_Box box;
   BRepBndLib::AddOptimal(shape, box, false, false);
   if (box.IsVoid()) throw std::invalid_argument("empty BRep bounds");

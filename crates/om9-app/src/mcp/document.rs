@@ -21,26 +21,26 @@ impl Server {
         if args.get("benchmark_no_undo").and_then(Value::as_bool) == Some(true) {
             controller.disable_undo_for_benchmark().map_err(message)?;
         }
-        maybe_attach_addons(&mut controller, args)?;
+        let notes = maybe_attach_addons(&mut controller, args)?;
         controller.enable_background_join_history();
         controller.record_changes();
         self.controller = Some(controller);
         self.path = None;
         self.last_sequence = 0;
-        Ok(self.snapshot(100))
+        Ok(with_addon_notes(self.snapshot(100), notes))
     }
 
     pub(super) fn open_document(&mut self, args: &Value) -> Result<Value, String> {
         let path = path_arg(args, "path")?;
         let mut controller = Controller::open_any_for_batch(&path, self.limits).map_err(message)?;
-        maybe_attach_addons(&mut controller, args)?;
+        let notes = maybe_attach_addons(&mut controller, args)?;
         controller.enable_background_join_history();
         controller.record_changes();
         // Save must never write over a Rhino, OBJ or STL file.
         self.path = controller.active_file_path().map(Path::to_path_buf);
         self.controller = Some(controller);
         self.last_sequence = 0;
-        Ok(self.snapshot(100))
+        Ok(with_addon_notes(self.snapshot(100), notes))
     }
 
     pub(super) fn save(&mut self, args: &Value) -> Result<Value, String> {
@@ -130,8 +130,17 @@ fn path_arg(args: &Value, key: &str) -> Result<PathBuf, String> {
         .map(Path::to_path_buf)
 }
 
-fn maybe_attach_addons(controller: &mut Controller, args: &Value) -> Result<(), String> {
-    let env_enabled = std::env::var("OM9_MCP_ADDONS").is_ok_and(|value| value.trim() == "1");
+/// What an add-on said while it loaded, so that a missing menu is not a riddle.
+fn with_addon_notes(mut reply: Value, notes: Vec<String>) -> Value {
+    if !notes.is_empty() && let Some(reply) = reply.as_object_mut() {
+        reply.insert("addon_notes".to_owned(), notes.into());
+    }
+    reply
+}
+
+/// The menus come from add-ons, so they load unless the caller or `OM9_MCP_ADDONS=0` says no.
+fn maybe_attach_addons(controller: &mut Controller, args: &Value) -> Result<Vec<String>, String> {
+    let env_enabled = std::env::var("OM9_MCP_ADDONS").map_or(true, |value| value.trim() != "0");
     let requested = args
         .get("load_addons")
         .and_then(Value::as_bool)
@@ -143,9 +152,9 @@ fn maybe_attach_addons(controller: &mut Controller, args: &Value) -> Result<(), 
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);
     if !requested && addons_dir.is_none() {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    let (host, _log) = crate::addons::open_host_in(addons_dir)?;
+    let (host, log) = crate::addons::open_host_in(addons_dir)?;
     let features: Vec<crate::ui::Feature> =
         serde_json::from_str(include_str!("../../assets/features.json")).map_err(message)?;
     let names: Vec<crate::addons::FeatureName<'_>> = features
@@ -156,7 +165,7 @@ fn maybe_attach_addons(controller: &mut Controller, args: &Value) -> Result<(), 
         })
         .collect();
     controller.attach_addons(host, &names);
-    Ok(())
+    Ok(log)
 }
 
 #[cfg(test)]

@@ -1723,7 +1723,7 @@ mod topology_owner_tests {
         c.submit("Shell").unwrap();
         let reference = super::SelectedSubobject { root: id, path: vec![], subset: om9_scene::scene::Subelement::BrepFace(key),
             source: c.document().stamp(id).unwrap(), world_epoch: c.coordinator().epoch() };
-        c.solid_extract_pick_face(reference).unwrap(); c.submit("").unwrap(); c.submit("Thickness=0.5").unwrap();
+        c.solid_extract_pick_face(reference).unwrap(); c.submit("Thickness=0.5").unwrap();
         let picks = c.solid_pending.as_ref().unwrap().extract_face_picks.clone();
         let reservation = c.coordinator().reserve_external_memory(MemoryClass::Kernel, 4096, None).unwrap();
         let job = super::face_verification::FaceVerificationJob::start_inner(&c, &picks, reservation, true,
@@ -2338,7 +2338,7 @@ mod topology_owner_tests {
                         source: c.document().stamp(id).unwrap(), world_epoch: c.coordinator().epoch() };
                     c.solid_extract_pick_face(other).unwrap();
                 }
-                c.submit("").unwrap(); c.submit(if route == 4 { "0.05" } else { "0.5" }).unwrap();
+                c.submit(if route == 4 { "Thickness=0.05" } else { "Thickness=0.5" }).unwrap(); c.submit("").unwrap();
             } else if route == 1 {
                 c.submit("Shell").unwrap(); c.submit(&format!("{cap} 0.5")).unwrap();
             } else {
@@ -2478,8 +2478,8 @@ mod topology_owner_tests {
             let reference = super::SelectedSubobject { root: id, path: vec![], subset: om9_scene::scene::Subelement::BrepFace(key),
                 source: c.document().stamp(id).unwrap(), world_epoch: c.coordinator().epoch() };
             c.solid_extract_pick_face(reference).unwrap();
-            if mode == "pressure_thickness" { c.submit("").unwrap(); }
-            let finish_input = if mode == "pressure_thickness" { "0.5" } else { "" };
+            if mode == "pressure_thickness" { c.submit("Thickness=0.5").unwrap(); }
+            let finish_input = "";
             if mode.starts_with("pressure") {
                 let held = c.scene_cache_usage().unwrap();
                 let pressure = c.coordinator().reserve_remaining_external_memory_with_held(MemoryClass::Export, None, held).unwrap();
@@ -4887,10 +4887,13 @@ mod ring_rail_library;
 pub(crate) mod ring_sweep;
 pub(crate) mod smart_blend;
 pub(crate) mod mirror_history;
+mod host_ops;
+mod smart_flow;
 #[cfg(feature = "occt-brep")]
 mod ring_preview_worker;
 mod circle;
 mod command_options;
+mod command_pick;
 mod command_line;
 mod dispatch_geometry;
 mod point_input;
@@ -4952,6 +4955,7 @@ pub mod metal_weld;
 #[cfg(feature = "occt-brep")]
 mod metal_worker;
 pub mod metal_price;
+mod object_curves;
 mod offset;
 mod offset_normal;
 mod offset_on_surface;
@@ -4968,6 +4972,7 @@ mod refit_srf;
 mod revolve;
 pub mod ring_tools;
 mod section;
+pub mod native_parameters;
 pub mod settings_commands;
 mod silhouette;
 mod sketch;
@@ -5076,6 +5081,8 @@ mod solid_geometry;
 mod solid_pipe;
 pub(crate) mod pipe_history;
 mod solid_boolean;
+#[cfg(feature = "occt-brep")]
+mod mesh_solids;
 mod solid_cone;
 mod solid_pyramid;
 mod solid_text_stages;
@@ -5085,6 +5092,8 @@ mod top11;
 pub use top11::{GripPick, Top11Result};
 pub use properties::{FIELDS, FieldState, PropertyEdit, PropertyField};
 pub const LINE: &str = "OM9-CURVE-002";
+/// The menu's Reduce Mesh: the same command as `ReduceMesh`.
+pub const MENU_REDUCE_MESH: &str = "MeshMeshEditToolsCollapseReduceVertexCount";
 pub const ZOOM_EXTENTS: &str = "ViewZoomZoomExtents";
 /// Rhino ZoomExtentsAll (ZEA): every viewport zooms to the extents.
 pub const ZOOM_EXTENTS_ALL: &str = "ViewZoomZoomExtentsAll";
@@ -5095,6 +5104,15 @@ pub const VIEW_CENTER: &str = "ViewCenter";
 pub const VIEW_FOUR: &str = "ViewFour";
 /// Rhino MaxViewport: the active viewport alone (again: the four).
 pub const VIEW_MAX: &str = "ViewMax";
+/// Every viewport back to its start: camera, four views, wireframe but for the active one.
+pub const VIEW_RESTORE: &str = "ViewRestoreViewports";
+/// The parallel viewports take the active one's centre and scale.
+pub const VIEW_SYNCHRONIZE: &str = "OthersViewSynchronizeViews";
+/// The menu's Center Viewport: the same command as [`VIEW_CENTER`].
+pub const VIEW_CENTER_MENU: &str = "ViewSetCameraCenterViewport";
+/// View tools that need the window: a drag, the pointer or the size of the screen.
+pub const WINDOW_VIEW_TOOLS: [&str; 5] =
+    ["ViewZoomZoomWindow", "ViewZoomZoomDynamic", "ViewZoomZoom1To1", "ViewZoomZoom1To1Calibrate", "OthersSetCrosshairs"];
 pub const POINT: &str = "OM9-CURVE-034";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InvocationOrigin {
@@ -5583,6 +5601,8 @@ pub struct Controller {
     history_record: bool,
     /// Associative recompute policy (`OM9-L3-03-13-002`).
     history_update: bool,
+    /// Something changed since the Smart Flow surfaces were last looked at.
+    smart_flow_due: bool,
     /// True while a rebuild owns the document; close/open refuses to race it (`-006`).
     history_rebuilding: bool,
     /// One-shot message for the UI status line after a history operation.
@@ -6193,6 +6213,7 @@ impl Controller {
             history_cache: om9_core::associative::RecomputeCache::default(),
             history_record: true,
             history_update: true,
+            smart_flow_due: true,
             history_rebuilding: false,
             history_notice: None,
             history_window_requested: false,
@@ -7101,6 +7122,7 @@ impl Controller {
             | self::control_curve::CONTROL_CURVE
             | self::continue_curve::CONTINUE_CURVE
             | "MeshStress"
+            | MENU_REDUCE_MESH
             | self::measure::DISTANCE
             | self::measure::ANGLE
             | self::measure::LENGTH
@@ -7113,11 +7135,15 @@ impl Controller {
             | ZOOM_EXTENTS_ALL
             | ZOOM_SELECTED
             | VIEW_HOME
+            | VIEW_RESTORE
+            | VIEW_SYNCHRONIZE
+            | VIEW_CENTER_MENU
             | VIEW_CENTER
             | VIEW_FOUR
             | VIEW_MAX | "Wireframe" | "Shaded" | "Ghosted" | "ShowGrid" => Ok(()),
+            tool if WINDOW_VIEW_TOOLS.contains(&tool) => Ok(()),
             _ => Err(Error::Unsupported(
-                "command has no accepted standalone operation",
+                "this menu command is not built in OM9 yet",
             )),
         }
     }
@@ -7219,7 +7245,7 @@ impl Controller {
             return result.map(|_| DispatchOutcome::Command);
         }
         if let Some((target, mode)) = solid::mode_command(feature) {
-            if self.is_running() {
+            if self.is_running() && !self.make_way(origin) {
                 return Err(Error::Busy);
             }
             Self::availability(target)?;
@@ -7234,7 +7260,7 @@ impl Controller {
         if let Some(action) = if feature == "OM9-TOOLS-001" { Some(om9_core::top11::Top11Action::RingRail) }
             else { om9_core::top11::Top11Action::from_feature(feature)
                 .or_else(|| om9_core::top11::Top11Action::from_catalog(feature)) } {
-            if self.is_running() {
+            if self.is_running() && !self.make_way(origin) {
                 return Err(Error::Busy);
             }
             let result = self.top11_invoke(action)?;
@@ -7405,7 +7431,35 @@ impl Controller {
             .ok_or(Error::Missing("navigation view"))?;
         view.camera.center_at([0.; 3])
     }
-    fn world_bounds(&self, selected: bool) -> Result<(Point3, f64)> {
+    pub fn restore_viewports(&mut self) -> Result<()> {
+        let active = self.workspace.active;
+        for (id, view) in &mut self.workspace.views {
+            view.camera = Workspace::default_camera(*id);
+            if *id != active { view.mode = om9_scene::workspace::DisplayMode::Wireframe; }
+            view.revision = view.revision.checked_add(1).ok_or(Error::Overflow("view revision"))?;
+        }
+        self.workspace.maximized = None;
+        Ok(())
+    }
+    /// The other parallel viewports show the same place at the same scale as the active one. A
+    /// maximised or a perspective viewport changes nothing.
+    pub fn synchronize_views(&mut self) -> Result<()> {
+        use om9_scene::camera::Projection;
+        if self.workspace.maximized.is_some() { return Ok(()); }
+        let active = self.workspace.views.get(&self.workspace.active).ok_or(Error::Missing("navigation view"))?;
+        let Projection::Orthographic { vertical_span_mm: span } = active.camera.projection else {
+            return Err(Error::Invalid("Synchronize Views: make a parallel viewport active first; Perspective does not synchronize"));
+        };
+        let target = active.camera.target;
+        for (id, view) in &mut self.workspace.views {
+            if *id == self.workspace.active { continue; }
+            let Projection::Orthographic { vertical_span_mm: old } = view.camera.projection else { continue };
+            view.camera.center_at(target)?;
+            view.camera.zoom(span / old)?;
+        }
+        Ok(())
+    }
+    pub(crate) fn world_bounds(&self, selected: bool) -> Result<(Point3, f64)> {
         let scene = self
             .scene
             .as_ref()
@@ -7612,6 +7666,22 @@ impl Controller {
         let local = <CPlane as om9_core::coords::LocalFrame>::to_local(&plane, world)?.xyz();
         plane.point([local[0], local[1], 0.])
     }
+    /// A command picked from a menu, an icon or F6 while another waits for input takes its place,
+    /// as Matrix's own menu entries do (each starts with Cancel). Work under way in the background
+    /// is not thrown away. True when nothing is running any more.
+    pub(super) fn make_way(&mut self, origin: InvocationOrigin) -> bool {
+        #[cfg(feature = "occt-brep")]
+        if self.boolean_union_worker_pending() || self.isocurve_build_worker_pending() || self.metal_worker_pending() {
+            return false;
+        }
+        if origin == InvocationOrigin::Cmd || self.file_open_worker_pending() || self.file_save_worker_pending()
+            || self.history_worker_pending() || self.boolean_builder_worker_pending() || self.join_history_worker_pending() {
+            return false;
+        }
+        self.cancel();
+        !self.is_running()
+    }
+
     pub fn cancel(&mut self) {
         if let Some(direction) = self.curve_direction.take() {
             if self.validate_context(&direction.context).is_ok() {
@@ -9304,6 +9374,9 @@ impl Controller {
             self.sync_published(cause);
             Ok(())
         })();
+        if result.is_ok() && self.smart_flow_undoes_on(worker.redo) && self.request_history_worker(worker.redo).is_ok() {
+            return None;
+        }
         Some(result)
     }
 

@@ -1,6 +1,6 @@
 # Smart Flow
 
-Uốn thiết kế nằm dọc trục X lên ring rail (hoặc đường cong bất kỳ).
+Vật đặt trên mặt gốc phẳng tự hiện trên mặt đích và tự cập nhật khi sửa.
 
 - **Mã lệnh:** `gvSmartFlow`
 - **Vị trí:** menu Transform, ô số 11
@@ -10,9 +10,13 @@ Uốn thiết kế nằm dọc trục X lên ring rail (hoặc đường cong b�
 
 ## Cách dùng
 
-1. Chọn thiết kế và ring rail (đường dài nhất là đích).
-2. Enter.
+1. Cách nhanh: chọn mặt đích, gọi lệnh, bấm Autobase để tạo mặt gốc.
+2. Hoặc: gọi lệnh, bấm mặt gốc rồi mặt đích.
+3. Đặt vật lên mặt gốc.
 
 ## Tuỳ chọn (lệnh phụ)
 
-- Stretch: kéo giãn kín vòng rail.
+- Autobase: tạo mặt gốc phẳng đúng cỡ mặt đích.
+- Around: No thì giữ vật trong mép mặt đích.
+- BoundingBoxAddX/Y: vật được lệch ra ngoài mặt gốc bao nhiêu mm.
+- Tolerance: sai số cho phép.

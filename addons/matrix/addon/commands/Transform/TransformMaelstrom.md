@@ -1,6 +1,6 @@
 # Maelstrom
 
-Xoáy vật quanh một tâm, mạnh ở tâm và giảm dần tới bán kính.
+Xoáy vật quanh một tâm, mạnh nhất ở vòng thứ nhất và hết ở vòng thứ hai.
 
 - **Mã lệnh:** `TransformMaelstrom`
 - **Vị trí:** menu Transform, ô số 35
@@ -10,6 +10,11 @@ Xoáy vật quanh một tâm, mạnh ở tâm và giảm dần tới bán kính.
 
 ## Cách dùng
 
-1. Chọn vật cần biến đổi (hoặc chọn sau khi gọi lệnh, Enter).
+1. Chọn vật, Enter.
 2. Bấm tâm.
-3. Gõ bán kính và góc.
+3. Gõ hoặc bấm hai bán kính.
+4. Gõ góc xoáy.
+
+## Tuỳ chọn (lệnh phụ)
+
+- Copy, Rigid.

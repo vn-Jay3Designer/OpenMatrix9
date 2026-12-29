@@ -1,6 +1,6 @@
 # Smart Flow Break
 
-Ngắt liên kết Smart Flow (OM9 không giữ lịch sử Smart Flow nên vật đã độc lập).
+Tạm ngừng cập nhật mặt đích, vật đã có giữ nguyên. Chạy lại Smart Flow để bật lại.
 
 - **Mã lệnh:** `gvSmartFlowBreak`
 - **Vị trí:** menu Transform, ô số 13
@@ -10,4 +10,4 @@ Ngắt liên kết Smart Flow (OM9 không giữ lịch sử Smart Flow nên vậ
 
 ## Cách dùng
 
-1. Gọi lệnh: báo tình trạng.
+1. Bấm mặt đích.

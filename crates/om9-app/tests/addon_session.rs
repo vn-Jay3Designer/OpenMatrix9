@@ -6058,7 +6058,7 @@ fn autocheck_curve_surface_solid_report() {
                 continue;
             }
             let row = om9_app::autocheck::check_command(&host, &names, group, code);
-            eprintln!("ROW {group} {code}: {:?} {}", row.outcome, row.detail);
+           
             rows.push(row);
         }
     }
@@ -7290,6 +7290,47 @@ mod by_hand {
     }
     const PI: f64 = std::f64::consts::PI;
 
+    /// Soft Move bends one side of a sphere: it stays closed, exports to STL, saves and opens again.
+    #[test]
+    fn soft_move_keeps_a_sphere_printable() {
+        run(|mut hand| {
+            // The volumes are the integral of the bent ball, worked out apart from OM9.
+            for (radius, from, to, expected) in [("5", "0,0,5", "0,0,7", 569.41), ("3", "0,0,5", "1,0,6", 532.60),
+                ("4", "3,0,4", "4.5,0,6", 562.14), ("5", "0,0,5", "0,0,3", 477.78)] {
+                let what = format!("radius {radius} {from} to {to}");
+                let ball = hand.draw(&["Sphere", "0,0,0", "5"]);
+                hand.select(&[ball]);
+                for line in ["SoftMove", from, radius, to] { hand.type_slowly(&format!("{line}\n")); }
+                assert!(!hand.busy(), "{what}: {:?}", hand.app.status.message());
+                let entities = hand.app.controller.document().entities.clone();
+                assert_eq!(entities.len(), 1, "{what}");
+                let id = *entities.keys().next().unwrap();
+                hand.select(&[id]);
+                let target = hand.tmp.join("soft.stl");
+                let r = hand.app.controller.export_stl_selected(&target).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert!(r.watertight(), "{what}");
+                let volume = stl_volume(&target);
+                assert!((volume - expected).abs() < 1.0, "{what}: {volume} mm3, not {expected}");
+                let file = hand.tmp.join(format!("{}.om9", uuid::Uuid::new_v4()));
+                hand.app.controller.save_archive_for_batch(&file).unwrap_or_else(|e| panic!("{what}: {e}"));
+                assert_eq!(Controller::open_archive_for_batch(&file, Limits::default()).unwrap().document().entities, entities, "{what}");
+                hand.esc();
+                hand.app.controller.delete_objects(&[id]).unwrap();
+            }
+        });
+    }
+
+    /// Volume of a binary STL.
+    fn stl_volume(path: &std::path::Path) -> f64 {
+        fs::read(path).unwrap()[84..].chunks_exact(50).map(|facet| {
+            let p: [[f64; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|k| {
+                let at = 12 + 12 * i + 4 * k;
+                f64::from(f32::from_le_bytes(facet[at..at + 4].try_into().unwrap()))
+            }));
+            (0..3).map(|k| p[0][k] * (p[1][(k + 1) % 3] * p[2][(k + 2) % 3] - p[1][(k + 2) % 3] * p[2][(k + 1) % 3])).sum::<f64>() / 6.0
+        }).sum()
+    }
+
     /// MakeHole leaves one exact closed solid: round and square, through and to a depth, with
     /// the objects picked before the command and by clicks. A hole beside the solid is refused.
     #[test]
@@ -7571,18 +7612,81 @@ mod by_hand {
             hand.type_slowly("\n");
             hand.select(&[pin]);
             hand.type_slowly("\n");
+            while hand.app.controller.boolean_union_worker_pending() { hand.frame(vec![]); std::thread::sleep(std::time::Duration::from_millis(5)); }
             assert_eq!(hand.app.controller.document().entities.len(), 1);
             let solid = *hand.app.controller.document().entities.keys().next().unwrap();
             for t in [0.3, 0.5, 1.0, 2.0] {
                 hand.select(&[]);
                 hand.type_slowly("Shell\n");
                 hand.pick(ViewId::Perspective, [16., 14., 10.], solid);
+                hand.type_slowly(&format!("Thickness={t}\n"));
                 hand.type_slowly("\n");
-                hand.type_slowly(&format!("{t}\n"));
                 let (side, r): (f64, f64) = (20. - 2. * t, 3. + t);
                 hand.sound(solid, 4000. - PI * 90. - (side * side - PI * r * r) * (10. - t), 14, &format!("shell {t}"));
                 hand.undo();
             }
+        });
+    }
+
+    /// A surface that closes on itself (a ring swept all round) joins a Boolean as the solid it
+    /// bounds, and a menu icon takes the place of a command still asking for something.
+    #[test]
+    fn a_closed_surface_joins_a_boolean_and_an_icon_replaces_a_waiting_command() {
+        run(|mut hand| {
+            let circle = hand.draw(&["Circle", "10,0,0", "2"]);
+            hand.select(&[circle]);
+            hand.app.controller.dispatch_menu_icon("SurfaceRevolve").unwrap();
+            for line in ["0,0,0", "0,5,0", ""] {
+                if hand.busy() { hand.type_slowly(line); hand.type_slowly("\n"); }
+            }
+            let ring = *hand.app.controller.document().entities.iter()
+                .find(|(_, e)| matches!(e.geometry, Geometry::Surface(_))).expect("a closed surface").0;
+            let block = hand.draw(&["Box", "9,-1,1", "11,1,1", "4"]);
+            hand.app.controller.dispatch_menu_icon("SolidDifference").unwrap();
+            hand.app.controller.cancel();
+            hand.select(&[]);
+            hand.app.controller.dispatch_menu_icon("SolidDifference").unwrap();
+            hand.select(&[ring, block]);
+            hand.app.controller.dispatch_menu_icon("SolidUnion").unwrap();
+            hand.type_slowly("\n");
+            while hand.app.controller.boolean_union_worker_pending() { hand.frame(vec![]); std::thread::sleep(std::time::Duration::from_millis(5)); }
+            let solids: Vec<_> = hand.app.controller.document().entities.values()
+                .filter(|e| matches!(e.geometry, Geometry::Brep(_))).map(|e| e.id).collect();
+            assert_eq!(solids.len(), 1, "{} | {}", hand.app.controller.prompt_text(), hand.app.status.message());
+            let torus = 2. * PI * PI * 10. * 4.;
+            let Geometry::Brep(brep) = &hand.app.controller.document().entities[&solids[0]].geometry else { panic!() };
+            let volume = om9_kernel::creation::measure(brep, &Limits::default()).unwrap().volume_mm3;
+            // Of the box only the corners past the round wall stick out.
+            assert!((volume - torus - 0.0959).abs() < 0.01, "{volume} {torus}");
+        });
+    }
+
+    /// Zoom Window takes one drag, selects nothing, and a running command goes on.
+    #[test]
+    fn zoom_window_and_synchronize() {
+        run(|mut hand| {
+            let solid = hand.draw(&["Box", "0,0,0", "4,4,0", "2"]);
+            hand.select(&[]);
+            hand.type_slowly("Line\n");
+            let prompt = hand.app.controller.prompt_text();
+            hand.type_slowly("ZoomWindow\n");
+            let (from, to) = (hand.at(ViewId::LookingDown, [0., 0., 0.]), hand.at(ViewId::LookingDown, [4., 4., 0.]));
+            hand.frame(vec![Event::PointerMoved(from), Hand::button(from, true)]);
+            hand.frame(vec![Event::PointerMoved(to)]);
+            hand.frame(vec![Hand::button(to, false)]);
+            hand.settle();
+            let camera = hand.app.controller.workspace.views[&ViewId::LookingDown].camera.clone();
+            assert!((camera.target[0] - 2.).abs() < 1e-3 && (camera.target[1] - 2.).abs() < 1e-3, "{:?}", camera.target);
+            let om9_scene::camera::Projection::Orthographic { vertical_span_mm: span } = camera.projection else { panic!() };
+            assert!((3.9..8.).contains(&span), "{span}");
+            assert!(!hand.app.controller.selected().contains(&solid));
+            assert_eq!(hand.app.controller.prompt_text(), prompt);
+            hand.app.controller.cancel();
+            hand.type_slowly("SynchronizeViews\n");
+            let side = &hand.app.controller.workspace.views[&ViewId::SideView].camera;
+            assert!(matches!(side.projection, om9_scene::camera::Projection::Orthographic { vertical_span_mm } if (vertical_span_mm - span).abs() < 1e-6));
+            hand.type_slowly("RestoreViewports\n");
+            assert_eq!(hand.app.controller.workspace.views[&ViewId::LookingDown].camera.target, [0.; 3]);
         });
     }
 
@@ -7604,8 +7708,8 @@ mod by_hand {
                 hand.select(&[]);
                 hand.type_slowly("Shell\n");
                 hand.pick(ViewId::Perspective, at, solid);
+                hand.type_slowly("Thickness=0.5\n");
                 hand.type_slowly("\n");
-                hand.type_slowly("0.5\n");
                 hand.sound(solid, volume, faces, &format!("shell at {at:?}"));
                 hand.undo();
             }

@@ -12,7 +12,7 @@ pub(super) fn schema() -> Value {
                 "properties": {
                     "name": {"type": "string"},
                     "benchmark_no_undo": {"type": "boolean", "default": false},
-                    "load_addons": {"type": "boolean", "default": false},
+                    "load_addons": {"type": "boolean", "default": true},
                     "addons_dir": {"type": "string"}
                 }
             }
@@ -24,7 +24,7 @@ pub(super) fn schema() -> Value {
                 "type": "object",
                 "properties": {
                     "path": {"type": "string"},
-                    "load_addons": {"type": "boolean", "default": false},
+                    "load_addons": {"type": "boolean", "default": true},
                     "addons_dir": {"type": "string"}
                 },
                 "required": ["path"]
@@ -41,8 +41,16 @@ pub(super) fn schema() -> Value {
             "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}
         },
         {
+            "name": "om9_menu",
+            "description": "List the OM9 menus. `menu` lists one menu's commands, `query` searches their names, `feature` gives one command's help, typed names and settings (option, value, range, choices). Start a command with om9_dispatch and its feature.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"menu": {"type": "string"}, "query": {"type": "string"}, "feature": {"type": "string"}}
+            }
+        },
+        {
             "name": "om9_dispatch",
-            "description": "Start a command through its menu/icon entry by feature id (for example OM9-CURVE-005), to test the menu route.",
+            "description": "Start a command as a click on its menu icon does, by the feature om9_menu lists (for example BuilderGemOnCrv) or a feature id (OM9-CURVE-005). Select the objects it works on first with om9_select.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -54,7 +62,7 @@ pub(super) fn schema() -> Value {
         },
         {
             "name": "om9_point",
-            "description": "Click at a world point for the running command (the viewport-click path).",
+            "description": "Click at a world point for the running command (the viewport-click path). When the command places something on a surface, the nearest point of that surface is taken, on whichever side it lies.",
             "inputSchema": {
                 "type": "object",
                 "properties": {"point": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}},
@@ -79,13 +87,15 @@ pub(super) fn schema() -> Value {
         },
         {
             "name": "om9_select",
-            "description": "Set the selection by object ids, exact labels, every selectable object, subobjects (B-Rep edges/faces/vertices, mesh faces/edges/vertices, cloud points), or clear.",
+            "description": "Select objects by id or exact label, faces, edges or vertices (subobjects, by index or id), everything, or clear. While a command asks for an object, face, edge or curve this is the click on it: the command takes the picks (then send an empty om9_command to press Enter when its prompt asks for it).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "ids": {"type": "array", "items": {"type": "string"}},
                     "labels": {"type": "array", "items": {"type": "string"}},
                     "all": {"type": "boolean"},
+                    "at": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3, "description": "World point where the click lands on the object: which end of a curve, which part to trim away, which face of a solid."},
+                    "remove": {"type": "boolean", "default": false, "description": "Take the objects or faces out of the picks (Ctrl+click)."},
                     "clear": {"type": "boolean"},
                     "clear_subobjects": {"type": "boolean"},
                     "append_subobjects": {"type": "boolean", "default": false},

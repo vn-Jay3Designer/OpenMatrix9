@@ -9,7 +9,7 @@
 //!   `End of section`, again and again: section curves of surfaces, solids and meshes, and
 //!   points where the plane crosses curves.
 use om9_addon_abi::session::{
-    Event, Geo, Input, Reply, Vec3, Want, add, cross, dot, norm, scale, sub, unit,
+    CurveFind, Event, FindWith, Geo, Input, Reply, Vec3, Want, add, cross, dot, norm, scale, sub, unit,
 };
 use om9_addon_geom::cmd::{load, save};
 use om9_addon_geom::pick::CurveRef;
@@ -20,7 +20,15 @@ use serde::{Deserialize, Serialize};
 struct State {
     selected: bool,
     start: Option<Vec3>,
-    made: Vec<Geo>,
+    /// What every section line made, and where the host finds the same on exact objects.
+    made: Vec<Cut>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct Cut {
+    geo: Vec<Geo>,
+    #[serde(default)]
+    finds: Vec<CurveFind>,
 }
 
 /// Where a curve crosses the plane (`o`, `n`): every crossing parameter.
@@ -98,24 +106,30 @@ fn profile(e: &Event, a: Vec3, b: Vec3) -> Result<Geo, String> {
         .ok_or_else(|| "No profile through these points".to_owned())
 }
 
-fn cut(e: &Event, a: Vec3, b: Vec3) -> Result<Vec<Geo>, String> {
+fn cut(e: &Event, a: Vec3, b: Vec3) -> Result<Cut, String> {
     let (o, n) = plane(e, a, b).ok_or("The section line has no length")?;
-    let mut out = Vec::new();
+    let mut out = Cut::default();
     for s in &e.selection {
         if s.kind == "curve" {
             if let Some(c) = CurveRef::of(s) {
-                out.extend(
+                out.geo.extend(
                     crossings(&c, o, n)
                         .into_iter()
                         .map(|t| Geo::Point { point: c.at(t) }),
                 );
             }
         } else if let Some(m) = s.mesh.as_ref().filter(|m| !m.triangles.is_empty()) {
-            out.extend(
-                section::section(m, o, n)
-                    .into_iter()
-                    .map(|(points, closed)| Geo::Polyline { points, closed }),
-            );
+            let flat: Vec<Geo> = section::section(m, o, n)
+                .into_iter()
+                .map(|(points, closed)| Geo::Polyline { points, closed })
+                .collect();
+            if !flat.is_empty() {
+                out.finds.push(CurveFind {
+                    id: s.id.clone(),
+                    with: FindWith::Plane { origin: o, normal: n },
+                    instead: flat,
+                });
+            }
         }
     }
     Ok(out)
@@ -150,20 +164,24 @@ fn run(e: &Event, csec: bool) -> Reply {
             };
         }
     }
-    let make = |a: Vec3, b: Vec3| -> Result<Vec<Geo>, String> {
+    let make = |a: Vec3, b: Vec3| -> Result<Cut, String> {
         if csec {
-            profile(e, a, b).map(|g| vec![g])
+            profile(e, a, b).map(|g| Cut { geo: vec![g], finds: Vec::new() })
         } else {
             cut(e, a, b)
         }
     };
     let mut error = None;
-    let mut hover = Vec::new();
+    let mut hover = Cut::default();
     match &e.input {
         Input::Point { point } => match st.start.take() {
             None => st.start = Some(*point),
             Some(a) => match make(a, *point) {
-                Ok(g) => st.made.extend(g),
+                Ok(g) if g.geo.is_empty() && g.finds.is_empty() => {
+                    st.start = Some(a);
+                    error = Some("The section line does not cross the objects".to_owned());
+                }
+                Ok(g) => st.made.push(g),
                 Err(w) => {
                     st.start = Some(a);
                     error = Some(w);
@@ -184,8 +202,13 @@ fn run(e: &Event, csec: bool) -> Reply {
             if st.made.is_empty() {
                 return Reply::finish(Vec::new()).say(format!("{label}: nothing made"));
             }
-            let n = st.made.len();
-            return Reply::finish(st.made).say(format!("{label}: {n} curves"));
+            let mut r = Reply::finish(Vec::new());
+            for cut in st.made {
+                r.create.extend(cut.geo);
+                r.finds.extend(cut.finds);
+            }
+            let n = r.create.len();
+            return if r.finds.is_empty() { r.say(format!("{label}: {n} curves")) } else { r };
         }
         _ => {}
     }
@@ -195,8 +218,9 @@ fn run(e: &Event, csec: bool) -> Reply {
         (false, false) => "Start of section. Press Enter when done",
         (false, true) => "End of section",
     };
-    let mut preview = st.made.clone();
-    preview.extend(hover);
+    let preview = st.made.iter().chain([&hover])
+        .flat_map(|cut| cut.geo.iter().chain(cut.finds.iter().flat_map(|find| &find.instead)))
+        .cloned().collect();
     let r = Reply::ask(prompt, save(&st))
         .want(Want::Point)
         .preview(preview)

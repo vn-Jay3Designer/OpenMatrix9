@@ -137,41 +137,37 @@ pub(super) fn text_on_curve(e: &Event) -> om9_addon_abi::session::Reply {
             } else {
                 (0.0, extrusion)
             };
+            // Each letter keeps its shape and is set on the curve like an arrayed object, upright
+            // on the tangent under its middle: the font's own outlines, extruded exactly.
+            let synthetic = italic
+                && !om9_solid::text::find(&super::rings::installed_font(&font_name), bold, italic).is_some_and(|f| f.italic);
             let mut geos = Vec::new();
             for (idx, (x_glyph, glyph)) in glyphs.iter().enumerate() {
                 let sg = s_base + x_glyph + idx as f64 * extra_justify;
                 let g_cx = glyph.advance * 0.5;
-                let map_pt = |p: [f64; 2], depth: f64| -> Vec3 {
-                    let mx = if mirror_x { glyph.advance - p[0] } else { p[0] };
-                    let my = if mirror_y { h - p[1] } else { p[1] };
-                    let dx = mx - g_cx;
-                    let dy = my + y_shift * h;
-                    let rx = dx * cos_a - dy * sin_a;
-                    let ry = dx * sin_a + dy * cos_a;
-                    let s_at = (sg + g_cx + rx).clamp(0.0, len);
-                    let f = path.frame(s_at, up_hint);
-                    let (base_up, extrude_dir) = if facing == "outward" {
-                        (f.z, f.y)
-                    } else {
-                        (f.y, f.z)
-                    };
-                    add(f.origin, add(scale(base_up, ry), scale(extrude_dir, depth)))
+                let f = path.frame((sg + g_cx).clamp(0.0, len), up_hint);
+                let (base_up, extrude_dir) =
+                    if facing == "outward" { (f.z, f.y) } else { (f.y, f.z) };
+                let spec = om9_solid::text::Spec {
+                    text: glyph.ch.to_string(), font: super::rings::installed_font(&font_name), bold, italic,
+                    height: h, spacing: 0.0, small_caps: None,
                 };
-                if extrusion > 1e-4 {
-                    for m in crate::fonts::extrude_glyph_mapped(&glyph.parts, z0, z1, "flat", &map_pt)
-                    {
-                        geos.push(m.geo("Text", None, None));
-                    }
-                } else {
-                    for contour in &glyph.contours {
-                        if contour.len() >= 3 {
-                            geos.push(Geo::Polyline {
-                                points: contour.iter().map(|&p| map_pt(p, 0.0)).collect(),
-                                closed: true,
-                            });
-                        }
-                    }
-                }
+                let letter = om9_solid::text::layout(&spec)?.into_iter().next().ok_or("letter outline")?;
+                let place = |p: &[f64; 2]| -> [f64; 2] {
+                    let x = if synthetic { p[0] + 0.22 * p[1] } else { p[0] };
+                    let dx = if mirror_x { g_cx - x } else { x - g_cx };
+                    let dy = if mirror_y { h - p[1] } else { p[1] } + y_shift * h;
+                    [dx * cos_a - dy * sin_a, dx * sin_a + dy * cos_a]
+                };
+                let placed: om9_solid::text::Glyph =
+                    letter.iter().map(|c| c.iter().map(place).collect()).collect();
+                let frame = Frame {
+                    origin: add(f.origin, scale(extrude_dir, if extrusion > 1e-4 { z0 } else { 0.0 })),
+                    x: f.x, y: base_up, z: extrude_dir,
+                };
+                let curves = om9_solid::text::contours(&placed, &frame);
+                let create = if extrusion > 1e-4 { "solids" } else { "curves" };
+                geos.extend(om9_solid::text::build(&[curves], create, z1 - z0, extrude_dir));
             }
             geos
         } else {

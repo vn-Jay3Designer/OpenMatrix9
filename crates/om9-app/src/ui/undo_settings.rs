@@ -628,6 +628,7 @@ impl MatrixApp {
     }
 
     pub(super) fn open_undo_settings_command(&mut self, text: &str) -> bool {
+        if self.open_file_menu_command(text) || self.open_view_picture_command(text) { return true; }
         if let Some((command, name)) = text.trim().split_once(' ')
             && command.trim_start_matches('_').eq_ignore_ascii_case("OptionsPage") {
             if ["plugins", "plug-ins"].contains(&name.trim().to_ascii_lowercase().as_str()) && self.controller.addon_host().is_some() {

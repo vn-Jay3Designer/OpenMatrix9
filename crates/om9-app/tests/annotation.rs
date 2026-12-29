@@ -44,7 +44,7 @@ fn five_dimension_families_have_independent_value_oracles_and_one_undo() {
     for (index, inputs, expected) in [
         (0, vec!["0,0,0", "3,4,0", "1,8,0"], 3.),
         (1, vec!["0,0,0", "3,4,0", "8,1,0"], 4.),
-        (2, vec!["0,0,0", "1,0,0", "0,1,0", "3,3,0"], 90.),
+        (2, vec!["Points", "0,0,0", "1,0,0", "0,1,0", "3,3,0"], 90.),
         (3, vec!["Angle=90", "0,0,0", "3,4,0", "8,1,0"], 4.),
         (4, vec!["0,0,0", "3,4,0", "1,8,0"], 5.),
     ] {
@@ -89,8 +89,50 @@ fn diameter_and_radius_use_the_placed_circle_and_keep_source() {
         enter(&mut c, &["12,12,0"]);
         assert_eq!(c.document().entities.len(), 2);
         let (_, r) = last(&c);
-        assert_eq!(r.layout(&Limits::default()).unwrap().value, Some(expected));
+        assert!((r.layout(&Limits::default()).unwrap().value.unwrap() - expected).abs() < 1e-9);
+        // The arrow stands on the circle, towards the text.
+        assert!(r.points[1][0] > 5. && r.points[1][1] > 6.);
     }
+}
+/// As in Rhino 5: the curves can be selected after the command starts, two lines give the angle
+/// of the corner the location is in, and Continue goes on along the same dimension line.
+#[test]
+fn curves_are_picked_after_the_command_and_dimensions_continue() {
+    let mut d = Document::new("picks");
+    let line = |end: [f64; 3]| Entity::new("line", Geometry::Curve(Curve::Line { start: [0.; 3], end, domain: [0., 1.] }), None);
+    let arc = Entity::new("arc", Geometry::Curve(Curve::Circle { center: [20., 0., 0.], x: [1., 0., 0.], y: [0., 1., 0.], radius: 4.,
+        domain: [0., 1.], angle_domain: Some([0., std::f64::consts::FRAC_PI_3]) }), None);
+    let (a, b) = (line([10., 0., 0.]), line([5., 5., 0.]));
+    let (ia, ib, ic) = (a.id, b.id, arc.id);
+    for e in [a, b, arc] { d.entities.insert(e.id, e); }
+    let mut c = Controller::new(d, Limits::default()).unwrap();
+    let mut angle = |c: &mut Controller, ids: &[om9_core::identity::ObjectId], at: &str| {
+        let before: Vec<_> = c.document().entities.keys().copied().collect();
+        enter(c, &["DimAngle"]);
+        for id in ids {
+            c.select_objects(&[*id]).unwrap();
+            c.poll_annotation_selection().unwrap();
+        }
+        enter(c, &[at]);
+        assert!(!c.is_running());
+        let new = c.document().entities.values().find(|e| !before.contains(&e.id)).unwrap();
+        Annotation::read(new).unwrap().layout(&Limits::default()).unwrap().value.unwrap()
+    };
+    assert!((angle(&mut c, &[ia, ib], "4,1,0") - 45.).abs() < 1e-9);
+    assert!((angle(&mut c, &[ia, ib], "-3,3,0") - 135.).abs() < 1e-9);
+    assert!((angle(&mut c, &[ic], "26,2,0") - 60.).abs() < 1e-9);
+    enter(&mut c, &["DimRadius"]);
+    c.select_objects(&[ia]).unwrap();
+    assert!(c.poll_annotation_selection().is_err() && c.is_running(), "a line has no radius");
+    enter(&mut c, &["Cancel"]);
+    let before = c.document().entities.len();
+    enter(&mut c, &["Dim", "Continue=Yes", "0,0,0", "3,0,0", "1,5,0", "8,0,0", "9,1,0", ""]);
+    assert!(!c.is_running());
+    let mut values: Vec<f64> = c.document().entities.values().filter(|e| e.extensions.contains_key(om9_core::annotation::SLOT))
+        .map(|e| Annotation::read(e).unwrap()).filter(|r| r.kind == Kind::Horizontal)
+        .map(|r| { assert_eq!(r.text_point[1], 5.); r.layout(&Limits::default()).unwrap().value.unwrap() }).collect();
+    values.sort_by(f64::total_cmp);
+    assert_eq!((c.document().entities.len() - before, values), (3, vec![1., 3., 5.]));
 }
 #[test]
 fn text_and_leader_edit_text_without_flattening_semantics() {
@@ -100,7 +142,10 @@ fn text_and_leader_edit_text_without_flattening_semantics() {
         if index == 7 {
             enter(&mut c, &["0,0,0", "3,4,0"]);
         }
-        enter(&mut c, &["5,6,0", "Đá chủ 0.75 ct"]);
+        enter(&mut c, &["5,6,0"]);
+        // A leader takes points until Enter.
+        if index == 7 { enter(&mut c, &["9,6,0", ""]); }
+        enter(&mut c, &["Đá chủ 0.75 ct"]);
         let (id, r) = last(&c);
         assert_eq!(r.text.as_deref(), Some("Đá chủ 0.75 ct"));
         c.select_objects(&[id]).unwrap();

@@ -19,7 +19,7 @@ pub const MAX_SLOTS: usize = 200;
 pub const MASTER_NAMES: [&str; 5] = ["Master", "Creation", "Parts", "Render", "Output"];
 const MAX_PROJECTS: usize = 64;
 const MAX_NAME: usize = 64;
-const MAX_NOTES: usize = 4096;
+pub(crate) const MAX_NOTES: usize = 32_768;
 const MAX_CUSTOMER: usize = 128;
 const MAX_MANAGER_JSON_BYTES: usize = 16 * 1024 * 1024;
 

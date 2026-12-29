@@ -683,6 +683,26 @@ pub fn step(e: &Event) -> Reply {
     }
 }
 
+/// Sphere tangent to curves (Rhino): the tangent circle's prompts and picks, then the sphere
+/// on that circle.
+pub fn tangent_sphere(e: &Event) -> Reply {
+    let mut ev = e.clone();
+    if matches!(e.input, Input::Start) {
+        ev.state = save(&State { mode: "tangent".into(), ..State::default() });
+    }
+    let mut r = step(&ev);
+    r.prompt = r.prompt.replace("circle", "sphere");
+    if let Some(why) = r.error.as_mut() {
+        *why = why.replace("circle", "sphere");
+    }
+    if r.done && let [Geo::Circle { center, radius, .. }] = r.create.as_slice() {
+        let (center, radius) = (*center, *radius);
+        r.create = om9_addon_geom::solids::sphere(center, radius).into_iter().collect();
+        r.messages = vec![format!("Sphere: radius {} mm, diameter {} mm", fmt(radius), fmt(2.0 * radius))];
+    }
+    r
+}
+
 /// Re-read the selection after switching to a mode that picks curves.
 fn step_selection(st: State, e: &Event) -> Reply {
     let ev = Event {

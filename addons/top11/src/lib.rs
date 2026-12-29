@@ -73,6 +73,8 @@ pub enum Editable {
     },
     /// Mesh vertices (triangles kept).
     Mesh { triangles: Vec<[u32; 3]> },
+    /// The corners of a polysurface or solid (Solid Points On): its faces stay exact.
+    Solid { body: Geo },
 }
 
 pub fn editable(s: &Selected, control: bool) -> Option<(Editable, Vec<Vec3>)> {
@@ -124,6 +126,12 @@ pub fn editable(s: &Selected, control: bool) -> Option<(Editable, Vec<Vec3>)> {
             }
             Some((Editable::Through { closed }, p))
         }
+        Some(body @ (Geo::Brep { .. } | Geo::Trimmed { .. })) => {
+            let corners = om9_addon_geom::moveface::corners(body, 1e-4);
+            (!corners.is_empty()).then(|| (Editable::Solid { body: body.clone() }, corners))
+        }
+        // Without its exact faces a solid would turn into triangles.
+        _ if s.kind == "brep" => None,
         _ => {
             if let Some(m) = &s.mesh {
                 return Some((
@@ -172,6 +180,16 @@ pub fn rebuild(kind: &Editable, pts: &[Vec3]) -> Option<Geo> {
             weights: weights.clone(),
             knots: knots.clone(),
         },
+        Editable::Solid { body } => {
+            let tol = 1e-4;
+            let mut body = body.clone();
+            for (from, to) in om9_addon_geom::moveface::corners(&body, tol).into_iter().zip(pts) {
+                if from != *to {
+                    body = om9_addon_geom::moveface::move_corner(&body, from, *to, tol).ok()?;
+                }
+            }
+            body
+        }
         Editable::Mesh { triangles } => Geo::Mesh {
             name: "Mesh".into(),
             vertices: pts.to_vec(),
@@ -224,6 +242,22 @@ fn points(e: &Event) -> Reply {
     edit_points(e, control, label)
 }
 
+/// Why an edited solid cannot be made, when it cannot.
+fn unbuildable((_, kind, pts): &(String, Editable, Vec<Vec3>)) -> Option<String> {
+    let Editable::Solid { body } = kind else { return None };
+    let tol = 1e-4;
+    let mut body = body.clone();
+    for (from, to) in om9_addon_geom::moveface::corners(&body, tol).into_iter().zip(pts) {
+        if from != *to {
+            match om9_addon_geom::moveface::move_corner(&body, from, *to, tol) {
+                Ok(b) => body = b,
+                Err(why) => return Some(why),
+            }
+        }
+    }
+    None
+}
+
 /// The point editor (also behind Solid / Transform "Solid Points On"): select objects, click a
 /// point, click (or type) where it goes, repeat, Enter. `control` picks control points of
 /// NURBS over points on the curve.
@@ -253,10 +287,24 @@ pub fn edit_points(e: &Event, control: bool, label: &str) -> Reply {
         Input::Point { point } => match st.picked {
             None => st.picked = nearest(&st.objects, *point, dir),
             Some((o, i)) => {
-                // Keep the point's height along the view: move it in the CPlane.
                 let old = st.objects[o].2[i];
-                let d = sub(*point, old);
-                st.objects[o].2[i] = add(old, sub(d, scale(dir, dot(d, dir))));
+                // A point given exactly (typed, or by a script) is the place itself; a click
+                // keeps the point's height along the view: it moves in the CPlane.
+                st.objects[o].2[i] = if e.view_ray().is_some() {
+                    let d = sub(*point, old);
+                    add(old, sub(d, scale(dir, dot(d, dir))))
+                } else {
+                    *point
+                };
+                if let Some(why) = unbuildable(&st.objects[o]) {
+                    st.objects[o].2[i] = old;
+                    let picked = st.picked;
+                    let mut r = Reply::ask(format!("{label}: click (or type) where the point goes"), save(&st))
+                        .want(Want::Point)
+                        .refuse(format!("{label}: {why}"));
+                    r.rubber_from = picked.map(|_| old);
+                    return r;
+                }
                 st.picked = None;
             }
         },
