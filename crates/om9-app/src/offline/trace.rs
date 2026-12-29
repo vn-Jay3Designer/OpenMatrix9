@@ -12,6 +12,7 @@ struct Triangle {
     v: V,
     normals: [V; 3],
     gem: bool,
+    layer: u16,
 }
 struct Node {
     lo: V,
@@ -24,10 +25,13 @@ pub(super) struct Model {
     nodes: Vec<Node>,
     center: V,
     span: f64,
+    /// The names of the layers with something to render; a triangle keeps its place here.
+    pub layers: Vec<String>,
 }
 impl Model {
     pub fn capture(c: &Controller) -> Result<Self> {
         let mut tris = Vec::new();
+        let mut layers = Vec::new();
         let scene = c.scene().ok_or(Error::Missing("render scene"))?;
         for obj in scene.objects.iter().filter(|o| o.visible) {
             let RenderBuffers::Mesh {
@@ -41,6 +45,12 @@ impl Model {
             if triangles.len() > 500_000 - tris.len() {
                 return Err(Error::Budget("studio triangles"));
             }
+            let name = c.document().entities.get(&obj.root).and_then(|e| e.attributes.layer)
+                .and_then(|id| c.document().layers.get(&id)).map_or("Default", |l| l.name.as_str());
+            let layer = layers.iter().position(|l| l == name).unwrap_or_else(|| {
+                layers.push(name.to_owned());
+                layers.len() - 1
+            }) as u16;
             let gem = c
                 .document()
                 .entities
@@ -71,6 +81,7 @@ impl Model {
                         v,
                         normals: [normal; 3],
                         gem,
+                        layer,
                     });
                 }
             }
@@ -91,6 +102,7 @@ impl Model {
             nodes: Vec::new(),
             center: V::ZERO,
             span: 1.,
+            layers,
         })
     }
     fn partition(&mut self, start: usize, end: usize) -> usize {
@@ -195,7 +207,7 @@ impl Model {
                 let flag = 0.55 * (-95. * (reflection.y + 0.12).powi(2)).exp();
                 let softbox = 0.48 * (-60. * (reflection.x - 0.24).powi(2)).exp();
                 return color
-                    + energy * ((white - flag + softbox).max(0.07) * opts.metal + lighting);
+                    + energy * ((white - flag + softbox).max(0.07) * opts.metal_of(t.layer) + lighting);
             }
             let eta = if inside { opts.ior } else { 1. / opts.ior };
             let k = 1. - eta * eta * (1. - cos * cos);
@@ -213,6 +225,12 @@ impl Model {
         color + energy * V::splat(0.15)
     }
     pub fn render(mut self, opts: &Options, cancel: &Cancellation) -> Result<Vec<u8>> {
+        self.prepare()?;
+        self.image(opts, cancel)
+    }
+    /// Sort the triangles for [`Self::image`], once for any number of images.
+    pub fn prepare(&mut self) -> Result<()> {
+        self.nodes.clear();
         self.partition(0, self.tris.len());
         let bounds = &self.nodes[0];
         self.center = (bounds.hi + bounds.lo) * 0.5;
@@ -220,54 +238,89 @@ impl Model {
         if !self.span.is_finite() || self.span <= 0. {
             return Err(Error::Invalid("render bounds"));
         }
+        Ok(())
+    }
+    pub fn center(&self) -> V {
+        self.center
+    }
+    /// The half width and height the model takes around its centre, looking along `front`.
+    pub fn reach(&self, front: V, up: V) -> [f64; 2] {
+        let right = front.cross(up).normalize();
+        let up = right.cross(front);
+        let mut out = [0_f64; 2];
+        for t in &self.tris {
+            for point in [t.p, t.p + t.u, t.p + t.v] {
+                let delta = point - self.center;
+                out = [out[0].max(delta.dot(right).abs()), out[1].max(delta.dot(up).abs())];
+            }
+        }
+        out
+    }
+    pub fn image(&self, opts: &Options, cancel: &Cancellation) -> Result<Vec<u8>> {
         let [w, h] = opts.size.map(|v| v as usize);
         let mut pixels = vec![0; w * h * 4];
         let grid = if opts.four { 2 } else { 1 };
         let (tw, th) = (w / grid, h / grid);
-        for tile in 0..grid * grid {
-            let (front, up) = opts.views[tile];
+        let mut tiles = Vec::new();
+        for &(front, up) in &opts.views[..grid * grid] {
             let right = front.cross(up).normalize();
             let up = right.cross(front);
             let (mut lo, mut hi) = (V::splat(f64::INFINITY), V::splat(f64::NEG_INFINITY));
-            for t in &self.tris {
-                for point in [t.p, t.p + t.u, t.p + t.v] {
-                    let delta = point - self.center;
-                    let xy = V::new(delta.dot(right), delta.dot(up), 0.);
-                    lo = lo.min(xy);
-                    hi = hi.max(xy);
+            if let Some([x, y]) = opts.reach {
+                // Every image of a film keeps one scale and one middle, or the model would jump.
+                (lo, hi) = (V::new(-x, -y, 0.), V::new(x, y, 0.));
+            } else {
+                for t in &self.tris {
+                    for point in [t.p, t.p + t.u, t.p + t.v] {
+                        let delta = point - self.center;
+                        let xy = V::new(delta.dot(right), delta.dot(up), 0.);
+                        lo = lo.min(xy);
+                        hi = hi.max(xy);
+                    }
                 }
             }
             let mid = (lo + hi) * 0.5;
             let scale = 1.12 * ((hi.x - lo.x) / tw as f64).max((hi.y - lo.y) / th as f64);
             let origin = self.center - front * self.span * 2. + right * mid.x + up * mid.y;
-            for y in 0..th {
-                if cancel.is_canceled() {
-                    return Err(Error::Canceled);
+            tiles.push((front, right, up, scale, origin));
+        }
+        let samples: &[(f64, f64)] = if opts.draft {
+            &[(0.5, 0.5)]
+        } else {
+            &[(0.25, 0.25), (0.75, 0.75)]
+        };
+        let line = |y: usize, row: &mut [u8]| {
+            for (x, out) in row.chunks_exact_mut(4).enumerate() {
+                let (column, line) = ((x / tw).min(grid - 1), (y / th).min(grid - 1));
+                let (front, right, up, scale, origin) = tiles[line * grid + column];
+                let (x, y) = ((x - column * tw) as f64, (y - line * th) as f64);
+                let mut sum = V::ZERO;
+                for &(dx, dy) in samples {
+                    let p = origin
+                        + scale * (right * (x + dx - tw as f64 * 0.5) - up * (y + dy - th as f64 * 0.5));
+                    sum += self.trace(p, front, opts);
                 }
-                for x in 0..tw {
-                    let mut sum = V::ZERO;
-                    let samples: &[(f64, f64)] = if opts.draft {
-                        &[(0.5, 0.5)]
-                    } else {
-                        &[(0.25, 0.25), (0.75, 0.75)]
-                    };
-                    for &(dx, dy) in samples {
-                        let p = origin
-                            + scale
-                                * (right * (x as f64 + dx - tw as f64 * 0.5)
-                                    - up * (y as f64 + dy - th as f64 * 0.5));
-                        sum += self.trace(p, front, opts);
-                    }
-                    let px = ((tile / grid * th + y) * w + tile % grid * tw + x) * 4;
-                    for k in 0..3 {
-                        pixels[px + k] = ((sum[k] / samples.len() as f64 * opts.exposure)
-                            .clamp(0., 1.)
-                            .sqrt()
-                            * 255.) as u8;
-                    }
-                    pixels[px + 3] = 255;
+                for k in 0..3 {
+                    out[k] = ((sum[k] / samples.len() as f64 * opts.exposure).clamp(0., 1.).sqrt() * 255.) as u8;
                 }
+                out[3] = 255;
             }
+        };
+        // Every core takes the next line that is left: lines through the stones take longest.
+        let rows = std::sync::Mutex::new(pixels.chunks_exact_mut(w * 4).enumerate());
+        let workers = std::thread::available_parallelism().map_or(1, usize::from).min(h);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    while !cancel.is_canceled() {
+                        let Some((y, row)) = rows.lock().unwrap_or_else(|e| e.into_inner()).next() else { break };
+                        line(y, row);
+                    }
+                });
+            }
+        });
+        if cancel.is_canceled() {
+            return Err(Error::Canceled);
         }
         Ok(pixels)
     }

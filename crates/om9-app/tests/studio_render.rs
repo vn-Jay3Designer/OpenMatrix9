@@ -96,3 +96,52 @@ fn alpha_erase_preserves_the_input_and_removes_or_flattens_transparency() {
     }
     std::fs::remove_dir(dir).unwrap();
 }
+
+#[test]
+fn many_pictures_and_films_come_from_named_settings() {
+    let mut doc = Document::with_template_tolerance("Studio");
+    let mesh = Mesh {
+        vertices: vec![[0., 0., 0.], [2., 0., 0.], [0., 2., 0.], [0., 0., 2.]],
+        faces: vec![vec![0, 2, 1], vec![0, 1, 3], vec![0, 3, 2], vec![1, 2, 3]],
+        normals: vec![],
+        colors: vec![],
+        corner_uvs: vec![],
+    };
+    let e = Entity::new("metal", Geometry::Mesh(mesh), None);
+    doc.entities.insert(e.id, e);
+    let mut c = Controller::new(doc, Limits::default()).unwrap();
+    let dir = std::env::temp_dir().join(format!("om9-film-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir(&dir).unwrap();
+    let at = dir.display();
+    for id in ["BuilderBatchRender", "BuilderAnimationBuilder", "MatrixMovieMaker"] {
+        assert!(c.icon_target(id, None).unwrap().enabled, "{id}");
+        c.dispatch(id, InvocationOrigin::Menu).unwrap();
+        assert!(c.submit(&format!("{id} Folder={at} Colour=1")).is_err());
+    }
+    // Two metals in four views; nothing is written over.
+    let batch = format!("BuilderBatchRender Folder={at} Name=My ring Size=64x80 Metals=White,Gold Views=All Quality=Draft");
+    c.submit(&batch).unwrap();
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 8);
+    assert!(c.submit(&batch).is_err());
+    let one = |metal: &str| image::open(dir.join(format!("My ring-{metal}-Perspective.png"))).unwrap().to_rgb8();
+    assert_eq!(one("White").dimensions(), (64, 80));
+    assert_ne!(one("White"), one("Gold"));
+    // The turn as pictures and film, then a film of the pictures of the folder.
+    c.submit(&format!("BuilderAnimationBuilder Folder={at} Name=Turn Size=64 Frames=12 FPS=12 Output=Both Quality=Draft")).unwrap();
+    c.submit(&format!("MatrixMovieMaker Folder={at} Movie=all FPS=10 Order=Reverse FadeOut=0.5")).unwrap();
+    for (name, frames) in [("Turn.avi", 12_usize), ("all.avi", 20)] {
+        let film = std::fs::read(dir.join(name)).unwrap();
+        let word = |at: usize| u32::from_le_bytes(film[at..at + 4].try_into().unwrap()) as usize;
+        assert_eq!((&film[..4], &film[8..12], word(4) + 8, word(48)), (&b"RIFF"[..], &b"AVI "[..], film.len(), frames));
+        // The table at the end leads to every picture.
+        let table = 224 - 4 + word(216);
+        assert_eq!((&film[table..table + 4], word(table + 4)), (&b"idx1"[..], 16 * frames));
+        for k in 0..frames {
+            let start = 220 + word(table + 16 + 16 * k);
+            assert_eq!(&film[start..start + 4], b"00dc");
+            let size = image::load_from_memory(&film[start + 8..start + 8 + word(start + 4)]).unwrap().width();
+            assert_eq!(size, 64);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

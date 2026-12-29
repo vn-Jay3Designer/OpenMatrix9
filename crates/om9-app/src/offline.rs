@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
 //! Session-local CPU studio. Snapshot the displayed meshes before starting a worker.
 mod alpha;
+mod film;
+mod sequence;
 mod trace;
 use crate::{session::Controller, viewport_capture};
 use eframe::egui;
@@ -29,8 +31,12 @@ pub(crate) fn command(s: &str) -> Option<&'static str> {
     if s.eq_ignore_ascii_case("SaveRenderWindowAs") {
         return Some(SAVE);
     }
+    if let Some(tool) = sequence::Tool::named(s) {
+        return Some(tool.feature());
+    }
     [EDIT, FOUR, SAVE, AIM, ENGINE, ALPHA]
         .into_iter()
+        .chain(sequence::Tool::ALL.map(|tool| tool.feature()))
         .chain(LIGHTS.map(|x| x.0))
         .find(|id| {
             id.eq_ignore_ascii_case(s)
@@ -53,6 +59,15 @@ struct Options {
     four: bool,
     views: [(V, V); 4],
     draft: bool,
+    /// Metal by layer, in the order of [`trace::Model::layers`]; `metal` where there is none.
+    layer_metals: Vec<Option<V>>,
+    /// The half width and height every image shows; none fits each image to the model.
+    reach: Option<[f64; 2]>,
+}
+impl Options {
+    fn metal_of(&self, layer: u16) -> V {
+        self.layer_metals.get(usize::from(layer)).copied().flatten().unwrap_or(self.metal)
+    }
 }
 impl Default for Options {
     fn default() -> Self {
@@ -66,6 +81,8 @@ impl Default for Options {
             four: false,
             views: [(V::new(0., s, -c), V::Y); 4],
             draft: false,
+            layer_metals: Vec::new(),
+            reach: None,
         }
     }
 }
@@ -97,6 +114,7 @@ impl Drop for Job {
 #[derive(Default)]
 pub(crate) struct Studio {
     alpha: alpha::Dialog,
+    sequence: sequence::Dialog,
     options: Options,
     open: bool,
     picker: bool,
@@ -154,6 +172,9 @@ impl Controller {
         }
         if id == ALPHA {
             return self.offline.alpha.start(args);
+        }
+        if let Some(tool) = sequence::Tool::of(id) {
+            return self.start_sequence(tool, args);
         }
         let args = args.trim().trim_matches('"');
         let path = (!args.is_empty()).then(|| Path::new(args));
@@ -220,7 +241,22 @@ impl Controller {
         self.offline.open = true;
         Ok(())
     }
+    /// What to type after a Render command to run it without its window.
+    pub(crate) fn studio_usage(feature: &str) -> Option<&'static str> {
+        let id = command(feature)?;
+        if let Some(tool) = sequence::Tool::of(id) {
+            return Some(tool.usage());
+        }
+        Some(match id {
+            EDIT => "to render to a file send: BuilderRenderEditor <new image path>",
+            FOUR => "to render four views to a file send: BuilderFourViewCapture <new image path>",
+            SAVE => "to save the last render send: RenderSaveRenderWindowAs <new image path>",
+            ALPHA => "send: gvAlphaErase source.png | output.png [| RRGGBB]",
+            _ => return None,
+        })
+    }
     pub(crate) fn studio_picker(&mut self, frame: &eframe::Frame) {
+        self.sequence_picker(frame);
         if !std::mem::take(&mut self.offline.picker) {
             return;
         }
@@ -246,6 +282,8 @@ impl Controller {
 pub(crate) fn show(c: &mut Controller, ctx: &egui::Context) {
     let s = &mut c.offline;
     s.alpha.show(ctx);
+    sequence::show(c, ctx);
+    let s = &mut c.offline;
     if !s.open {
         return;
     }

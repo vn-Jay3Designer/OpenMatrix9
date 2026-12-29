@@ -85,7 +85,10 @@ impl Server {
         let result = match outcome {
             Ok(DispatchOutcome::File(_)) => json!({"ok": false, "error": window_only(&feature).unwrap_or_default()}),
             Ok(DispatchOutcome::StlExport) => json!({"ok": true, "stl": "selection ready; call om9_export_stl with a destination path"}),
-            Ok(_) => json!({"ok": true}),
+            Ok(_) => match Controller::studio_usage(&feature) {
+                Some(usage) => json!({"ok": true, "usage": usage}),
+                None => json!({"ok": true}),
+            },
             Err(om9_core::Error::Unsupported(why)) => {
                 json!({"ok": false, "error": window_only(&feature).map_or_else(|| format!("unsupported {why}"), str::to_owned)})
             }
