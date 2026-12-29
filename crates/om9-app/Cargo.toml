@@ -33,6 +33,7 @@ om9-addon-curves = { path = "../../addons/curves", default-features = false }
 om9-addon-surfaces = { path = "../../addons/surfaces" }
 om9-addon-curve-tools = { path = "../../addons/curve_tools" }
 om9-kernel = { path = "../om9-kernel", optional = true }
+flate2 = "=1.1.10"
 serde.workspace = true
 skrifa = "=0.44.0"
 epaint_default_fonts = "=0.36.2"

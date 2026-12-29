@@ -117,6 +117,11 @@ impl Controller {
     pub fn tr(&self) -> &om9_addons::i18n::Tr {
         &self.tr
     }
+    /// Use this language table directly (headless tests and screenshots without the add-on).
+    #[doc(hidden)]
+    pub fn set_translator(&mut self, tr: om9_addons::i18n::Tr) {
+        self.tr = tr;
+    }
     /// Rebuild the command-name table after an add-on was installed, enabled or disabled.
     pub fn refresh_addon_names(&mut self, features: &[FeatureName<'_>]) {
         let (tr, errors) = match self.addons.as_ref().map(|h| h.lock()) {

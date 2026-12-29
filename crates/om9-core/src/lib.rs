@@ -44,6 +44,7 @@ pub mod metal_price;
 pub mod metal_table;
 pub mod metal_union;
 pub mod metal_weight;
+pub mod price_reader;
 pub mod annotation;
 pub mod point_alignment;
 pub mod mesh_csg;

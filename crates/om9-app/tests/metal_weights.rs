@@ -807,3 +807,19 @@ fn metal_weights_by_command_line_sets_price_source_and_price_and_reports_the_amo
     controller.submit("MetalWeights source=GoldAPI").unwrap();
     assert_eq!(controller.metal_pricing().source, om9_core::metal_price::PriceSource::GoldApi);
 }
+
+#[test]
+fn a_price_sheet_from_a_file_prices_the_metals_through_the_command_line() {
+    let dir = std::env::temp_dir().join(format!("om9-price-sheet-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let csv = dir.join("bảng giá.csv");
+    std::fs::write(&csv, "Loại;Mua (đ/chỉ);Bán (đ/chỉ)\nVàng 18K;8.950.000;9.300.000\nVàng 14K;7.000.000;7.350.000\nBạc 925;90.000;96.000\n").unwrap();
+    let mut controller = controller_with(vec![box_entity("ring", [10.0, 10.0, 10.0])]);
+    let line = format!("MetalWeights prices_from=\"{}\" accept_prices", csv.display());
+    controller.submit(&line).unwrap();
+    assert_eq!(controller.metal_pricing().price("gold_18k_yellow").unwrap().per_chi, 9_300_000.0);
+    assert_eq!(controller.metal_pricing().price("sterling_silver").unwrap().per_chi, 96_000.0);
+    assert!(controller.submit("MetalWeights prices_from=C:/nowhere/x.docx").is_err());
+    assert!(controller.submit("MetalWeights accept_prices").is_err(), "nothing waits to be accepted");
+    let _ = std::fs::remove_dir_all(&dir);
+}

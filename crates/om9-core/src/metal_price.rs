@@ -56,8 +56,8 @@ impl PriceSource {
             (Self::Swissquote, false) => "Swissquote (world)",
             (Self::Link, true) => "Gắn link",
             (Self::Link, false) => "From a link",
-            (Self::Image, true) => "Gắn hình",
-            (Self::Image, false) => "From a picture",
+            (Self::Image, true) => "Gắn hình / file",
+            (Self::Image, false) => "From a picture or file",
             (Self::Manual, true) => "Tự nhập",
             (Self::Manual, false) => "Manual",
         }
@@ -137,6 +137,8 @@ pub struct PriceQuote {
     /// Read from free text but out of line with the other rows or the live price: shown as
     /// "not read for sure" and never used for a total.
     pub doubtful: bool,
+    /// Gold unless the source names silver, platinum or palladium.
+    pub metal: crate::price_reader::QuoteMetal,
 }
 
 /// A fetched table.
@@ -200,7 +202,15 @@ impl PriceTable {
     pub fn quote(&self, fineness_permille: u16) -> Option<&PriceQuote> {
         self.quotes
             .iter()
+            .filter(|q| q.metal == crate::price_reader::QuoteMetal::Gold)
             .filter(|q| !q.doubtful && q.fineness_permille.abs_diff(fineness_permille) <= FINENESS_MATCH_PERMILLE)
+            .min_by_key(|q| q.fineness_permille.abs_diff(fineness_permille))
+    }
+
+    /// The quote of a silver, platinum or palladium row read from a page or note.
+    pub fn quote_of(&self, metal: crate::price_reader::QuoteMetal, fineness_permille: u16) -> Option<&PriceQuote> {
+        self.quotes.iter()
+            .filter(|q| q.metal == metal && !q.doubtful && q.fineness_permille.abs_diff(fineness_permille) <= 30)
             .min_by_key(|q| q.fineness_permille.abs_diff(fineness_permille))
     }
 }
@@ -245,7 +255,7 @@ pub fn parse_sjc(json: &str) -> Result<PriceTable> {
         let (Some(fine), Some(buy), Some(sell)) = (fineness_in(name), row.get("BuyValue").and_then(number), row.get("SellValue").and_then(number)) else { continue };
         // Thousand đồng per lượng, or đồng per lượng if the feed ever sends full values.
         let scale = if sell < 1.0e6 { 1000.0 / 10.0 } else { 1.0 / 10.0 };
-        quotes.push(PriceQuote { fineness_permille: fine, label: name.to_owned(), buy_per_chi: buy * scale, sell_per_chi: sell * scale, doubtful: false });
+        quotes.push(PriceQuote { fineness_permille: fine, label: name.to_owned(), buy_per_chi: buy * scale, sell_per_chi: sell * scale, doubtful: false, metal: Default::default() });
     }
     if quotes.is_empty() { return Err(Error::Missing("SJC jewellery prices")); }
     let published = root.get("latestDate").and_then(|d| d.as_str()).unwrap_or("").to_owned();
@@ -267,7 +277,7 @@ pub fn parse_pnj(json: &str) -> Result<PriceTable> {
         let (Some(fine), Some(buy), Some(sell)) = (fineness_in(name), row.get("giamua").and_then(number), row.get("giaban").and_then(number)) else { continue };
         let scale = if sell < 1.0e5 { 1000.0 } else { 1.0 };
         if quotes.iter().any(|q: &PriceQuote| q.fineness_permille == fine) { continue; }
-        quotes.push(PriceQuote { fineness_permille: fine, label: name.to_owned(), buy_per_chi: buy * scale, sell_per_chi: sell * scale, doubtful: false });
+        quotes.push(PriceQuote { fineness_permille: fine, label: name.to_owned(), buy_per_chi: buy * scale, sell_per_chi: sell * scale, doubtful: false, metal: Default::default() });
     }
     if quotes.is_empty() { return Err(Error::Missing("PNJ jewellery prices")); }
     let published = root.get("updateDate").and_then(|d| d.as_str()).unwrap_or("").to_owned();
@@ -288,7 +298,7 @@ pub fn parse_mihong(json: &str) -> Result<PriceTable> {
         let (Some(buy), Some(sell)) = (row.get("buyingPrice").and_then(number), row.get("sellingPrice").and_then(number)) else { continue };
         let scale = if sell < 1.0e5 { 1000.0 } else { 1.0 };
         if published.is_empty() { published = row.get("dateTime").and_then(|d| d.as_str()).unwrap_or("").to_owned(); }
-        quotes.push(PriceQuote { fineness_permille: fine, label: format!("Mi Hồng {code}"), buy_per_chi: buy * scale, sell_per_chi: sell * scale, doubtful: false });
+        quotes.push(PriceQuote { fineness_permille: fine, label: format!("Mi Hồng {code}"), buy_per_chi: buy * scale, sell_per_chi: sell * scale, doubtful: false, metal: Default::default() });
     }
     if quotes.is_empty() { return Err(Error::Missing("Mi Hong jewellery prices")); }
     Ok(PriceTable { quotes, published, world: None })
@@ -333,6 +343,8 @@ pub fn html_to_text(html: &str) -> String {
 
 /// The fineness (‰) a line of a price board names: "18K", "750", "Nữ trang 58.3%", "Vàng 9999"…
 /// Karat words win over bare numbers; a bare number counts only when it is a known fineness.
+pub(crate) fn line_fineness_pub(line: &str) -> Option<u16> { line_fineness(line) }
+
 fn line_fineness(line: &str) -> Option<u16> {
     let lower = line.to_lowercase();
     let tokens: Vec<&str> = lower.split(|c: char| !(c.is_alphanumeric() || c == '.' || c == ',' || c == '%')).filter(|t| !t.is_empty()).collect();
@@ -357,47 +369,11 @@ fn line_fineness(line: &str) -> Option<u16> {
     None
 }
 
-/// Price figures in a line, as written (separators removed), skipping the fineness itself.
-fn line_numbers(line: &str) -> Vec<f64> {
-    let mut out = Vec::new();
-    let mut current = String::new();
-    let flush = |current: &mut String, out: &mut Vec<f64>| {
-        // A purity mark ("9999", "999.9", "99.99") is never a price.
-        if is_purity_mark(current.trim_end_matches(['.', ','])) { current.clear(); return; }
-        let digits: String = current.chars().filter(char::is_ascii_digit).collect();
-        let grouped = current.contains(['.', ',']);
-        // 4+ digits, or a grouped figure like 9.563 / 100,51.
-        if digits.len() >= 4 || (grouped && digits.len() >= 4) {
-            let value = if grouped && current.matches(['.', ',']).count() == 1 && current.rsplit(['.', ',']).next().is_some_and(|d| d.len() != 3) {
-                current.replace(',', ".").parse::<f64>().ok()
-            } else {
-                digits.parse::<f64>().ok()
-            };
-            if let Some(v) = value { out.push(v); }
-        }
-        current.clear();
-    };
-    for c in line.chars() {
-        if c.is_ascii_digit() || ((c == '.' || c == ',') && !current.is_empty()) { current.push(c); }
-        else { flush(&mut current, &mut out); }
-    }
-    flush(&mut current, &mut out);
-    out
-}
-
 /// Gold purity as written on boards: 9999, 999.9, 99.99, 999, 99.9, 9.999 is not one (a price).
+pub(crate) fn is_purity_mark_pub(token: &str) -> bool { is_purity_mark(token) }
+
 fn is_purity_mark(token: &str) -> bool {
     matches!(token, "9999" | "999.9" | "999,9" | "99.99" | "99,99" | "999" | "99.9" | "99,9" | "9999.9" | "99999")
-}
-
-/// Turn a figure into đồng per chỉ by trying the units boards use (đồng/chỉ, nghìn/chỉ,
-/// nghìn/lượng, triệu/lượng, đồng/lượng) and keeping the one where the price of the pure-gold
-/// equivalent is plausible (6 to 40 million đồng per chỉ).
-fn per_chi(value: f64, fineness: u16) -> Option<f64> {
-    let pure = |v: f64| v / (fineness.max(1) as f64 / 1000.0);
-    [value, value * 1000.0, value * 100.0, value * 100_000.0, value / 10.0]
-        .into_iter()
-        .find(|v| (6.0e6..=4.0e7).contains(&pure(*v)))
 }
 
 /// Windows OCR words, one per line as `x<TAB>y<TAB>height<TAB>text`, put back into rows: words
@@ -460,34 +436,9 @@ pub fn ocr_digits(line: &str) -> String {
 /// block). The higher figure is the sell price. Purity marks are never prices, and a row out of
 /// line with the others is kept as doubtful instead of being used.
 pub fn parse_text(text: &str) -> Result<PriceTable> {
-    let text = if text.contains('<') && text.contains('>') { html_to_text(text) } else { text.to_owned() };
-    let lines: Vec<String> = text.lines().map(|l| ocr_digits(l.trim())).filter(|l| !l.is_empty()).collect();
-    let mut quotes: Vec<PriceQuote> = Vec::new();
-    for (index, line) in lines.iter().enumerate() {
-        if line.len() < 3 || line.len() > 400 { continue; }
-        let Some(fine) = line_fineness(line) else { continue };
-        let usable = |v: &f64| (*v as u16) != fine && !(*v >= 1900.0 && *v <= 2100.0);
-        let mut prices: Vec<f64> = line_numbers(line).into_iter().filter(usable).filter_map(|v| per_chi(v, fine)).collect();
-        if prices.is_empty() {
-            // Cells on the following lines, up to the next karat name.
-            for next in lines.iter().skip(index + 1).take(4) {
-                if line_fineness(next).is_some() { break; }
-                prices.extend(line_numbers(next).into_iter().filter(usable).filter_map(|v| per_chi(v, fine)));
-                if prices.len() >= 2 { break; }
-            }
-        }
-        if prices.is_empty() { continue; }
-        let sell = prices.iter().cloned().fold(0.0, f64::max);
-        let buy = prices.iter().cloned().fold(f64::INFINITY, f64::min);
-        let label: String = line.chars().take(60).collect();
-        let quote = PriceQuote { fineness_permille: fine, label, buy_per_chi: buy, sell_per_chi: sell, doubtful: false };
-        match quotes.iter().position(|q| q.fineness_permille == fine) {
-            Some(_) => continue,
-            None => quotes.push(quote),
-        }
-    }
+    let reading = crate::price_reader::read_prices(text, crate::price_reader::PriceLayout::default(), None);
+    let quotes: Vec<PriceQuote> = reading.rows.iter().filter(|r| !r.duplicate).map(crate::price_reader::ReadRow::quote).collect();
     if quotes.is_empty() { return Err(Error::Missing("karat prices in the text")); }
-    check_quotes(&mut quotes, None);
     Ok(PriceTable { quotes, published: String::new(), world: None })
 }
 
@@ -502,15 +453,17 @@ pub fn pure_equivalent(quote: &PriceQuote) -> f64 {
 pub fn check_quotes(quotes: &mut [PriceQuote], reference: Option<f64>) {
     for q in quotes.iter_mut() {
         if q.buy_per_chi < q.sell_per_chi * 0.65 { q.doubtful = true; }
-        if let Some(r) = reference.filter(|r| *r > 0.0)
+        if q.metal == crate::price_reader::QuoteMetal::Gold && let Some(r) = reference.filter(|r| *r > 0.0)
             && (pure_equivalent(q) / r - 1.0).abs() > 0.35 { q.doubtful = true; }
     }
-    let mut pure: Vec<f64> = quotes.iter().filter(|q| !q.doubtful).map(pure_equivalent).collect();
-    if pure.len() < 2 { return; }
-    pure.sort_by(f64::total_cmp);
-    let median = if pure.len() % 2 == 1 { pure[pure.len() / 2] } else { (pure[pure.len() / 2 - 1] + pure[pure.len() / 2]) / 2.0 };
-    for q in quotes.iter_mut() {
-        if (pure_equivalent(q) / median - 1.0).abs() > 0.30 { q.doubtful = true; }
+    for metal in crate::price_reader::QuoteMetal::ALL {
+        let mut pure: Vec<f64> = quotes.iter().filter(|q| q.metal == metal && !q.doubtful).map(pure_equivalent).collect();
+        if pure.len() < 2 { continue; }
+        pure.sort_by(f64::total_cmp);
+        let median = if pure.len() % 2 == 1 { pure[pure.len() / 2] } else { (pure[pure.len() / 2 - 1] + pure[pure.len() / 2]) / 2.0 };
+        for q in quotes.iter_mut().filter(|q| q.metal == metal) {
+            if (pure_equivalent(q) / median - 1.0).abs() > 0.30 { q.doubtful = true; }
+        }
     }
 }
 

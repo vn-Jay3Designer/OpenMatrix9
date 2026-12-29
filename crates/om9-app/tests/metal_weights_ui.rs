@@ -5,9 +5,14 @@ use eframe::egui::{self, Event, Modifiers, Pos2, Rect, Shape, Vec2};
 use om9_app::{session::InvocationOrigin, ui::MatrixApp};
 use om9_core::model::Document;
 
+thread_local! {
+    /// Screen height of the test window: a tall one shows the whole panel without scrolling.
+    static HEIGHT: std::cell::Cell<f32> = const { std::cell::Cell::new(900.) };
+}
+
 fn frame(app: &mut MatrixApp, ctx: &egui::Context, events: Vec<Event>) -> egui::FullOutput {
     let mut output = ctx.run_ui(egui::RawInput {
-        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280., 900.))),
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280., HEIGHT.with(|h| h.get())))),
         events, ..Default::default()
     }, |ui| app.show(ui));
     output.textures_delta.clear();
@@ -47,6 +52,25 @@ fn wait_metal(app: &mut MatrixApp, ctx: &egui::Context) {
     }
 }
 
+/// Click the section header `label` (the panel must show it).
+fn scroll_down(app: &mut MatrixApp, ctx: &egui::Context, inside: &str, by: f32) {
+    let out = frame(app, ctx, vec![]);
+    let over = out.shapes.iter().find_map(|item| find_text(&item.shape, inside)).expect("panel text");
+    frame(app, ctx, vec![Event::PointerMoved(over), Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0., -by), modifiers: Modifiers::NONE, phase: egui::TouchPhase::Move,
+    }]);
+    for _ in 0..3 { frame(app, ctx, vec![]); }
+}
+
+fn open_section(app: &mut MatrixApp, ctx: &egui::Context, _inside: &str, label: &str) {
+    for _ in 0..4 { frame(app, ctx, vec![]); }
+    let out = frame(app, ctx, vec![]);
+    let header = out.shapes.iter().find_map(|item| find_text(&item.shape, label))
+        .unwrap_or_else(|| { let mut found = Vec::new(); for item in &out.shapes { texts(&item.shape, &mut found); } panic!("{label}: {found:?}") });
+    click(app, ctx, header);
+    frame(app, ctx, vec![]);
+}
+
 #[test]
 fn builder_opens_without_selection_and_calculates_after_selecting_a_solid() {
     let mut app = MatrixApp::new(Document::with_template_tolerance("metal panel")).unwrap();
@@ -72,15 +96,22 @@ fn builder_opens_without_selection_and_calculates_after_selecting_a_solid() {
     assert!((gold.1.total_volume_mm3 - 6000.).abs() < 1e-6);
     assert!((gold.1.total_grams - 92.46).abs() < 1e-6);
     let previous = report.clone();
+    // The filters sit under "Weighing settings", closed once there is a result.
+    HEIGHT.with(|h| h.set(2400.));
+    open_section(&mut app, &ctx, "ALL METALS COMPARED", "Weighing settings");
     let out = frame(&mut app, &ctx, vec![]);
     let reference = out.shapes.iter().find_map(|item| find_text(&item.shape, "OM9 reference")).unwrap();
     click(&mut app, &ctx, reference);
     app.controller.submit("Calculate").unwrap();
     wait_metal(&mut app, &ctx);
     assert_eq!(app.controller.metal_catalog_report(), Some(&previous));
+    for _ in 0..3 { frame(&mut app, &ctx, vec![]); }
+    let out = frame(&mut app, &ctx, vec![]);
+    let reference = out.shapes.iter().find_map(|item| find_text(&item.shape, "OM9 reference")).unwrap_or(reference);
     click(&mut app, &ctx, reference);
     // The panel grows to fit the new table: let its size settle before reading positions.
     for _ in 0..3 { frame(&mut app, &ctx, vec![]); }
+    scroll_down(&mut app, &ctx, "Weighing settings", 1500.);
     let out = frame(&mut app, &ctx, vec![]);
     let dropdown = out.shapes.iter().find_map(|item| find_text(&item.shape, "All visible materials"))
         .unwrap_or_else(|| { let mut found = Vec::new(); for item in &out.shapes { texts(&item.shape, &mut found); } panic!("dropdown: {found:?}") });
@@ -277,6 +308,7 @@ fn metal_panel_renders_catalog_and_single_results_table_and_metal_only_filter() 
 
 #[test]
 fn panel_shows_the_welded_body_parts_price_and_order_total() {
+    HEIGHT.with(|h| h.set(2400.));
     let mut app = MatrixApp::new(Document::with_template_tolerance("metal weld ui")).unwrap();
     app.controller.submit("Box 10 10 10").unwrap();
     app.controller.submit("Box 10 10 20").unwrap();
@@ -298,14 +330,16 @@ fn panel_shows_the_welded_body_parts_price_and_order_total() {
     for item in &out.shapes { texts(&item.shape, &mut seen); }
     let add = out.shapes.iter().find_map(|item| find_text(&item.shape, "+ Add to order (0)")).unwrap();
     click(&mut app, &ctx, add);
-    // The lower sections sit below the fold of the builder panel: scroll it.
-    let over = out.shapes.iter().find_map(|item| find_text(&item.shape, "WELDED BODY")).unwrap();
-    frame(&mut app, &ctx, vec![Event::PointerMoved(over), Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0., -1000.), modifiers: Modifiers::NONE, phase: egui::TouchPhase::Move,
-    }]);
-    let scrolled = frame(&mut app, &ctx, vec![]);
-    for item in &scrolled.shapes { texts(&item.shape, &mut seen); }
-    for needle in ["WELDED BODY", "Overlap removed", "PER PART", "ITEM TOTAL", "30.820 g", "9.146.000"] {
+    // The item's numbers come first, big.
+    for needle in ["Weight", "Amount", "30.820 g", "9.146.000 đ", "75.167.925 đ"] {
+        assert!(seen.iter().any(|t| t.contains(needle)), "card misses {needle}: {seen:?}");
+    }
+    // PER PART sits under the table; the welded body under "Weighing settings", further down.
+    for item in &frame(&mut app, &ctx, vec![]).shapes { texts(&item.shape, &mut seen); }
+    open_section(&mut app, &ctx, "ALL METALS COMPARED", "Weighing settings");
+    scroll_down(&mut app, &ctx, "Weighing settings", 1000.);
+    for _ in 0..3 { for item in &frame(&mut app, &ctx, vec![]).shapes { texts(&item.shape, &mut seen); } }
+    for needle in ["Welded body", "Overlap removed", "PER PART", "30.820 g", "9.146.000"] {
         assert!(seen.iter().any(|t| t.contains(needle)), "missing {needle}: {seen:?}");
     }
     // 30.82 g = 8.21867 chỉ × 9.146.000 đ = 75.167.925 đ.
@@ -386,3 +420,5 @@ fn the_default_width_panel_shows_price_source_price_and_amount_without_scrolling
         assert!(visible(&out, needle), "{needle} is hidden: {seen:?}");
     }
 }
+
+

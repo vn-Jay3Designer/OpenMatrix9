@@ -2069,6 +2069,7 @@ version = "0.1.0"
 dependencies = [
  "eframe",
  "epaint_default_fonts",
+ "flate2",
  "glam",
  "image",
  "om9-addon-abi",

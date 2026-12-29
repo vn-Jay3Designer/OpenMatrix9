@@ -4,6 +4,7 @@
 //! price board (Windows OCR), all fetched off the UI thread; typed shop prices; an order list.
 use super::Controller;
 use om9_core::metal_price::{PriceSource, PriceTable, STALE_AFTER_SECONDS, VIETCOMBANK_RATES};
+use om9_core::price_reader::{PriceLayout, QuoteMetal, Reading, mark_doubtful, read_prices};
 use om9_core::metal_table::{Element, MetalGroup, spec};
 use om9_core::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -32,15 +33,48 @@ pub struct SavedPrices {
     /// Pure-gold sell price per chỉ from the last live feed, and when (seconds since the epoch):
     /// prices read from a link or a picture are checked against it.
     pub pure_reference: Option<(f64, u64)>,
+    /// The unit layout the user confirmed for a site or kind of file ("luong*1000 VND"), by key.
+    pub layouts: BTreeMap<String, String>,
+    /// The last USD sell rate (Vietcombank), for dollar prices read from a page or file.
+    pub usd_vnd: Option<f64>,
 }
 
-/// Where "Gắn hình" takes its picture from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Where "Gắn hình / file" takes its prices from.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImageInput {
-    /// Choose a file (PNG, JPG, BMP…).
+    /// Choose a file: a picture, PDF, text, CSV or spreadsheet.
     Pick,
-    /// The picture on the clipboard (Ctrl+V / Print Screen).
+    /// The clipboard (Ctrl+V): a picture, a screenshot, a copied file or copied text.
     Paste,
+    /// A file dropped on the panel or named on the command line.
+    File(std::path::PathBuf),
+}
+
+/// Rows read from a page, picture or file, waiting for the user to check them. Nothing reaches
+/// the metal table until [`MetalPricing::accept_review`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PriceReview {
+    pub source: PriceSource,
+    /// The page, file name, "ảnh dán" or "chữ dán".
+    pub origin: String,
+    /// The key a confirmed layout is remembered under (site host, "file:xlsx", "paste").
+    pub key: String,
+    pub text: String,
+    /// The unit layout the user chose (detect = what the source says).
+    pub layout: PriceLayout,
+    pub reading: Reading,
+    /// Rows the user keeps (by default: not doubtful, first of each metal and fineness).
+    pub keep: Vec<bool>,
+}
+
+impl PriceReview {
+    fn read(&mut self, usd_vnd: Option<f64>, reference: Option<f64>) {
+        let text = std::mem::take(&mut self.text);
+        self.reading = std::panic::catch_unwind(|| read_prices(&text, self.layout, usd_vnd)).unwrap_or_default();
+        self.text = text;
+        mark_doubtful(&mut self.reading.rows, reference);
+        self.keep = self.reading.rows.iter().map(|r| !r.doubtful && !r.duplicate).collect();
+    }
 }
 
 /// Where a row's price came from.
@@ -93,6 +127,10 @@ pub struct MetalPricing {
     rates: Option<(String, SystemTime)>,
     /// Pure-gold sell price per chỉ from the last live feed (see [`SavedPrices::pure_reference`]).
     pub pure_reference: Option<(f64, SystemTime)>,
+    /// Rows read from a page, picture or file, waiting to be checked.
+    pub review: Option<PriceReview>,
+    pub layouts: BTreeMap<String, String>,
+    pub usd_vnd: Option<f64>,
 }
 
 /// A reference older than this is not used to check read prices.
@@ -131,7 +169,7 @@ fn fetch(url: &str, headers: &[&str], limit: usize) -> std::result::Result<Strin
     // A browser-like agent: some shop pages refuse unknown clients.
     command.args(["-sS", "-L", "--compressed", "--max-time", &FETCH_TIMEOUT_SECONDS.to_string(),
         "-A", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) OM9"]);
-    for header in headers { command.args(["-H", header]); }
+    for header in headers { if header.starts_with("--") { command.arg(header); } else { command.args(["-H", header]); } }
     command.arg("--").arg(url);
     no_window(&mut command);
     let output = command.output().map_err(|e| format!("curl: {e}"))?;
@@ -152,64 +190,169 @@ pub fn valid_link(link: &str) -> bool {
 /// Windows OCR (Windows.Media.Ocr, built into Windows 10/11) through Windows PowerShell. Prints
 /// every word as `x<TAB>y<TAB>height<TAB>text`; [`om9_core::metal_price::ocr_words_to_text`]
 /// puts the rows back together.
-const OCR_SCRIPT: &str = r#"param([string]$Mode)
+const OCR_SCRIPT: &str = r##"param([string]$Mode, [string]$Path)
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, System.Runtime.WindowsRuntime
 $path = $null
 if ($Mode -eq 'paste') {
   $img = [System.Windows.Forms.Clipboard]::GetImage()
-  if (-not $img) { $files = [System.Windows.Forms.Clipboard]::GetFileDropList(); if ($files.Count -gt 0) { $path = $files[0] } }
+  if (-not $img) {
+    $files = [System.Windows.Forms.Clipboard]::GetFileDropList()
+    if ($files.Count -gt 0) { [Console]::Out.WriteLine("#PATH`t" + $files[0]); exit 0 }
+    $text = [System.Windows.Forms.Clipboard]::GetText()
+    if ($text) { [Console]::Out.WriteLine('#TEXT'); [Console]::Out.Write($text); exit 0 }
+  }
   else { $path = Join-Path $env:TEMP 'om9-price-board.png'; $img.Save($path, [System.Drawing.Imaging.ImageFormat]::Png) }
   if (-not $path) { [Console]::Error.WriteLine('NO_CLIPBOARD_IMAGE'); exit 3 }
-} else {
+} elseif ($Mode -eq 'pick') {
   $owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false }
   $dialog = New-Object System.Windows.Forms.OpenFileDialog
-  $dialog.Filter = 'Images|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff|All files|*.*'
+  $dialog.Filter = 'Price files|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff;*.pdf;*.txt;*.md;*.csv;*.tsv;*.xlsx;*.xlsm;*.ods;*.htm;*.html|All files|*.*'
   if ($dialog.ShowDialog($owner) -ne 'OK') { exit 4 }
-  $path = $dialog.FileName
-}
+  [Console]::Out.WriteLine("#PATH`t" + $dialog.FileName); exit 0
+} else { $path = $Path }
 $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
 $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
 $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics, ContentType = WindowsRuntime]
 $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' })[0]
 function Await($op, [Type]$type) { $task = $asTask.MakeGenericMethod($type).Invoke($null, @($op)); $null = $task.Wait(-1); $task.Result }
 $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($path)) ([Windows.Storage.StorageFile])
-$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
-$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-$bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
 $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
 if (-not $engine) { $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage((New-Object Windows.Globalization.Language 'en-US')) }
 if (-not $engine) { [Console]::Error.WriteLine('NO_OCR_LANGUAGE'); exit 5 }
-$result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+$streams = @()
+if ($path.ToLower().EndsWith('.pdf')) {
+  # A PDF: each of the first 4 pages drawn at twice its size, then read like a picture.
+  $null = [Windows.Data.Pdf.PdfDocument, Windows.Data.Pdf, ContentType = WindowsRuntime]
+  $pdf = Await ([Windows.Data.Pdf.PdfDocument]::LoadFromFileAsync($file)) ([Windows.Data.Pdf.PdfDocument])
+  for ($i = 0; $i -lt [Math]::Min(4, $pdf.PageCount); $i++) {
+    $page = $pdf.GetPage($i)
+    $out = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
+    $opt = New-Object Windows.Data.Pdf.PdfPageRenderOptions
+    $opt.DestinationWidth = [uint32]($page.Size.Width * 2)
+    $asAction = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncAction' })[0]
+    $null = $asAction.Invoke($null, @($page.RenderToStreamAsync($out, $opt))).Wait(-1)
+    $streams += $out
+  }
+} else {
+  $streams += (Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream]))
+}
 $inv = [Globalization.CultureInfo]::InvariantCulture
-foreach ($line in $result.Lines) { foreach ($w in $line.Words) {
-  $r = $w.BoundingRect
-  [Console]::Out.WriteLine(($r.X.ToString($inv) + "`t" + $r.Y.ToString($inv) + "`t" + $r.Height.ToString($inv) + "`t" + $w.Text))
-} }
-"#;
+$top = 0.0
+foreach ($stream in $streams) {
+  $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+  $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+  $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+  foreach ($line in $result.Lines) { foreach ($w in $line.Words) {
+    $r = $w.BoundingRect
+    [Console]::Out.WriteLine(($r.X.ToString($inv) + "`t" + ($r.Y + $top).ToString($inv) + "`t" + $r.Height.ToString($inv) + "`t" + $w.Text))
+  } }
+  $top += $bitmap.PixelHeight + 100
+}
+"##;
 
-fn ocr(input: ImageInput) -> std::result::Result<String, String> {
-    if !cfg!(windows) { return Err("đọc ảnh (OCR) chỉ có trên Windows".into()); }
+/// Run the Windows helper: pick a file, read the clipboard, or OCR a picture/PDF.
+fn run_ocr_script(mode: &str, path: Option<&Path>) -> std::result::Result<String, String> {
+    if !cfg!(windows) { return Err("đọc ảnh/PDF (OCR) và chọn file chỉ có trên Windows; trên máy này hãy kéo thả file chữ, CSV hoặc Excel".into()); }
     let script = std::env::temp_dir().join("om9-price-ocr.ps1");
     // UTF-8 with BOM so Windows PowerShell 5.1 reads the script as UTF-8.
     std::fs::write(&script, [b"\xEF\xBB\xBF".as_slice(), OCR_SCRIPT.as_bytes()].concat()).map_err(|e| format!("OCR script: {e}"))?;
     let mut command = std::process::Command::new("powershell.exe");
-    command.args(["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script)
-        .args(["-Mode", if input == ImageInput::Paste { "paste" } else { "pick" }]);
-    // The file dialog needs a window, so only the paste run is hidden.
-    if input == ImageInput::Paste { no_window(&mut command); }
+    command.args(["-NoProfile", "-NonInteractive", "-STA", "-ExecutionPolicy", "Bypass", "-File"]).arg(&script).args(["-Mode", mode]);
+    if let Some(path) = path { command.arg("-Path").arg(path); }
+    // The file dialog needs a window, so only the other runs are hidden.
+    if mode != "pick" { no_window(&mut command); }
     let output = command.output().map_err(|e| format!("PowerShell: {e}"))?;
     let _ = std::fs::remove_file(&script);
     match output.status.code() {
-        Some(0) => {}
-        Some(3) => return Err("trong clipboard không có ảnh (chụp màn hình hoặc Copy ảnh trước)".into()),
-        Some(4) => return Err("chưa chọn ảnh".into()),
-        Some(5) => return Err("Windows chưa có ngôn ngữ OCR (Cài đặt › Ngôn ngữ › thêm English)".into()),
-        _ => return Err(String::from_utf8_lossy(&output.stderr).trim().lines().next().unwrap_or("OCR failed").chars().take(200).collect()),
+        Some(0) => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
+        Some(3) => Err("trong clipboard không có ảnh, file hay chữ (chụp màn hình hoặc Copy trước)".into()),
+        Some(4) => Err("chưa chọn file".into()),
+        Some(5) => Err("Windows chưa có ngôn ngữ OCR (Cài đặt › Ngôn ngữ › thêm English)".into()),
+        _ => Err(String::from_utf8_lossy(&output.stderr).trim().lines().next().unwrap_or("OCR failed").chars().take(200).collect()),
     }
-    let words = String::from_utf8_lossy(&output.stdout);
-    Ok(om9_core::metal_price::ocr_words_to_text(&words))
+}
+
+/// Text of a price file: read directly, or by OCR for pictures and PDF.
+fn read_price_file(path: &Path) -> std::result::Result<String, String> {
+    use super::price_files::PriceFileKind;
+    match PriceFileKind::of(path) {
+        Some(kind) if kind.needs_ocr() => run_ocr_script("file", Some(path)).map(|words| om9_core::metal_price::ocr_words_to_text(&words)),
+        _ => super::price_files::read_text(path),
+    }
+}
+
+/// The text behind an input, where it came from, and the key its layout is remembered under.
+fn read_input(input: ImageInput) -> std::result::Result<Vec<String>, String> {
+    let file = |path: std::path::PathBuf| {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+        read_price_file(&path).map(|text| vec![text, name, format!("file:{ext}")])
+    };
+    let picked = |out: String| -> std::result::Result<Vec<String>, String> {
+        if let Some(path) = out.strip_prefix("#PATH\t") { return file(std::path::PathBuf::from(path.trim())); }
+        if let Some(text) = out.strip_prefix("#TEXT") { return Ok(vec![text.trim_start_matches(['\r', '\n']).to_owned(), "chữ dán".into(), "paste".into()]); }
+        Ok(vec![om9_core::metal_price::ocr_words_to_text(&out), "ảnh dán".into(), "paste".into()])
+    };
+    match input {
+        ImageInput::File(path) => file(path),
+        ImageInput::Pick => picked(run_ocr_script("pick", None)?),
+        ImageInput::Paste => picked(run_ocr_script("paste", None)?),
+    }
+}
+
+/// Whether robots.txt lets a program read `path`: the rules for "*" (or "om9"), longest match
+/// wins, Allow wins a tie. Shops that refuse automatic reading are never read.
+pub fn robots_allows(robots: &str, path: &str) -> bool {
+    let mut rules: Vec<(bool, String)> = Vec::new();
+    let mut ours = false;
+    let mut in_agents = false;
+    for line in robots.lines() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        let Some((key, value)) = line.split_once(':') else { continue };
+        let (key, value) = (key.trim().to_ascii_lowercase(), value.trim());
+        match key.as_str() {
+            "user-agent" => {
+                if !in_agents { ours = false; }
+                in_agents = true;
+                let agent = value.to_ascii_lowercase();
+                if agent == "*" || agent.contains("om9") { ours = true; }
+            }
+            "allow" | "disallow" => {
+                in_agents = false;
+                if ours && !value.is_empty() { rules.push((key == "allow", value.to_owned())); }
+            }
+            _ => in_agents = false,
+        }
+    }
+    let matches = |pattern: &str| {
+        let (pattern, anchored) = pattern.strip_suffix('$').map_or((pattern, false), |p| (p, true));
+        let parts: Vec<&str> = pattern.split('*').collect();
+        let mut at = 0usize;
+        for (i, part) in parts.iter().enumerate() {
+            if i == 0 { if !path.starts_with(part) { return false; } at = part.len(); continue; }
+            match path[at..].find(part) { Some(found) => at += found + part.len(), None => return false }
+        }
+        !anchored || at == path.len() || parts.last().is_some_and(|p| p.is_empty())
+    };
+    rules.iter().filter(|(_, p)| matches(p)).max_by_key(|(allow, p)| (p.len(), *allow)).is_none_or(|(allow, _)| *allow)
+}
+
+/// Read a web page the polite way: robots.txt first, a clear message when the site refuses.
+fn fetch_page(url: &str) -> std::result::Result<String, String> {
+    let (scheme, rest) = url.split_once("://").ok_or("link")?;
+    let (host, path) = rest.split_once('/').map_or((rest, "/".to_owned()), |(h, p)| (h, format!("/{p}")));
+    if let Ok(robots) = fetch(&format!("{scheme}://{host}/robots.txt"), &[], 256 * 1024)
+        && !robots.trim_start().starts_with('<')
+        && !robots_allows(&robots, &path)
+    {
+        return Err("REFUSED robots".into());
+    }
+    fetch(url, &["--fail"], MAX_PAGE_BYTES).map_err(|e| {
+        let code = [401, 403, 429, 451].into_iter().find(|c| e.contains(&format!(" {c}")));
+        match code { Some(c) => format!("REFUSED {c}"), None => e }
+    })
 }
 
 impl MetalPricing {
@@ -219,10 +362,13 @@ impl MetalPricing {
         let Ok(saved) = serde_json::from_str::<SavedPrices>(&text) else { return };
         self.typed = saved.per_chi.into_iter().filter(|(_, v)| v.is_finite() && *v > 0.0).collect();
         self.typed_at = saved.typed_at.map(|s| SystemTime::UNIX_EPOCH + Duration::from_secs(s));
-        self.source = PriceSource::ALL.into_iter().find(|s| s.label(false) == saved.source).unwrap_or_default();
+        self.source = PriceSource::ALL.into_iter().find(|s| s.label(false) == saved.source)
+            .or_else(|| (saved.source == "From a picture").then_some(PriceSource::Image)).unwrap_or_default();
         if valid_link(&saved.link) { self.link = saved.link; }
         self.pure_reference = saved.pure_reference.filter(|(v, _)| v.is_finite() && *v > 0.0)
             .map(|(v, at)| (v, SystemTime::UNIX_EPOCH + Duration::from_secs(at)));
+        self.layouts = saved.layouts;
+        self.usd_vnd = saved.usd_vnd.filter(|v| v.is_finite() && *v > 1000.0);
     }
 
     fn save(&self) -> Result<()> {
@@ -233,6 +379,8 @@ impl MetalPricing {
             typed_at: self.typed_at.and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok()).map(|d| d.as_secs()),
             link: self.link.clone(),
             pure_reference: self.pure_reference.and_then(|(v, at)| at.duration_since(SystemTime::UNIX_EPOCH).ok().map(|d| (v, d.as_secs()))),
+            layouts: self.layouts.clone(),
+            usd_vnd: self.usd_vnd,
         };
         let text = serde_json::to_string_pretty(&saved).map_err(|_| Error::Invalid("metal prices"))?;
         std::fs::write(path, text).map_err(|e| Error::Io(format!("metal prices: {e}")))
@@ -249,6 +397,16 @@ impl MetalPricing {
             PriceSource::Link => vec![self.link.trim().to_owned()],
             _ => source.urls().into_iter().map(str::to_owned).collect(),
         };
+        if source == PriceSource::Link {
+            let link = urls[0].clone();
+            let want_rate = self.usd_vnd.is_none();
+            self.spawn(source, move || {
+                let page = fetch_page(&link)?;
+                let rates = if want_rate { fetch(VIETCOMBANK_RATES, &[], MAX_FEED_BYTES).unwrap_or_default() } else { String::new() };
+                Ok(vec![page, rates])
+            });
+            return;
+        }
         let cached_rates = self.rates.as_ref().filter(|(_, at)| age(*at) < RATES_REUSE_SECONDS).map(|(text, _)| text.clone());
         let headers = source.headers();
         let limit = if source == PriceSource::Link { MAX_PAGE_BYTES } else { MAX_FEED_BYTES };
@@ -261,14 +419,72 @@ impl MetalPricing {
         });
     }
 
-    /// "Gắn hình": read a price board from a picture (file or clipboard) with Windows OCR.
+    /// "Gắn hình / file": read prices from a picture, PDF, note or sheet (picked, pasted or
+    /// dropped). The rows go to [`Self::review`] for the user to check.
     pub fn read_image(&mut self, input: ImageInput) {
         if self.job.is_some() { return; }
         self.source = PriceSource::Image;
         self.error = None;
         let _ = self.save();
-        self.spawn(PriceSource::Image, move || ocr(input).map(|text| vec![text]));
+        self.spawn(PriceSource::Image, move || read_input(input));
     }
+
+    /// Text copied from a price page or a note and pasted into the panel.
+    pub fn read_text(&mut self, text: &str) { self.read_text_from(text, "chữ dán", "paste"); }
+
+    /// Text from a named file (`key` remembers its layout, e.g. "file:csv").
+    pub fn read_text_from(&mut self, text: &str, origin: &str, key: &str) {
+        self.source = PriceSource::Image;
+        self.error = None;
+        self.start_review(PriceSource::Image, origin.to_owned(), key.to_owned(), text.to_owned());
+    }
+
+    fn reference(&self) -> Option<f64> {
+        self.pure_reference.filter(|(_, at)| age(*at) < REFERENCE_MAX_AGE_SECONDS).map(|(v, _)| v)
+    }
+
+    fn start_review(&mut self, source: PriceSource, origin: String, key: String, text: String) {
+        let layout = self.layouts.get(&key).map(|code| PriceLayout::from_code(code)).unwrap_or_default();
+        let mut review = PriceReview { source, origin, key, text, layout, reading: Reading::default(), keep: Vec::new() };
+        review.read(self.usd_vnd, self.reference());
+        if review.reading.rows.is_empty() {
+            self.error = Some(if review.reading.needs_usd_rate {
+                "có giá USD nhưng chưa có tỷ giá: chọn nguồn Gold-API một lần để lấy tỷ giá Vietcombank".into()
+            } else if source == PriceSource::Link {
+                "trang này không có bảng giá đọc được (thường do giá được tải bằng script). Cách khác: mở trang trong trình duyệt, bôi đen bảng giá, Ctrl+C rồi Ctrl+V vào đây; hoặc chụp màn hình (Win+Shift+S) rồi Ctrl+V".into()
+            } else { "không thấy dòng giá nào (tuổi vàng, bạc, bạch kim kèm giá)".into() });
+            self.review = None;
+            return;
+        }
+        self.review = Some(review);
+    }
+
+    /// Read the waiting rows again in another unit layout (the user's choice).
+    pub fn review_layout(&mut self, layout: PriceLayout) {
+        let (usd, reference) = (self.usd_vnd, self.reference());
+        if let Some(review) = self.review.as_mut() { review.layout = layout; review.read(usd, reference); }
+    }
+
+    /// Use the rows the user kept: they become the price table; a layout the user chose is
+    /// remembered for this site or kind of file.
+    pub fn accept_review(&mut self) -> Result<usize> {
+        let review = self.review.take().ok_or(Error::Missing("price rows to use"))?;
+        let mut quotes: Vec<_> = review.reading.rows.iter().zip(&review.keep).filter(|(_, keep)| **keep)
+            .map(|(row, _)| { let mut q = row.quote(); q.doubtful = false; q }).collect();
+        // One row per metal and fineness: the first kept.
+        let mut seen = Vec::new();
+        quotes.retain(|q| { let key = (q.metal, q.fineness_permille); let new = !seen.contains(&key); seen.push(key); new });
+        if quotes.is_empty() { return Err(Error::Missing("price rows to use")); }
+        if !review.layout.is_detect() { self.layouts.insert(review.key.clone(), review.layout.code()); }
+        let count = quotes.len();
+        self.source = review.source;
+        self.table = Some((review.source, PriceTable { quotes, published: review.origin.clone(), world: None }, SystemTime::now()));
+        self.error = None;
+        self.save()?;
+        Ok(count)
+    }
+
+    pub fn discard_review(&mut self) { self.review = None; }
 
     /// "Gắn link": remember the page and read it.
     /// A shop's own page (PNJ, SJC, Mi Hồng) switches to that shop's built-in feed, returned.
@@ -284,7 +500,7 @@ impl MetalPricing {
         }
         self.source = PriceSource::Link;
         self.error = None;
-        self.table = None;
+        self.review = None;
         self.refresh();
         self.save()?;
         Ok(None)
@@ -326,23 +542,40 @@ impl MetalPricing {
         let parse = |documents: Vec<String>| std::panic::catch_unwind(|| source.parse_all(&documents))
             .unwrap_or(Err(Error::Invalid("price page could not be read")))
             .map_err(|e| e.to_string());
+        if matches!(source, PriceSource::Link | PriceSource::Image) {
+            // Rows from a page, picture or file wait for the user to check them.
+            match result {
+                Ok(documents) => {
+                    let mut documents = documents.into_iter();
+                    let text = documents.next().unwrap_or_default();
+                    let (origin, key) = if source == PriceSource::Link {
+                        if let Some(usd) = documents.next().filter(|t| !t.is_empty()).and_then(|t| om9_core::metal_price::vietcombank_usd_sell(&t).ok()) {
+                            self.usd_vnd = Some(usd);
+                        }
+                        let host = self.link.split("://").nth(1).and_then(|r| r.split(['/', '?', '#']).next()).unwrap_or("").to_ascii_lowercase();
+                        (self.link.clone(), format!("site:{host}"))
+                    } else {
+                        (documents.next().unwrap_or_default(), documents.next().unwrap_or_default())
+                    };
+                    self.start_review(source, origin, key, text);
+                }
+                Err(error) if error.starts_with("REFUSED") => {
+                    self.error = Some(format!("trang này không cho phần mềm tự đọc ({}). Mở trang trong trình duyệt, bôi đen bảng giá, Ctrl+C rồi Ctrl+V vào đây, hoặc chụp màn hình rồi Ctrl+V",
+                        error.trim_start_matches("REFUSED ")));
+                }
+                Err(error) => self.error = Some(error),
+            }
+            return true;
+        }
         match result.and_then(parse) {
-            Ok(mut table) => {
-                if matches!(source, PriceSource::Link | PriceSource::Image) {
-                    // Check what was read against the last live price as well as the other rows.
-                    let reference = self.pure_reference.filter(|(_, at)| age(*at) < REFERENCE_MAX_AGE_SECONDS).map(|(v, _)| v);
-                    om9_core::metal_price::check_quotes(&mut table.quotes, reference);
-                } else if let Some(pure) = live_pure_gold(&table) {
+            Ok(table) => {
+                if let Some(world) = &table.world { self.usd_vnd = Some(world.usd_vnd); }
+                if let Some(pure) = live_pure_gold(&table) {
                     self.pure_reference = Some((pure, SystemTime::now()));
                     let _ = self.save();
                 }
                 self.table = Some((source, table, SystemTime::now()));
                 self.error = None;
-            }
-            Err(error) if matches!(source, PriceSource::Link | PriceSource::Image) && error.contains("karat prices") => {
-                self.error = Some(if source == PriceSource::Link {
-                    "trang này không có bảng giá đọc được (giá có thể được tải bằng script); dùng nguồn có sẵn hoặc Gắn hình".into()
-                } else { "không thấy dòng giá theo tuổi vàng trong ảnh".into() });
             }
             Err(error) => self.error = Some(error),
         }
@@ -401,6 +634,17 @@ impl MetalPricing {
             };
             return Some(RowPrice { per_chi: value, origin: PriceOrigin::Online, stale });
         }
+        let read_metal = match metal.group {
+            MetalGroup::Silver => Some((QuoteMetal::Silver, 925)),
+            MetalGroup::Platinum => Some((QuoteMetal::Platinum, 950)),
+            MetalGroup::Palladium => Some((QuoteMetal::Palladium, 950)),
+            _ => None,
+        };
+        if let Some((kind, default)) = read_metal {
+            // Silver and platinum rows come only from a page, picture or file the user checked.
+            let quote = table.quote_of(kind, metal.fineness.unwrap_or(default))?;
+            return Some(RowPrice { per_chi: quote.sell_per_chi, origin: PriceOrigin::Online, stale: false });
+        }
         let fineness = metal.fineness?;
         if typed_only(material_id) { return None; }
         let quote = table.quote(fineness)?;
@@ -409,6 +653,11 @@ impl MetalPricing {
 
     /// "SJC · cập nhật 08:36 22/12/2026" — the line under the total.
     pub fn status_line(&self, vi: bool) -> String {
+        if let Some(review) = &self.review {
+            let kept = review.keep.iter().filter(|k| **k).count();
+            return if vi { format!("Đọc được {} dòng từ {} — kiểm lại rồi bấm \"Dùng {kept} giá này\"", review.reading.rows.len(), review.origin) }
+                else { format!("Read {} rows from {} — check them, then \"Use these {kept} prices\"", review.reading.rows.len(), review.origin) };
+        }
         match (&self.table, self.source) {
             (_, PriceSource::Manual) => if vi { "Giá tự nhập".into() } else { "Typed prices".into() },
             (Some((source, table, at)), _) if *source == self.source && table.world.is_some() => {
@@ -419,7 +668,7 @@ impl MetalPricing {
             }
             (Some((PriceSource::Link | PriceSource::Image, table, at)), _) => {
                 let minutes = age(*at) / 60;
-                let from = if self.source == PriceSource::Link { self.link.as_str() } else if vi { "ảnh" } else { "picture" };
+                let from = if table.published.is_empty() { if vi { "ảnh/file" } else { "picture/file" } } else { table.published.as_str() };
                 if vi { format!("Đọc được {} dòng giá từ {from} · {minutes} phút trước · kiểm lại số trước khi dùng", table.quotes.len()) }
                 else { format!("Read {} price rows from {from} · {minutes} min ago · check the figures", table.quotes.len()) }
             }
@@ -437,7 +686,7 @@ impl MetalPricing {
             (_, PriceSource::Link) if !valid_link(&self.link) && self.error.is_none() =>
                 if vi { "Dán link trang bảng giá rồi bấm Đọc".into() } else { "Paste a price page link, then Read".into() },
             (_, PriceSource::Image) if self.error.is_none() =>
-                if vi { "Chọn ảnh hoặc dán ảnh bảng giá".into() } else { "Choose or paste a picture of a price board".into() },
+                if vi { "Chọn file, kéo thả, hoặc Ctrl+V ảnh / chữ copy từ trang giá".into() } else { "Choose or drop a file, or Ctrl+V a picture or copied text".into() },
             _ => match &self.error {
                 Some(e) => if vi { format!("Không tải được giá ({e}) — nhập tay") } else { format!("Price fetch failed ({e}) — type prices") },
                 None => String::new(),
@@ -546,5 +795,49 @@ mod tests {
         assert_eq!(builtin_source_for("https://giavang.org/"), None);
         let p = priced();
         assert!(live_pure_gold(&p.table.as_ref().unwrap().1).is_some_and(|v| (v - 9_563_000.0 / 0.75).abs() < 1.0));
+    }
+
+    #[test]
+    fn read_rows_wait_for_the_user_and_price_silver_and_platinum_too() {
+        let mut p = MetalPricing::default();
+        p.read_text("Đơn vị: nghìn đồng/chỉ\nVàng 18K | 9.150 | 9.450\nVàng 14K | 7.100 | 7.400\nBạc 925 | 90 | 95\nBạch kim 950 | 5.000 | 5.200");
+        let review = p.review.clone().expect("rows wait for a check");
+        assert_eq!(review.reading.rows.len(), 4, "{review:#?}");
+        assert!(p.price("gold_18k_yellow").is_none(), "nothing is used before the user accepts");
+        assert!(p.status_line(true).contains("kiểm lại"));
+        // The user unticks 14K, then uses the rest.
+        let i = review.reading.rows.iter().position(|r| r.fineness_permille == 583).unwrap();
+        p.review.as_mut().unwrap().keep[i] = false;
+        assert_eq!(p.accept_review().unwrap(), 3);
+        assert_eq!(p.price("gold_18k_white").unwrap().per_chi, 9_450_000.0);
+        assert!(p.price("gold_14k_yellow").is_none());
+        assert_eq!(p.price("sterling_silver").unwrap().per_chi, 95_000.0);
+        assert_eq!(p.price("platinum_950").unwrap().per_chi, 5_200_000.0);
+        // A unit chosen by the user is remembered for that kind of source.
+        p.read_text("Vàng 18K 9.450 9.800");
+        assert!(p.review.as_ref().unwrap().reading.rows[0].guessed);
+        p.review_layout(PriceLayout::CHOICES[2].0);
+        let row = p.review.as_ref().unwrap().reading.rows[0].clone();
+        assert_eq!((row.sell_per_chi, row.guessed), (9_800_000.0, false));
+        p.accept_review().unwrap();
+        assert_eq!(p.layouts.get("paste").map(String::as_str), Some("chi*1000 VND"));
+        p.read_text("Vàng 18K 9.450 9.800");
+        assert_eq!(p.review.as_ref().unwrap().layout, PriceLayout::CHOICES[2].0, "remembered");
+        p.discard_review();
+        assert!(p.review.is_none());
+        p.read_text("không có giá nào");
+        assert!(p.review.is_none() && p.error.as_deref().is_some_and(|e| e.contains("không thấy")));
+    }
+
+    #[test]
+    fn sites_that_refuse_programs_are_not_read() {
+        let robots = "User-agent: Googlebot\nDisallow:\n\nUser-agent: *\nDisallow: /gia-vang\nAllow: /gia-vang/public\nDisallow: /*.json$\n";
+        assert!(!robots_allows(robots, "/gia-vang/hom-nay"));
+        assert!(robots_allows(robots, "/gia-vang/public/bang"));
+        assert!(robots_allows(robots, "/tin-tuc"));
+        assert!(!robots_allows(robots, "/api/price.json"));
+        assert!(robots_allows("", "/anything"));
+        assert!(!robots_allows("User-agent: *\nDisallow: /", "/"));
+        assert!(robots_allows("User-agent: OtherBot\nDisallow: /", "/x"));
     }
 }

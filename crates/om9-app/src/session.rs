@@ -4955,6 +4955,7 @@ pub mod metal_weld;
 #[cfg(feature = "occt-brep")]
 mod metal_worker;
 pub mod metal_price;
+pub mod price_files;
 mod object_curves;
 mod offset;
 mod offset_normal;
@@ -8287,6 +8288,26 @@ impl Controller {
         }
         if let Some(command) = self::metal::parse_command(text)? {
             if let Some(source) = command.source { self.metal_pricing.set_source(source)?; }
+            if let Some(from) = &command.prices_from {
+                if from.starts_with("http://") || from.starts_with("https://") {
+                    self.metal_pricing.set_link(from)?;
+                } else {
+                    let path = std::path::PathBuf::from(from);
+                    match self::price_files::PriceFileKind::of(&path) {
+                        // Notes and sheets are read at once, so `accept_prices` can follow on the same line.
+                        Some(kind) if !kind.needs_ocr() => {
+                            let text = self::price_files::read_text(&path).map_err(Error::Io)?;
+                            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                            let key = format!("file:{}", path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default());
+                            self.metal_pricing.read_text_from(&text, &name, &key);
+                            if let Some(error) = self.metal_pricing.error.clone() { return Err(Error::Io(error)); }
+                        }
+                        Some(_) => self.metal_pricing.read_image(self::metal_price::ImageInput::File(path)),
+                        None => return Err(Error::Invalid("price file type (txt, csv, xlsx, ods, html, pdf, picture)")),
+                    }
+                }
+            }
+            if command.accept_prices { self.metal_pricing.accept_review()?; }
             if let Some(price) = command.price {
                 let material = command.material.clone().unwrap_or_else(|| om9_core::metal_weight::DEFAULT_MATERIAL_ID.to_owned());
                 self.metal_pricing.set_typed(&material, price)?;

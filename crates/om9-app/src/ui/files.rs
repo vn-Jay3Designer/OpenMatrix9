@@ -1229,7 +1229,15 @@ impl MatrixApp {
     pub(super) fn dropped_models_frame(&mut self, ctx: &egui::Context) {
         let vi = self.controller.tr().lang() == om9_addons::i18n::Lang::Vi;
         if let Some(path) = self.startup_open.take() { self.open_dropped(ctx, path); }
-        let own = |path: &std::path::Path| path.extension().is_some_and(|e| ["zip", "txt"].iter().any(|own| e.eq_ignore_ascii_case(own)));
+        // With Metal Weights open, a price file (picture, PDF, note, CSV, sheet) dropped on the
+        // window is read for prices instead of being opened as a model.
+        let metal_open = self.controller.metal_panel_open();
+        let price_file = |path: &std::path::Path| metal_open && crate::session::price_files::PriceFileKind::of(path).is_some();
+        let prices: Vec<PathBuf> = ctx.input(|input| input.raw.dropped_files.iter().map(|file| file.path().to_path_buf()).filter(|p| price_file(p)).collect());
+        if let Some(path) = prices.into_iter().next() {
+            self.controller.metal_pricing_mut().read_image(crate::session::metal_price::ImageInput::File(path));
+        }
+        let own = |path: &std::path::Path| price_file(path) || path.extension().is_some_and(|e| ["zip", "txt"].iter().any(|own| e.eq_ignore_ascii_case(own)));
         let dropped: Vec<PathBuf> = ctx.input(|input| input.raw.dropped_files.iter().map(|file| file.path().to_path_buf())
             .filter(|path| !own(path)).collect());
         if !dropped.is_empty() {

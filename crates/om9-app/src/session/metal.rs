@@ -223,6 +223,10 @@ pub struct MetalCommand {
     pub source: Option<om9_core::metal_price::PriceSource>,
     /// `price=<đồng per chỉ>`: the shop price typed for the material (`price=none` clears it).
     pub price: Option<Option<f64>>,
+    /// `prices_from=<file path or web link>`: read a price page, note, sheet or picture.
+    pub prices_from: Option<String>,
+    /// `accept_prices`: use the rows read (the panel's "Use these prices").
+    pub accept_prices: bool,
 }
 
 pub fn handles_command(feature: &str) -> bool {
@@ -231,7 +235,8 @@ pub fn handles_command(feature: &str) -> bool {
 }
 
 /// Parse `MetalWeights`, `Metal Weights` and optional `material=<id>`, `all`, `calculate`,
-/// `source=<price source>` and `price=<đồng per chỉ>|none`.
+/// `source=<price source>`, `price=<đồng per chỉ>|none`, `prices_from=<file or link>` and
+/// `accept_prices`.
 ///
 /// It returns `Ok(None)` for a different command, so the shared dispatcher can fall through.
 /// An unknown option is a typed refusal instead of a silently ignored token.
@@ -247,7 +252,26 @@ pub fn parse_command(text: &str) -> Result<Option<MetalCommand>> {
     let mut calculate = false;
     let mut source = None;
     let mut price = None;
+    let mut prices_from = None;
+    let mut accept_prices = false;
+    // `prices_from="C:\\Giá vàng\\bảng giá.xlsx"`: a quoted value may hold spaces.
+    let mut tokens: Vec<String> = Vec::new();
+    let mut quoted: Option<String> = None;
     for token in rest.split_whitespace() {
+        match quoted.as_mut() {
+            Some(open) => { open.push(' '); open.push_str(token); if token.ends_with('"') { tokens.push(quoted.take().unwrap_or_default().replace('"', "")); } }
+            None if token.contains("=\"") && !token.ends_with('"') => quoted = Some(token.to_owned()),
+            None => tokens.push(token.replace('"', "")),
+        }
+    }
+    if let Some(open) = quoted { tokens.push(open.replace('"', "")); }
+    for token in tokens.iter().map(String::as_str) {
+        if let Some((key, value)) = token.split_once('=') && key.eq_ignore_ascii_case("prices_from") {
+            if value.trim().is_empty() { return Err(Error::Missing("price file or link")); }
+            if prices_from.replace(value.trim().to_owned()).is_some() { return Err(Error::Invalid("duplicate prices_from option")); }
+            continue;
+        }
+        if token.eq_ignore_ascii_case("accept_prices") { accept_prices = true; continue; }
         if let Some((key, value)) = token.split_once('=') && key.eq_ignore_ascii_case("source") {
             let wanted = value.trim().to_ascii_lowercase().replace(['-', ' ', '_'], "");
             let found = om9_core::metal_price::PriceSource::ALL.into_iter().find(|s| {
@@ -286,7 +310,7 @@ pub fn parse_command(text: &str) -> Result<Option<MetalCommand>> {
         }
     }
     if all && material.is_some() { return Err(Error::Invalid("conflicting metal material options")); }
-    Ok(Some(MetalCommand { material, all, calculate, source, price }))
+    Ok(Some(MetalCommand { material, all, calculate, source, price, prices_from, accept_prices }))
 }
 
 impl Controller {
