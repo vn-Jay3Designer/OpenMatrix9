@@ -388,6 +388,13 @@ pub enum Geo {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         layer: Option<String>,
     },
+    /// The same part once more: entry `of` of the same list (an earlier one that is not itself
+    /// a copy), moved and turned by `place` (row-major, world mm). A hundred equal stones take
+    /// one head and 99 copies: the reply stays small and the host builds the solid once.
+    Copy {
+        of: usize,
+        place: [f64; 16],
+    },
 }
 
 /// How a command-line option behaves when clicked.

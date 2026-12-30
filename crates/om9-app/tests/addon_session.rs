@@ -415,6 +415,71 @@ fn a_whole_pave_previews_its_prongs_without_heavy_frames() {
     fs::remove_dir_all(&tmp).unwrap();
 }
 
+/// Every builder that puts pieces on many stones, on a row of `count` stones as "Gem on Curve"
+/// makes them. Set OM9_MANY_STONES=100,95 and OM9_MANY_COMMANDS=code,code to measure others.
+#[test]
+fn builders_take_a_hundred_stones() {
+    let counts: Vec<usize> = std::env::var("OM9_MANY_STONES").ok().map_or(vec![100], |v| v.split(',').map(|n| n.parse().unwrap()).collect());
+    let codes = std::env::var("OM9_MANY_COMMANDS").unwrap_or_else(|_| ["BuilderHead", "BuilderProngAdder", "BuilderBezel", "TSClayBezel", "BuilderMetalPiece",
+        "BuilderPaveAzureBuilder", "BuilderPaveProngBuilder", "BuilderGemCutter", "BuilderBezelCutter", "BuilderMicroProngCutter",
+        "BuilderBrightCutter", "BuilderChannelBuilder", "BuilderBrightCutChannel"].join(","));
+    let feats = features();
+    let names: Vec<_> = feats.iter().map(|(id, command)| FeatureName { id, command: command.as_deref() }).collect();
+    let gem = om9_core::gem::GemRecord::new(om9_core::gem::GemSpec::round(1., 0.61).unwrap());
+    let mut failed = Vec::new();
+    for count in counts { for code in codes.split(',') {
+        let tmp = std::env::temp_dir().join(format!("om9-many-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&tmp).unwrap();
+        let mut document = Document::with_template_tolerance("many stones");
+        let mut stones = Vec::new();
+        for i in 0..count {
+            let mut entity = gem.entity(None).unwrap();
+            entity.placement = om9_core::geometry::Transform::translation([(i as f64 - count as f64 / 2.) * 1.1, 0., 0.]);
+            stones.push(entity.id);
+            document.entities.insert(entity.id, entity);
+        }
+        let mut app = om9_app::ui::MatrixApp::new(document).unwrap();
+        app.controller.attach_addons(host(&tmp), &names);
+        app.controller.select_objects(&stones).unwrap();
+        let at = std::time::Instant::now();
+        let started = app.controller.run_addon_command(code);
+        let preview = at.elapsed();
+        let Some(session) = app.controller.addon_session() else {
+            // OM9's own builder makes this one.
+            let at = std::time::Instant::now();
+            let opened = app.controller.builder_is_open();
+            let shot = std::env::var_os("OM9_TEST_SHOT").map_or(tmp.join("p.png"), |d| std::path::Path::new(&d).join(format!("{code}-{count}.png")));
+            let drawn = om9_app::ui_replay::screenshot(&mut app, [1600., 1000.], 1., 12, &shot).is_ok();
+            let frames = at.elapsed();
+            let at = std::time::Instant::now();
+            let made = app.controller.submit("");
+            let created = app.controller.document().entities.len() - stones.len();
+            eprintln!("{code} x{count}: own builder {opened}, preview {preview:.1?}, frames {frames:.1?}, commit {:.1?} {made:?}, {created} made", at.elapsed());
+            if drawn && made.is_ok() && created > 0 { continue; }
+            eprintln!("{code} x{count}: no session {started:?}, {} objects", app.controller.document().entities.len());
+            failed.push(format!("{code} x{count}: {started:?}"));
+            continue;
+        };
+        let (parts, lines, bytes) = (session.reply.preview.len(), session.lines.len(), serde_json::to_vec(&session.reply).unwrap().len());
+        let prompt = session.reply.prompt.clone();
+        let at = std::time::Instant::now();
+        let shot = std::env::var_os("OM9_TEST_SHOT").map_or(tmp.join("p.png"), |d| std::path::Path::new(&d).join(format!("{code}-{count}.png")));
+        let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
+            om9_app::ui_replay::screenshot(&mut app, [1600., 1000.], 1., 12, &shot))).map(|r| r.map_err(|e| e.to_string()));
+        let frames = at.elapsed();
+        let at = std::time::Instant::now();
+        let made = app.controller.submit("");
+        let created = app.controller.document().entities.len() - stones.len();
+        eprintln!("{code} x{count}: {parts} parts, {lines} lines, {:.1} MB, preview {preview:.1?}, frames {frames:.1?}, commit {:.1?}, {created} made | {prompt}",
+            bytes as f64 / 1e6, at.elapsed());
+        if !matches!(drawn, Ok(Ok(_))) || made.is_err() || parts == 0 || created == 0 {
+            failed.push(format!("{code} x{count}: drawn {:?}, made {made:?}, {parts} parts, {created} objects", drawn.is_ok()));
+        }
+        fs::remove_dir_all(&tmp).unwrap();
+    } }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
 #[test]
 fn ring_rail_addon_and_direct_share_sizes_front_placement_and_undo() {
     for (system, size, expected_diameter) in [("vnm", 18., 18.), ("vnm_circumference", 56.548667764616276, 18.), ("us", 7.25, 17.53), ("iso", 56.548667764616276, 18.),

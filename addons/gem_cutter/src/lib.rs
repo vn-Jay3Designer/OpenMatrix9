@@ -214,16 +214,16 @@ pub fn exact_cutter_for(g: &om9_addon_geom::gems::PlacedGem, p: &Params) -> Geo 
 }
 fn cutters(e: &Event) -> (Vec<Geo>, usize) {
     let p = Params::from_event(e);
-    let mut out = Vec::new();
+    let mut out = om9_addon_geom::shared::Shared::default();
     let mut skipped = 0;
     for s in &e.selection {
         let Some(g) = om9_addon_geom::gems::PlacedGem::from_selected(s, e.plane.normal()) else {
             skipped += 1;
             continue;
         };
-        out.push(exact_cutter_for(&g, &p));
+        out.add(om9_addon_geom::shared::stone_kind(&g.gem), &g.frame, || vec![exact_cutter_for(&g, &p)]);
     }
-    (out, skipped)
+    (out.parts, skipped)
 }
 
 pub struct GemCutter;

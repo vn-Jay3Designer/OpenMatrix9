@@ -22,6 +22,7 @@ use om9_addon_geom::cmd::{
 };
 use om9_addon_geom::gems::{PlacedGem, chain};
 use om9_addon_geom::mesh::{self, Frame, Mesh};
+use om9_addon_geom::shared::{Shared, sizes};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -247,7 +248,7 @@ fn micro_prong(e: &Event) -> Reply {
         }
         let (order, closed) = chain(&gems);
         let pairs = if closed { order.len() } else { order.len() - 1 };
-        let mut create = Vec::new();
+        let mut notches = Shared::default();
         for k in 0..pairs {
             let (a, b) = (&gems[order[k]], &gems[order[(k + 1) % order.len()]]);
             let d = a.gem.base().min(b.gem.base());
@@ -258,14 +259,17 @@ fn micro_prong(e: &Event) -> Reply {
             let mid = add(a.frame.origin, scale(u, ra + gap / 2.0));
             let half_len = gap / 2.0 + overlap * d;
             let up = unit(add(a.frame.z, b.frame.z));
-            let local = mesh::cuboid(
-                [-half_len, -width * d / 2.0, -depth * d],
-                [half_len, width * d / 2.0, height * d],
-            );
             let f = Frame::new(mid, up, u);
-            let exact = om9_addon_geom::solids::block(&axes(&f), 2.0 * half_len, width * d, -depth * d, height * d);
-            create.push(exact_cutter(exact, local.placed(&f), "Micro Prong Cutter"));
+            notches.add(sizes(&[half_len, d]), &f, || {
+                let local = mesh::cuboid(
+                    [-half_len, -width * d / 2.0, -depth * d],
+                    [half_len, width * d / 2.0, height * d],
+                );
+                let exact = om9_addon_geom::solids::block(&axes(&f), 2.0 * half_len, width * d, -depth * d, height * d);
+                vec![exact_cutter(exact, local.placed(&f), "Micro Prong Cutter")]
+            });
         }
+        let create = notches.parts;
         Ok(Built {
             summary: format!("{} notch cutters between {} stones{}", create.len(), gems.len(), ignored(other)),
             create,

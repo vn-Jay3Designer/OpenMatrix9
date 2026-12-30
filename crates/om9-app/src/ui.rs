@@ -11298,7 +11298,55 @@ fn paint_lines(painter: &egui::Painter, camera: &Camera, viewport: Viewport,
     let Ok(projector) = camera.projector(viewport) else { return };
     let stroke = Stroke::new(width, Color32::from_rgba_unmultiplied(color[0], color[1], color[2], color[3]));
     let at = |p| projector.project(p).ok().flatten().map(|p| egui::pos2(p.screen[0] as f32, p.screen[1] as f32));
-    painter.extend(lines.into_iter().filter_map(|[a, b]| Some(egui::Shape::line_segment([at(a)?, at(b)?], stroke))));
+    painter.extend(on_screen(lines, at).map(|line| egui::Shape::line_segment(line, stroke)));
+}
+
+/// The lines as they appear on the screen. Steps of one curve that are shorter than half a
+/// pixel are drawn as one line: a row of small parts seen from afar has hundreds of thousands
+/// of them. A point that `at` cannot place ends the curve.
+fn on_screen(lines: impl IntoIterator<Item = [Point3; 2]>, at: impl Fn(Point3) -> Option<egui::Pos2>) -> impl Iterator<Item = [egui::Pos2; 2]> {
+    const STEP: f32 = 0.5;
+    // The line being gathered: from, to, and the model point it has reached.
+    let mut open: Option<(egui::Pos2, egui::Pos2, Point3)> = None;
+    let mut lines = lines.into_iter().fuse();
+    std::iter::from_fn(move || loop {
+        let Some([a, b]) = lines.next() else { return open.take().map(|(from, to, _)| [from, to]) };
+        let joined = open.filter(|(_, _, end)| *end == a);
+        let from = match joined { Some((_, to, _)) => Some(to), None => at(a) };
+        let next = from.zip(at(b)).map(|(from, to)| (from, to, b));
+        if let (Some((start, middle, _)), Some((_, to, _))) = (joined, next)
+            && start.distance(middle) < STEP && start.distance(to) < STEP {
+            open = Some((start, to, b));
+            continue;
+        }
+        if let Some((from, to, _)) = std::mem::replace(&mut open, next) { return Some([from, to]); }
+    })
+}
+
+#[cfg(test)]
+mod on_screen_tests {
+    use super::*;
+
+    #[test]
+    fn small_steps_of_one_curve_become_one_line_and_nothing_else_changes() {
+        let at = |p: Point3| (p[2] == 0.).then(|| egui::pos2(p[0] as f32, p[1] as f32));
+        let run = |points: &[Point3]| points.windows(2).map(|w| [w[0], w[1]]).collect::<Vec<_>>();
+        // Steps of two pixels stay as they are, separate lines too, also those of no length.
+        let mut wide = run(&[[0., 0., 0.], [2., 0., 0.], [2., 2., 0.]]);
+        wide.extend([[[9., 9., 0.], [9.1, 9., 0.]], [[20., 9., 0.], [20., 9., 0.]]]);
+        let drawn: Vec<_> = on_screen(wide.clone(), at).collect();
+        assert_eq!(drawn, wide.iter().map(|[a, b]| [at(*a).unwrap(), at(*b).unwrap()]).collect::<Vec<_>>());
+        // A circle of 3 pixels in 4,000 steps: joined, still closed and still round.
+        let circle: Vec<Point3> = (0..=4000).map(|i| { let a = std::f64::consts::TAU * i as f64 / 4000.; [3. * a.cos(), 3. * a.sin(), 0.] }).collect();
+        let drawn: Vec<_> = on_screen(run(&circle), at).collect();
+        assert!(drawn.len() > 30 && drawn.len() < 50, "{}", drawn.len());
+        assert!(drawn.windows(2).all(|w| w[0][1] == w[1][0]));
+        assert!(drawn[0][0].distance(drawn[drawn.len() - 1][1]) < 1e-3);
+        assert!(drawn.iter().flatten().all(|p| (p.to_vec2().length() - 3.).abs() < 1e-3));
+        // A step to a point that cannot be shown leaves a gap there only.
+        let gap = run(&[[0., 0., 0.], [5., 0., 0.], [6., 0., 1.], [7., 0., 0.], [9., 0., 0.]]);
+        assert_eq!(on_screen(gap, at).count(), 2);
+    }
 }
 impl MatrixApp {
     /// Separate dock-style Object Health Report window (not a status line).

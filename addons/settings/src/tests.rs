@@ -41,26 +41,45 @@ fn line_of_stones(n: usize, d: f64, gap: f64) -> Vec<Selected> {
 }
 
 fn meshes(r: &Reply) -> Vec<Mesh> {
-    r.create
-        .iter()
-        .filter_map(|g| match g {
-            // An exact part is checked through the mesh it carries (and as NURBS in its own tests).
-            Geo::Brep { display: Some(d), .. } => Some(d.as_ref()),
-            g => Some(g),
-        })
-        .filter_map(|g| match g {
-            Geo::Mesh { vertices, triangles, .. } => Some(Mesh {
-                vertices: vertices.clone(),
-                triangles: triangles.clone(),
-            }),
-            _ => None,
-        })
-        .collect()
+    // An exact part is checked through the mesh it carries (and as NURBS in its own tests).
+    om9_addon_geom::shared::written_out(&r.create).into_iter().map(|(m, _)| m).collect()
 }
 
 fn centroid_xy(m: &Mesh) -> [f64; 2] {
     let b = m.bbox();
     [(b[0][0] + b[1][0]) / 2.0, (b[0][1] + b[1][1]) / 2.0]
+}
+
+/// Equal stones share one set of parts; written out, each copy is the part its own stone gets,
+/// however that stone is turned. A stone of another size gets its own parts.
+#[test]
+fn equal_stones_share_their_parts() {
+    let turned = |id: &str, d: f64, at: Vec3, z: Vec3, x: Vec3| {
+        let gem = Gem::new(Cut::Round, d, d);
+        Selected { gem: Some(gem.record(&Frame::new(at, z, x), "test", "diamond")), ..stone(id, d, at) }
+    };
+    let gems = [
+        turned("a", 1.0, [0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        turned("b", 1.0 + 1e-13, [5.0, 2.0, -3.0], [0.3, 0.8, -0.2], [0.0, 1.0, 4.0]),
+        turned("c", 1.5, [9.0, 0.0, 0.0], [0.0, 1.0, 1.0], [1.0, 0.0, 0.0]),
+        turned("d", 1.0, [-2.0, 0.5, 7.0], [0.0, 0.0, -1.0], [1.0, 1.0, 0.0]),
+    ];
+    for (command, parts) in [(HEAD, 6), (BEZEL, 1)] {
+        let all = Settings::step(&event(command, Input::Enter, json!({}), gems.to_vec())).unwrap();
+        let copies = all.create.iter().filter(|g| matches!(g, Geo::Copy { .. })).count();
+        assert_eq!((all.create.len(), copies), (4 * parts, 2 * parts), "{command}");
+        let alone: Vec<Mesh> = gems
+            .iter()
+            .flat_map(|g| meshes(&Settings::step(&event(command, Input::Enter, json!({}), vec![g.clone()])).unwrap()))
+            .collect();
+        for (a, b) in meshes(&all).iter().zip(&alone) {
+            // A tube starts its facets anywhere round the wire: middle and volume are the shape's.
+            let middle = |m: &Mesh| scale(m.vertices.iter().fold([0.0; 3], |s, p| add(s, *p)), 1.0 / m.vertices.len() as f64);
+            assert_eq!(a.triangles.len(), b.triangles.len());
+            assert!(dist(middle(a), middle(b)) < 1e-6, "{command} {:?} {:?}", middle(a), middle(b));
+            assert!((a.volume() / b.volume() - 1.0).abs() < 1e-3, "{command} {} {}", a.volume(), b.volume());
+        }
+    }
 }
 
 #[test]

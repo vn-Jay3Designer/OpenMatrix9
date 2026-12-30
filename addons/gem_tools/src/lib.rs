@@ -14,6 +14,7 @@ use om9_addon_geom::cmd::{Collected, Flow, Show, load, save, selected_gems, styl
 use om9_addon_geom::gems::{Cut, Gem, PlacedGem};
 use om9_addon_geom::mesh::{self, Frame, Mesh};
 use om9_addon_geom::path::{Path, frame_matrix};
+use om9_addon_geom::shared::{Shared, sizes, stone_kind};
 use om9_addon_geom::subd::limit::PickedSurface;
 use om9_addon_geom::{sdf, section};
 use serde::{Deserialize, Serialize};
@@ -1387,15 +1388,16 @@ fn azure(e: &Event) -> Reply {
         "select the pavé stones, Enter",
         || {
             let (gems, _) = selected_gems(e);
-            let out: Vec<Geo> = gems
-                .iter()
-                .map(|g| {
-                    om9_addon_geom::solids::exact_or(
+            let mut azures = Shared::default();
+            for g in &gems {
+                azures.add(stone_kind(&g.gem), &g.frame, || {
+                    vec![om9_addon_geom::solids::exact_or(
                         exact_azure_for(g, s, depth, angle, square),
                         azure_for(g, s, depth, angle, square).geo("Azure cutter", None, Some("Cutting")),
-                    )
-                })
-                .collect();
+                    )]
+                });
+            }
+            let out = azures.parts;
             let n = out.len();
             Ok((out, format!("{n} azure cutters")))
         },
@@ -1493,17 +1495,18 @@ fn pave_prongs(e: &Event) -> Reply {
             if gems.len() < 2 {
                 return Err("select two or more stones".into());
             }
-            let out: Vec<Geo> = pave_prong_points(&gems, reach, size, edges)
-                .into_iter()
-                .map(|(p, axis, d)| {
-                    let f = Frame::new(p, axis, [1.0, 0.0, 0.0]);
+            let mut prongs = Shared::default();
+            for (p, axis, d) in pave_prong_points(&gems, reach, size, edges) {
+                let f = Frame::new(p, axis, [1.0, 0.0, 0.0]);
+                prongs.add(sizes(&[d]), &f, || {
                     let ax = om9_addon_geom::solids::axes_of(&f);
-                    om9_addon_geom::solids::exact_or(
+                    vec![om9_addon_geom::solids::exact_or(
                         om9_addon_geom::solids::prong(&ax, d / 2.0, -drop, height, d / 2.0),
                         mesh::domed_cylinder(d / 2.0, -drop, height, 16).placed(&f).geo("Prong", None, None),
-                    )
-                })
-                .collect();
+                    )]
+                });
+            }
+            let out = prongs.parts;
             let n = out.len();
             Ok((out, format!("{n} shared prongs for {} stones", gems.len())))
         },

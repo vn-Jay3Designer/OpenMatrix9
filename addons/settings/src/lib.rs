@@ -14,6 +14,7 @@ use om9_addon_abi::session::{Event, Geo, Interactive, Reply, Vec3, add, cross, d
 use om9_addon_geom::cmd::{Built, ignored, selected_curves, selected_gems, selection_command};
 use om9_addon_geom::gems::{PlacedGem, chain};
 use om9_addon_geom::mesh::{self, Mesh};
+use om9_addon_geom::shared::{Shared, stone_kind};
 use std::f64::consts::TAU;
 
 pub const PRONG_BUILDER: &str = "BuilderProngAdder";
@@ -305,10 +306,13 @@ fn bezels(e: &Event) -> Reply {
     let p = BezelParams::from_event(e);
     selection_command(e, "Bezel Builder", "select stones, Enter to create the bezels", |e| {
         let (gems, other) = selected_gems(e);
-        let create: Vec<Geo> = gems
-            .iter()
-            .map(|g| om9_addon_geom::solids::exact_or(exact_bezel_for(g, &p), bezel_for(g, &p).geo("Bezel", None, None)))
-            .collect();
+        let mut bezels = Shared::default();
+        for g in &gems {
+            bezels.add(stone_kind(&g.gem), &g.frame, || {
+                vec![om9_addon_geom::solids::exact_or(exact_bezel_for(g, &p), bezel_for(g, &p).geo("Bezel", None, None))]
+            });
+        }
+        let create = bezels.parts;
         Ok(Built {
             summary: format!("{} bezels{}", create.len(), ignored(other)),
             create,
@@ -415,7 +419,7 @@ fn head_rail_ring(g: &PlacedGem, p: &HeadParams, r: usize) -> Vec<Vec3> {
 }
 
 /// A basket head under one stone: tapered prongs from above the girdle down to a base ring,
-/// with gallery rails around them.
+/// with gallery rails around them. One mesh per part, in the order of [`exact_head_for`].
 pub fn head_for(g: &PlacedGem, p: &HeadParams) -> Vec<Mesh> {
     let d = g.gem.base();
     let pd = (p.prong * d).max(0.4);
@@ -424,16 +428,13 @@ pub fn head_for(g: &PlacedGem, p: &HeadParams) -> Vec<Mesh> {
     for k in 0..p.count {
         let a = (p.angle + 360.0 * k as f64 / p.count as f64).to_radians();
         let path = head_prong_path(g, p, a);
-        if let Some(m) = mesh::pipe(&path, false, pd / 2.0, 20) {
-            out.push(m);
-        }
-        out.push(mesh::sphere(pd / 2.0, 20).placed(&mesh::Frame::new(path[0], f.z, f.x)));
+        let mut prong = mesh::pipe(&path, false, pd / 2.0, 20).unwrap_or_default();
+        prong.append(&mesh::sphere(pd / 2.0, 20).placed(&mesh::Frame::new(path[0], f.z, f.x)));
+        out.push(prong);
     }
     let rail_r = (p.rail * d / 2.0).max(0.2);
     for r in 0..p.rails {
-        if let Some(m) = mesh::pipe(&head_rail_ring(g, p, r), true, rail_r, 12) {
-            out.push(m);
-        }
+        out.push(mesh::pipe(&head_rail_ring(g, p, r), true, rail_r, 12).unwrap_or_default());
     }
     out
 }
@@ -462,20 +463,27 @@ fn heads(e: &Event) -> Reply {
     let p = HeadParams::from_event(e);
     selection_command(e, "Head Builder", "select the stone(s), Enter to create the head", |e| {
         let (gems, other) = selected_gems(e);
-        let mut create = Vec::new();
+        let mut heads = Shared::default();
         for g in &gems {
-            let mut head = Mesh::default();
-            for m in head_for(g, &p) {
-                head.append(&m);
-            }
-            match exact_head_for(g, &p) {
-                // Prongs and rails, each a smooth solid named Head (as Matrix's parts).
-                Some(parts) => create.extend(
-                    parts.into_iter().map(|b| om9_addon_geom::solids::exact_or(Some(b), head.clone().geo("Head", None, None))),
-                ),
-                None => create.push(head.geo("Head", None, None)),
-            }
+            heads.add(stone_kind(&g.gem), &g.frame, || {
+                let meshes = head_for(g, &p);
+                match exact_head_for(g, &p) {
+                    // Prongs and rails, each a smooth solid named Head (as Matrix's parts), each
+                    // with its own mesh only.
+                    Some(parts) => parts
+                        .into_iter()
+                        .zip(meshes)
+                        .map(|(b, m)| om9_addon_geom::solids::exact_or(Some(b), m.geo("Head", None, None)))
+                        .collect(),
+                    None => {
+                        let mut head = Mesh::default();
+                        meshes.iter().for_each(|m| head.append(m));
+                        vec![head.geo("Head", None, None)]
+                    }
+                }
+            });
         }
+        let create = heads.parts;
         Ok(Built {
             summary: format!(
                 "{} heads ({} prongs, {} rails){}",

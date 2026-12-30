@@ -40,21 +40,8 @@ fn line(n: usize, d: f64, gap: f64) -> Vec<Selected> {
 }
 
 fn meshes(r: &Reply) -> Vec<(Mesh, Option<String>)> {
-    r.create
-        .iter()
-        .filter_map(|g| match g {
-            // An exact part is checked through the mesh it carries (and as NURBS in its own tests).
-            Geo::Brep { display: Some(d), .. } => Some(d.as_ref()),
-            g => Some(g),
-        })
-        .filter_map(|g| match g {
-            Geo::Mesh { vertices, triangles, layer, .. } => Some((
-                Mesh { vertices: vertices.clone(), triangles: triangles.clone() },
-                layer.clone(),
-            )),
-            _ => None,
-        })
-        .collect()
+    // An exact part is checked through the mesh it carries (and as NURBS in its own tests).
+    om9_addon_geom::shared::written_out(&r.create)
 }
 
 #[test]
@@ -117,6 +104,8 @@ fn micro_prong_notches_sit_in_the_gaps() {
     let b = m[0].0.bbox();
     let cx = (b[0][0] + b[1][0]) / 2.0;
     assert!((cx - 1.1).abs() < 1e-6, "between stones 0 and 1: {cx}");
+    let b = m[2].0.bbox();
+    assert!(((b[0][0] + b[1][0]) / 2.0 - 5.5).abs() < 1e-6, "the last one between stones 2 and 3: {b:?}");
 }
 
 #[test]

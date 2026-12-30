@@ -498,6 +498,8 @@ pub(super) fn to_geometry(g: &Geo, k: f64) -> Result<(Geometry, Option<Value>, S
             };
             return Ok((geometry, meta, name));
         }
+        // Copies stand for a part of a reply's list; its reader resolves them.
+        Geo::Copy { .. } => return Err(Error::Invalid("add-on copy outside a list of parts")),
         Geo::Cage {
             name: n,
             vertices,
@@ -811,6 +813,33 @@ fn grip_id(g: &om9_core::top11::GripHandle) -> String {
     format!("{}#{}", g.object, g.index)
 }
 
+/// An earlier part of the list that [`Geo::Copy`] number `index` stands for, and where it goes
+/// (document units).
+fn copied(list: &[Geo], index: usize, k: f64) -> Result<Option<(usize, Transform)>> {
+    let Some(Geo::Copy { of, place }) = list.get(index) else { return Ok(None) };
+    if *of >= index || matches!(list[*of], Geo::Copy { .. }) { return Err(Error::Invalid("add-on copy of a missing part")); }
+    Ok(Some((*of, to_transform(place, k)?)))
+}
+
+/// What a list of parts previews as: for each part, copies included, the points `draw` makes.
+fn preview_parts<const N: usize>(preview: &[Geo], k: f64, most: usize, mut draw: impl FnMut(&Geo, &mut Vec<[Point3; N]>)) -> Vec<[Point3; N]> {
+    let mut out: Vec<[Point3; N]> = Vec::new();
+    let mut parts: Vec<std::ops::Range<usize>> = Vec::with_capacity(preview.len());
+    for (index, g) in preview.iter().enumerate() {
+        let start = out.len();
+        match copied(preview, index, k) {
+            Ok(Some((of, place))) => for i in parts[of].clone().take(most.saturating_sub(start)) {
+                let moved = out[i].map(|p| place.point(p));
+                if moved.iter().all(|p| p.is_ok()) { out.push(moved.map(|p| p.unwrap_or_default())); }
+            },
+            Ok(None) => draw(g, &mut out),
+            Err(_) => {}
+        }
+        parts.push(start..out.len());
+    }
+    out
+}
+
 /// Triangles (document units) that shade a reply's preview: meshes and display meshes, and
 /// cages only when the reply has no smooth mesh of its own.
 pub(super) fn preview_tris(preview: &[Geo], k: f64) -> Vec<[Point3; 3]> {
@@ -841,11 +870,7 @@ pub(super) fn preview_tris(preview: &[Geo], k: f64) -> Vec<[Point3; 3]> {
         }
     }
     let cages = !preview.iter().any(|g| matches!(g, Geo::Mesh { .. } | Geo::Brep { display: Some(_), .. } | Geo::Trimmed { display: Some(_), .. }));
-    let mut out = Vec::new();
-    for g in preview {
-        mesh(g, k, cages, &mut out);
-    }
-    out
+    preview_parts(preview, k, PREVIEW_TRIANGLES, |g, out| mesh(g, k, cages, out))
 }
 
 /// 33 points along a surface at a fixed share of one direction.
@@ -910,6 +935,11 @@ fn without_straight_points(points: &[Point3], tolerance: f64) -> Vec<Point3> {
     out
 }
 
+/// Line segments (document units) that draw a reply's preview.
+fn all_preview_lines(preview: &[Geo], k: f64, limits: &om9_core::budget::Limits) -> Vec<[Point3; 2]> {
+    preview_parts(preview, k, usize::MAX, |g, out| out.extend(preview_lines(g, k, limits)))
+}
+
 /// Line segments (document units) that draw one preview geometry.
 fn preview_lines(g: &Geo, k: f64, limits: &om9_core::budget::Limits) -> Vec<[Point3; 2]> {
     let strip =
@@ -946,7 +976,7 @@ fn preview_lines(g: &Geo, k: f64, limits: &om9_core::budget::Limits) -> Vec<[Poi
             .into_iter()
             .map(|[a, b]| [doc(vertices[a], k), doc(vertices[b], k)])
             .collect(),
-        // A polysurface or solid previews as its faces' boundaries (and its display mesh).
+        // A polysurface or solid previews as its faces' boundaries.
         Geo::Brep { faces, display, .. } => {
             let mut out: Vec<[Point3; 2]> = faces.iter().flat_map(|f| match f {
                 Geo::Surface { .. } => match to_geometry(f, k) {
@@ -955,7 +985,14 @@ fn preview_lines(g: &Geo, k: f64, limits: &om9_core::budget::Limits) -> Vec<[Poi
                 },
                 f => preview_lines(f, k, limits),
             }).collect();
-            if let Some(d) = display {
+            // Two faces share each inner border: once is enough.
+            let mut drawn = std::collections::HashSet::new();
+            out.retain(|line| {
+                let [a, b] = line.map(|p| p.map(|v| (v * 1e6).round() as i64));
+                drawn.insert((a.min(b), a.max(b)))
+            });
+            // Its display mesh would draw the same body again, facet by facet.
+            if let Some(d) = display.as_ref().filter(|_| out.is_empty()) {
                 out.extend(preview_lines(d, k, limits));
             }
             out
@@ -1150,6 +1187,7 @@ pub(super) fn geo_in_local(g: &Geo, placement: &Transform, k: f64) -> Result<Geo
     };
     let sc = s::norm(v([1.0, 0.0, 0.0]));
     Ok(match g {
+        Geo::Copy { .. } => return Err(Error::Invalid("add-on copy outside a list of parts")),
         Geo::Point { point } => Geo::Point { point: p(*point) },
         Geo::Line { start, end } => Geo::Line {
             start: p(*start),
@@ -2964,11 +3002,7 @@ impl Controller {
             }
         let limits = *self.coordinator.limits();
         if hover {
-            let mut lines: Vec<[Point3; 2]> = reply
-                .preview
-                .iter()
-                .flat_map(|g| preview_lines(g, k, &limits))
-                .collect();
+            let mut lines = all_preview_lines(&reply.preview, k, &limits);
             lines.extend(self.transformed_selection_lines(&reply, k));
             let rubber = reply.rubber_from.map(|p| doc(p, k));
             if let Some(session) = self.addon_session.as_mut() {
@@ -3079,11 +3113,7 @@ impl Controller {
             }
             return Ok(());
         }
-        let mut lines: Vec<[Point3; 2]> = reply
-            .preview
-            .iter()
-            .flat_map(|g| preview_lines(g, k, &limits))
-            .collect();
+        let mut lines = all_preview_lines(&reply.preview, k, &limits);
         lines.extend(self.transformed_selection_lines(&reply, k));
         let error = reply.error.clone();
         let tris = preview_tris(&reply.preview, k);
@@ -4149,9 +4179,15 @@ impl Controller {
             created_ids.push(entity.id);
             mutations.push(Mutation::Insert { document: self.document, entity });
         }
+        let copies: Vec<_> = (0..reply.create.len()).map(|i| copied(&reply.create, i, k)).collect::<Result<_>>()?;
+        let mut originals: std::collections::HashMap<_, _> = copies.iter().flatten().map(|(of, _)| (*of, None)).collect();
         for (index, g) in reply.create.iter().enumerate() {
-            let (geometry, meta, name) = match g {
-                Geo::Mesh { meta: Some(m), .. } if m.get("om9_gem").is_some() => addon_gem_geometry(m, &mut stones)?,
+            let copy = copies[index];
+            // A copy is the same body in another place, as a copied object is.
+            let g = copy.map_or(g, |(of, _)| &reply.create[of]);
+            let (geometry, meta, name) = match (g, copy) {
+                (_, Some((of, _))) => originals[&of].clone().ok_or(Error::Invalid("add-on copy of a missing part"))?,
+                (Geo::Mesh { meta: Some(m), .. }, _) if m.get("om9_gem").is_some() => addon_gem_geometry(m, &mut stones)?,
                 _ => to_geometry(g, k)?,
             };
             #[cfg(feature = "occt-brep")]
@@ -4159,6 +4195,7 @@ impl Controller {
                 Some(body) => Geometry::Brep(new_brep(body)),
                 None => geometry,
             };
+            if let Some(original) = originals.get_mut(&index) { *original = Some((geometry.clone(), meta.clone(), name.clone())); }
             let layer = layer_of(g)
                 .and_then(|wanted| {
                     self.document()
@@ -4202,13 +4239,13 @@ impl Controller {
                 entity.attributes.color = None;
             }
             let mut meta = meta;
-            if let Some(placement) = addon_gem_placement(g, k) {
-                // A real OM9 gem: placed in its frame, its record bound to this object.
-                entity.placement = placement;
-                if let Some(m) = meta.as_mut() {
-                    m["gem_id"] = serde_json::to_value(om9_core::gem::GemId(entity.id)).unwrap_or_default();
-                }
+            let gem_placement = addon_gem_placement(g, k);
+            if let Some(m) = meta.as_mut().filter(|_| gem_placement.is_some()) {
+                m["gem_id"] = serde_json::to_value(om9_core::gem::GemId(entity.id)).unwrap_or_default();
             }
+            // A real OM9 gem stands in its frame, its record bound to this object.
+            entity.placement = gem_placement.unwrap_or(entity.placement);
+            if let Some((_, place)) = copy { entity.placement = place.compose(entity.placement)?; }
             if let Some(meta) = meta
                 && let Ok(x) = Extension::new(1, meta.to_string())
             {
