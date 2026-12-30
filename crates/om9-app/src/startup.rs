@@ -49,6 +49,8 @@ pub enum StartupStage {
     Renderer,
     /// A native owner call (dialog, process containment) failed at start.
     Native,
+    /// The window was already in use: a crash, not a failed start.
+    Running,
 }
 
 impl StartupStage {
@@ -57,9 +59,19 @@ impl StartupStage {
             StartupStage::Document => "document",
             StartupStage::Renderer => "renderer",
             StartupStage::Native => "native",
+            StartupStage::Running => "running",
         }
     }
 }
+
+/// What to tell the user if the running program crashes; `None` until the window works.
+static RUNNING: std::sync::Mutex<Option<&'static str>> = std::sync::Mutex::new(None);
+
+pub fn set_running(help: &'static str) {
+    *RUNNING.lock().unwrap_or_else(|error| error.into_inner()) = Some(help);
+}
+
+fn running_help() -> Option<&'static str> { *RUNNING.lock().unwrap_or_else(|error| error.into_inner()) }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StartupFailure {
@@ -181,6 +193,12 @@ impl StartupFailure {
         }
     }
 
+    /// A panic: the window's own once it runs, else part of a failed start.
+    pub fn crash(detail: &str) -> Self {
+        let stage = if running_help().is_some() { StartupStage::Running } else { StartupStage::Renderer };
+        Self::new(stage, &format!("crashed: {detail}"))
+    }
+
     pub fn from_error(stage: StartupStage, error: &Error) -> Self {
         Self::new(stage, &error.to_string())
     }
@@ -191,6 +209,9 @@ impl StartupFailure {
 
     /// One user-visible line, e.g. `OpenMatrix9 could not start (renderer): I/O: ...`.
     pub fn line(&self) -> String {
+        if self.stage == StartupStage::Running {
+            return format!("{}\n\n{}", running_help().unwrap_or("OpenMatrix9 has to close."), self.detail);
+        }
         format!(
             "OpenMatrix9 could not start ({}): {}",
             self.stage.label(),
@@ -291,6 +312,15 @@ fn bounded(detail: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_crash_of_the_running_window_is_not_called_a_failed_start() {
+        assert!(StartupFailure::crash("early").line().starts_with("OpenMatrix9 could not start (renderer)"));
+        set_running("OM9 hit an error and has to close.");
+        let line = StartupFailure::crash("buffer too large").line();
+        assert!(line.starts_with("OM9 hit an error and has to close.") && line.contains("buffer too large"));
+        assert!(!line.contains("could not start"));
+    }
 
     #[test]
     fn failure_line_names_the_stage_and_keeps_the_detail() {

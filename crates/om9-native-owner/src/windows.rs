@@ -58,9 +58,23 @@ fn bool_result(value: i32) -> Result<()> {
 /// Win32 and no application state crosses this boundary.
 pub fn report_startup_failure(title: &str, message: &str) -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,
+        EnumThreadWindows, IsWindowVisible, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MB_TOPMOST, MessageBoxW,
     };
-    const MAX_CHARS: usize = 512;
+    use windows_sys::{Win32::{Foundation::{HWND, LPARAM}, System::Threading::GetCurrentThreadId}, core::BOOL};
+    const MAX_CHARS: usize = 900;
+    unsafe extern "system" fn first_visible(window: HWND, found: LPARAM) -> BOOL {
+        // SAFETY: `found` is the address of the HWND below, alive for the whole enumeration.
+        unsafe {
+            if IsWindowVisible(window) == 0 { return 1; }
+            *(found as *mut HWND) = window;
+        }
+        0
+    }
+    // The box belongs to the program's own window: same monitor and in front of it. Before
+    // there is a window it stays above the others, so it cannot hide.
+    let mut owner: HWND = std::ptr::null_mut();
+    // SAFETY: the callback writes one HWND to `owner` during this synchronous call only.
+    unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(first_visible), &raw mut owner as LPARAM) };
     fn wide(text: &str) -> Vec<u16> {
         text.chars()
             .take(MAX_CHARS)
@@ -71,14 +85,14 @@ pub fn report_startup_failure(title: &str, message: &str) -> bool {
     }
     let caption = wide(title);
     let body = wide(message);
-    // SAFETY: both UTF-16 buffers are NUL terminated and outlive the call; a null
-    // owner window is valid for a task-modal message box that returns no data.
+    // SAFETY: both UTF-16 buffers are NUL terminated and outlive the call; the
+    // owner is a window of this thread or null, both valid for a message box.
     unsafe {
         MessageBoxW(
-            std::ptr::null_mut(),
+            owner,
             body.as_ptr(),
             caption.as_ptr(),
-            MB_OK | MB_ICONERROR | MB_SETFOREGROUND,
+            MB_OK | MB_ICONERROR | MB_SETFOREGROUND | MB_TOPMOST,
         );
     }
     true

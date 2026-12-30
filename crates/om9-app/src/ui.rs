@@ -46,6 +46,7 @@ mod command;
 mod f6_panel;
 mod gem;
 mod gem_curve_gpu;
+mod paint_budget;
 mod gem_cluster;
 mod gem_cutters;
 mod ring_cutters;
@@ -770,6 +771,7 @@ pub struct MatrixApp {
     gem_map_texture: Option<(egui::TextureId, egui::TextureId)>,
     gem_map_retired_textures: Vec<(u64, egui::TextureId)>,
     object_preview_gpu: gem_curve_gpu::ObjectPreviewGpu,
+    paint_guard: paint_budget::PaintGuard,
     pub(crate) gpu_state: Option<eframe::egui_wgpu::RenderState>,
     /// One document scene shared by the four viewports; geometry is uploaded once, not once per view.
     shared_scene: crate::gpu_viewport::SharedResourcePool,
@@ -1202,6 +1204,7 @@ impl MatrixApp {
             gem_map_texture: None,
             gem_map_retired_textures: Vec::new(),
             object_preview_gpu: Default::default(),
+            paint_guard: Default::default(),
             gpu_state: None,
             shared_scene: Default::default(),
             interaction_log: crate::interaction_log::InteractionLog::from_env(),
@@ -7365,17 +7368,7 @@ impl MatrixApp {
         }
         if let Some(point) = self.preview_hover_point() {
             if let Ok(Some((record, layout))) = self.controller.annotation_preview(point) {
-                for [a, b] in layout.lines {
-                    paint_line(
-                        &painter,
-                        &view.camera,
-                        viewport,
-                        a,
-                        b,
-                        [0, 140, 100, 255],
-                        1.5,
-                    );
-                }
+                paint_lines(&painter, &view.camera, viewport, layout.lines, [0, 140, 100, 255], 1.5);
                 if let Ok(Some(p)) = view.camera.project(record.text_point, viewport) {
                     let top = std::array::from_fn(|i| {
                         record.text_point[i] + record.y[i] * record.style.height_mm
@@ -7402,17 +7395,7 @@ impl MatrixApp {
                 }
             }
             if let Ok(Some((label, wire))) = self.controller.measure_preview(point) {
-                for [a, b] in wire {
-                    paint_line(
-                        &painter,
-                        &view.camera,
-                        viewport,
-                        a,
-                        b,
-                        [0, 140, 100, 255],
-                        1.5,
-                    );
-                }
+                paint_lines(&painter, &view.camera, viewport, wire, [0, 140, 100, 255], 1.5);
                 if let Ok(Some(p)) = view.camera.project(point, viewport) {
                     painter.text(
                         egui::pos2(p.screen[0] as f32 + 12., p.screen[1] as f32 - 15.),
@@ -7466,17 +7449,7 @@ impl MatrixApp {
                     1.5,
                 );
             }
-            for [a, b] in self.controller.solid_preview(point) {
-                paint_line(
-                    &painter,
-                    &view.camera,
-                    viewport,
-                    a,
-                    b,
-                    [0, 130, 85, 255],
-                    1.5,
-                );
-            }
+            paint_lines(&painter, &view.camera, viewport, self.controller.solid_preview(point), [0, 130, 85, 255], 1.5);
             for marker in self.controller.solid_preview_markers() {
                 if let Ok(Some(projected)) = view.camera.project(marker, viewport) {
                     painter.circle_filled(
@@ -7486,105 +7459,15 @@ impl MatrixApp {
                     );
                 }
             }
-            for [a, b] in self.controller.circle_preview(point) {
-                paint_line(
-                    &painter,
-                    &view.camera,
-                    viewport,
-                    a,
-                    b,
-                    [0, 130, 85, 255],
-                    1.5,
-                );
-            }
-            for [a, b] in self.controller.rect_preview(point) {
-                paint_line(
-                    &painter,
-                    &view.camera,
-                    viewport,
-                    a,
-                    b,
-                    [0, 130, 85, 255],
-                    1.5,
-                );
-            }
-            for [a, b] in self.controller.polygon_preview(point) {
-                paint_line(
-                    &painter,
-                    &view.camera,
-                    viewport,
-                    a,
-                    b,
-                    [0, 130, 85, 255],
-                    1.5,
-                );
-            }
-            for [a, b] in self.controller.helix_preview(point) {
-                paint_line(
-                    &painter,
-                    &view.camera,
-                    viewport,
-                    a,
-                    b,
-                    [0, 130, 85, 255],
-                    1.5,
-                );
-            }
-            for [a, b] in self.controller.spiral_preview(point) {
-                paint_line(
-                    &painter,
-                    &view.camera,
-                    viewport,
-                    a,
-                    b,
-                    [0, 130, 85, 255],
-                    1.5,
-                );
-            }
-            for [a, b] in self.controller.polyline_preview(point) {
-                paint_line(
-                    &painter,
-                    &view.camera,
-                    viewport,
-                    a,
-                    b,
-                    [0, 130, 85, 255],
-                    1.5,
-                );
-            }
-            for [a, b] in self.controller.interp_preview(point) {
-                paint_line(
-                    &painter,
-                    &view.camera,
-                    viewport,
-                    a,
-                    b,
-                    [0, 130, 85, 255],
-                    1.5,
-                );
-            }
-            for [a, b] in self.controller.ellipse_preview(point) {
-                paint_line(
-                    &painter,
-                    &view.camera,
-                    viewport,
-                    a,
-                    b,
-                    [0, 130, 85, 255],
-                    1.5,
-                );
-            }
-            for [a, b] in self.controller.arc_preview(point) {
-                paint_line(
-                    &painter,
-                    &view.camera,
-                    viewport,
-                    a,
-                    b,
-                    [0, 130, 85, 255],
-                    1.5,
-                );
-            }
+            paint_lines(&painter, &view.camera, viewport, self.controller.circle_preview(point), [0, 130, 85, 255], 1.5);
+            paint_lines(&painter, &view.camera, viewport, self.controller.rect_preview(point), [0, 130, 85, 255], 1.5);
+            paint_lines(&painter, &view.camera, viewport, self.controller.polygon_preview(point), [0, 130, 85, 255], 1.5);
+            paint_lines(&painter, &view.camera, viewport, self.controller.helix_preview(point), [0, 130, 85, 255], 1.5);
+            paint_lines(&painter, &view.camera, viewport, self.controller.spiral_preview(point), [0, 130, 85, 255], 1.5);
+            paint_lines(&painter, &view.camera, viewport, self.controller.polyline_preview(point), [0, 130, 85, 255], 1.5);
+            paint_lines(&painter, &view.camera, viewport, self.controller.interp_preview(point), [0, 130, 85, 255], 1.5);
+            paint_lines(&painter, &view.camera, viewport, self.controller.ellipse_preview(point), [0, 130, 85, 255], 1.5);
+            paint_lines(&painter, &view.camera, viewport, self.controller.arc_preview(point), [0, 130, 85, 255], 1.5);
         }
         self.paint_builder_preview(&painter, &view.camera, viewport, view.mode != om9_scene::workspace::DisplayMode::Wireframe);
         let wire_click=self.from_lines_view(ui,&painter,&view.camera,viewport,id,&response);
@@ -11409,6 +11292,14 @@ fn paint_line(
         );
     }
 }
+/// Many lines at once: the camera is prepared one time and the painter is locked one time.
+fn paint_lines(painter: &egui::Painter, camera: &Camera, viewport: Viewport,
+    lines: impl IntoIterator<Item = [Point3; 2]>, color: [u8; 4], width: f32) {
+    let Ok(projector) = camera.projector(viewport) else { return };
+    let stroke = Stroke::new(width, Color32::from_rgba_unmultiplied(color[0], color[1], color[2], color[3]));
+    let at = |p| projector.project(p).ok().flatten().map(|p| egui::pos2(p.screen[0] as f32, p.screen[1] as f32));
+    painter.extend(lines.into_iter().filter_map(|[a, b]| Some(egui::Shape::line_segment([at(a)?, at(b)?], stroke))));
+}
 impl MatrixApp {
     /// Separate dock-style Object Health Report window (not a status line).
     fn health_panel_ui(&mut self, ui: &mut egui::Ui) {
@@ -11537,6 +11428,7 @@ impl eframe::App for MatrixApp {
         self.service_project_background(ctx);
         if self.service_window_close(ctx) { self.autosave.closed = true; }
         self.service_stl_export(ctx);
+        self.service_paint_guard();
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         if let Some(state) = &self.gpu_state {
@@ -12221,6 +12113,7 @@ fn launch_with(mut app: MatrixApp, config: &crate::startup::AppConfig) -> Result
                 )))?
             };
             app.gpu_state = Some(state.clone());
+            app.guard_painting(&cc.egui_ctx, state);
             if let Some(log) = app.interaction_log.as_mut() {
                 log.record(serde_json::json!({"event":"presentation_policy","remote_session":remote_session,"present_mode":format!("{:?}",surface.present_mode)}));
             }

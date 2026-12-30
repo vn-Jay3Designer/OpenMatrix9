@@ -418,6 +418,7 @@ pub fn screenshot_at_pointer(
     // A new context: the application sets its fonts and style on it again.
     app.style_ready = false;
     context.set_pixels_per_point(ppp);
+    app.budget_painting(&context, &state);
     let extent = Vec2::new(size[0], size[1]);
     let mut last = None;
     for _ in 0..frames.max(2) {

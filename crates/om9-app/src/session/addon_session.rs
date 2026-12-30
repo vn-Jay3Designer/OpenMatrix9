@@ -848,6 +848,68 @@ pub(super) fn preview_tris(preview: &[Geo], k: f64) -> Vec<[Point3; 3]> {
     out
 }
 
+/// 33 points along a surface at a fixed share of one direction.
+fn isocurve_points(surface: &om9_core::geometry::NurbsSurface, dir: usize, fixed: f64, limits: &om9_core::budget::Limits) -> Vec<Point3> {
+    let [du, dv] = surface.domain;
+    (0..=32).filter_map(|j| {
+        let t = f64::from(j) / 32.;
+        let (a, b) = if dir == 0 { (fixed, t) } else { (t, fixed) };
+        om9_core::surface_kernel::evaluate(surface, du[0] + a * (du[1] - du[0]), dv[0] + b * (dv[1] - dv[0]), limits).ok()
+    }).collect()
+}
+
+/// A whole surface as one face of a solid: its borders, and quarter lines only where it bends.
+/// A pavé preview holds hundreds of prongs of three faces each; the 26-line grid of a single
+/// surface made 2,500 lines of every one of them.
+fn face_lines(surface: &om9_core::geometry::NurbsSurface, limits: &om9_core::budget::Limits) -> Vec<[Point3; 2]> {
+    let quarters = |dir| [0., 0.25, 0.5, 0.75, 1.].map(|fixed| isocurve_points(surface, dir, fixed, limits));
+    let lines = [quarters(0), quarters(1)];
+    let size = {
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for p in lines.iter().flatten().flatten() { for i in 0..3 { lo[i] = lo[i].min(p[i]); hi[i] = hi[i].max(p[i]); } }
+        s::dist(lo, hi)
+    };
+    if !(size > 0. && size.is_finite()) { return Vec::new(); }
+    let fine = size * 5e-4;
+    let kept = lines.map(|set| set.map(|points| without_straight_points(&points, fine)));
+    let mut out: Vec<[Point3; 2]> = Vec::new();
+    for dir in 0..2 {
+        // Lines of one direction are worth their quarters only if the surface bends across them.
+        let bends = kept[1 - dir].iter().any(|line| line.len() > 2);
+        let mut borders: Vec<&[Point3]> = Vec::new();
+        for (i, line) in kept[dir].iter().enumerate() {
+            let border = i == 0 || i == 4;
+            if line.len() < 2 || line.windows(2).all(|w| s::dist(w[0], w[1]) <= fine * 1e-3) || !(border || bends) { continue; }
+            // The two sides of a closed face meet in one seam.
+            if border && borders.iter().any(|b| b.len() == line.len() && b.iter().zip(line).all(|(p, q)| s::dist(*p, *q) <= fine * 1e-3)) { continue; }
+            if border { borders.push(line); }
+            out.extend(line.windows(2).map(|w| [w[0], w[1]]));
+        }
+    }
+    out
+}
+
+/// The polyline without points that lie within `tolerance` of the line that skips them.
+fn without_straight_points(points: &[Point3], tolerance: f64) -> Vec<Point3> {
+    let Some(&first) = points.first() else { return Vec::new() };
+    let off = |p: Point3, a: Point3, b: Point3| {
+        let along = s::sub(b, a);
+        let length = s::dot(along, along);
+        let t = if length > 0. { (s::dot(s::sub(p, a), along) / length).clamp(0., 1.) } else { 0. };
+        s::dist(p, s::add(a, s::scale(along, t)))
+    };
+    let mut out = vec![first];
+    let mut from = 0;
+    for to in 2..points.len() {
+        if points[from + 1..to].iter().any(|p| off(*p, points[from], points[to]) > tolerance) {
+            from = to - 1;
+            out.push(points[from]);
+        }
+    }
+    if points.len() > 1 { out.push(points[points.len() - 1]); }
+    out
+}
+
 /// Line segments (document units) that draw one preview geometry.
 fn preview_lines(g: &Geo, k: f64, limits: &om9_core::budget::Limits) -> Vec<[Point3; 2]> {
     let strip =
@@ -886,7 +948,13 @@ fn preview_lines(g: &Geo, k: f64, limits: &om9_core::budget::Limits) -> Vec<[Poi
             .collect(),
         // A polysurface or solid previews as its faces' boundaries (and its display mesh).
         Geo::Brep { faces, display, .. } => {
-            let mut out: Vec<[Point3; 2]> = faces.iter().flat_map(|f| preview_lines(f, k, limits)).collect();
+            let mut out: Vec<[Point3; 2]> = faces.iter().flat_map(|f| match f {
+                Geo::Surface { .. } => match to_geometry(f, k) {
+                    Ok((Geometry::Surface(surface), _, _)) => face_lines(&surface, limits),
+                    _ => Vec::new(),
+                },
+                f => preview_lines(f, k, limits),
+            }).collect();
             if let Some(d) = display {
                 out.extend(preview_lines(d, k, limits));
             }
@@ -918,31 +986,10 @@ fn preview_lines(g: &Geo, k: f64, limits: &om9_core::budget::Limits) -> Vec<[Poi
                     .unwrap_or_default()
             }
             // A surface previews as a grid of isocurves.
-            Ok((Geometry::Surface(srf), _, _)) => {
-                let mut out = Vec::new();
-                let n = 12;
-                let (du, dv) = (srf.domain[0], srf.domain[1]);
-                for dir in 0..2 {
-                    for i in 0..=n {
-                        let fixed = i as f64 / n as f64;
-                        let pts: Vec<Point3> = (0..=32)
-                            .filter_map(|j| {
-                                let t = j as f64 / 32.0;
-                                let (a, b) = if dir == 0 { (fixed, t) } else { (t, fixed) };
-                                om9_core::surface_kernel::evaluate(
-                                    &srf,
-                                    du[0] + a * (du[1] - du[0]),
-                                    dv[0] + b * (dv[1] - dv[0]),
-                                    limits,
-                                )
-                                .ok()
-                            })
-                            .collect();
-                        out.extend(strip(&pts));
-                    }
-                }
-                out
-            }
+            Ok((Geometry::Surface(srf), _, _)) => (0..2)
+                .flat_map(|dir| (0..=12).map(move |i| (dir, f64::from(i) / 12.)))
+                .flat_map(|(dir, fixed)| strip(&isocurve_points(&srf, dir, fixed, limits)))
+                .collect(),
             _ => Vec::new(),
         },
     }

@@ -397,23 +397,16 @@ impl MatrixApp {
             let candidate = preview.brep_candidates.iter().find(|candidate| candidate.to_canonical().identity() == brep.identity());
             let display = stored.as_ref().map(|entry| entry.display()).or_else(|| candidate.map(|entry| entry.display()));
             if let Some(display) = display {
-                for [a, b, _] in &display.segments {
-                    if let (Some(a), Some(b)) = (display.points.get(*a as usize), display.points.get(*b as usize)) {
-                        super::paint_line(painter, camera, viewport, *a, *b, PREVIEW, 1.0);
-                    }
-                }
+                super::paint_lines(painter, camera, viewport, display.segments.iter()
+                    .filter_map(|[a, b, _]| Some([*display.points.get(*a as usize)?, *display.points.get(*b as usize)?])), PREVIEW, 1.0);
             }
         }
         if let Some(session) = self.controller.addon_session() {
             let color = if let Some(profiles) = self.controller.extrude_profile_wires() {
-                for [a,b] in profiles {
-                    super::paint_line(painter,camera,viewport,a,b,[241,176,28,255],1.2);
-                }
+                super::paint_lines(painter, camera, viewport, profiles, [241,176,28,255], 1.2);
                 [60,180,93,255]
             } else { PREVIEW };
-            for [a, c] in session.lines.iter().chain(&session.hover_lines) {
-                super::paint_line(painter, camera, viewport, *a, *c, color, 1.2);
-            }
+            super::paint_lines(painter, camera, viewport, session.lines.iter().chain(&session.hover_lines).copied(), color, 1.2);
             if let (Some(from), Some(to)) = (session.rubber_from, self.preview_hover_point()) {
                 super::paint_line(painter, camera, viewport, from, to, RUBBER, 1.0);
             }
@@ -421,9 +414,7 @@ impl MatrixApp {
         let Some(b) = self.controller.addon_builder() else {
             return;
         };
-        for [a, c] in &b.preview.edges {
-            super::paint_line(painter, camera, viewport, *a, *c, PREVIEW, 1.0);
-        }
+        super::paint_lines(painter, camera, viewport, b.preview.edges.iter().copied(), PREVIEW, 1.0);
     }
 
     pub(super) fn metal_binding_ui(&mut self, ui: &mut egui::Ui, id: om9_core::identity::MaterialId, name: &str, materials: &[(String,String)]) {

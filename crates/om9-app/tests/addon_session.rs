@@ -381,6 +381,40 @@ fn matrix_addon_gem_menu_routes_to_host_builders() {
     fs::remove_dir_all(&tmp).unwrap();
 }
 
+/// 105 pavé stones in Pavé Prong Builder closed OM9 on a real PC: the preview asked for a
+/// 345 MB vertex buffer. The preview must stay light, and the frame must be drawn.
+#[test]
+fn a_whole_pave_previews_its_prongs_without_heavy_frames() {
+    let tmp = std::env::temp_dir().join(format!("om9-pave-prongs-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(&tmp).unwrap();
+    let feats = features();
+    let names: Vec<_> = feats.iter().map(|(id, command)| FeatureName { id, command: command.as_deref() }).collect();
+    let mut document = Document::with_template_tolerance("pave prongs");
+    let gem = om9_core::gem::GemRecord::new(om9_core::gem::GemSpec::round(1.2, 0.74).unwrap());
+    let mut stones = Vec::new();
+    for row in 0..11 { for column in 0..10 {
+        let mut entity = gem.entity(None).unwrap();
+        entity.placement = om9_core::geometry::Transform::translation([
+            (column as f64 + (row % 2) as f64 / 2. - 5.) * 1.3, (row as f64 - 5.) * 1.126, 0.]);
+        stones.push(entity.id);
+        document.entities.insert(entity.id, entity);
+    } }
+    let mut app = om9_app::ui::MatrixApp::new(document).unwrap();
+    app.controller.attach_addons(host(&tmp), &names);
+    app.controller.select_objects(&stones).unwrap();
+    app.controller.run_addon_command("BuilderPaveProngBuilder").unwrap();
+    let session = app.controller.addon_session().expect("the add-on builder");
+    let (prongs, lines) = (session.reply.preview.len(), session.lines.len());
+    assert!(prongs > 150, "{prongs} prongs");
+    assert!(lines / prongs > 40 && lines / prongs < 400, "{lines} lines for {prongs} prongs");
+    let at = std::time::Instant::now();
+    om9_app::ui_replay::screenshot(&mut app, [1600., 1000.], 1., 12, &std::env::var_os("OM9_TEST_SHOT").map_or(tmp.join("p.png"), Into::into)).unwrap();
+    eprintln!("{prongs} prongs, {lines} lines, 12 frames {:?}", at.elapsed());
+    app.controller.submit("").unwrap();
+    assert_eq!(app.controller.document().entities.len(), stones.len() + prongs);
+    fs::remove_dir_all(&tmp).unwrap();
+}
+
 #[test]
 fn ring_rail_addon_and_direct_share_sizes_front_placement_and_undo() {
     for (system, size, expected_diameter) in [("vnm", 18., 18.), ("vnm_circumference", 56.548667764616276, 18.), ("us", 7.25, 17.53), ("iso", 56.548667764616276, 18.),

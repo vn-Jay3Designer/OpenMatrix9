@@ -393,12 +393,12 @@ fn install_crash_report() {
             .location()
             .map(|at| format!(" at {}:{}", at.file(), at.line()))
             .unwrap_or_default();
-        let failure = om9_app::startup::StartupFailure::new(
-            om9_app::startup::StartupStage::Renderer,
-            &format!("crashed: {message}{location}"),
-        );
+        let failure = om9_app::startup::StartupFailure::crash(&format!("{message}{location}"));
         let _ = failure.report();
-        let _ = om9_app::ui::report_startup_failure(&failure);
+        // A worker that fails does not close the window: the receipt is enough.
+        if std::thread::current().name() == Some("main") {
+            let _ = om9_app::ui::report_startup_failure(&failure);
+        }
     }));
 }
 fn main() {

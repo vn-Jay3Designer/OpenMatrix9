@@ -138,6 +138,9 @@ impl Autosave {
         Ok(folder)
     }
 
+    /// Whether a crash now would leave a copy to open.
+    pub(super) fn has_copy(&self) -> bool { self.copy.is_some() }
+
     /// The drawing no longer needs its copy.
     fn forget(&mut self) {
         self.job = None;

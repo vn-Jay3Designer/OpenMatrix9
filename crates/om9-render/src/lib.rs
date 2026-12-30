@@ -15,6 +15,7 @@ pub mod meshlet;
 pub mod occlusion;
 pub mod overlay;
 pub mod instanced_wire;
+pub mod flat_batch;
 pub mod pyramid;
 pub mod qem;
 pub mod scene;
